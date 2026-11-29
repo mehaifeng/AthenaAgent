@@ -48,12 +48,50 @@ public sealed partial class ComputerUseWindow : Window, IDisposable
 
     private async void OnOpened(object? sender, EventArgs e)
     {
+        if (OperatingSystem.IsMacOS())
+        {
+            try { await _viewModel.RefreshPermissionsAsync(_lifetime.Token); }
+            catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        }
         if (_demoOnly)
             await PlayDemoAsync();
     }
 
     private async void OnRefresh(object? sender, RoutedEventArgs e) => await RefreshAsync();
     private async void OnDemo(object? sender, RoutedEventArgs e) => await PlayDemoAsync();
+    private void OnTakeover(object? sender, RoutedEventArgs e) => _viewModel.RequestTakeover();
+
+    private async void OnResume(object? sender, RoutedEventArgs e)
+    {
+        try { await _viewModel.ResumeAsync(_lifetime.Token); }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+    }
+
+    private void OnOpenScreenRecording(object? sender, RoutedEventArgs e) =>
+        OpenMacPrivacyPane("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
+
+    private void OnOpenAccessibility(object? sender, RoutedEventArgs e) =>
+        OpenMacPrivacyPane("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
+
+    private async void OnRecheckPermissions(object? sender, RoutedEventArgs e)
+    {
+        try { await _viewModel.RefreshPermissionsAsync(_lifetime.Token); }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+    }
+
+    private static void OpenMacPrivacyPane(string url)
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo("open", url) { UseShellExecute = false });
+        }
+        catch (Exception ex)
+        {
+            Log.Debug(ex, "Could not open macOS System Settings pane {Url}", url);
+        }
+    }
+
     private void OnStop(object? sender, RoutedEventArgs e)
     {
         _demoCancellation?.Cancel();

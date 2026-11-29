@@ -9,7 +9,7 @@ using Tmds.DBus.Protocol;
 namespace Athena.UI.Services.ComputerUse;
 
 // One user-approved monitor and its keyboard/pointer share a single portal session.
-internal sealed class PortalDesktopSession(string address) : IComputerUseSession
+internal sealed class PortalDesktopSession(string address) : IDesktopBatchSession
 {
     private readonly DBusConnection bus = new(address);
     private const string Service = "org.freedesktop.portal.Desktop", Desktop = "/org/freedesktop/portal/desktop";
@@ -186,7 +186,19 @@ internal sealed class PortalDesktopSession(string address) : IComputerUseSession
         }
         CheckOpen(token);
         (_streamWidth, _streamHeight) = _inputUsesStreamPixels ? _video.GetSourceSize() : (_width, _height);
-        return _latest = frame with { FromPortal = true, PortalMonitor = _monitorBounds };
+        var optimized = DesktopFrameAnalyzer.OptimizeScreenshot(frame.Image, frame.MimeType, frame.Width, frame.Height);
+        var fp = DesktopFrameAnalyzer.ComputeFingerprint(optimized.Bytes, "wayland-desktop", optimized.Width, optimized.Height);
+        return _latest = frame with
+        {
+            Image = optimized.Bytes,
+            MimeType = optimized.MimeType,
+            Width = optimized.Width,
+            Height = optimized.Height,
+            FromPortal = true,
+            PortalMonitor = _monitorBounds,
+            FrontmostWindowKey = "wayland-desktop",
+            VisualFingerprint = fp
+        };
     }
 
     private void CheckOpen(CancellationToken token)
@@ -253,6 +265,273 @@ internal sealed class PortalDesktopSession(string address) : IComputerUseSession
         }
         else throw new InvalidOperationException("Unsupported desktop action.");
         return "Input sent to the shared desktop. Inspect the next screenshot.";
+    }
+
+    private ComputerUseCursor? _cursor;
+
+    public async Task<DesktopBatchExecutionResult> ExecuteBatchAsync(
+        ComputerUseFrame frame,
+        DesktopPlanDecision decision,
+        Func<bool> isSuperseded,
+        Func<ComputerUsePhase, string?, ComputerUseCursor?, Task> onPhase,
+        Func<CancellationToken, Task<ComputerUseFrame>> observeFresh,
+        CancellationToken token)
+    {
+        CheckOpen(token);
+        if (!ReferenceEquals(frame, _latest))
+            throw new InvalidOperationException("Observe the shared monitor again before sending input.");
+        _latest = null;
+
+        var steps = decision.Steps;
+        var logLines = new List<string>(steps.Count + 2);
+        var executed = 0;
+        var allSucceeded = true;
+        var stoppedForHuman = false;
+        string? lastClickTargetKey = null;
+        var onlyPassiveActions = true;
+        var intention = decision.Intention;
+
+        for (var i = 0; i < steps.Count; i++)
+        {
+            if (isSuperseded())
+            {
+                stoppedForHuman = true;
+                logLines.Add($"Step {i + 1}: paused for human takeover.");
+                break;
+            }
+            CheckOpen(token);
+            var step = steps[i];
+            try
+            {
+                switch (step.Action)
+                {
+                    case "click":
+                    {
+                        onlyPassiveActions = false;
+                        var (x, y) = ValidatePoint(frame, step.X, step.Y);
+                        lastClickTargetKey = NativeDesktopSession.BuildTargetBucketKey(null, x, y);
+                        var px = x / frame.Width;
+                        var py = y / frame.Height;
+                        _cursor = ComputerUseCursor.Move(_cursor, px, py) with { StatusText = intention ?? step.Describe() };
+                        await onPhase(ComputerUsePhase.Moving, step.Describe(), _cursor).ConfigureAwait(false);
+                        await Task.Delay(ComputerUseCursor.BrowserMoveMilliseconds, token).ConfigureAwait(false);
+                        int button = string.Equals(step.Button, "right", StringComparison.OrdinalIgnoreCase) ? 0x111 : 0x110;
+                        await ClickPointerAsync(frame, x, y, button, step.ClickCount >= 2, token).ConfigureAwait(false);
+                        _cursor = ComputerUseCursor.ClickAt(_cursor, px, py, intention ?? step.Describe());
+                        await onPhase(ComputerUsePhase.Clicking, step.Describe(), _cursor).ConfigureAwait(false);
+                        executed++;
+                        logLines.Add($"Step {i + 1}: {step.Describe()} -> ok");
+                        break;
+                    }
+
+                    case "hover":
+                    {
+                        onlyPassiveActions = false;
+                        var (x, y) = ValidatePoint(frame, step.X, step.Y);
+                        _cursor = ComputerUseCursor.Move(_cursor, x / frame.Width, y / frame.Height) with { StatusText = intention ?? step.Describe() };
+                        await onPhase(ComputerUsePhase.Moving, step.Describe(), _cursor).ConfigureAwait(false);
+                        await MovePointerAsync(frame, x, y, token).ConfigureAwait(false);
+                        executed++;
+                        logLines.Add($"Step {i + 1}: {step.Describe()} -> ok");
+                        break;
+                    }
+
+                    case "drag":
+                    {
+                        onlyPassiveActions = false;
+                        var (fx, fy) = ValidatePoint(frame, step.X, step.Y);
+                        var (tx, ty) = ValidatePoint(frame, step.ToX, step.ToY);
+                        _cursor = ComputerUseCursor.Move(_cursor, fx / frame.Width, fy / frame.Height) with { StatusText = intention ?? step.Describe() };
+                        await onPhase(ComputerUsePhase.Moving, step.Describe(), _cursor).ConfigureAwait(false);
+                        await MovePointerAsync(frame, fx, fy, token).ConfigureAwait(false);
+                        await Task.Delay(35, token).ConfigureAwait(false);
+                        await PointerButton(0x110, 1, token).ConfigureAwait(false);
+                        try
+                        {
+                            const int dragSteps = 12;
+                            for (var s = 1; s <= dragSteps; s++)
+                            {
+                                var t = s / (double)dragSteps;
+                                await MovePointerAsync(frame, fx + (tx - fx) * t, fy + (ty - fy) * t, token).ConfigureAwait(false);
+                                await Task.Delay(25, token).ConfigureAwait(false);
+                            }
+                        }
+                        finally
+                        {
+                            await PointerButton(0x110, 0, CancellationToken.None).ConfigureAwait(false);
+                        }
+                        _cursor = ComputerUseCursor.Move(_cursor, tx / frame.Width, ty / frame.Height) with { StatusText = intention ?? step.Describe() };
+                        await onPhase(ComputerUsePhase.OtherAction, step.Describe(), _cursor).ConfigureAwait(false);
+                        executed++;
+                        logLines.Add($"Step {i + 1}: {step.Describe()} -> ok");
+                        break;
+                    }
+
+                    case "type_text":
+                    {
+                        onlyPassiveActions = false;
+                        double cursorX = _cursor?.X ?? 0.5, cursorY = _cursor?.Y ?? 0.5;
+                        if (step.X is not null && step.Y is not null)
+                        {
+                            var (tx, ty) = ValidatePoint(frame, step.X, step.Y);
+                            cursorX = tx / frame.Width;
+                            cursorY = ty / frame.Height;
+                            _cursor = ComputerUseCursor.Move(_cursor, cursorX, cursorY) with { StatusText = intention ?? step.Describe() };
+                            await onPhase(ComputerUsePhase.Moving, step.Describe(), _cursor).ConfigureAwait(false);
+                            await ClickPointerAsync(frame, tx, ty, 0x110, doubleClick: false, token).ConfigureAwait(false);
+                            await Task.Delay(140, token).ConfigureAwait(false);
+                        }
+                        _cursor = ComputerUseCursor.TypeAt(_cursor, cursorX, cursorY, intention ?? step.Describe());
+                        await onPhase(ComputerUsePhase.Typing, step.Describe(), _cursor).ConfigureAwait(false);
+                        if (step.Clear)
+                        {
+                            await PressKeyChordAsync([0xffe3, 'a'], token).ConfigureAwait(false);
+                            await Task.Delay(40, token).ConfigureAwait(false);
+                            await PressKeyChordAsync([0xff08], token).ConfigureAwait(false);
+                            await Task.Delay(40, token).ConfigureAwait(false);
+                        }
+                        if (_clipboard is not null)
+                        {
+                            bool pasted = await _clipboard.PasteTextAsync(step.Text!,
+                                ct => PressKeyChordAsync([0xffe3, 'v'], ct), token).ConfigureAwait(false);
+                            logLines.Add(pasted
+                                ? $"Step {i + 1}: {step.Describe()} (portal-clipboard) -> ok"
+                                : $"Step {i + 1}: {step.Describe()} -> paste sent but no focused control read clipboard.");
+                        }
+                        else
+                        {
+                            foreach (var rune in step.Text!.EnumerateRunes())
+                            {
+                                var symbol = rune.Value switch { 10 or 13 => 0xff0d, 9 => 0xff09, <= 255 => rune.Value, _ => 0x01000000 | rune.Value };
+                                await Key(symbol, 1, token).ConfigureAwait(false);
+                                await Task.Delay(10, CancellationToken.None).ConfigureAwait(false);
+                                await Key(symbol, 0, CancellationToken.None).ConfigureAwait(false);
+                                await Task.Delay(10, token).ConfigureAwait(false);
+                            }
+                            logLines.Add($"Step {i + 1}: {step.Describe()} (keysym) -> ok");
+                        }
+                        if (step.PressEnter)
+                        {
+                            await Task.Delay(60, token).ConfigureAwait(false);
+                            await PressKeyChordAsync([0xff0d], token).ConfigureAwait(false);
+                        }
+                        executed++;
+                        break;
+                    }
+
+                    case "press_key":
+                    {
+                        onlyPassiveActions = false;
+                        if (!DesktopKeys.TryParse(step.Key, out var keys))
+                            throw new InvalidOperationException($"Unsupported desktop key '{step.Key}'.");
+                        var symbols = new int[keys.Length];
+                        for (int k = 0; k < keys.Length; k++) symbols[k] = KeySym(keys[k]);
+                        await onPhase(ComputerUsePhase.OtherAction, step.Describe(), _cursor).ConfigureAwait(false);
+                        await PressKeyChordAsync(symbols, token).ConfigureAwait(false);
+                        executed++;
+                        logLines.Add($"Step {i + 1}: {step.Describe()} -> ok");
+                        break;
+                    }
+
+                    case "scroll":
+                    {
+                        onlyPassiveActions = false;
+                        var (sx, sy) = step.X is not null && step.Y is not null
+                            ? ValidatePoint(frame, step.X, step.Y)
+                            : (frame.Width / 2.0, frame.Height / 2.0);
+                        _cursor = ComputerUseCursor.ScrollAt(_cursor, sx / frame.Width, sy / frame.Height, step.Direction!, intention ?? step.Describe());
+                        await onPhase(ComputerUsePhase.Scrolling, step.Describe(), _cursor).ConfigureAwait(false);
+                        await MovePointerAsync(frame, sx, sy, token).ConfigureAwait(false);
+                        await Task.Delay(25, token).ConfigureAwait(false);
+                        var horizontal = step.Direction is "left" or "right";
+                        var count = Math.Clamp(step.Amount ?? 3, 1, 12);
+                        var delta = step.Direction is "up" or "left" ? -count : count;
+                        await Notify("NotifyPointerAxisDiscrete", "ui", (ref MessageWriter w) =>
+                        { w.WriteUInt32(horizontal ? 1u : 0u); w.WriteInt32(delta); }, token).ConfigureAwait(false);
+                        executed++;
+                        logLines.Add($"Step {i + 1}: {step.Describe()} -> ok");
+                        break;
+                    }
+
+                    case "wait":
+                    {
+                        var ms = Math.Clamp(step.WaitMs ?? 600, 100, 5000);
+                        _cursor = ComputerUseCursor.Wait(_cursor, intention ?? step.Describe());
+                        await onPhase(ComputerUsePhase.Waiting, step.Describe(), _cursor).ConfigureAwait(false);
+                        await Task.Delay(ms, token).ConfigureAwait(false);
+                        executed++;
+                        logLines.Add($"Step {i + 1}: waited {ms}ms");
+                        break;
+                    }
+
+                    case "focus_window":
+                    case "launch_app":
+                    case "clipboard_read":
+                        logLines.Add($"Step {i + 1}: {step.Action} is not supported on Wayland portal; use Super overview, dock, or shortcuts instead.");
+                        break;
+
+                    default:
+                        throw new InvalidOperationException($"Unsupported desktop action '{step.Action}'.");
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                allSucceeded = false;
+                logLines.Add($"Step {i + 1} ({step.Describe()}) FAILED: {ex.Message}");
+                break;
+            }
+            if (i + 1 < steps.Count)
+                await Task.Delay(90, token).ConfigureAwait(false);
+        }
+
+        if (!stoppedForHuman && executed > 0)
+            await Task.Delay(250, token).ConfigureAwait(false);
+
+        DesktopFrameFingerprint? finalFingerprint = null;
+        ComputerUseFrame? nextFrame = null;
+        var hadVisualEffect = true;
+        string? noOpTargetKey = null;
+        if (!stoppedForHuman && executed > 0)
+        {
+            try
+            {
+                var afterFrame = await observeFresh(token).ConfigureAwait(false);
+                nextFrame = afterFrame;
+                finalFingerprint = afterFrame.VisualFingerprint;
+                var diff = DesktopFrameAnalyzer.Compare(frame.VisualFingerprint, finalFingerprint);
+                if (!diff.VisuallyChanged && !onlyPassiveActions)
+                {
+                    hadVisualEffect = false;
+                    noOpTargetKey = lastClickTargetKey;
+                    logLines.Add("NO VISUAL CHANGE detected after executing this batch.");
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Log.Debug(ex, "Post-batch portal verification skipped");
+            }
+        }
+
+        return new DesktopBatchExecutionResult(
+            AllSucceeded: allSucceeded,
+            ExecutedCount: executed,
+            TotalCount: steps.Count,
+            StoppedForWindowChange: false,
+            StoppedForHuman: stoppedForHuman,
+            Report: string.Join('\n', logLines),
+            HadAnyEffect: hadVisualEffect,
+            NoOpTargetKey: noOpTargetKey,
+            FinalFingerprint: finalFingerprint,
+            FrontmostWindowKey: "wayland-desktop",
+            NextFrame: nextFrame);
+    }
+
+    private static (double X, double Y) ValidatePoint(ComputerUseFrame frame, double? x, double? y)
+    {
+        if (x is not double vx || y is not double vy || !double.IsFinite(vx) || !double.IsFinite(vy)
+            || vx < 0 || vy < 0 || vx >= frame.Width || vy >= frame.Height)
+            throw new InvalidOperationException("Action coordinates must lie inside the latest screenshot.");
+        return (vx, vy);
     }
 
     private async Task ClickPointerAsync(ComputerUseFrame frame, double x, double y, int button, bool doubleClick, CancellationToken token)

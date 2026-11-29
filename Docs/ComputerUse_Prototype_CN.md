@@ -110,4 +110,35 @@ bash Scripts/run-headless-tests.sh /tmp/athena-main-window.png
 | 右栏清晰度和帧率，2026-11-26 | Fedora 桌面在 2× 下对同一 466 × 509 CSS 像素动画页采样实际窗口。旧版约 7.4–7.8 FPS。修改后首次短测约 23.6 FPS，两次 5 秒复测均为约 59.5 FPS。原始帧从 466 × 509 提高到 932 × 1018。随包 Electron 专项核对了物理像素位置、人工及模型点击、网页弹层上的光标、缩放后重新观察，以及收起面板继续执行并回传结果。 |
 | 浏览器代理架构重构，2026-11-29 | macOS arm64、.NET 10、CEF 158.0.6 / Chromium 158.0.8127.89。`ATHENA_HEADLESS_ONLY=computer-use ATHENA_BROWSER_SMOKE=1` 全项通过：macOS 窗口化关页经 ObjC 运行时诊断改为弱引用异步 `removeFromSuperview` 触发 `CefBrowserHostView -dealloc`（真窗口关页实测 **12 ms**，彻底消除 5 秒超时）；`BrowserPage.js` v3 严格过滤装饰图片与继承 `cursor:pointer` 陷阱、穿透 Shadow DOM 与同源 iframe、内置 `fingerprint()`/`inspectPoint()`/`detectBlockingGate()`；`BrowserUsePlanner` 自动协商不兼容 `reasoning.effort`（含 HTTP 200 空 `incomplete` 与 Chat 400）并缓存；`BrowserTaskControl` 有界暂停超时 + 非重叠 `BrowserPauseBanner`；极简极客 9 态低对比度矢量光标；`Tools/BrowserUseBench` 多模型实测（严格使用 TencentTokenHub / Deepseek / Minimax）：8 模型本地高难套件 57/58 → 复测 15/15 (**100%**，含 `MiniMax-M3` `S7` 由 11 轮降至 3 轮），4 模型真实公网验收（`IANA` / `12306.cn` / `trains.ctrip.com` / `flights.ctrip.com`）16/16 (**100%**，`deepseek-flash` 平均 15.6s / 4.2 轮，`flights.ctrip.com` 强制登录弹窗全部干净触发有界 `AgentHandoff` 零悬挂)。 |
 
-已在 Fedora 交叉构建 Windows x64 和 macOS arm64，并核验随包的 PE、Mach-O 原生驱动。Windows 与 macOS 的桌面输入仍待对应系统实机验收。
+已在 Fedora 交叉构建 Windows x64 和 macOS arm64，并核验随包的 PE、Mach-O 原生驱动。
+
+---
+
+## 桌面端 Computer Use 2.0 架构与实机验证套件（2026-11-29）
+
+桌面端（全桌面跨应用 + 单窗口模式）已与浏览器端重构架构全面对齐：
+
+1. **多轮会话规划器 `DesktopUsePlanner`**：
+   - 主路径使用原生 Function Calling（`desktop_act` 每次 1–5 步、`desktop_handoff`、`desktop_finish`），自动兼容降级至 `JsonSchema` → `PlainJson`。
+   - 复用跨供应商 `reasoning.effort` 自动降阶与缓存、Responses HTTP 200 空 `incomplete` 兜底、不发送 `temperature`、每 6 帧仅增长式清理最旧 4 帧截图以保持 Prompt Cache 命中。
+2. **原生驱动能力释放与 Retina 压缩（`DesktopFrameAnalyzer` + `NativeDesktopSession` + `WindowSession` + `PortalDesktopSession`）**：
+   - `DesktopFrameAnalyzer` 自动将超大图/高体积 Retina PNG 压缩为更小的 JPEG/PNG（≤1440px，保持精确像素坐标），并提供 16×16 真块均值感知指纹（抗顶栏时钟与光标闪烁，可检测细滑块与单行文本变化）及密码/安全认证窗检测（`AXSecureTextField`、`SecurityAgent`、Keychain、Touch ID、UAC）。
+   - `NativeDesktopSession` 在观测中注入可见窗口列表（`list_windows`）与前台窗口 400ms 限时无障碍控件（`[eN]`），支持 `click`、`hover`、`drag`、`type_text`（含 `clear`、`press_enter`、Unicode 安全剪贴板粘贴并在 120ms 后还原，自动避开 `privacy_sensitive` 密码管理器剪贴板）、`press_key`、`scroll`、`focus_window`（`bring_to_front`，触发后立即终止本批剩余陈旧坐标步骤）、`launch_app`、`wait`、`clipboard_read`。
+3. **运行控制、防死循环与部分进度保留**：
+   - `DesktopTaskControl` 提供人工「接管 / 继续」与有界挂起超时（Handoff 3 分钟 / Takeover 5 分钟 + 硬墙钟上限）。
+   - `DesktopStagnationGuard` 阻断同目标无变化死循环与静止帧死循环，并对持续 2 轮的系统安全/密码弹窗自动升级为 `AgentHandoff`。
+   - `DesktopRunProgressTracker` 在超时、停滞、停止或报错时通过 `FunctionResult.Data` 回传结构化 `partialProgress`（已观测窗口、记录笔记、剪贴板读取、动作轨迹与末帧摘要）。
+   - macOS 在任务启动前通过 `check_permissions(prompt=false)` 预检屏幕录制与辅助功能权限；`ComputerUseWindow` 新增权限提示条（一键打开系统设置隐私面板）与接管/继续控制条。
+4. **独立桌面测试与基准工具 `Tools/DesktopUseBench`**（开发态工具，不随安装包分发）：
+   - 检测当前终端/宿主 macOS TCC 权限：
+     ```bash
+     dotnet Tools/DesktopUseBench/bin/Release/net10.0/DesktopUseBench.dll --check-permissions
+     ```
+   - 无 TCC 权限环境下的真实多模型端到端验证（内置 SkiaSharp 视觉模拟桌面，覆盖 D1 中文表单、D2 跨窗切焦点与传值、D3 滑块拖拽与内部滚动、D4 密码认证 Handoff、D5 静态死锁与 `partialProgress`）：
+     ```bash
+     dotnet Tools/DesktopUseBench/bin/Release/net10.0/DesktopUseBench.dll --mock --models deepseek-flash,glm-5.3-flashx,MiniMax-M3.1-Flash --scenarios sandbox
+     ```
+   - 在已授予「屏幕录制 + 辅助功能」权限的 `Terminal.app` 中执行真实 macOS 桌面与真实 Avalonia 多窗口实机验收（可选追加 `--scenarios all` 含真实 `Calculator.app`）：
+     ```bash
+     dotnet Tools/DesktopUseBench/bin/Release/net10.0/DesktopUseBench.dll --models deepseek-flash,glm-5.3-flashx,MiniMax-M3.1-Flash --scenarios sandbox
+     ```
