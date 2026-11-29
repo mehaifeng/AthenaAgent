@@ -204,7 +204,7 @@ internal sealed class BrowserUsePlanner
         - Use `tab` (`new`, `switch`, `close`, `back`, `forward`) to compare multiple sites in parallel without losing earlier results (up to 4 tabs).
         - Use `navigate` with a complete HTTP/HTTPS URL whenever opening a known site or address-bar navigation is requested (including Ctrl+L instructions).
         - Keep `intention` concise (under 24 characters in the user's language) because it is shown live on the virtual cursor badge.
-        - Record key confirmed facts in `notes` so they survive long multi-page sessions.
+        - Record key confirmed facts in `notes` immediately when you verify them (notes accumulate per page; older screenshots are archived after ~6 turns to save context).
 
         Call `browser_handoff` immediately if the site requires user login, CAPTCHA/human verification, payment, or sensitive confirmation. Never ask the user to paste credentials in chat, and never try to bypass CAPTCHAs.
         Call `browser_finish` with `success: true` once the observed page or extracted data confirms the goal (include verified facts and source URLs). Call `browser_finish` with `success: false` if blocked or impossible.
@@ -524,9 +524,6 @@ internal sealed class BrowserUsePlanner
             sb.AppendLine(Clip(result.ExtractedData, 8000));
         }
         last.ToolOutputText = sb.ToString().TrimEnd();
-
-        if (!string.IsNullOrWhiteSpace(decision.Notes) && frame.BrowserUri is { } page)
-            _pageNotes[page.GetLeftPart(UriPartial.Query)] = Clip(decision.Notes, 1200);
     }
 
     private void CommitTurn(
@@ -545,7 +542,7 @@ internal sealed class BrowserUsePlanner
         _turns.Add(turn);
 
         if (!string.IsNullOrWhiteSpace(decision.Notes) && frame.BrowserUri is { } page)
-            _pageNotes[page.GetLeftPart(UriPartial.Query)] = Clip(decision.Notes, 1200);
+            DesktopUsePlanner.AppendNote(_pageNotes, page.GetLeftPart(UriPartial.Query), turn.Step + 1, decision.Notes);
     }
 
     private bool TryDowngradeWireMode(ClientResultException ex, ref bool pendingStructuredFallback)
@@ -612,8 +609,10 @@ internal sealed class BrowserUsePlanner
     private static UserChatMessage BuildObservationUserMessage(TurnRecord turn, string? extraNote = null)
     {
         var text = string.IsNullOrEmpty(extraNote) ? turn.ObservationText : $"{turn.ObservationText}\n{extraNote}";
-        if (turn.ImageCleared || turn.ImageBytes.Length == 0)
-            return new UserChatMessage($"{text}\n[Screenshot from observation {turn.Step + 1} omitted]");
+        if (turn.ImageCleared)
+            return new UserChatMessage($"{text}\n[Earlier screenshot from observation {turn.Step + 1} was archived after you already inspected it to save context; rely on your recorded notes and tool actions from that turn rather than treating it as lost.]");
+        if (turn.ImageBytes.Length == 0)
+            return new UserChatMessage($"{text}\n[No screenshot captured for observation {turn.Step + 1}]");
         return new UserChatMessage(
             ChatMessageContentPart.CreateTextPart(text),
             ChatMessageContentPart.CreateImagePart(BinaryData.FromBytes(turn.ImageBytes), turn.MimeType, ChatImageDetailLevel.High));

@@ -74,7 +74,8 @@ internal sealed record DesktopStepAction(
     long? WindowId = null,
     string? AppName = null,
     string? BundleId = null,
-    int? WaitMs = null)
+    int? WaitMs = null,
+    int? DurationMs = null)
 {
     public int? EffectiveElementIndex =>
         Element is { } idx and >= 1 ? idx
@@ -99,7 +100,9 @@ internal sealed record DesktopStepAction(
                 ? $"right-click {DescribeTarget()}"
                 : $"click {DescribeTarget()}",
         "hover" => $"hover {DescribeTarget()}",
-        "drag" => $"drag ({X:0},{Y:0}) → ({ToX:0},{ToY:0})",
+        "drag" => DurationMs is { } d
+            ? $"drag ({X:0},{Y:0}) → ({ToX:0},{ToY:0}) ({d}ms)"
+            : $"drag ({X:0},{Y:0}) → ({ToX:0},{ToY:0})",
         "type_text" => EffectiveElementIndex is { } e
             ? $"type into [e{e}]"
             : X is { } tx && Y is { } ty

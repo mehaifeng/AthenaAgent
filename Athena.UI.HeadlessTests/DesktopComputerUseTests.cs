@@ -246,16 +246,24 @@ internal static class DesktopComputerUseTests
               "notes": "SRC-8472",
               "steps": [
                 { "action": "type_text", "ref": "e1", "text": "嘉兴 → 成都", "clear": true, "press_enter": true },
-                { "action": "drag", "x": 100, "y": 200, "to_x": 500, "to_y": 200 },
+                { "action": "drag", "x": 100, "y": 200, "to_x": 500, "to_y": 200, "duration_ms": 150 },
                 { "action": "focus_window", "pid": 2002, "window_id": 22 }
               ]
             }
             """);
         if (toolDecision.Kind != DesktopDecisionKind.Act || toolDecision.Steps.Count != 3
             || toolDecision.Steps[0].EffectiveElementIndex != 1 || !toolDecision.Steps[0].Clear || !toolDecision.Steps[0].PressEnter
-            || toolDecision.Steps[1].Action != "drag" || toolDecision.Steps[1].ToX != 500
+            || toolDecision.Steps[1].Action != "drag" || toolDecision.Steps[1].ToX != 500 || toolDecision.Steps[1].DurationMs != 150
             || toolDecision.Steps[2].Action != "focus_window" || toolDecision.Steps[2].Pid != 2002)
             throw new InvalidOperationException("DesktopUsePlanner failed to parse multi-step desktop_act tool call.");
+
+        // Incremental notes accumulation (same window must never overwrite earlier verified findings)
+        var noteStore = new Dictionary<string, string>(StringComparer.Ordinal);
+        DesktopUsePlanner.AppendNote(noteStore, "iPhone Mirroring", 3, "Step 1: swiped left/right, page dots moved");
+        DesktopUsePlanner.AppendNote(noteStore, "iPhone Mirroring", 6, "Step 2: Chrome opened and scrolled");
+        if (!noteStore["iPhone Mirroring"].Contains("Step 1", StringComparison.Ordinal)
+            || !noteStore["iPhone Mirroring"].Contains("Step 2", StringComparison.Ordinal))
+            throw new InvalidOperationException("DesktopUsePlanner.AppendNote must accumulate notes per window instead of overwriting.");
 
         var handoffDecision = DesktopUsePlanner.ParseToolDecision("desktop_handoff", """{"summary":"请输入管理员密码"}""");
         if (handoffDecision.Kind != DesktopDecisionKind.Handoff || handoffDecision.Summary != "请输入管理员密码")
@@ -411,11 +419,24 @@ internal static class DesktopComputerUseTests
             || batchCalls[^1].Tool != "get_desktop_state")
             throw new InvalidOperationException("NativeDesktopSession rich observation failed to attach window roster and AX elements.");
 
-        // Batch 1: two pixel clicks (second MUST NOT reuse consumed capture_id) + Unicode type_text (clipboard paste + restore) + focus_window (halts remaining step!)
+        // Archived screenshot placeholder must clearly say earlier image was archived (not missing)
+        var archivedTurn = new DesktopUsePlanner.TurnRecord(2, "Obs 3", [1, 2, 3], "image/jpeg") { ImageCleared = true };
+        var currentTurn = new DesktopUsePlanner.TurnRecord(6, "Obs 7", [4, 5, 6], "image/jpeg");
+        var builtArchiveMsgs = desktopPlanner.BuildMessages(currentTurn, "", toolMode: true);
+        if (builtArchiveMsgs.Count < 1)
+            throw new InvalidOperationException("DesktopUsePlanner.BuildMessages must emit observation messages.");
+        var archivedOnly = new DesktopUsePlanner(plannerReq, "Test", isDesktop: true);
+        var archivedMsgList = archivedOnly.BuildMessages(archivedTurn, "", toolMode: true);
+        var archivedText = string.Concat(archivedMsgList[0].Content.Select(p => p.Text));
+        if (!archivedText.Contains("archived after you already inspected it", StringComparison.Ordinal))
+            throw new InvalidOperationException("Archived history screenshot placeholder must clearly distinguish pruning from missing screenshots.");
+
+        // Batch 1: two pixel clicks (second MUST NOT reuse consumed capture_id) + drag with custom duration_ms + Unicode type_text (clipboard paste + restore) + focus_window (halts remaining step!)
         batchCalls.Clear();
         var batchDecision = new DesktopPlanDecision(DesktopDecisionKind.Act,
         [
             new("click", X: 300, Y: 300),
+            new("drag", X: 300, Y: 300, ToX: 500, ToY: 300, DurationMs: 150),
             new("click", X: 350, Y: 350),
             new("type_text", Text: "嘉兴 → 成都", Clear: true),
             new("focus_window", Pid: 2002, WindowId: 22),
@@ -429,8 +450,10 @@ internal static class DesktopComputerUseTests
             observeFresh: ct => richSession.ObserveAsync(ct),
             CancellationToken.None);
 
-        if (!batchRes.StoppedForWindowChange || batchRes.ExecutedCount != 4 || !batchRes.HadAnyEffect || batchRes.NextFrame is null)
+        if (!batchRes.StoppedForWindowChange || batchRes.ExecutedCount != 5 || !batchRes.HadAnyEffect || batchRes.NextFrame is null)
             throw new InvalidOperationException($"Batch execution mismatch: winChange={batchRes.StoppedForWindowChange}, exec={batchRes.ExecutedCount}, effect={batchRes.HadAnyEffect}");
+        if (!batchCalls.Any(c => c.Tool == "drag" && c.Args.GetProperty("duration_ms").GetInt32() == 150))
+            throw new InvalidOperationException("NativeDesktopSession drag must forward custom duration_ms.");
         var clickCalls = batchCalls.Where(c => c.Tool == "click").ToList();
         if (clickCalls.Count != 3 || !clickCalls[0].Args.TryGetProperty("capture_id", out _)
             || clickCalls[1].Args.TryGetProperty("capture_id", out _)

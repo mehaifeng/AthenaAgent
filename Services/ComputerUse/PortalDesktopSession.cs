@@ -348,12 +348,14 @@ internal sealed class PortalDesktopSession(string address) : IDesktopBatchSessio
                         await PointerButton(0x110, 1, token).ConfigureAwait(false);
                         try
                         {
-                            const int dragSteps = 12;
+                            var dragDurationMs = Math.Clamp(step.DurationMs ?? 360, 80, 2000);
+                            var dragSteps = Math.Clamp(dragDurationMs / 25, 6, 40);
+                            var stepDelayMs = Math.Max(8, dragDurationMs / dragSteps);
                             for (var s = 1; s <= dragSteps; s++)
                             {
                                 var t = s / (double)dragSteps;
                                 await MovePointerAsync(frame, fx + (tx - fx) * t, fy + (ty - fy) * t, token).ConfigureAwait(false);
-                                await Task.Delay(25, token).ConfigureAwait(false);
+                                await Task.Delay(stepDelayMs, token).ConfigureAwait(false);
                             }
                         }
                         finally

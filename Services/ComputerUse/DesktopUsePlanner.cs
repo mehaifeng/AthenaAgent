@@ -73,7 +73,8 @@ internal sealed class DesktopUsePlanner
                   "window_id": { "type": "integer", "description": "Optional window ID from Visible windows list for focus_window." },
                   "app_name": { "type": "string", "description": "Application display name for launch_app (e.g. 'Calculator', 'TextEdit')." },
                   "bundle_id": { "type": "string", "description": "Optional macOS bundle identifier for launch_app." },
-                  "wait_ms": { "type": "integer", "description": "Wait duration in ms (100-5000)." }
+                  "wait_ms": { "type": "integer", "description": "Wait duration in ms (100-5000)." },
+                  "duration_ms": { "type": "integer", "description": "Optional drag duration in ms (80-2000, default 420; use 120-180 for quick swipes/flicks, 450-900 for slow drags/sliders)." }
                 },
                 "required": ["action"]
               }
@@ -163,9 +164,10 @@ internal sealed class DesktopUsePlanner
                       "window_id": { "anyOf": [{ "type": "integer" }, { "type": "null" }] },
                       "app_name": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
                       "bundle_id": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
-                      "wait_ms": { "anyOf": [{ "type": "integer" }, { "type": "null" }] }
+                      "wait_ms": { "anyOf": [{ "type": "integer" }, { "type": "null" }] },
+                      "duration_ms": { "anyOf": [{ "type": "integer" }, { "type": "null" }] }
                     },
-                    "required": ["action", "ref", "x", "y", "to_x", "to_y", "button", "click_count", "text", "clear", "press_enter", "key", "direction", "amount", "pid", "window_id", "app_name", "bundle_id", "wait_ms"],
+                    "required": ["action", "ref", "x", "y", "to_x", "to_y", "button", "click_count", "text", "clear", "press_enter", "key", "direction", "amount", "pid", "window_id", "app_name", "bundle_id", "wait_ms", "duration_ms"],
                     "additionalProperties": false
                   }
                 },
@@ -465,12 +467,6 @@ internal sealed class DesktopUsePlanner
             sb.AppendLine(Clip(result.ClipboardData, 4000));
         }
         last.ToolOutputText = sb.ToString().TrimEnd();
-
-        if (!string.IsNullOrWhiteSpace(decision.Notes))
-        {
-            var noteKey = frame.FrontmostWindowKey ?? (_isDesktop ? "desktop" : "window");
-            _notes[noteKey] = Clip(decision.Notes, 1200);
-        }
     }
 
     private string BuildSystemPrompt(bool toolMode)
@@ -498,14 +494,14 @@ internal sealed class DesktopUsePlanner
                 - To open an app that is not running yet, call `launch_app` with its `app_name` (or `bundle_id`).
                 - After `focus_window` or `launch_app`, Athena stops the remaining steps in the batch so you observe the newly focused window before clicking inside it.
 
-                EFFICIENT BATCHING & INPUT RULES:
+                EFFICIENT BATCHING, GESTURES & INPUT RULES:
                 - Batch 1 to 5 safe consecutive steps on the SAME window into one `desktop_act` call (for example: `type_text(x, y, text, clear=true, press_enter=false)` on Field A -> `type_text(x2, y2, text2, clear=true)` on Field B -> `click` Submit).
                 - `type_text` supports Unicode/Chinese text directly (Athena safely uses clipboard paste + restore when needed) and supports `clear: true` (select-all + replace) and `press_enter: true`. Always include `ref` or `x, y` inside the field unless the caret is clearly already focused in it.
-                - Use `drag(x, y, to_x, to_y)` for sliders, drag-and-drop cards, or moving handles.
-                - Use `scroll(x, y, direction, amount)` with `x, y` inside the scrollable list or pane.
+                - Use `drag(x, y, to_x, to_y, duration_ms)` for sliders, drag-and-drop cards, or swipes: pass `duration_ms` around `120-180` for quick flicks/swipes, or `420-900` for slow sliders/drags. Avoid starting a drag on the outermost 4-6 pixels of a window border unless you intentionally want to resize that window (macOS treats outer window borders as resize handles).
+                - Use `scroll(x, y, direction, amount)` with `x, y` inside the scrollable list, pane, or mirrored mobile window (prefer `scroll` over mouse-drag for vertical/horizontal scrolling or flipping mirrored Home Screen pages). On macOS iPhone Mirroring, `Cmd+1` returns to Home Screen, `Cmd+2` opens App Switcher, and `Cmd+3` opens Spotlight (mouse bottom-edge swipe-up is not supported by Apple's iPhone Mirroring window).
                 - Use `clipboard_read` after copying (`Cmd+C`/`Ctrl+C`) to inspect exact copied text without misreading tiny screenshots.
                 - Keep `intention` concise (under 24 characters in the user's language) because it is shown live on the virtual cursor pill.
-                - Record confirmed values, IDs, or cross-app facts in `notes` before switching windows.
+                - IMPORTANT MEMORY RULE: Older screenshots are automatically archived after ~6 turns to save context. Whenever you visually verify a step's outcome on the latest screenshot, IMMEDIATELY record that concrete visual finding in `notes` (notes accumulate per window without overwriting earlier entries) so your final `desktop_finish` summary has every verified fact.
 
                 SAFETY, DEAD-END & HANDOFF RULES:
                 - If a previous step reported `NO VISUAL CHANGE` or `[STAGNATION WARNING]`, NEVER click the exact same target/coordinates again — inspect focus, try a different control, use `focus_window`, or call `desktop_finish(success=false)` if blocked.
@@ -520,11 +516,11 @@ internal sealed class DesktopUsePlanner
             Return ONE JSON object with:
             - "kind": "act" | "handoff" | "finish"
             - "intention": concise intent text (<= 24 chars)
-            - "notes": optional confirmed values to remember across windows
-            - "steps": array of 1-5 actions when kind is "act" (actions: click, hover, drag, type_text, press_key, scroll, focus_window, launch_app, wait, clipboard_read; use "ref" like "e4" when listed or exact screenshot x, y)
+            - "notes": optional verified visual observations to retain across turns (notes accumulate; older screenshots are archived after ~6 turns)
+            - "steps": array of 1-5 actions when kind is "act" (actions: click, hover, drag [with optional duration_ms 80-2000], type_text, press_key, scroll, focus_window, launch_app, wait, clipboard_read; use "ref" like "e4" when listed or exact screenshot x, y)
             - "success": boolean (true only when kind is "finish" and the result is visually verified)
             - "summary": verified result (for finish) or user instruction (for handoff).
-            On {osName}, standard shortcuts use {copyShortcut}. Prefer focus_window(pid, window_id) over Alt+Tab/Cmd+Tab when switching to a listed window.
+            On {osName}, standard shortcuts use {copyShortcut}. Prefer focus_window(pid, window_id) over Alt+Tab/Cmd+Tab when switching to a listed window. Avoid dragging from the outermost 4-6px of a window edge (macOS resize border).
             Batch safe consecutive steps on the same window into one steps array. If a password, Keychain/Touch ID/UAC, 2FA, or payment prompt appears, return kind "handoff" immediately.
             """;
     }
@@ -561,8 +557,32 @@ internal sealed class DesktopUsePlanner
         if (!string.IsNullOrWhiteSpace(decision.Notes))
         {
             var noteKey = frame.FrontmostWindowKey ?? (_isDesktop ? "desktop" : "window");
-            _notes[noteKey] = Clip(decision.Notes, 1200);
+            AppendNote(_notes, noteKey, turn.Step + 1, decision.Notes);
         }
+    }
+
+    internal static void AppendNote(Dictionary<string, string> store, string key, int observationNumber, string note, int maxCharsPerKey = 2400)
+    {
+        var cleaned = note.Trim();
+        if (cleaned.Length == 0) return;
+        var entry = $"[Obs {observationNumber}] {Clip(cleaned, 600)}";
+        if (!store.TryGetValue(key, out var existing) || string.IsNullOrWhiteSpace(existing))
+        {
+            store[key] = entry;
+            return;
+        }
+        if (existing.Contains(cleaned, StringComparison.Ordinal))
+            return;
+        var combined = $"{existing}\n{entry}";
+        if (combined.Length > maxCharsPerKey)
+        {
+            // Keep the newest verified observations while trimming the oldest lines first.
+            var lines = combined.Split('\n').ToList();
+            while (lines.Count > 1 && string.Join('\n', lines).Length > maxCharsPerKey)
+                lines.RemoveAt(0);
+            combined = Clip(string.Join('\n', lines), maxCharsPerKey);
+        }
+        store[key] = combined;
     }
 
     private bool TryDowngradeWireMode(ClientResultException ex, ref bool pendingStructuredFallback)
@@ -629,8 +649,10 @@ internal sealed class DesktopUsePlanner
     private static UserChatMessage BuildObservationUserMessage(TurnRecord turn, string? extraNote = null)
     {
         var text = string.IsNullOrEmpty(extraNote) ? turn.ObservationText : $"{turn.ObservationText}\n{extraNote}";
-        if (turn.ImageCleared || turn.ImageBytes.Length == 0)
-            return new UserChatMessage($"{text}\n[Screenshot from observation {turn.Step + 1} omitted]");
+        if (turn.ImageCleared)
+            return new UserChatMessage($"{text}\n[Earlier screenshot from observation {turn.Step + 1} was archived after you already inspected it to save context; rely on your recorded notes and tool actions from that turn rather than treating it as lost.]");
+        if (turn.ImageBytes.Length == 0)
+            return new UserChatMessage($"{text}\n[No screenshot captured for observation {turn.Step + 1}]");
         return new UserChatMessage(
             ChatMessageContentPart.CreateTextPart(text),
             ChatMessageContentPart.CreateImagePart(BinaryData.FromBytes(turn.ImageBytes), turn.MimeType, ChatImageDetailLevel.High));
@@ -812,7 +834,9 @@ internal sealed class DesktopUsePlanner
                 var hasTo = TryReadCoords(fields, "to_x", "to_y", out var toX, out var toY);
                 if (!hasFrom || !hasTo)
                     throw new DesktopDecisionFormatException("drag requires finite start ('x','y') and end ('to_x','to_y') coordinates.");
-                return new("drag", X: x, Y: y, ToX: toX, ToY: toY);
+                var dur = ReadOptionalInt(fields, "duration_ms") ?? ReadOptionalInt(fields, "durationMs");
+                return new("drag", X: x, Y: y, ToX: toX, ToY: toY,
+                    DurationMs: dur is { } d ? Math.Clamp(d, 80, 2000) : null);
             }
 
             case "type_text":

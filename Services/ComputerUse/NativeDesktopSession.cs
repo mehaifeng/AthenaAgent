@@ -378,6 +378,8 @@ internal sealed class NativeDesktopSession(
                         await onPhase(ComputerUsePhase.Moving, step.Describe(), _cursor).ConfigureAwait(false);
                         await Task.Delay(120, token).ConfigureAwait(false);
 
+                        var dragDurationMs = Math.Clamp(step.DurationMs ?? 420, 80, 2000);
+                        var dragSteps = Math.Clamp(dragDurationMs / 20, 6, 40);
                         await call("drag", new Dictionary<string, object>
                         {
                             ["session"] = id,
@@ -387,8 +389,8 @@ internal sealed class NativeDesktopSession(
                             ["from_y"] = dfy,
                             ["to_x"] = dtx,
                             ["to_y"] = dty,
-                            ["duration_ms"] = 420,
-                            ["steps"] = 20
+                            ["duration_ms"] = dragDurationMs,
+                            ["steps"] = dragSteps
                         }, token).ConfigureAwait(false);
 
                         _cursor = ComputerUseCursor.Move(_cursor, tx / frame.Width, ty / frame.Height) with { StatusText = intention ?? step.Describe() };

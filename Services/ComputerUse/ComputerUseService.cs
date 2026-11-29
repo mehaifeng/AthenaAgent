@@ -1485,6 +1485,8 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
                             var (dfx, dfy) = MapCapture(frame, fx, fy);
                             var (dtx, dty) = MapCapture(frame, tx, ty);
                             await onPhase(ComputerUsePhase.OtherAction, step.Describe(), null).ConfigureAwait(false);
+                            var dragDurationMs = Math.Clamp(step.DurationMs ?? 420, 80, 2000);
+                            var dragSteps = Math.Clamp(dragDurationMs / 20, 6, 40);
                             await owner.CallAsync("drag", new Dictionary<string, object>
                             {
                                 ["session"] = id,
@@ -1495,8 +1497,8 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
                                 ["from_y"] = dfy,
                                 ["to_x"] = dtx,
                                 ["to_y"] = dty,
-                                ["duration_ms"] = 420,
-                                ["steps"] = 20
+                                ["duration_ms"] = dragDurationMs,
+                                ["steps"] = dragSteps
                             }, token).ConfigureAwait(false);
                             executed++;
                             logLines.Add($"Step {i + 1}: {step.Describe()} -> ok");
