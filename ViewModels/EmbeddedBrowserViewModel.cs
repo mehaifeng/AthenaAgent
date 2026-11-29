@@ -25,6 +25,7 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Queue<BrowserInteraction> _interactions = new();
     private ChromeBrowserPage? _lastPage;
+    private byte[]? _latestTaskFrameImage;
     private IDisposable? _noticeTimeout;
     private bool _handlingInteraction;
     private bool _updatingTabs;
@@ -66,6 +67,8 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
     }
 
     public event EventHandler? RevealRequested;
+    internal event Action<byte[]>? TaskFrameCaptured;
+    internal byte[]? LatestTaskFrameImage => Volatile.Read(ref _latestTaskFrameImage);
     public ObservableCollection<BrowserTabItemViewModel> Tabs { get; } = [];
     public IReadOnlyList<BrowserTabItemViewModel> Pages => Tabs;
     public bool IsTask => CurrentPage?.IsTask == true || (CurrentPage is null && _computerUse.HasBrowserTask);
@@ -525,6 +528,16 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
     private void OnProgress(ComputerUseProgress progress)
     {
         if (!progress.InBrowser) return;
+        if (progress.Frame is { Image.Length: > 0 } capturedFrame)
+        {
+            Volatile.Write(ref _latestTaskFrameImage, capturedFrame.Image);
+            TaskFrameCaptured?.Invoke(capturedFrame.Image);
+        }
+        else if (progress.Phase is ComputerUsePhase.Completed or ComputerUsePhase.Failed
+                 or ComputerUsePhase.Stopped or ComputerUsePhase.TimedOut)
+        {
+            Volatile.Write(ref _latestTaskFrameImage, null);
+        }
         Dispatcher.UIThread.Post(() =>
         {
             if (_disposed) return;

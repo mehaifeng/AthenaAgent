@@ -1134,6 +1134,38 @@ internal sealed class ChromeBrowserPage
     public Task ReloadAsync(CancellationToken token) =>
         Driver.CallAsync("Page.reload", new { }, token);
 
+    /// <summary>
+    /// Captures a fast in-memory viewport JPEG snapshot for Avalonia backdrop rendering while the
+    /// native CEF child view is parked behind an in-window modal popup (preventing OS airspace bleed-through
+    /// without turning the browser pane blank). Returns null cleanly if the page is blank, closed, or busy.
+    /// </summary>
+    public async Task<byte[]?> CaptureViewportSnapshotAsync(CancellationToken token)
+    {
+        if (IsPlaceholder || Address == EmbeddedBrowser.Blank)
+            return null;
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(2));
+            var capture = await Driver.CallAsync("Page.captureScreenshot",
+                new { format = "jpeg", quality = 85, captureBeyondViewport = false }, timeout.Token).ConfigureAwait(false);
+            if (capture.TryGetProperty("data", out var dataProp) && dataProp.ValueKind == JsonValueKind.String)
+            {
+                var bytes = dataProp.GetBytesFromBase64();
+                return bytes.Length > 0 ? bytes : null;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Popup closed or snapshot superseded.
+        }
+        catch (Exception ex) when (ex is ChromeDevToolsException or InvalidOperationException or TimeoutException)
+        {
+            Log.Debug("Viewport snapshot skipped while parking browser surface: {Error}", ex.Message);
+        }
+        return null;
+    }
+
     internal readonly struct ViewportLease(SemaphoreSlim gate) : IDisposable
     {
         public void Dispose() => gate.Release();

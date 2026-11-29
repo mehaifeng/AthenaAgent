@@ -4,6 +4,7 @@
              xmlns:controls="using:Athena.UI.Controls"
              xmlns:loc="using:Athena.UI.Markup"
              x:Class="Athena.UI.Views.EmbeddedBrowserView"
+             x:Name="RootBrowserView"
              x:DataType="vm:EmbeddedBrowserViewModel">
     <UserControl.Styles>
         <Style Selector="Border#BrowserPanelBorder">
@@ -326,7 +327,18 @@
                         <TextBlock IsVisible="{Binding IsTask}" TextWrapping="Wrap" TextAlignment="Center"
                                    Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Browser.TaskEmpty}"/>
                     </Panel>
-                    <controls:CefBrowserHostControl x:Name="CefHost" IsVisible="{Binding HasLivePage}"/>
+                    <controls:CefBrowserHostControl x:Name="CefHost">
+                        <controls:CefBrowserHostControl.IsVisible>
+                            <MultiBinding Converter="{x:Static BoolConverters.And}">
+                                <Binding Path="HasLivePage"/>
+                                <Binding Path="#RootBrowserView.PreviewEnabled"/>
+                            </MultiBinding>
+                        </controls:CefBrowserHostControl.IsVisible>
+                    </controls:CefBrowserHostControl>
+                    <Image x:Name="FrozenPreviewImage"
+                           Stretch="Fill"
+                           IsHitTestVisible="False"
+                           IsVisible="False"/>
                 </Panel>
             </Border>
 

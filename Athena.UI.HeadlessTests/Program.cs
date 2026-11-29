@@ -3200,6 +3200,20 @@ static void TestEmbeddedBrowserPane(bool runChrome, string? previewPath = null)
         PumpUntil(() => browser.Address == nextAddress);
         PumpForCompletion(browser.ForwardCommand.ExecuteAsync(null), "going forward in the embedded browser");
         PumpUntil(() => browser.Address == manualPage.AbsoluteUri);
+
+        // Verify opening an in-window modal popup (MainPageOverlay) parks native CEF without leaving a blank pane:
+        // FrozenPreviewImage captures a live viewport snapshot behind the blurred backdrop, then clears on modal close.
+        var setActivePage = typeof(MainWindowViewModel).GetMethod("SetActivePage", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        if (!pane.PreviewEnabled || pane.HasFrozenPreview || !cefHost.IsVisible)
+            throw new InvalidOperationException("Live browsing must show native CEF with no frozen backdrop before opening a modal.");
+        setActivePage.Invoke(shell, [new ModalOverlayFixtureViewModel()]);
+        PumpUntil(() => !shell.IsConversationPageActive && !pane.PreviewEnabled && !cefHost.IsVisible && pane.HasFrozenPreview,
+            7000, "Opening a modal popup over a live webpage must display a frozen snapshot backdrop while hiding the native CEF host.");
+        shell.ReturnToConversationCommand.Execute(null);
+        PumpUntil(() => shell.IsConversationPageActive && pane.PreviewEnabled && cefHost.IsVisible && !pane.HasFrozenPreview,
+            5000, "Closing the modal popup must restore native CEF and clear the frozen snapshot backdrop.");
+        Console.WriteLine("[PASS] Opening a modal popup preserves the webpage via a frozen blurred snapshot backdrop and restores live CEF on close");
+
         window.Width = 1440;
         window.Height = 800;
         config.MainLayout.RightPanelCollapsed = true;
@@ -16556,3 +16570,5 @@ sealed class InjectableFileSystemWatcher(string path) : FileSystemWatcher(path)
     /// <summary>送一条"新建"事件，不等平台事件（它们的延迟各平台不同：inotify 几乎立刻，FSEvents 会攒一会儿）。</summary>
     public void InjectCreated(string name) => OnCreated(new FileSystemEventArgs(WatcherChangeTypes.Created, Path, name));
 }
+
+sealed class ModalOverlayFixtureViewModel : ViewModelBase { }
