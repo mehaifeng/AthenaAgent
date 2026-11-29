@@ -102,7 +102,8 @@ internal sealed class NativeDesktopSession(
             }
             if (w <= 2 || h <= 2) continue;
             if (pid == myPid && (string.IsNullOrWhiteSpace(title)
-                || title.Contains("Athena Cursor", StringComparison.OrdinalIgnoreCase)
+                || title.Contains("Cursor", StringComparison.OrdinalIgnoreCase)
+                || title.Contains("Overlay", StringComparison.OrdinalIgnoreCase)
                 || appName.Contains("Cursor", StringComparison.OrdinalIgnoreCase)))
                 continue;
             if (string.IsNullOrWhiteSpace(appName) && string.IsNullOrWhiteSpace(title))

@@ -72,8 +72,8 @@ internal sealed class DesktopCursorDisplay : IDesktopCursorDisplay
         {
             _desktopWide = desktopWide;
             Title = "Athena Computer Use Cursor";
-            Width = 164;
-            Height = 86;
+            Width = 228;
+            Height = 96;
             CanResize = CanMinimize = CanMaximize = false;
             ShowActivated = Focusable = IsHitTestVisible = false;
             Topmost = desktopWide;

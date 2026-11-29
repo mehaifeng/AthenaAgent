@@ -1338,16 +1338,29 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
         await CallAsync("start_session", new { session }, token).ConfigureAwait(false);
         if (!target.IsDesktop) return new WindowSession(this, target, session);
         var desktop = new NativeDesktopSession(session, CallAsync);
+        if (CursorDisplay is not null)
+        {
+            await TryDisableDriverCursorAsync(CallAsync, session, logger, token).ConfigureAwait(false);
+        }
+        return desktop;
+    }
+
+    internal static async Task TryDisableDriverCursorAsync(
+        Func<string, object, CancellationToken, Task<JsonElement>> driverCall,
+        string session,
+        ILogger log,
+        CancellationToken token)
+    {
         try
         {
-            if (CursorDisplay is not null)
-                await CallAsync("set_agent_cursor_enabled", new { session, enabled = false }, token).ConfigureAwait(false);
-            return desktop;
+            await driverCall("set_agent_cursor_enabled", new { session, enabled = false }, token).ConfigureAwait(false);
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            await ((IAsyncDisposable)desktop).DisposeAsync().ConfigureAwait(false);
-            throw;
+            // In embedded C ABI mode on macOS, Cua Driver's built-in cursor overlay is already unavailable
+            // ("no certified AppKit main-thread host adapter"); Athena renders its own DesktopCursorDisplay,
+            // so failing to disable a cursor overlay that is not running is harmless.
+            log.Debug("Cua Driver built-in cursor overlay disable skipped (already unavailable): {Reason}", ex.Message);
         }
     }
 

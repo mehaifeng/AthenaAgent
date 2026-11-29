@@ -380,6 +380,29 @@ internal static class DesktopComputerUseTests
         if (!permStatus.ScreenRecording || permStatus.Accessibility || permStatus.IsReady || permStatus.ResponsibleBundleId != "com.test.host")
             throw new InvalidOperationException("NativeDesktopSession.CheckPermissionsAsync did not parse permission payload.");
 
+        // Embedded macOS Cua Driver throws on set_agent_cursor_enabled(false) when its own overlay is unavailable;
+        // Athena must treat disabling the driver's duplicate cursor as best-effort and never abort desktop tasks.
+        await ComputerUseService.TryDisableDriverCursorAsync(
+            (tool, _, _) => tool == "set_agent_cursor_enabled"
+                ? Task.FromException<JsonElement>(new InvalidOperationException("macOS agent cursor overlay is unavailable: this runtime owner has no certified AppKit main-thread host adapter"))
+                : Task.FromResult(default(JsonElement)),
+            "s-cursor-test", Log.Logger, CancellationToken.None);
+
+        // Athena's own DesktopCursorDisplay overlay window must be filtered out of ParseWindows.
+        var filteredWindows = NativeDesktopSession.ParseWindows(JsonSerializer.SerializeToElement(new
+        {
+            structuredContent = new
+            {
+                windows = new[]
+                {
+                    new { pid = Environment.ProcessId, window_id = 999L, app_name = "Athena.UI", title = "Athena Computer Use Cursor", layer = 0, z_index = 2, bounds = new { x = 0, y = 0, width = 228, height = 96 } },
+                    new { pid = 3001, window_id = 31L, app_name = "NeteaseMusic", title = "网易云音乐", layer = 0, z_index = 1, bounds = new { x = 100, y = 100, width = 1000, height = 700 } }
+                }
+            }
+        }));
+        if (filteredWindows.Count != 1 || filteredWindows[0].AppName != "NeteaseMusic")
+            throw new InvalidOperationException("ParseWindows must exclude Athena's own DesktopCursorDisplay window.");
+
         await using var richSession = new NativeDesktopSession("rich-test", RichDriver);
         var richFrame = await richSession.ObserveAsync(CancellationToken.None);
         if (richFrame.VisibleWindows?.Count != 2 || richFrame.Elements.Count != 1
