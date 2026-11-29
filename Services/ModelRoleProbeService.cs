@@ -11,6 +11,7 @@ using System;
 using System.ClientModel;
 using System.ClientModel.Primitives;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Security.Cryptography;
@@ -26,6 +27,36 @@ public sealed class ModelRoleProbeService(
 {
     private readonly IModelMetadataResolver _resolver = resolver ?? new ModelMetadataResolver(new ModelIdentityMatcher());
     private readonly ConcurrentDictionary<VisionProof, byte> _verifiedVision = new();
+    private readonly ConcurrentDictionary<StructuredOutputKey, byte> _unsupportedStructuredOutput = new();
+    private readonly ConcurrentDictionary<ReasoningEffortKey, ReasoningEffort> _resolvedEfforts = new();
+
+    internal void MarkStructuredOutputUnsupported(RoleModelRequest request) =>
+        _unsupportedStructuredOutput[StructuredOutputKey.For(request.ProviderId, request.Model)] = 0;
+
+    internal void RecordWorkingEffort(RoleModelRequest request, ReasoningEffort workingEffort)
+    {
+        var key = ReasoningEffortKey.For(request.ProviderId, request.Model, request.ConfiguredEffort);
+        _resolvedEfforts[key] = workingEffort;
+    }
+
+    /// <summary>
+    /// Builds an ordered fallback chain of reasoning efforts when a provider rejects a configured
+    /// effort level (HTTP 400/422 or HTTP 200 status=incomplete with empty output). Always ends
+    /// with <see cref="ReasoningEffort.Auto"/> (omitting the parameter completely).
+    /// </summary>
+    internal static IReadOnlyList<ReasoningEffort> BuildEffortFallbackChain(ReasoningEffort requested, bool preferFast = true)
+    {
+        var chain = new List<ReasoningEffort>(5) { requested };
+        ReadOnlySpan<ReasoningEffort> candidates = preferFast
+            ? [ReasoningEffort.Low, ReasoningEffort.Minimal, ReasoningEffort.None, ReasoningEffort.Auto]
+            : [ReasoningEffort.Medium, ReasoningEffort.Low, ReasoningEffort.Minimal, ReasoningEffort.None, ReasoningEffort.Auto];
+        foreach (var candidate in candidates)
+        {
+            if (!chain.Contains(candidate))
+                chain.Add(candidate);
+        }
+        return chain;
+    }
 
     internal CapabilitySupport Vision(AppConfig config, OpenAiProviderConfiguration provider, ProviderModelDescriptor model)
     {
@@ -63,16 +94,27 @@ public sealed class ModelRoleProbeService(
                     : ResponsesProtocolResolver.Resolve(effective.Protocol, effective.ProviderPreset, effective.BaseUrl, metadata)
             };
         }
+        var configuredEffort = effective.Effort;
         if (role == AiModelRole.ComputerUse && officialFlash && effective.Protocol == ProviderProtocol.Responses)
-            effective = effective with { BaseUrl = "https://api.deepseek.com",
-                Effort = effective.Effort == ReasoningEffort.Auto ? ReasoningEffort.Low : effective.Effort };
+        {
+            effective = effective with
+            {
+                BaseUrl = "https://api.deepseek.com",
+                Effort = effective.Effort == ReasoningEffort.Auto ? ReasoningEffort.Low : effective.Effort
+            };
+            configuredEffort = effective.Effort;
+        }
+        if (_resolvedEfforts.TryGetValue(ReasoningEffortKey.For(provider.Id, effective, configuredEffort), out var cachedEffort))
+            effective = effective with { Effort = cachedEffort };
         var vision = ComputerUseModelSelection.Classify(model, metadata);
         if (vision == CapabilitySupport.Unknown && officialFlash && effective.Protocol == ProviderProtocol.Responses)
             vision = CapabilitySupport.Supported;
-        return new(role, provider.Id, effective, config.Timeout, vision,
-            effective.Protocol == ProviderProtocol.Responses && officialFlash
-                || metadata.SupportsStructuredOutput.Value == CapabilitySupport.Supported,
-            officialFlash && effective.Protocol == ProviderProtocol.Responses);
+        var structuredOutput = effective.Protocol == ProviderProtocol.Responses && officialFlash
+            || metadata.SupportsStructuredOutput.Value == CapabilitySupport.Supported;
+        if (structuredOutput && _unsupportedStructuredOutput.ContainsKey(StructuredOutputKey.For(provider.Id, effective)))
+            structuredOutput = false;
+        return new(role, provider.Id, effective, config.Timeout, vision, structuredOutput,
+            officialFlash && effective.Protocol == ProviderProtocol.Responses, configuredEffort);
     }
 
     internal bool NeedsVisionProof(RoleModelRequest request)
@@ -105,11 +147,15 @@ public sealed class ModelRoleProbeService(
         if (request.Role == AiModelRole.ComputerUse)
         {
             var planner = new ComputerUsePlanner(request,
-                "Read the six digits in the image. Finish with success true and only those digits in summary.", true, transport);
+                "Read the six digits in the image. Finish with success true and only those digits in summary.", true, transport,
+                onStructuredOutputRejected: () => MarkStructuredOutputUnsupported(request),
+                onEffortResolved: working => RecordWorkingEffort(request, working));
             var result = await planner.DecideAsync(new(image!, "image/png", 328, 96, "", null, []), "", 0, token).ConfigureAwait(false);
             if (result is not { Action: "finish", Success: true } || result.Summary?.Trim() != code)
                 throw new InvalidOperationException("The model did not read the image and return the expected Computer Use action.");
             _verifiedVision[VisionProof.For(request)] = 0;
+            if (planner.StructuredOutputRejected)
+                _verifiedVision[VisionProof.For(request with { StructuredOutput = false })] = 0;
             return;
         }
 
@@ -132,7 +178,8 @@ public sealed class ModelRoleProbeService(
                 .ConfigureAwait(false);
             text = string.Concat(completion.Value.Content.Select(part => part.Text));
         }
-        if (image != null ? text.Trim() != code : string.IsNullOrWhiteSpace(text))
+        var cleaned = ComputerUsePlanner.StripLeadingThinkBlock(text);
+        if (image != null ? cleaned.Trim() != code : string.IsNullOrWhiteSpace(cleaned))
             throw new InvalidOperationException(image != null ? "The model did not read the digits in the test image."
                 : "The model returned no usable text.");
     }
@@ -166,7 +213,20 @@ public sealed class ModelRoleProbeService(
             request.Model.Protocol, request.Model.Effort, request.StructuredOutput,
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(request.Model.ApiKey))));
     }
+
+    private sealed record StructuredOutputKey(string ProviderId, string Endpoint, string Model, ProviderProtocol Protocol)
+    {
+        public static StructuredOutputKey For(string providerId, EffectiveOpenAiModel model) =>
+            new(providerId, model.BaseUrl, model.Model, model.Protocol);
+    }
+
+    private sealed record ReasoningEffortKey(string ProviderId, string Endpoint, string Model, ProviderProtocol Protocol, ReasoningEffort Configured)
+    {
+        public static ReasoningEffortKey For(string providerId, EffectiveOpenAiModel model, ReasoningEffort configured) =>
+            new(providerId, model.BaseUrl, model.Model, model.Protocol, configured);
+    }
 }
 
 internal sealed record RoleModelRequest(AiModelRole Role, string ProviderId, EffectiveOpenAiModel Model,
-    int Timeout, CapabilitySupport Vision, bool StructuredOutput, bool DeepSeekResponses);
+    int Timeout, CapabilitySupport Vision, bool StructuredOutput, bool DeepSeekResponses,
+    ReasoningEffort ConfiguredEffort = ReasoningEffort.Auto);

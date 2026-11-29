@@ -55,6 +55,7 @@
        开放给无头套件，让这些规则有断言兜着。 -->
   <ItemGroup>
     <InternalsVisibleTo Include="Athena.UI.HeadlessTests" />
+    <InternalsVisibleTo Include="BrowserUseBench" />
   </ItemGroup>
 
   <!-- AthenaSoul.md 作为嵌入式资源 -->

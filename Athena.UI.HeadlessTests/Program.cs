@@ -228,6 +228,7 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "computer-use"
     TestComputerUseToolPolicy();
     PumpForCompletion(DesktopComputerUseTests.VerifyNativeContractAsync(), "checking native desktop input contracts");
     TestComputerUseBrowserTarget();
+    PumpForCompletion(BrowserPlannerAndCursorTests.RunAsync(), "checking multi-turn browser planner, fallback, and 9-state cursor rendering");
     TestEmbeddedBrowserExecutionSettings();
     PumpForCompletion(ModelRoleProbeTests.RunAsync(), "proving each role protocol and visual input");
     var smokeRuntime = Environment.GetEnvironmentVariable("ATHENA_BROWSER_SMOKE") == "1";
@@ -254,6 +255,7 @@ PumpForCompletion(DesktopPerformanceTests.RunMarkdownAsync(), "testing chat Mark
 TestComputerUseToolPolicy();
 PumpForCompletion(DesktopComputerUseTests.VerifyNativeContractAsync(), "checking native desktop input contracts");
 TestComputerUseBrowserTarget();
+PumpForCompletion(BrowserPlannerAndCursorTests.RunAsync(), "checking multi-turn browser planner, fallback, and 9-state cursor rendering");
 TestEmbeddedBrowserExecutionSettings();
 PumpForCompletion(ModelRoleProbeTests.RunAsync(), "proving each role protocol and visual input");
 TestEmbeddedBrowserPane(runChrome: false);

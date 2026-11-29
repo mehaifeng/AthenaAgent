@@ -4,6 +4,7 @@ using Serilog;
 using System;
 using System.ClientModel.Primitives;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -36,7 +37,7 @@ public sealed record ComputerUseAction(string Action, double? X = null, double? 
     int? Element = null, string? Text = null, string? Key = null, string? Direction = null,
     bool Success = false, string? Summary = null, string? Url = null);
 
-public enum ComputerUsePhase { Observing, Moving, Clicking, Typing, Navigating, OtherAction, Paused, Resumed, Completed, Stopped, Failed, TimedOut }
+public enum ComputerUsePhase { Observing, Moving, Clicking, Typing, Navigating, OtherAction, Paused, Resumed, Completed, Stopped, Failed, TimedOut, Thinking, Scrolling, Waiting, Extracting }
 
 public sealed record ComputerUseProgress(ComputerUsePhase Phase, ComputerUseFrame? Frame = null,
     double? X = null, double? Y = null, string? Detail = null, bool InBrowser = false,
@@ -93,11 +94,23 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
     public bool IsAvailable => IsDesktopAvailable || browser.IsAvailable;
     internal bool HasBrowserTask => Volatile.Read(ref _browserControl) != null;
     internal bool IsBrowserPaused => Volatile.Read(ref _browserControl)?.IsPaused == true;
+    internal string? BrowserPauseReason => Volatile.Read(ref _browserControl)?.PauseReason;
+    internal BrowserPauseKind? ActiveBrowserPauseKind => Volatile.Read(ref _browserControl)?.PauseKind;
     internal bool IsBrowserTaskRunning => Volatile.Read(ref _browserControl) is { IsPaused: false };
-    internal void RequestBrowserTakeover(string? reason = null) => Volatile.Read(ref _browserControl)?.Pause(reason);
+    internal void RequestBrowserTakeover(string? reason = null, BrowserPauseKind kind = BrowserPauseKind.UserTakeover) =>
+        Volatile.Read(ref _browserControl)?.Pause(reason, kind);
+    internal void TouchBrowserHumanActivity() => Volatile.Read(ref _browserControl)?.TouchHumanActivity();
     internal void BrowserTaskPageChanged() => Volatile.Read(ref _browserControl)?.PageChanged();
     internal Task ResumeBrowserAsync(CancellationToken token) =>
         Volatile.Read(ref _browserControl)?.ResumeAsync(token) ?? Task.CompletedTask;
+    internal void StopBrowser()
+    {
+        lock (_gate)
+        {
+            if (_activeRunInBrowser)
+                _activeRun?.Cancel();
+        }
+    }
     internal Task WithManualBrowserInputAsync(ChromeBrowserPage page, Func<Task> send, CancellationToken token, bool changesPage = true) =>
         page.IsTask && Volatile.Read(ref _browserControl) is { } control
             ? control.WithHumanInputAsync(send, token, changesPage) : send();
@@ -110,6 +123,11 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
     internal ComputerUseTarget? CurrentBrowserTarget =>
         (browser.BrowsingPage ?? browser.TaskPage)?.Address is { } address
             ? ComputerUseTarget.FromBrowserAddress(address.AbsoluteUri)
+            : null;
+
+    internal ComputerUseTarget? DefaultBrowserTarget =>
+        browser.HomePage is { } home
+            ? ComputerUseTarget.FromBrowserAddress(home.AbsoluteUri)
             : null;
 
     public async Task<IReadOnlyList<ComputerUseTarget>> ListWindowsAsync(
@@ -135,10 +153,532 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
         var browserSettings = current.EmbeddedBrowser;
         var model = roleProbes.Resolve(current, AiModelRole.ComputerUse);
         var needsProof = roleProbes.NeedsVisionProof(model);
-        var planner = new ComputerUsePlanner(model, goal, target.BrowserUri is not null, modelTransport, browserSettings.ActionRetryCount, target.IsDesktop);
+        Func<CancellationToken, Task>? prepare = needsProof ? token => roleProbes.TestAsync(model, token, modelTransport) : null;
+
+        if (target.BrowserUri is not null)
+        {
+            var browserPlanner = new BrowserUsePlanner(model, goal, modelTransport,
+                browserSettings.ActionRetryCount,
+                onStructuredOutputRejected: () => roleProbes.MarkStructuredOutputUnsupported(model),
+                onEffortResolved: working => roleProbes.RecordWorkingEffort(model, working));
+            return RunBrowserPlanAsync(target, browserPlanner, cancellationToken,
+                TimeSpan.FromMinutes(browserSettings.TaskTimeoutMinutes), prepare);
+        }
+
+        var planner = new ComputerUsePlanner(model, goal, browser: false, modelTransport,
+            browserSettings.ActionRetryCount, target.IsDesktop,
+            onStructuredOutputRejected: () => roleProbes.MarkStructuredOutputUnsupported(model),
+            onEffortResolved: working => roleProbes.RecordWorkingEffort(model, working));
         return RunAsync(target, planner.DecideAsync, cancellationToken, planner.RememberProgress,
-            TimeSpan.FromMinutes(browserSettings.TaskTimeoutMinutes),
-            needsProof ? token => roleProbes.TestAsync(model, token, modelTransport) : null);
+            TimeSpan.FromMinutes(browserSettings.TaskTimeoutMinutes), prepare);
+    }
+
+    internal async Task<FunctionResult> RunBrowserPlanAsync(
+        ComputerUseTarget target,
+        BrowserUsePlanner planner,
+        CancellationToken cancellationToken,
+        TimeSpan? browserTimeLimit = null,
+        Func<CancellationToken, Task>? prepare = null,
+        TimeSpan? handoffIdleLimit = null)
+    {
+        var timeLimit = browserTimeLimit ?? TimeSpan.FromMinutes(config.Load().EmbeddedBrowser.TaskTimeoutMinutes);
+        using var deadline = new CancellationTokenSource();
+        using var run = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        BrowserTaskControl control;
+        BrowserComputerUseSession? activeSession = null;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_activeRun is not null)
+                return FunctionResult.FailureResult("Another Computer Use task is running.");
+            _activeRun = run;
+            _activeRunInBrowser = true;
+            _runEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _browserControl = control = new BrowserTaskControl(run.Token, deadline, timeLimit,
+                (reason, kind) =>
+                {
+                    logger.Information("Browser task paused ({Kind}): {Reason}", kind, reason ?? "(manual takeover)");
+                    activeSession?.SetPausedCursor(reason);
+                    Publish(new(ComputerUsePhase.Paused, Detail: reason, InBrowser: true));
+                },
+                () =>
+                {
+                    logger.Information("Browser task resumed by user");
+                    Publish(new(ComputerUsePhase.Resumed, InBrowser: true));
+                },
+                handoffIdleLimit: handoffIdleLimit);
+        }
+
+        var token = run.Token;
+        var taskSw = Stopwatch.StartNew();
+        var stagnation = new BrowserStagnationGuard();
+        var progressTracker = new BrowserRunProgressTracker();
+        ComputerUseFrame? frame = null;
+        var completedTurns = 0;
+        logger.Information("Browser task started on {Url} (limit={LimitSec:F0}s, effort={Effort}, wire={Wire})",
+            target.BrowserUri, timeLimit.TotalSeconds, planner.ActiveEffort, planner.WireMode);
+        try
+        {
+            Publish(new(ComputerUsePhase.Observing, Detail: target.Title, InBrowser: true, Address: target.BrowserUri));
+            if (prepare is not null) await prepare(token).ConfigureAwait(false);
+            var browserSession = new BrowserComputerUseSession(browser,
+                await browser.OpenTaskAsync(target.BrowserUri!, token).ConfigureAwait(false));
+            activeSession = browserSession;
+            await using var _ = browserSession;
+
+            var previousResult = "";
+            var generation = 0;
+            for (var step = 0; ;)
+            {
+                var (observedGeneration, observationToken, afterTakeover) =
+                    await control.NextObservationAsync(token).ConfigureAwait(false);
+                if (observedGeneration != generation)
+                {
+                    generation = observedGeneration;
+                    stagnation.Reset();
+                    previousResult = afterTakeover
+                        ? "The user returned control. Observe the current page before acting."
+                        : "The user interacted with the browser. Observe the current page before acting.";
+                }
+
+                BrowserPlanDecision decision;
+                var turnSw = Stopwatch.StartNew();
+                try
+                {
+                    browserSession.SetObservingCursor();
+                    frame = await browserSession.ObserveAsync(observationToken).ConfigureAwait(false);
+                    observationToken.ThrowIfCancellationRequested();
+                    progressTracker.RecordObservation(frame);
+                    Publish(new(ComputerUsePhase.Observing, frame, Detail: target.Title, InBrowser: true));
+
+                    browserSession.SetThinkingCursor();
+                    Publish(new(ComputerUsePhase.Thinking, frame, Detail: target.Title, InBrowser: true));
+                    decision = await planner.DecideAsync(frame, previousResult, step, observationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested && observationToken.IsCancellationRequested)
+                {
+                    continue;
+                }
+                token.ThrowIfCancellationRequested();
+
+                using (var input = await control.BeginAgentInputAsync(generation, token).ConfigureAwait(false))
+                {
+                    if (input is null) continue;
+                    if (decision.Kind == BrowserDecisionKind.Handoff)
+                    {
+                        var reason = string.IsNullOrWhiteSpace(decision.Summary)
+                            ? "The webpage requires your direct input (login, CAPTCHA, or confirmation)."
+                            : decision.Summary;
+                        control.Pause(reason, BrowserPauseKind.AgentHandoff);
+                        continue;
+                    }
+                    if (decision.Kind == BrowserDecisionKind.Finish)
+                    {
+                        var summary = string.IsNullOrWhiteSpace(decision.Summary) ? "Computer Use finished." : decision.Summary;
+                        logger.Information("Browser task finished (success={Success}, turns={Turns}, elapsed={ElapsedMs}ms, effort={Effort}, wire={Wire})",
+                            decision.Success, completedTurns + 1, taskSw.ElapsedMilliseconds, planner.ActiveEffort, planner.WireMode);
+                        Publish(new(decision.Success ? ComputerUsePhase.Completed : ComputerUsePhase.Failed, frame,
+                            Detail: summary, InBrowser: true));
+                        if (decision.Success)
+                            return FunctionResult.SuccessResult(summary);
+                        var partialOnFinishFail = progressTracker.BuildFailurePayload(
+                            "agent_reported_failure", taskSw.ElapsedMilliseconds, completedTurns + 1, planner.PageNotes, browser.Tabs(true));
+                        return FunctionResult.FailureResult(summary, partialOnFinishFail);
+                    }
+
+                    var batchResult = await browserSession.ExecuteBatchAsync(
+                        frame,
+                        decision,
+                        isSuperseded: () => control.IsSuperseded(generation),
+                        onPhase: (phase, detail) => Publish(new(phase, frame, Detail: detail, InBrowser: true)),
+                        token).ConfigureAwait(false);
+
+                    progressTracker.RecordTurn(step + 1, frame, decision, batchResult);
+
+                    var stag = stagnation.Evaluate(batchResult);
+                    if (stag.ShouldHandoff)
+                    {
+                        var handoffReason = string.IsNullOrWhiteSpace(stag.Message)
+                            ? "The webpage is blocked by a login or human-verification gate that cannot be dismissed automatically. Please complete it in the browser, then resume."
+                            : stag.Message;
+                        logger.Information("Auto-escalating persistent blocking gate at turn {Turn} on {Url} to AgentHandoff",
+                            step + 1, frame.BrowserUri);
+                        planner.RecordExecution(frame, decision, batchResult);
+                        completedTurns++;
+                        control.Pause(handoffReason, BrowserPauseKind.AgentHandoff);
+                        step++;
+                        continue;
+                    }
+                    if (stag.ShouldAbort)
+                    {
+                        logger.Warning("Browser task aborted due to stagnation loop at turn {Turn} on {Url}: {Reason}",
+                            step + 1, frame.BrowserUri, stag.Message);
+                        Publish(new(ComputerUsePhase.Failed, frame, Detail: stag.Message, InBrowser: true));
+                        var partialOnStag = progressTracker.BuildFailurePayload(
+                            "stagnation_abort", taskSw.ElapsedMilliseconds, completedTurns + 1, planner.PageNotes, browser.Tabs(true));
+                        return FunctionResult.FailureResult(stag.Message, partialOnStag);
+                    }
+
+                    var enrichedReport = string.IsNullOrEmpty(stag.Warning)
+                        ? batchResult.Report
+                        : $"{batchResult.Report}\n{stag.Warning}";
+                    var enrichedBatch = string.IsNullOrEmpty(stag.Warning)
+                        ? batchResult
+                        : batchResult with { Report = enrichedReport };
+
+                    planner.RecordExecution(frame, decision, enrichedBatch);
+                    previousResult = enrichedReport;
+                    completedTurns++;
+                    logger.Information("Browser turn {Turn}: steps={Exec}/{Total} effect={Effect} nonInteractive={NonInteractive} elapsed={TurnMs}ms effort={Effort} intent={Intent}",
+                        step + 1, batchResult.ExecutedCount, batchResult.TotalCount, batchResult.HadAnyEffect,
+                        batchResult.HitNonInteractiveElement, turnSw.ElapsedMilliseconds, planner.ActiveEffort, decision.Intention ?? "");
+                }
+                step++;
+                await Task.Delay(80, token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            if (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                var timeoutMessage = control.TimedOutWhilePaused
+                    ? $"The browser task timed out while waiting for user action ({control.PauseReason ?? "paused for takeover"})."
+                    : "The browser task reached its active time limit.";
+                logger.Warning("Browser task timed out after {ElapsedMs}ms (whilePaused={WhilePaused}): {Msg}",
+                    taskSw.ElapsedMilliseconds, control.TimedOutWhilePaused, timeoutMessage);
+                Publish(new(ComputerUsePhase.TimedOut, frame, Detail: timeoutMessage, InBrowser: true));
+                var partialOnTimeout = progressTracker.BuildFailurePayload(
+                    control.TimedOutWhilePaused ? "paused_timeout" : "active_timeout",
+                    taskSw.ElapsedMilliseconds, completedTurns, planner.PageNotes, browser.Tabs(true));
+                return FunctionResult.FailureResult(timeoutMessage, partialOnTimeout);
+            }
+            logger.Information("Browser task stopped after {ElapsedMs}ms", taskSw.ElapsedMilliseconds);
+            Publish(new(ComputerUsePhase.Stopped, frame, InBrowser: true));
+            var partialOnStop = progressTracker.BuildFailurePayload(
+                "user_stopped", taskSw.ElapsedMilliseconds, completedTurns, planner.PageNotes, browser.Tabs(true));
+            return FunctionResult.FailureResult("Computer Use stopped.", partialOnStop);
+        }
+        catch (Exception exception)
+        {
+            logger.Warning("Computer Use task failed after {ElapsedMs}ms: {Error}", taskSw.ElapsedMilliseconds, exception.Message);
+            Publish(new(ComputerUsePhase.Failed, frame, Detail: exception.Message, InBrowser: true));
+            var partialOnError = progressTracker.BuildFailurePayload(
+                "runtime_error", taskSw.ElapsedMilliseconds, completedTurns, planner.PageNotes, browser.Tabs(true));
+            return FunctionResult.FailureResult(exception.Message, partialOnError);
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _browserControl = null;
+                control.Dispose();
+                _activeRun = null;
+                _runEnded?.TrySetResult();
+                _runEnded = null;
+            }
+        }
+    }
+
+    internal sealed record StagnationOutcome(bool ShouldAbort, bool ShouldHandoff, string? Warning, string Message);
+
+    internal sealed class BrowserStagnationGuard
+    {
+        private const int MaxSameTargetNoOps = 3;
+        private const int MaxConsecutiveNoOpTurns = 5;
+        private const int MaxSameFingerprintTurns = 6;
+        private const int MaxBlockingGateTurns = 3;
+
+        private string? _lastNoOpTarget;
+        private int _sameTargetNoOpCount;
+        private int _consecutiveNoOpTurns;
+        private int _consecutiveNonInteractiveHits;
+        private string? _lastFingerprint;
+        private int _sameFingerprintTurns;
+        private int _blockingGateTurns;
+
+        public void Reset()
+        {
+            _lastNoOpTarget = null;
+            _sameTargetNoOpCount = 0;
+            _consecutiveNoOpTurns = 0;
+            _consecutiveNonInteractiveHits = 0;
+            _lastFingerprint = null;
+            _sameFingerprintTurns = 0;
+            _blockingGateTurns = 0;
+        }
+
+        public StagnationOutcome Evaluate(BrowserBatchExecutionResult result)
+        {
+            if (result.StoppedForHuman)
+            {
+                Reset();
+                return new(false, false, null, "");
+            }
+
+            // 1. Track persistent blocking login / CAPTCHA gates across turns (even across reloads or URL workarounds)
+            if (result.HasBlockingGate)
+            {
+                _blockingGateTurns++;
+                if (_blockingGateTurns >= MaxBlockingGateTurns)
+                {
+                    var kind = string.IsNullOrWhiteSpace(result.BlockingGateKind) ? "login/verification" : result.BlockingGateKind;
+                    var detail = string.IsNullOrWhiteSpace(result.BlockingGateSummary) ? "" : $" ({result.BlockingGateSummary})";
+                    return new(false, true, null,
+                        $"网页持续被 {kind} 弹窗拦截，自动关闭无效。请在浏览器中完成登录或人机验证后点击「继续」{detail}");
+                }
+            }
+            else
+            {
+                _blockingGateTurns = 0;
+            }
+
+            // 2. Track identical PageFingerprint across consecutive turns (catches infinite extract/wait/scroll-at-edge loops on dead-end pages)
+            if (!result.StoppedForNavigation && !string.IsNullOrEmpty(result.FinalFingerprint))
+            {
+                if (string.Equals(_lastFingerprint, result.FinalFingerprint, StringComparison.Ordinal))
+                    _sameFingerprintTurns++;
+                else
+                {
+                    _lastFingerprint = result.FinalFingerprint;
+                    _sameFingerprintTurns = 1;
+                }
+            }
+            else if (result.StoppedForNavigation)
+            {
+                _lastFingerprint = result.FinalFingerprint;
+                _sameFingerprintTurns = string.IsNullOrEmpty(result.FinalFingerprint) ? 0 : 1;
+            }
+
+            if (result.StoppedForNavigation)
+            {
+                _lastNoOpTarget = null;
+                _sameTargetNoOpCount = 0;
+                _consecutiveNoOpTurns = 0;
+                _consecutiveNonInteractiveHits = 0;
+                return BuildGateWarningIfNeeded(result);
+            }
+
+            // 3. Track ineffective actions & non-interactive clicks
+            if (result.HadAnyEffect && string.IsNullOrEmpty(result.NoOpTargetKey) && !result.HitNonInteractiveElement)
+            {
+                _lastNoOpTarget = null;
+                _sameTargetNoOpCount = 0;
+                _consecutiveNoOpTurns = 0;
+                _consecutiveNonInteractiveHits = 0;
+            }
+            else if (!result.HadAnyEffect)
+            {
+                _consecutiveNoOpTurns++;
+                if (result.HitNonInteractiveElement)
+                    _consecutiveNonInteractiveHits++;
+                else
+                    _consecutiveNonInteractiveHits = 0;
+
+                if (!string.IsNullOrEmpty(result.NoOpTargetKey))
+                {
+                    if (string.Equals(_lastNoOpTarget, result.NoOpTargetKey, StringComparison.Ordinal))
+                        _sameTargetNoOpCount++;
+                    else
+                    {
+                        _lastNoOpTarget = result.NoOpTargetKey;
+                        _sameTargetNoOpCount = 1;
+                    }
+                }
+            }
+
+            if (_sameTargetNoOpCount >= MaxSameTargetNoOps)
+            {
+                return new(true, false, null,
+                    $"Browser task stopped to prevent an infinite loop: repeated {_sameTargetNoOpCount} ineffective interactions on the same target ({_lastNoOpTarget}) with zero page change.");
+            }
+            if (_consecutiveNoOpTurns >= MaxConsecutiveNoOpTurns)
+            {
+                return new(true, false, null,
+                    $"Browser task stopped to prevent an infinite loop: {_consecutiveNoOpTurns} consecutive turns produced no observable page progress.");
+            }
+            if (_sameFingerprintTurns >= MaxSameFingerprintTurns)
+            {
+                if (result.HasBlockingGate)
+                {
+                    return new(false, true, null,
+                        "网页持续被登录或验证弹窗阻塞，请在浏览器中完成操作后点击「继续」。");
+                }
+                return new(true, false, null,
+                    $"Browser task stopped to prevent a dead-end loop: the webpage state did not change across {_sameFingerprintTurns} consecutive turns.");
+            }
+
+            var gateWarning = BuildGateWarningIfNeeded(result);
+            if (!string.IsNullOrEmpty(gateWarning.Warning))
+                return gateWarning;
+
+            if (_sameTargetNoOpCount == 2 || _consecutiveNonInteractiveHits >= 2)
+            {
+                return new(false, false,
+                    "[STAGNATION WARNING] Your recent click(s) hit a non-interactive element or caused ZERO page change. Do NOT click the same target again — choose a different listed [eN] interactive control, scroll, navigate to another URL, or call browser_finish(success=false) if blocked.",
+                    "");
+            }
+            if (_sameFingerprintTurns >= MaxSameFingerprintTurns - 2)
+            {
+                return new(false, false,
+                    $"[STAGNATION WARNING] The webpage state has not changed across {_sameFingerprintTurns} consecutive turns. Stop repeating passive extract/wait/clicks on an unchanging page — either interact with a different listed [eN] control, navigate to a better page, call browser_handoff if login/CAPTCHA blocks you, or call browser_finish now with what you have confirmed.",
+                    "");
+            }
+
+            return new(false, false, null, "");
+        }
+
+        private StagnationOutcome BuildGateWarningIfNeeded(BrowserBatchExecutionResult result)
+        {
+            if (!result.HasBlockingGate)
+                return new(false, false, null, "");
+            if (_blockingGateTurns == 1 && !result.BlockingGateDismissible)
+            {
+                return new(false, false,
+                    "[BLOCKING GATE] A mandatory login or verification overlay with NO close button is blocking this page. Call browser_handoff IMMEDIATELY on your next turn — do NOT reload, click the backdrop, or try alternate URLs.",
+                    "");
+            }
+            if (_blockingGateTurns >= 2)
+            {
+                return new(false, false,
+                    "[BLOCKING GATE WARNING] The login/verification gate is STILL blocking the page after your previous attempt. Call browser_handoff IMMEDIATELY so the user can sign in or complete verification.",
+                    "");
+            }
+            return new(false, false, null, "");
+        }
+    }
+
+    /// <summary>
+    /// Accumulates compact exploratory findings during a browser Computer Use session so that if the task
+    /// times out, hits a stagnation/loop abort, is stopped by the user, or encounters a runtime error,
+    /// the main conversation model still receives every visited URL, recorded note, extracted table/list,
+    /// recent action trail, and the last observed page excerpt instead of losing all progress.
+    /// </summary>
+    internal sealed class BrowserRunProgressTracker
+    {
+        private const int MaxVisitedPages = 12;
+        private const int MaxRecentActions = 10;
+        private const int MaxRecentExtracts = 4;
+        private const int MaxExtractChars = 1400;
+        private const int MaxVisibleExcerptChars = 1600;
+
+        private readonly List<(string Url, string Title)> _visitedPages = [];
+        private readonly Queue<string> _recentActions = new();
+        private readonly List<(string Url, string Content)> _recentExtracts = [];
+        private string? _lastUrl;
+        private string? _lastTitle;
+        private string? _lastVisibleExcerpt;
+
+        public void RecordObservation(ComputerUseFrame frame)
+        {
+            var url = frame.BrowserUri?.AbsoluteUri;
+            if (string.IsNullOrWhiteSpace(url)) return;
+            var (title, excerpt) = ParseObservationTree(frame.Tree);
+            _lastUrl = url;
+            _lastTitle = title;
+            _lastVisibleExcerpt = excerpt;
+
+            var existingIndex = _visitedPages.FindIndex(p => string.Equals(p.Url, url, StringComparison.Ordinal));
+            if (existingIndex >= 0)
+            {
+                if (!string.IsNullOrWhiteSpace(title))
+                    _visitedPages[existingIndex] = (url, title);
+            }
+            else
+            {
+                _visitedPages.Add((url, title));
+                if (_visitedPages.Count > MaxVisitedPages)
+                    _visitedPages.RemoveAt(0);
+            }
+        }
+
+        public void RecordTurn(int turn, ComputerUseFrame frame, BrowserPlanDecision decision, BrowserBatchExecutionResult batch)
+        {
+            var url = frame.BrowserUri?.AbsoluteUri ?? _lastUrl ?? "";
+            var intent = string.IsNullOrWhiteSpace(decision.Intention) ? "browser_act" : Clip(decision.Intention, 40);
+            var reportLine = Clip(batch.Report.Replace('\r', ' ').Replace('\n', ' '), 180);
+            _recentActions.Enqueue($"Turn {turn} [{intent}]: {reportLine}");
+            while (_recentActions.Count > MaxRecentActions)
+                _recentActions.Dequeue();
+
+            if (!string.IsNullOrWhiteSpace(batch.ExtractedData))
+            {
+                var snippet = Clip(batch.ExtractedData, MaxExtractChars);
+                var dupIdx = _recentExtracts.FindIndex(e => string.Equals(e.Url, url, StringComparison.Ordinal)
+                    && string.Equals(e.Content, snippet, StringComparison.Ordinal));
+                if (dupIdx >= 0)
+                    _recentExtracts.RemoveAt(dupIdx);
+                _recentExtracts.Add((url, snippet));
+                if (_recentExtracts.Count > MaxRecentExtracts)
+                    _recentExtracts.RemoveAt(0);
+            }
+        }
+
+        public object? BuildFailurePayload(
+            string stopReason,
+            long elapsedMs,
+            int completedTurns,
+            IReadOnlyDictionary<string, string>? pageNotes,
+            IReadOnlyList<ChromeBrowserPage>? openTabs)
+        {
+            var hasNotes = pageNotes is { Count: > 0 };
+            if (_visitedPages.Count == 0 && _recentActions.Count == 0 && _recentExtracts.Count == 0 && !hasNotes && _lastUrl is null)
+                return null;
+
+            return new
+            {
+                partialProgress = true,
+                note = "The browser task did not complete normally, but the exploratory findings gathered before stopping are preserved below. Reuse these verified URLs/extracts directly or resume from the last page instead of starting over from scratch.",
+                stopReason,
+                completedTurns,
+                elapsedMs,
+                visitedPages = _visitedPages.Select(p => new { url = p.Url, title = p.Title }).ToArray(),
+                openTabs = (openTabs ?? []).Select(t => new { id = t.Id, url = t.Address.AbsoluteUri, title = t.Title }).ToArray(),
+                recordedNotes = pageNotes is { Count: > 0 }
+                    ? pageNotes.ToDictionary(kv => kv.Key, kv => Clip(kv.Value, 600), StringComparer.Ordinal)
+                    : null,
+                recentExtracts = _recentExtracts.Count > 0
+                    ? _recentExtracts.Select(e => new { url = e.Url, content = e.Content }).ToArray()
+                    : null,
+                recentActions = _recentActions.Count > 0 ? _recentActions.ToArray() : null,
+                lastObservedPage = _lastUrl is not null
+                    ? new { url = _lastUrl, title = _lastTitle ?? "", visibleTextExcerpt = _lastVisibleExcerpt ?? "" }
+                    : null
+            };
+        }
+
+        private static (string Title, string Excerpt) ParseObservationTree(string? tree)
+        {
+            if (string.IsNullOrWhiteSpace(tree)) return ("", "");
+            var lines = tree.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            var title = lines.Length > 0 ? Clip(lines[0].Trim(), 120) : "";
+            var sb = new System.Text.StringBuilder();
+            for (var i = 2; i < lines.Length; i++)
+            {
+                var line = lines[i].Trim();
+                if (line.Length == 0) continue;
+                // Skip raw element-coordinate catalog lines and viewport boilerplate so the excerpt focuses on readable content.
+                if (line.StartsWith("[e", StringComparison.Ordinal)
+                    || line.StartsWith("Viewport:", StringComparison.Ordinal)
+                    || line.StartsWith("Open task tabs:", StringComparison.Ordinal)
+                    || line.StartsWith("Horizontal page scroll", StringComparison.Ordinal))
+                    continue;
+                if (sb.Length + line.Length + 1 > MaxVisibleExcerptChars)
+                {
+                    var rem = MaxVisibleExcerptChars - sb.Length;
+                    if (rem > 24) sb.Append(line.AsSpan(0, Math.Min(line.Length, rem - 1))).Append('…');
+                    break;
+                }
+                if (sb.Length > 0) sb.Append('\n');
+                sb.Append(line);
+            }
+            return (title, sb.ToString());
+        }
+
+        private static string Clip(string text, int max)
+        {
+            var trimmed = text.Trim();
+            return trimmed.Length <= max ? trimmed : trimmed[..max] + "…";
+        }
     }
 
     internal async Task<FunctionResult> RunAsync(ComputerUseTarget target,
@@ -163,7 +703,7 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
             _runEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
             if (inBrowser)
                 _browserControl = control = new BrowserTaskControl(run.Token, deadline, timeLimit,
-                    reason => Publish(new(ComputerUsePhase.Paused, Detail: reason, InBrowser: true)),
+                    (reason, _) => Publish(new(ComputerUsePhase.Paused, Detail: reason, InBrowser: true)),
                     () => Publish(new(ComputerUsePhase.Resumed, InBrowser: true)));
         }
 
@@ -206,7 +746,7 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
                     if (control != null && input == null) continue;
                     if (control != null && action.Action == "handoff")
                     {
-                        control.Pause(action.Summary);
+                        control.Pause(action.Summary, BrowserPauseKind.AgentHandoff);
                         continue;
                     }
                     if (action.Action == "finish")

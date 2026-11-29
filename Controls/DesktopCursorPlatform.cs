@@ -56,6 +56,52 @@ internal static class DesktopCursorPlatform
         else throw new NotSupportedException("No click-through cursor surface is available on this window backend.");
     }
 
+    /// <summary>
+    /// Dynamically toggles OS-level pointer click-through on an already-configured overlay window so
+    /// the embedded browser surface can block accidental human clicks/scrolls while AI is operating
+    /// and immediately restore full pass-through when paused for takeover/handoff.
+    /// </summary>
+    internal static void SetClickThrough(Window window, bool clickThrough)
+    {
+        var handle = window.TryGetPlatformHandle();
+        if (handle is null) return;
+
+        if (OperatingSystem.IsMacOS() && handle.HandleDescriptor is "NSWindow" or "NSView")
+        {
+            var nsWindow = handle.HandleDescriptor == "NSWindow" ? handle.Handle : Send(handle.Handle, Selector("window"));
+            if (nsWindow != 0)
+                SendBool(nsWindow, Selector("setIgnoresMouseEvents:"), clickThrough ? (byte)1 : (byte)0);
+        }
+        else if (OperatingSystem.IsWindows() && handle.HandleDescriptor == "HWND")
+        {
+            const int gwlExStyle = -20;
+            const nint wsExTransparent = 0x20;
+            const uint swpFlags = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020; // NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED
+            var exStyle = GetWindowLongPtrW(handle.Handle, gwlExStyle);
+            var updated = clickThrough ? (exStyle | wsExTransparent) : (exStyle & ~wsExTransparent);
+            if (updated != exStyle)
+            {
+                SetWindowLongPtrW(handle.Handle, gwlExStyle, updated);
+                SetWindowPos(handle.Handle, 0, 0, 0, 0, 0, swpFlags);
+            }
+        }
+        else if (OperatingSystem.IsLinux() && handle.HandleDescriptor == "XID")
+        {
+            nint display = XOpenDisplay(0);
+            if (display == 0) return;
+            try
+            {
+                if (XShapeQueryExtension(display, out _, out _) == 0) return;
+                if (clickThrough)
+                    XShapeCombineRectangles(display, handle.Handle, 2, 0, 0, 0, 0, 0, 0);
+                else
+                    XShapeCombineMask(display, handle.Handle, 2, 0, 0, 0, 0);
+                XSync(display, 0);
+            }
+            finally { XCloseDisplay(display); }
+        }
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct XWindowAttributes
     {
@@ -74,6 +120,10 @@ internal static class DesktopCursorPlatform
     [DllImport("libX11.so.6")] private static extern int XChangeWindowAttributes(nint display, nint window, nuint mask, ref XWindowAttributes attributes);
     [DllImport("libXext.so.6")] private static extern int XShapeQueryExtension(nint display, out int eventBase, out int errorBase);
     [DllImport("libXext.so.6")] private static extern void XShapeCombineRectangles(nint display, nint window, int kind, int x, int y, nint rectangles, int count, int operation, int ordering);
+    [DllImport("libXext.so.6")] private static extern void XShapeCombineMask(nint display, nint window, int kind, int xOff, int yOff, nint src, int op);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern nint GetWindowLongPtrW(nint hWnd, int nIndex);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern nint SetWindowLongPtrW(nint hWnd, int nIndex, nint dwNewLong);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(nint hWnd, nint hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
     private const string ObjC = "/usr/lib/libobjc.A.dylib";
     [DllImport(ObjC, EntryPoint = "sel_registerName")] private static extern nint Selector(string name);
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern nint Send(nint obj, nint selector);

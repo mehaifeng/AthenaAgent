@@ -348,12 +348,41 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
         return page;
     }
 
-    internal Task<ChromeBrowserPage> OpenAsync(Uri address, CancellationToken token) => OpenPageAsync(address, false, false, token);
-    internal Task<ChromeBrowserPage> NewTabAsync(Uri address, CancellationToken token) => OpenPageAsync(address, false, true, token);
-    internal Task<ChromeBrowserPage> OpenTaskAsync(Uri address, CancellationToken token) => OpenPageAsync(address, true, true, token);
+    internal Task<ChromeBrowserPage> OpenAsync(Uri address, CancellationToken token) => OpenPageAsync(address, false, false, true, token);
+    internal Task<ChromeBrowserPage> NewTabAsync(Uri address, CancellationToken token) => OpenPageAsync(address, false, true, true, token);
+    internal Task<ChromeBrowserPage> OpenTaskAsync(Uri address, CancellationToken token) => OpenPageAsync(address, true, true, true, token);
+    internal Task<ChromeBrowserPage> OpenTaskTabAsync(Uri address, CancellationToken token) => OpenPageAsync(address, true, true, false, token);
+
+    internal ChromeBrowserPage? SwitchTaskTab(string tabId)
+    {
+        ChromeBrowserPage? target = null;
+        var taskTabs = Tabs(true);
+        if (int.TryParse(tabId, NumberStyles.Integer, CultureInfo.InvariantCulture, out var num))
+        {
+            target = taskTabs.FirstOrDefault(p => p.Id == tabId)
+                ?? (num >= 1 && num <= taskTabs.Count ? taskTabs[num - 1] : null);
+        }
+        else
+        {
+            target = taskTabs.FirstOrDefault(p => string.Equals(p.Id, tabId, StringComparison.OrdinalIgnoreCase));
+        }
+        if (target is not null)
+            Select(target);
+        return target;
+    }
+
+    internal async Task<bool> CloseTaskTabAsync(string tabId, CancellationToken token)
+    {
+        var taskTabs = Tabs(true);
+        if (taskTabs.Count <= 1) return false;
+        var target = taskTabs.FirstOrDefault(p => string.Equals(p.Id, tabId, StringComparison.OrdinalIgnoreCase));
+        if (target is null) return false;
+        await CloseTabAsync(target, token).ConfigureAwait(false);
+        return true;
+    }
 
     [SuppressMessage("Reliability", "CA2000", Justification = "The scoped cancellation source bounds cleanup and is disposed after it.")]
-    private async Task<ChromeBrowserPage> OpenPageAsync(Uri address, bool task, bool newTab, CancellationToken token)
+    private async Task<ChromeBrowserPage> OpenPageAsync(Uri address, bool task, bool newTab, bool closePriorTaskTabs, CancellationToken token)
     {
         if (!IsPageUri(address) && (task || address != Blank))
             throw new InvalidOperationException("Enter an HTTP or HTTPS page address.");
@@ -379,8 +408,17 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
             }
             if (task)
             {
-                foreach (var prior in Tabs(true))
-                    await CloseTabAsync(prior, token).ConfigureAwait(false);
+                if (closePriorTaskTabs)
+                {
+                    foreach (var prior in Tabs(true))
+                        await CloseTabAsync(prior, token).ConfigureAwait(false);
+                }
+                else
+                {
+                    var currentTaskTabs = Tabs(true);
+                    if (currentTaskTabs.Count >= 4)
+                        throw new InvalidOperationException("A browser task can open at most 4 tabs at once. Close or switch an existing tab first.");
+                }
             }
 
             var size = Volatile.Read(ref _preferredViewport);
@@ -993,6 +1031,7 @@ internal sealed class ChromeBrowserPage
     public BrowserViewportSize? ViewportSize { get; private set; }
     public int ViewportRevision { get; private set; }
     public event Action<ChromeBrowserPage>? CursorChanged;
+    public event Action<ChromeBrowserPage>? ViewportChanged;
 
     public ComputerUseCursor? Cursor
     {
@@ -1016,9 +1055,11 @@ internal sealed class ChromeBrowserPage
     internal void UpdateNativeViewportSize(BrowserViewportSize size)
     {
         if (ViewportSize == size) return;
-        Cursor = null;
+        // Preserve the active virtual cursor across pane resizes so semantic actions and
+        // ambient thinking/observing visuals never flicker or vanish while dragging the splitter.
         ViewportSize = size;
         ViewportRevision++;
+        ViewportChanged?.Invoke(this);
     }
 
     public void SetAgentInputActive(bool active) => _session?.SetAgentInputActive(TabId, active);
@@ -1067,9 +1108,9 @@ internal sealed class ChromeBrowserPage
                 mobile = false
             }, token).ConfigureAwait(false);
         }
-        Cursor = null;
         ViewportSize = size;
         ViewportRevision++;
+        ViewportChanged?.Invoke(this);
     }
 
     public async ValueTask<ViewportLease> LockViewportAsync(CancellationToken token)

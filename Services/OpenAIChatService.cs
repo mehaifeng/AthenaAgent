@@ -1547,7 +1547,7 @@ public class OpenAIChatService : IChatService
                         ? FunctionResult.FailureResult("Function registry is not available.")
                         : await _functionRegistry.ExecuteAsync(call.FunctionName, call.Arguments);
 
-                    repeatedToolFailures.Record(call.FunctionName, call.Arguments, toolResult.Success);
+                    repeatedToolFailures.Record(call.FunctionName, call.Arguments, toolResult.Success, toolResult.Message);
 
                     if (call.FunctionName == "execute_program") finishedPrograms[call.Id] = toolResult;
 

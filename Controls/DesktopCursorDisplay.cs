@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading.Tasks;
 using Athena.UI.Services.ComputerUse;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Platform;
 using Avalonia.Threading;
@@ -170,22 +173,31 @@ internal sealed class DesktopCursorDisplay : IDesktopCursorDisplay
 }
 
 /// <summary>
-/// Owned, click-through floating cursor overlay bound directly to the Athena host window (never globally
-/// topmost) so it stays strictly above the embedded CEF child view yet beneath any unrelated third-party
-/// app covering Athena, without polluting CDP page screenshots or mutating page DOM.
+/// Owned floating cursor and protective interaction-shield overlay bound directly to the Athena host
+/// window's browser surface region (never globally topmost). While AI is actively operating a task tab,
+/// the overlay disables OS click-through and paints a subtle low-contrast glass shield so accidental
+/// human clicks/scrolls cannot disturb the webpage; when paused for takeover/handoff, click-through
+/// is restored immediately so the user can interact directly with the real CEF page.
 /// </summary>
 internal sealed class BrowserCursorOverlay : IDisposable
 {
-    private DesktopCursorDisplay.CursorWindow? _window;
+    private BrowserSurfaceCursorWindow? _window;
     private bool _unavailable;
 
-    public void Show(Window owner, PixelRect screenRegion, double coordinateScale, ComputerUseCursor cursor)
+    public void Show(
+        Window owner,
+        PixelRect screenRegion,
+        double coordinateScale,
+        ComputerUseCursor cursor,
+        bool blockUserInput = false,
+        string? shieldBadgeText = null,
+        string? shieldBlockedHintText = null)
     {
         if (_unavailable || CefNativeBridge.IsHeadlessRuntime) return;
         try
         {
-            _window ??= new DesktopCursorDisplay.CursorWindow(desktopWide: false);
-            _window.PresentInRegion(screenRegion, coordinateScale, cursor, owner);
+            _window ??= new BrowserSurfaceCursorWindow();
+            _window.PresentInRegion(screenRegion, coordinateScale, cursor, owner, blockUserInput, shieldBadgeText, shieldBlockedHintText);
         }
         catch (Exception ex)
         {
@@ -202,5 +214,200 @@ internal sealed class BrowserCursorOverlay : IDisposable
     {
         _window?.Close();
         _window = null;
+    }
+
+    private sealed class BrowserSurfaceCursorWindow : Window
+    {
+        private readonly SurfaceGlyph _glyph = new();
+        private readonly DispatcherTimer _timer = new(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
+        private PixelRect? _lastRegion;
+        private double _lastScale;
+        private bool _configured;
+        private bool? _lastClickThrough;
+
+        internal BrowserSurfaceCursorWindow()
+        {
+            Title = "Athena Browser Computer Use Overlay";
+            Width = 1;
+            Height = 1;
+            CanResize = CanMinimize = CanMaximize = false;
+            ShowActivated = Focusable = false;
+            IsHitTestVisible = false;
+            Topmost = false;
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            WindowDecorations = WindowDecorations.None;
+            Background = TransparencyBackgroundFallback = Brushes.Transparent;
+            TransparencyLevelHint = [WindowTransparencyLevel.Transparent];
+            Content = _glyph;
+            _glyph.BlockedInteractionPulseRequested += () =>
+            {
+                if (!_timer.IsEnabled) _timer.Start();
+            };
+            _timer.Tick += (_, _) => Tick();
+            Closed += (_, _) => _timer.Stop();
+        }
+
+        internal void PresentInRegion(
+            PixelRect screenRegion,
+            double coordinateScale,
+            ComputerUseCursor cursor,
+            Window owner,
+            bool blockUserInput,
+            string? shieldBadgeText,
+            string? shieldBlockedHintText)
+        {
+            if (screenRegion.Width <= 0 || screenRegion.Height <= 0)
+            {
+                HideCursor();
+                return;
+            }
+
+            var scale = coordinateScale > 0 ? coordinateScale : 1d;
+            if (!_configured)
+            {
+                DesktopCursorPlatform.MakeClickThrough(this, desktopWide: false);
+                ShowInTaskbar = false;
+                _configured = true;
+                _lastClickThrough = true;
+            }
+
+            var wantClickThrough = !blockUserInput;
+            if (_lastClickThrough != wantClickThrough)
+            {
+                _lastClickThrough = wantClickThrough;
+                IsHitTestVisible = blockUserInput;
+                _glyph.IsHitTestVisible = blockUserInput;
+                DesktopCursorPlatform.SetClickThrough(this, wantClickThrough);
+            }
+
+            if (_lastRegion != screenRegion || Math.Abs(_lastScale - scale) > 0.0001)
+            {
+                _lastRegion = screenRegion;
+                _lastScale = scale;
+                var origin = new PixelPoint(screenRegion.X, screenRegion.Y);
+                if (Position != origin) Position = origin;
+                var dipWidth = Math.Max(1d, screenRegion.Width / scale);
+                var dipHeight = Math.Max(1d, screenRegion.Height / scale);
+                if (Math.Abs(Width - dipWidth) > 0.5) Width = dipWidth;
+                if (Math.Abs(Height - dipHeight) > 0.5) Height = dipHeight;
+            }
+
+            _glyph.CursorState = cursor;
+            _glyph.BlockUserInput = blockUserInput;
+            _glyph.ShieldBadgeText = shieldBadgeText;
+            _glyph.ShieldBlockedHintText = shieldBlockedHintText;
+            _glyph.InvalidateVisual();
+
+            if (!IsVisible)
+            {
+                Show(owner);
+                // Re-apply click-through mode right after first Show() so macOS/Win32/X11 honor it on the mapped window.
+                DesktopCursorPlatform.SetClickThrough(this, wantClickThrough);
+            }
+
+            if (cursor.IsAnimating || _glyph.HasActiveBlockedPulse)
+            {
+                if (!_timer.IsEnabled) _timer.Start();
+            }
+            else
+            {
+                _timer.Stop();
+            }
+        }
+
+        internal void HideCursor()
+        {
+            _timer.Stop();
+            if (IsVisible) Hide();
+        }
+
+        private void Tick()
+        {
+            _glyph.InvalidateVisual();
+            if (_glyph.CursorState?.IsAnimating != true && !_glyph.HasActiveBlockedPulse)
+                _timer.Stop();
+        }
+    }
+
+    private sealed class SurfaceGlyph : Control
+    {
+        private const double BlockedPulseDurationSeconds = 1.1;
+        private long _blockedPulseTimestamp;
+
+        internal ComputerUseCursor? CursorState;
+        internal bool BlockUserInput;
+        internal string? ShieldBadgeText;
+        internal string? ShieldBlockedHintText;
+        internal event Action? BlockedInteractionPulseRequested;
+
+        internal bool HasActiveBlockedPulse => GetBlockedPulse() > 0.001;
+
+        public SurfaceGlyph()
+        {
+            PointerPressed += OnBlockedPointerEvent;
+            PointerMoved += OnAbsorbPointerMove;
+            PointerReleased += OnAbsorbPointerEvent;
+            PointerWheelChanged += OnBlockedPointerEvent;
+        }
+
+        private void OnBlockedPointerEvent(object? sender, RoutedEventArgs e)
+        {
+            if (!BlockUserInput) return;
+            e.Handled = true;
+            _blockedPulseTimestamp = Stopwatch.GetTimestamp();
+            InvalidateVisual();
+            BlockedInteractionPulseRequested?.Invoke();
+        }
+
+        private void OnAbsorbPointerMove(object? sender, PointerEventArgs e)
+        {
+            if (BlockUserInput) e.Handled = true;
+        }
+
+        private void OnAbsorbPointerEvent(object? sender, RoutedEventArgs e)
+        {
+            if (BlockUserInput) e.Handled = true;
+        }
+
+        private double GetBlockedPulse()
+        {
+            if (_blockedPulseTimestamp == 0) return 0;
+            var elapsed = Stopwatch.GetElapsedTime(_blockedPulseTimestamp).TotalSeconds;
+            if (elapsed >= BlockedPulseDurationSeconds)
+            {
+                _blockedPulseTimestamp = 0;
+                return 0;
+            }
+            // Hold briefly at peak then ease out smoothly so the user can read the locked hint clearly.
+            if (elapsed < 0.35) return 1.0;
+            var t = (elapsed - 0.35) / (BlockedPulseDurationSeconds - 0.35);
+            return Math.Clamp(1.0 - t * t, 0, 1);
+        }
+
+        public override void Render(DrawingContext context)
+        {
+            if (Bounds.Width <= 0 || Bounds.Height <= 0)
+                return;
+            var viewport = new Rect(Bounds.Size);
+            if (BlockUserInput)
+            {
+                var pulse = GetBlockedPulse();
+                var label = pulse > 0.05 && !string.IsNullOrWhiteSpace(ShieldBlockedHintText)
+                    ? ShieldBlockedHintText
+                    : ShieldBadgeText;
+                ComputerUseCursorDrawing.DrawInteractionShield(context, viewport, label, pulse);
+            }
+            if (CursorState is not { } cursor)
+                return;
+            var (nx, ny) = cursor.Position;
+            var hotspot = new Point(
+                Math.Clamp(nx * viewport.Width, 0, Math.Max(0, viewport.Width - 1)),
+                Math.Clamp(ny * viewport.Height, 0, Math.Max(0, viewport.Height - 1)));
+            Rect? highlight = cursor.HighlightRect is { } hr
+                ? new Rect(hr.Left * viewport.Width, hr.Top * viewport.Height,
+                    hr.Width * viewport.Width, hr.Height * viewport.Height)
+                : null;
+            ComputerUseCursorDrawing.Draw(context, hotspot, viewport, cursor, highlight);
+        }
     }
 }

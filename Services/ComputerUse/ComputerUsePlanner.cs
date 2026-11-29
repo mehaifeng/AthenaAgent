@@ -5,6 +5,7 @@ using OpenAI.Chat;
 using OpenAI.Responses;
 using Serilog;
 using System;
+using System.ClientModel;
 using System.ClientModel.Primitives;
 using System.Collections.Generic;
 using System.Globalization;
@@ -22,32 +23,32 @@ internal sealed class ComputerUsePlanner
     private const int BrowserOutputTokens = 4096;
     private const int BrowserRetryOutputTokens = 8192;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
-    private static readonly BinaryData BrowserActionSchema = BinaryData.FromString("""
+    internal static readonly BinaryData BrowserActionSchema = BinaryData.FromString("""
         {
           "type": "object",
           "properties": {
             "action": { "type": "string", "enum": ["click", "type_text", "press_key", "scroll", "navigate", "handoff", "finish"] },
-            "element": { "type": ["integer", "null"], "description": "The numbered control index from the latest observation." },
-            "x": { "type": ["number", "null"], "description": "Horizontal position in screenshot pixels." },
-            "y": { "type": ["number", "null"], "description": "Vertical position in screenshot pixels." },
-            "text": { "type": ["string", "null"] },
-            "key": { "type": ["string", "null"] },
-            "direction": { "type": ["string", "null"] },
-            "url": { "type": ["string", "null"] },
+            "element": { "anyOf": [{ "type": "integer", "description": "The numbered control index from the latest observation." }, { "type": "null" }] },
+            "x": { "anyOf": [{ "type": "number", "description": "Horizontal position in screenshot pixels." }, { "type": "null" }] },
+            "y": { "anyOf": [{ "type": "number", "description": "Vertical position in screenshot pixels." }, { "type": "null" }] },
+            "text": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+            "key": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+            "direction": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+            "url": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
             "success": { "type": "boolean" },
-            "summary": { "type": ["string", "null"] }
+            "summary": { "anyOf": [{ "type": "string" }, { "type": "null" }] }
           },
           "required": ["action", "element", "x", "y", "text", "key", "direction", "url", "success", "summary"],
           "additionalProperties": false
         }
         """);
 
-    private static readonly BinaryData DesktopActionSchema = BinaryData.FromString("""
+    internal static readonly BinaryData DesktopActionSchema = BinaryData.FromString("""
         {"type":"object","properties":{
             "action":{"type":"string","enum":["click","double_click","right_click","type_text","press_key","scroll","finish"]},
-            "x":{"type":["number","null"]},"y":{"type":["number","null"]},"text":{"type":["string","null"]},
-            "key":{"type":["string","null"]},"direction":{"type":["string","null"]},
-            "success":{"type":"boolean"},"summary":{"type":["string","null"]}},
+            "x":{"anyOf":[{"type":"number"},{"type":"null"}]},"y":{"anyOf":[{"type":"number"},{"type":"null"}]},"text":{"anyOf":[{"type":"string"},{"type":"null"}]},
+            "key":{"anyOf":[{"type":"string"},{"type":"null"}]},"direction":{"anyOf":[{"type":"string"},{"type":"null"}]},
+            "success":{"type":"boolean"},"summary":{"anyOf":[{"type":"string"},{"type":"null"}]}},
          "required":["action","x","y","text","key","direction","success","summary"],"additionalProperties":false}
         """);
 
@@ -128,20 +129,30 @@ internal sealed class ComputerUsePlanner
         Never ask the user to paste credentials into chat. Finish with success false if the goal cannot be completed.
         """;
 
-    private readonly EffectiveOpenAiModel _model;
+    private EffectiveOpenAiModel _model;
     private readonly ChatClient? _chat;
     private readonly int _timeout;
     private readonly string _goal;
     private readonly bool _browser;
     private readonly PipelineTransport? _transport;
-    private readonly bool _structuredOutput;
+    private bool _structuredOutput;
     private readonly bool _deepSeekResponses;
     private readonly int _actionRetryCount;
+    private readonly Action? _onStructuredOutputRejected;
+    private readonly Action<ReasoningEffort>? _onEffortResolved;
+    private readonly IReadOnlyList<ReasoningEffort> _effortChain;
+    private int _effortIndex;
+    private bool _effortChanged;
     private string _browserProgress = "";
     private readonly Dictionary<string, string> _browserPageNotes = new(StringComparer.Ordinal);
 
+    internal bool StructuredOutputRejected { get; private set; }
+    internal ReasoningEffort ActiveEffort => _model.Effort;
+
     public ComputerUsePlanner(RoleModelRequest request, string goal, bool browser,
-        PipelineTransport? transport = null, int actionRetryCount = EmbeddedBrowserSettings.DefaultActionRetryCount, bool desktop = false)
+        PipelineTransport? transport = null, int actionRetryCount = EmbeddedBrowserSettings.DefaultActionRetryCount,
+        bool desktop = false, Action? onStructuredOutputRejected = null,
+        Action<ReasoningEffort>? onEffortResolved = null)
     {
         _desktop = desktop;
         _timeout = request.Timeout;
@@ -151,6 +162,9 @@ internal sealed class ComputerUsePlanner
         _structuredOutput = request.StructuredOutput;
         _deepSeekResponses = request.DeepSeekResponses;
         _actionRetryCount = actionRetryCount;
+        _onStructuredOutputRejected = onStructuredOutputRejected;
+        _onEffortResolved = onEffortResolved;
+        _effortChain = ModelRoleProbeService.BuildEffortFallbackChain(request.Model.Effort, preferFast: true);
         _model = request.Model with { MaxOutputTokens = BrowserOutputTokens };
         _model.ValidateChatRole(AiModelRole.ComputerUse);
         if (!ResponsesCallHelpers.ShouldUseResponses(_model))
@@ -239,6 +253,8 @@ internal sealed class ComputerUsePlanner
         var prompt = _desktop ? DesktopInstructions : BrowserInstructions;
         var schema = _desktop ? DesktopActionSchema : BrowserActionSchema;
         string? problem = null;
+        var pendingStructuredFallback = false;
+        var effortFallbacksUsed = 0;
         for (var attempt = 0; attempt <= _actionRetryCount; attempt++)
         {
             token.ThrowIfCancellationRequested();
@@ -249,19 +265,33 @@ internal sealed class ComputerUsePlanner
                 : "";
             var maxOutput = retry ? BrowserRetryOutputTokens : model.MaxOutputTokens;
             ResponseResult? response = null;
+            string? rawReply = null;
             try
             {
                 if (_chat is not null)
                 {
                     var options = new ChatCompletionOptions { MaxOutputTokenCount = maxOutput };
+                    ApplyChatEffort(options, model.Effort);
                     if (_structuredOutput)
                         options.ResponseFormat = ChatResponseFormat.CreateJsonSchemaFormat("computer_use_action", schema,
                             jsonSchemaIsStrict: true);
                     var reply = (await _chat.CompleteChatAsync([new SystemChatMessage(prompt + instructions),
                         observation], options, token).ConfigureAwait(false)).Value;
+                    if (pendingStructuredFallback)
+                    {
+                        pendingStructuredFallback = false;
+                        StructuredOutputRejected = true;
+                        _onStructuredOutputRejected?.Invoke();
+                    }
+                    if (_effortChanged)
+                    {
+                        _effortChanged = false;
+                        _onEffortResolved?.Invoke(_model.Effort);
+                    }
                     if (reply.FinishReason == ChatFinishReason.Length)
                         throw new BrowserDecisionFormatException("The response reached its output limit before it finished.");
-                    return ReadScreenAction(string.Concat(reply.Content.Select(part => part.Text)), _desktop);
+                    rawReply = string.Concat(reply.Content.Select(part => part.Text));
+                    return ReadScreenAction(rawReply, _desktop);
                 }
                 var input = ResponsesCallHelpers.CreateOptions(model, prompt + instructions, null, maxOutput);
                 if (_structuredOutput)
@@ -271,25 +301,140 @@ internal sealed class ComputerUsePlanner
                     };
                 ResponsesCallHelpers.AddInputItems(input, [observation]);
                 response = (await client!.CreateResponseAsync(input, token).ConfigureAwait(false)).Value;
-                return ReadScreenAction(ReadResponseText(response), _desktop);
+                if (IsEmptyIncompleteResponse(response) && effortFallbacksUsed < _effortChain.Count && TryAdvanceEffort($"Responses returned empty status=incomplete for effort={model.Effort}"))
+                {
+                    effortFallbacksUsed++;
+                    attempt--;
+                    continue;
+                }
+                if (pendingStructuredFallback)
+                {
+                    pendingStructuredFallback = false;
+                    StructuredOutputRejected = true;
+                    _onStructuredOutputRejected?.Invoke();
+                }
+                if (_effortChanged)
+                {
+                    _effortChanged = false;
+                    _onEffortResolved?.Invoke(_model.Effort);
+                }
+                rawReply = ReadResponseText(response);
+                return ReadScreenAction(rawReply, _desktop);
+            }
+            catch (ClientResultException exception) when (ShouldFallbackWithoutStructuredOutput(exception)
+                && _model.Effort != ReasoningEffort.Auto
+                && effortFallbacksUsed < _effortChain.Count
+                && (LooksLikeEffortRejection(exception) || !_structuredOutput)
+                && TryAdvanceEffort($"HTTP {exception.Status}: {ProviderErrorClassifier.Sanitize(exception.Message)}"))
+            {
+                effortFallbacksUsed++;
+                attempt--;
+            }
+            catch (ClientResultException exception) when (_structuredOutput && ShouldFallbackWithoutStructuredOutput(exception))
+            {
+                _structuredOutput = false;
+                pendingStructuredFallback = true;
+                Log.Warning(
+                    "Computer Use provider rejected structured output schema (HTTP {Status}); retrying without structured output: {Error}",
+                    exception.Status, ProviderErrorClassifier.Sanitize(exception.Message));
+                attempt--;
             }
             catch (JsonException exception)
             {
                 problem = exception is BrowserDecisionFormatException ? exception.Message
                     : "The provider returned an invalid browser decision response.";
-                Log.Debug("Browser action output was unusable at step {Step}, attempt {Attempt}. Status={Status}, Reason={Reason}, OutputTokens={OutputTokens}, ReasoningTokens={ReasoningTokens}, Problem={Problem}",
+                var preview = rawReply is null ? "(none)" : Clip(rawReply.Replace('\n', ' ').Replace('\r', ' '), 300);
+                Log.Debug("Browser action output was unusable at step {Step}, attempt {Attempt}. Status={Status}, Reason={Reason}, OutputTokens={OutputTokens}, ReasoningTokens={ReasoningTokens}, Problem={Problem}, Preview={Preview}",
                     step + 1, attempt + 1, response?.Status, response?.IncompleteStatusDetails?.Reason,
-                    response?.Usage?.OutputTokenCount, response?.Usage?.OutputTokenDetails?.ReasoningTokenCount, problem);
+                    response?.Usage?.OutputTokenCount, response?.Usage?.OutputTokenDetails?.ReasoningTokenCount, problem, preview);
             }
         }
         throw new InvalidOperationException($"The Computer Use model could not return a usable action. It reached the configured retry limit ({_actionRetryCount}). {problem}");
     }
 
+    private bool TryAdvanceEffort(string reason)
+    {
+        if (_effortIndex + 1 >= _effortChain.Count)
+            return false;
+        var previous = _model.Effort;
+        _effortIndex++;
+        var next = _effortChain[_effortIndex];
+        _model = _model with { Effort = next };
+        _effortChanged = true;
+        Log.Warning("Computer Use reasoning effort {Previous} failed ({Reason}); switching to {Next} for model {Model}",
+            previous, reason, next, _model.Model);
+        return true;
+    }
+
+    internal static void ApplyChatEffort(ChatCompletionOptions options, ReasoningEffort effort)
+    {
+        if (effort == ReasoningEffort.Auto) return;
+        options.ReasoningEffortLevel = effort switch
+        {
+            ReasoningEffort.None => ChatReasoningEffortLevel.None,
+            ReasoningEffort.Minimal => ChatReasoningEffortLevel.Minimal,
+            ReasoningEffort.Low => ChatReasoningEffortLevel.Low,
+            ReasoningEffort.High => ChatReasoningEffortLevel.High,
+            ReasoningEffort.XHigh => (ChatReasoningEffortLevel)"xhigh",
+            ReasoningEffort.Max => (ChatReasoningEffortLevel)"max",
+            _ => ChatReasoningEffortLevel.Medium
+        };
+    }
+
+    internal static bool IsEmptyIncompleteResponse(ResponseResult response) =>
+        response.Status == ResponseStatus.Incomplete
+        && response.OutputItems.Count == 0
+        && response.IncompleteStatusDetails?.Reason != ResponseIncompleteStatusReason.MaxOutputTokens;
+
+    internal static bool LooksLikeEffortRejection(ClientResultException exception)
+    {
+        var msg = exception.Message;
+        return msg.Contains("reasoning", StringComparison.OrdinalIgnoreCase)
+            || msg.Contains("effort", StringComparison.OrdinalIgnoreCase)
+            || msg.Contains("thinking", StringComparison.OrdinalIgnoreCase)
+            || msg.Contains("internal maas", StringComparison.OrdinalIgnoreCase)
+            || msg.Contains("unsupported parameter", StringComparison.OrdinalIgnoreCase)
+            || msg.Contains("invalid value", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool ShouldFallbackWithoutStructuredOutput(ClientResultException exception) =>
+        exception.Status is 400 or 422
+        && new ProviderErrorClassifier().Classify(exception).Category == Interfaces.ProviderErrorCategory.InvalidRequest;
+
+    internal static string StripLeadingThinkBlock(string text)
+    {
+        var body = text.Trim();
+        if (body.StartsWith('{')) return body;
+        var thinkEnd = body.LastIndexOf("</think>", StringComparison.OrdinalIgnoreCase);
+        if (thinkEnd >= 0)
+        {
+            var after = body[(thinkEnd + "</think>".Length)..].Trim();
+            if (body.StartsWith("<think>", StringComparison.OrdinalIgnoreCase)
+                || (after.Length > 0 && !body.Contains('{', StringComparison.Ordinal))
+                || JsonExtraction.TryExtractFirstJsonObject(after, out _))
+                return after;
+        }
+        else if (body.StartsWith("<think>", StringComparison.OrdinalIgnoreCase))
+        {
+            return string.Empty;
+        }
+        return body;
+    }
+
     private static string ReadResponseText(ResponseResult response)
     {
-        if (response.Status == ResponseStatus.Incomplete
-            && response.IncompleteStatusDetails?.Reason == ResponseIncompleteStatusReason.MaxOutputTokens)
-            throw new BrowserDecisionFormatException("The response reached its output limit before it finished.");
+        if (response.Status == ResponseStatus.Incomplete)
+        {
+            if (response.IncompleteStatusDetails?.Reason == ResponseIncompleteStatusReason.MaxOutputTokens)
+                throw new BrowserDecisionFormatException("The response reached its output limit before it finished.");
+            var reason = response.IncompleteStatusDetails?.Reason?.ToString() ?? "unspecified";
+            throw new BrowserDecisionFormatException($"The model response ended incomplete ({reason}) before producing a complete action.");
+        }
+        if (response.Status == ResponseStatus.Failed)
+        {
+            var errMsg = ProviderErrorClassifier.Sanitize(response.Error?.Message ?? "provider returned status=failed");
+            throw new BrowserDecisionFormatException($"The model response failed ({errMsg}).");
+        }
         if (response.Status is not (null or ResponseStatus.Completed))
             throw new InvalidOperationException($"The Computer Use model response ended with status {response.Status}.");
         if (response.OutputItems.OfType<MessageResponseItem>().SelectMany(message => message.Content)
@@ -303,8 +448,9 @@ internal sealed class ComputerUsePlanner
 
     internal static ComputerUseAction ReadScreenAction(string text, bool desktop)
     {
-        if (!JsonExtraction.TryExtractFirstJsonObject(text, out var json))
-            throw new BrowserDecisionFormatException(string.IsNullOrWhiteSpace(text)
+        var cleaned = StripLeadingThinkBlock(text);
+        if (!JsonExtraction.TryExtractFirstJsonObject(cleaned, out var json))
+            throw new BrowserDecisionFormatException(string.IsNullOrWhiteSpace(cleaned)
                 ? "The model returned no action text."
                 : "The model did not return a complete action JSON object.");
         using var document = JsonDocument.Parse(json);

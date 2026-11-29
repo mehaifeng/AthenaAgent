@@ -442,10 +442,10 @@ public class FunctionRegistry : IFunctionRegistry
             });
 
         RegisterFunction("run_computer_task", computerUseFunctions.RunComputerTaskAsync,
-            "Operates the current foreground desktop across applications and dialogs. No window selection is needed. "
-            + "Use startingUrl for a known website, or target=browser for the current built-in browser page. "
-            + "The browser can navigate to HTTP(S) addresses during the task. Put the user's requested address-bar navigation in the instruction. "
-            + "The call returns the task result when it finishes. Prefer web_search for ordinary public research.",
+            "Operates the built-in browser or the foreground desktop. "
+            + "For any browser task, ALWAYS provide a complete HTTP(S) startingUrl when opening a website (or when no browser page is open yet); omit startingUrl only when continuing on an already-open built-in browser page. "
+            + "The browser can navigate, fill forms, filter, switch tabs, and extract tables/text autonomously. "
+            + "If run_computer_task fails or times out, check data.partialProgress and reuse any visited URLs, recordedNotes, recentExtracts, and lastObservedPage directly (or continue from lastObservedPage.url) instead of starting over. If it fails due to a provider/model error or cancellation, do not loop blindly — report the blocker to the user. Prefer web_search for ordinary public research.",
             new
             {
                 type = "object",

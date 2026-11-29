@@ -1872,6 +1872,10 @@
     <x:String x:Key="Browser.TaskEmpty">在主对话发起网页任务后，这里会显示网页和 AI 光标</x:String>
     <x:String x:Key="Browser.InvalidAddress">请输入 HTTP 或 HTTPS 网址。</x:String>
     <x:String x:Key="Browser.Observing">正在查看网页</x:String>
+    <x:String x:Key="Browser.Thinking">正在思考规划下一步</x:String>
+    <x:String x:Key="Browser.Scrolling">正在滚动网页</x:String>
+    <x:String x:Key="Browser.Waiting">正在等待页面响应</x:String>
+    <x:String x:Key="Browser.Extracting">正在提取页面数据</x:String>
     <x:String x:Key="Browser.Address">网址</x:String>
     <x:String x:Key="Browser.Navigating">正在通过地址栏打开网页</x:String>
     <x:String x:Key="ComputerUse.DesktopTitle">桌面操作</x:String>
@@ -1949,7 +1953,13 @@
     <system:String x:Key="Browser.RestoreSplitView">恢复分屏视图</system:String>
     <system:String x:Key="Browser.TakeOver">接管</system:String>
     <system:String x:Key="Browser.Resume">继续</system:String>
+    <system:String x:Key="Browser.StopTask">停止</system:String>
     <system:String x:Key="Browser.Paused">已暂停，等待你的操作</system:String>
+    <system:String x:Key="Browser.HandoffTitle">需要你的操作 · 任务已暂停</system:String>
+    <system:String x:Key="Browser.TakeoverTitle">已接管浏览器 · 任务已暂停</system:String>
+    <system:String x:Key="Browser.ShieldActive">AI 操作中 · 已防误触锁定</system:String>
+    <system:String x:Key="Browser.ShieldBlockedHint">AI 正在操作 · 点击「接管」后可手动交互</system:String>
+    <system:String x:Key="Browser.PausedHint">在页面完成操作后点击「继续」恢复任务（长时间无操作将自动超时结束）。</system:String>
     <system:String x:Key="Browser.Interaction.Required">此网页需要你操作。</system:String>
     <system:String x:Key="Browser.Upload">选择上传文件</system:String>
     <system:String x:Key="Browser.AllFiles">所有文件</system:String>

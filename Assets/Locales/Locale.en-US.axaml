@@ -1872,6 +1872,10 @@
     <x:String x:Key="Browser.TaskEmpty">Start a browser task in the conversation to see the page and AI cursor here</x:String>
     <x:String x:Key="Browser.InvalidAddress">Enter an HTTP or HTTPS address.</x:String>
     <x:String x:Key="Browser.Observing">Observing webpage</x:String>
+    <x:String x:Key="Browser.Thinking">Planning next steps</x:String>
+    <x:String x:Key="Browser.Scrolling">Scrolling webpage</x:String>
+    <x:String x:Key="Browser.Waiting">Waiting for webpage</x:String>
+    <x:String x:Key="Browser.Extracting">Extracting page data</x:String>
     <x:String x:Key="Browser.Address">Web address</x:String>
     <x:String x:Key="Browser.Navigating">Navigating to address</x:String>
     <x:String x:Key="ComputerUse.DesktopTitle">Desktop computer use</x:String>
@@ -1949,7 +1953,13 @@
     <system:String x:Key="Browser.RestoreSplitView">Restore split view</system:String>
     <system:String x:Key="Browser.TakeOver">Take over</system:String>
     <system:String x:Key="Browser.Resume">Resume</system:String>
+    <system:String x:Key="Browser.StopTask">Stop</system:String>
     <system:String x:Key="Browser.Paused">Paused for your input</system:String>
+    <system:String x:Key="Browser.HandoffTitle">Action needed · Task paused</system:String>
+    <system:String x:Key="Browser.TakeoverTitle">Browser taken over · Task paused</system:String>
+    <system:String x:Key="Browser.ShieldActive">AI active · Input locked</system:String>
+    <system:String x:Key="Browser.ShieldBlockedHint">AI is operating · Click Take over to interact</system:String>
+    <system:String x:Key="Browser.PausedHint">Complete your action in the page, then click Resume to continue (auto-stops if idle).</system:String>
     <system:String x:Key="Browser.Interaction.Required">The website needs your input.</system:String>
     <system:String x:Key="Browser.Upload">Choose files to upload</system:String>
     <system:String x:Key="Browser.AllFiles">All files</system:String>

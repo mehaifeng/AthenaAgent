@@ -501,6 +501,8 @@ internal static class CefNativeBridge
         return _setMuted(tabId, muted ? 1 : 0) != 0;
     }
 
+    private static readonly TimeSpan DefaultDevToolsTimeout = TimeSpan.FromSeconds(20);
+
     internal static async Task<JsonElement> SendDevToolsAsync(int tabId, string method, object parameters, CancellationToken token)
     {
         EnsureActive();
@@ -522,7 +524,16 @@ internal static class CefNativeBridge
             {
                 Marshal.FreeHGlobal(buf);
             }
-            return await tcs.Task.WaitAsync(token).ConfigureAwait(false);
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+            limit.CancelAfter(DefaultDevToolsTimeout);
+            try
+            {
+                return await tcs.Task.WaitAsync(limit.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            {
+                throw new ChromeDevToolsException($"Browser DevTools command '{method}' timed out after {(int)DefaultDevToolsTimeout.TotalSeconds}s.");
+            }
         }
         finally
         {

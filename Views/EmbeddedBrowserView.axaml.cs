@@ -61,6 +61,7 @@ public sealed partial class EmbeddedBrowserView : UserControl
     }
 
     internal ComputerUseCursor? ActiveCursor { get; private set; }
+    internal bool IsInteractionShieldActive { get; private set; }
     internal bool IsRightTabEdgeFaded { get; private set; }
     internal bool IsLeftTabEdgeFaded { get; private set; }
 
@@ -118,6 +119,7 @@ public sealed partial class EmbeddedBrowserView : UserControl
         if (_page is not null)
         {
             _page.CursorChanged -= OnCursorChanged;
+            _page.ViewportChanged -= OnCursorChanged;
             _page = null;
         }
         _model?.DetachSurface();
@@ -203,7 +205,9 @@ public sealed partial class EmbeddedBrowserView : UserControl
                 UpdateTabStripEdgeFade();
             }, DispatcherPriority.Render);
         }
-        else if (e.PropertyName == nameof(EmbeddedBrowserViewModel.CanTakeOver))
+        else if (e.PropertyName is nameof(EmbeddedBrowserViewModel.CanTakeOver)
+                 or nameof(EmbeddedBrowserViewModel.CanResume)
+                 or nameof(EmbeddedBrowserViewModel.IsTaskInteractionLocked))
         {
             RefreshCursor();
         }
@@ -480,10 +484,18 @@ public sealed partial class EmbeddedBrowserView : UserControl
 
         if (!ReferenceEquals(page, _page))
         {
-            if (_page is not null) _page.CursorChanged -= OnCursorChanged;
+            if (_page is not null)
+            {
+                _page.CursorChanged -= OnCursorChanged;
+                _page.ViewportChanged -= OnCursorChanged;
+            }
             _page = page;
             _lastHeadlessSize = null;
-            if (_page is not null) _page.CursorChanged += OnCursorChanged;
+            if (_page is not null)
+            {
+                _page.CursorChanged += OnCursorChanged;
+                _page.ViewportChanged += OnCursorChanged;
+            }
         }
 
         if (_model is not null)
@@ -544,8 +556,21 @@ public sealed partial class EmbeddedBrowserView : UserControl
 
     private void RefreshCursor()
     {
-        var cursor = CanShowSurface && _model?.CanTakeOver == true ? _page?.Cursor : null;
+        var viewingTaskTab = CanShowSurface && _page?.IsTask == true;
+        var lockInteraction = viewingTaskTab && _model?.IsTaskInteractionLocked == true;
+        var showPausedCursor = viewingTaskTab && _model?.CanResume == true;
+        var cursor = lockInteraction
+            ? (_page?.Cursor ?? ComputerUseCursor.Observe(null))
+            : (showPausedCursor ? _page?.Cursor : null);
+
+        var wasLocked = IsInteractionShieldActive;
+        IsInteractionShieldActive = lockInteraction;
         ActiveCursor = cursor;
+
+        // Release native CEF keyboard focus immediately when locking the page for AI execution.
+        if (lockInteraction && !wasLocked)
+            _model?.SetSurfaceFocus(false);
+
         if (cursor is null || _owner is null || BrowserSurface.Bounds is not { Width: > 0, Height: > 0 } bounds)
         {
             _cursorOverlay.Hide();
@@ -556,6 +581,13 @@ public sealed partial class EmbeddedBrowserView : UserControl
         var bottomRight = BrowserSurface.PointToScreen(new Point(bounds.Width, bounds.Height));
         var region = new PixelRect(topLeft, bottomRight);
         var scale = OperatingSystem.IsMacOS() ? 1d : _owner.RenderScaling;
-        _cursorOverlay.Show(_owner, region, scale, cursor);
+        _cursorOverlay.Show(
+            _owner,
+            region,
+            scale,
+            cursor,
+            blockUserInput: lockInteraction,
+            shieldBadgeText: _model?.ShieldBadgeText,
+            shieldBlockedHintText: _model?.ShieldBlockedHintText);
     }
 }
