@@ -303,16 +303,19 @@ internal static class ModelRoleProbeTests
 
     private static async Task RespondAsync(HttpListenerContext context, string model, int status, CancellationToken token)
     {
-        using var response = context.Response;
-        response.StatusCode = status;
-        response.ContentType = "application/json";
         var body = status == 200 ? JsonSerializer.Serialize(new
         {
             id = "chat_model_rows", @object = "chat.completion", model,
             choices = new[] { new { index = 0, message = new { role = "assistant", content = "OK" }, finish_reason = "stop" } }
         }) : "{\"error\":{\"message\":\"Rejected key second-secret\"}}";
-        try { await response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(body), token); }
-        catch (HttpListenerException) { /* Settings changes may have cancelled the old request. */ }
+        try
+        {
+            using var response = context.Response;
+            response.StatusCode = status;
+            response.ContentType = "application/json";
+            await response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(body), token);
+        }
+        catch (HttpListenerException) { /* Settings changes may have cancelled the old request (including on Windows HTTP.sys Dispose). */ }
     }
 
     private static void Check(bool condition, string message)

@@ -3468,10 +3468,14 @@ static async Task ServeBrowserFixtureAsync(HttpListener listener, CancellationTo
                 _ => "<title>Manual browsing</title><p>Browsing remains available.</p>"
             };
             var bytes = Encoding.UTF8.GetBytes(html);
-            using var response = request.Response;
-            response.ContentType = "text/html; charset=utf-8";
-            response.ContentLength64 = bytes.Length;
-            await response.OutputStream.WriteAsync(bytes, token).ConfigureAwait(false);
+            try
+            {
+                using var response = request.Response;
+                response.ContentType = "text/html; charset=utf-8";
+                response.ContentLength64 = bytes.Length;
+                await response.OutputStream.WriteAsync(bytes, token).ConfigureAwait(false);
+            }
+            catch (HttpListenerException) when (!token.IsCancellationRequested) { }
         }
     }
     catch (Exception exception) when (exception is OperationCanceledException or HttpListenerException or ObjectDisposedException) { }

@@ -704,14 +704,16 @@ internal static class BrowserRuntimeTests
             while (!token.IsCancellationRequested)
             {
                 var request = await listener.GetContextAsync().WaitAsync(token);
-                using var response = request.Response;
-                var path = request.Request.Url?.AbsolutePath;
-                var html = "";
-                if (path == "/login")
+                try
                 {
-                    response.AppendHeader("Set-Cookie", "authentication=fixture; Path=/; Max-Age=600; HttpOnly; SameSite=Lax");
-                    html = "<title>Signed in</title><script>localStorage.setItem('fixture','ready')</script><p>Signed in";
-                }
+                    using var response = request.Response;
+                    var path = request.Request.Url?.AbsolutePath;
+                    var html = "";
+                    if (path == "/login")
+                    {
+                        response.AppendHeader("Set-Cookie", "authentication=fixture; Path=/; Max-Age=600; HttpOnly; SameSite=Lax");
+                        html = "<title>Signed in</title><script>localStorage.setItem('fixture','ready')</script><p>Signed in";
+                    }
                 else if (path == "/download")
                 {
                     response.AppendHeader("Content-Disposition", "attachment; filename=fixture.txt");
@@ -833,6 +835,8 @@ internal static class BrowserRuntimeTests
                 }
                 response.ContentType ??= "text/html; charset=utf-8";
                 await response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(html), token);
+                }
+                catch (HttpListenerException) when (!token.IsCancellationRequested) { }
             }
         }
         catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException or OperationCanceledException) { }
