@@ -24,6 +24,9 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      - name: Install native CEF bridge build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev
+
       - name: Build local PTC packages (no publication)
         run: bash Libraries/Ptc/scripts/build-local-feed.sh
 
