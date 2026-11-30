@@ -1,3 +1,7 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
 #include "athena_cef_abi.h"
 #include "cef_bridge_platform.h"
 

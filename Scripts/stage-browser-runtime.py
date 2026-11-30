@@ -235,7 +235,7 @@ def build_windows(sdk_dir: Path, build_dir: Path, rid: str, api_version: int) ->
     bridge_out = build_dir / "athena_cef_bridge.dll"
     helper_out = build_dir / "athena_cef_helper.exe"
     libcef = sdk_dir / "Release/libcef.lib"
-    flags = f'/std:c++20 /O2 /MD /EHsc /DCEF_API_VERSION={api_version} /DATHENA_CEF_BRIDGE_BUILD /DUNICODE /D_UNICODE /I"{sdk_dir}" /I"{BRIDGE_SRC}"'
+    flags = f'/std:c++20 /O2 /MD /EHsc /DCEF_API_VERSION={api_version} /DATHENA_CEF_BRIDGE_BUILD /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /I"{sdk_dir}" /I"{BRIDGE_SRC}"'
     cmd_bridge = (
         f'cl /nologo {flags} /LD "{BRIDGE_SRC / "cef_bridge_core.cpp"}" "{BRIDGE_SRC / "cef_bridge_win.cpp"}" '
         f'/Fe:"{bridge_out}" /link "{libcef}" user32.lib'
@@ -252,9 +252,12 @@ def build_windows(sdk_dir: Path, build_dir: Path, rid: str, api_version: int) ->
         batch = build_dir / "build_cef_bridge.cmd"
         batch.write_text(
             "@echo off\n"
-            f'call "{vcvars}" {arch} || exit /b %errorlevel%\n'
-            f"{cmd_bridge} || exit /b %errorlevel%\n"
-            f"{cmd_helper} || exit /b %errorlevel%\n",
+            f'call "{vcvars}" {arch}\n'
+            "if errorlevel 1 exit /b %errorlevel%\n"
+            f"{cmd_bridge}\n"
+            "if errorlevel 1 exit /b %errorlevel%\n"
+            f"{cmd_helper}\n"
+            "if errorlevel 1 exit /b %errorlevel%\n",
             encoding="utf-8",
             newline="\r\n",
         )
