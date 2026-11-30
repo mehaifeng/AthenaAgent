@@ -27,6 +27,7 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
     private ChromeBrowserPage? _lastPage;
     private byte[]? _latestTaskFrameImage;
     private IDisposable? _noticeTimeout;
+    private IDisposable? _zoomHideTimeout;
     private bool _handlingInteraction;
     private bool _updatingTabs;
     private bool _addressEditing;
@@ -43,6 +44,9 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
     [ObservableProperty] private BrowserTabItemViewModel? _activePage;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPrompt))]
     private BrowserUserPrompt? _prompt;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(ZoomPercentText)), NotifyPropertyChangedFor(nameof(ZoomResetToolTip))]
+    private int _zoomPercent = 100;
+    [ObservableProperty] private bool _showZoomIndicator;
 
     public EmbeddedBrowserViewModel(
         EmbeddedBrowser browser,
@@ -62,6 +66,7 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
         _browser.InteractionRequested += OnInteractionRequested;
         _browser.DownloadCompleted += OnDownloadCompleted;
         _browser.UserInteracted += OnBrowserUserInteracted;
+        _browser.ZoomChanged += OnBrowserZoomChanged;
         _computerUse.ProgressChanged += OnProgress;
         _localization.LanguageChanged += OnLanguageChanged;
     }
@@ -95,6 +100,10 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
     public string FullViewToggleTip => IsFullView
         ? T("Browser.ExitFullView", "Exit full view")
         : T("Browser.EnterFullView", "Enter full view");
+    public string ZoomPercentText => $"{ZoomPercent}%";
+    public string ZoomResetToolTip => string.Format(
+        T("Browser.ZoomResetTip", "Zoom: {0}% (click to reset to 100%)"),
+        ZoomPercent);
     internal ChromeBrowserPage? CurrentPage => _browser.ActivePage;
     internal string RuntimeDirectory => _browser.RuntimeDirectory;
 
@@ -104,6 +113,7 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
         _browser.UpdateSurface(parentHandle, size, visible, displayedPage);
     internal void DetachSurface() => _browser.DetachSurface();
     internal void SetSurfaceFocus(bool focused) => _browser.SetSurfaceFocus(focused);
+    internal void PollActiveZoom() => _browser.QueryActiveZoom();
     internal void SetAddressEditing(bool editing)
     {
         _addressEditing = editing;
@@ -138,6 +148,7 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
     {
         if (_disposed) return;
         OnPropertyChanged(nameof(FullViewToggleTip));
+        OnPropertyChanged(nameof(ZoomResetToolTip));
         RefreshPage();
     });
 
@@ -229,6 +240,7 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
             OnPropertyChanged(nameof(CurrentPage));
             OnPropertyChanged(nameof(HasPage));
             OnPropertyChanged(nameof(HasLivePage));
+            SyncZoomForSelectedPage(selected);
         }
 
         // Closing the last remaining tab closes the browser pane (and exits full view if active),
@@ -377,6 +389,27 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
 
     [RelayCommand]
     private Task ReloadAsync() => WithLivePageAsync((page, token) => page.Driver.CallAsync("Page.reload", new { }, token));
+
+    [RelayCommand]
+    private void ZoomIn()
+    {
+        if (CurrentPage is not { IsPlaceholder: false } page || IsTaskInteractionLocked) return;
+        _browser.ZoomTab(page, 1);
+    }
+
+    [RelayCommand]
+    private void ZoomOut()
+    {
+        if (CurrentPage is not { IsPlaceholder: false } page || IsTaskInteractionLocked) return;
+        _browser.ZoomTab(page, -1);
+    }
+
+    [RelayCommand]
+    private void ZoomReset()
+    {
+        if (CurrentPage is not { IsPlaceholder: false } page || IsTaskInteractionLocked) return;
+        _browser.ZoomTab(page, 0);
+    }
 
     [RelayCommand]
     private Task NewTabAsync()
@@ -707,6 +740,43 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
         });
     }
 
+    private void SyncZoomForSelectedPage(ChromeBrowserPage? page)
+    {
+        _zoomHideTimeout?.Dispose();
+        _zoomHideTimeout = null;
+        if (page is { IsPlaceholder: false })
+        {
+            ZoomPercent = page.ZoomPercent;
+            ShowZoomIndicator = ZoomPercent != 100;
+        }
+        else
+        {
+            ZoomPercent = 100;
+            ShowZoomIndicator = false;
+        }
+    }
+
+    private void OnBrowserZoomChanged(ChromeBrowserPage page) => Dispatcher.UIThread.Post(() =>
+    {
+        if (_disposed || !ReferenceEquals(page, CurrentPage) || page.IsPlaceholder)
+            return;
+
+        var next = page.ZoomPercent;
+        ZoomPercent = next;
+        _zoomHideTimeout?.Dispose();
+        _zoomHideTimeout = null;
+        ShowZoomIndicator = true;
+        if (next == 100)
+        {
+            _zoomHideTimeout = DispatcherTimer.RunOnce(() =>
+            {
+                _zoomHideTimeout = null;
+                if (!_disposed && ZoomPercent == 100)
+                    ShowZoomIndicator = false;
+            }, TimeSpan.FromSeconds(2));
+        }
+    });
+
     private void OnDownloadCompleted(string name, bool success, bool task) => Dispatcher.UIThread.Post(() =>
     {
         if (_disposed) return;
@@ -736,10 +806,12 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
         _browser.InteractionRequested -= OnInteractionRequested;
         _browser.DownloadCompleted -= OnDownloadCompleted;
         _browser.UserInteracted -= OnBrowserUserInteracted;
+        _browser.ZoomChanged -= OnBrowserZoomChanged;
         _computerUse.ProgressChanged -= OnProgress;
         _localization.LanguageChanged -= OnLanguageChanged;
         Prompt?.Confirmation.TrySetResult(false);
         _noticeTimeout?.Dispose();
+        _zoomHideTimeout?.Dispose();
         _lifetime.Cancel();
         _lifetime.Dispose();
     }

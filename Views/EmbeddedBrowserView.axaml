@@ -63,6 +63,22 @@
             <Setter Property="Padding" Value="0"/>
             <Setter Property="CornerRadius" Value="4"/>
         </Style>
+        <Style Selector="Button.browser-zoom-step">
+            <Setter Property="Width" Value="22"/>
+            <Setter Property="Height" Value="24"/>
+            <Setter Property="MinWidth" Value="22"/>
+            <Setter Property="MinHeight" Value="24"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="CornerRadius" Value="4"/>
+        </Style>
+        <Style Selector="Button.browser-zoom-value">
+            <Setter Property="MinWidth" Value="42"/>
+            <Setter Property="Height" Value="24"/>
+            <Setter Property="MinHeight" Value="24"/>
+            <Setter Property="Padding" Value="4,0"/>
+            <Setter Property="CornerRadius" Value="4"/>
+            <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Caption}"/>
+        </Style>
     </UserControl.Styles>
 
     <Border x:Name="BrowserPanelBorder"
@@ -241,7 +257,7 @@
             </Grid>
 
             <!-- Row 1: Navigation toolbar (locked while AI actively drives a task tab) -->
-            <Grid Grid.Row="1" Margin="9,0,9,6" ColumnDefinitions="Auto,Auto,Auto,*" ColumnSpacing="4"
+            <Grid Grid.Row="1" Margin="9,0,9,6" ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="4"
                   IsVisible="{Binding !IsConversationTabSelected}"
                   IsEnabled="{Binding !IsTaskInteractionLocked}">
                 <Button Classes="icon-plain" Content="‹" Command="{Binding BackCommand}"
@@ -258,6 +274,37 @@
                         <KeyBinding Gesture="Enter" Command="{Binding NavigateCommand}"/>
                     </TextBox.KeyBindings>
                 </TextBox>
+                <Border x:Name="ZoomControlsBar"
+                        Grid.Column="4"
+                        IsVisible="{Binding ShowZoomIndicator}"
+                        VerticalAlignment="Center"
+                        Height="30"
+                        Padding="2,0"
+                        CornerRadius="6"
+                        BorderThickness="1"
+                        BorderBrush="{DynamicResource App.SurfaceBorder}"
+                        Background="{DynamicResource App.HoverOverlayFaded}">
+                    <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                        <Button x:Name="ZoomOutButton"
+                                Classes="icon-plain browser-zoom-step"
+                                Content="−"
+                                Command="{Binding ZoomOutCommand}"
+                                ToolTip.Tip="{loc:Loc Browser.ZoomOut}"
+                                AutomationProperties.Name="{loc:Loc Browser.ZoomOut}"/>
+                        <Button x:Name="ZoomResetButton"
+                                Classes="icon-plain browser-zoom-value"
+                                Content="{Binding ZoomPercentText}"
+                                Command="{Binding ZoomResetCommand}"
+                                ToolTip.Tip="{Binding ZoomResetToolTip}"
+                                AutomationProperties.Name="{Binding ZoomResetToolTip}"/>
+                        <Button x:Name="ZoomInButton"
+                                Classes="icon-plain browser-zoom-step"
+                                Content="+"
+                                Command="{Binding ZoomInCommand}"
+                                ToolTip.Tip="{loc:Loc Browser.ZoomIn}"
+                                AutomationProperties.Name="{loc:Loc Browser.ZoomIn}"/>
+                    </StackPanel>
+                </Border>
             </Grid>
 
             <!-- Row 2: Non-overlapping info banner row: never clipped by native CEF child window airspace -->

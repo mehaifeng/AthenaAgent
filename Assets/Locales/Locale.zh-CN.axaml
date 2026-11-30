@@ -1868,6 +1868,9 @@
     <x:String x:Key="Browser.Back">后退</x:String>
     <x:String x:Key="Browser.Forward">前进</x:String>
     <x:String x:Key="Browser.Reload">刷新网页</x:String>
+    <x:String x:Key="Browser.ZoomIn">放大网页</x:String>
+    <x:String x:Key="Browser.ZoomOut">缩小网页</x:String>
+    <x:String x:Key="Browser.ZoomResetTip">缩放比例：{0}%（点击重置为 100%）</x:String>
     <x:String x:Key="Browser.Empty">输入网址或从对话打开链接</x:String>
     <x:String x:Key="Browser.TaskEmpty">在主对话发起网页任务后，这里会显示网页和 AI 光标</x:String>
     <x:String x:Key="Browser.InvalidAddress">请输入 HTTP 或 HTTPS 网址。</x:String>

@@ -51,6 +51,7 @@ typedef struct AthenaCefCallbacks {
     void (*on_user_interaction)(void* user_data, int32_t tab_id);
     void (*on_site_data_cleared)(void* user_data, int32_t request_id, int32_t ok);
     void (*on_schedule_pump_work)(void* user_data, int64_t delay_ms);
+    void (*on_zoom_changed)(void* user_data, int32_t tab_id, double zoom_level);
 } AthenaCefCallbacks;
 
 ATHENA_CEF_API int32_t athena_cef_preload_library(const char* framework_dir);
@@ -76,6 +77,9 @@ ATHENA_CEF_API void athena_cef_go_back(int32_t tab_id);
 ATHENA_CEF_API void athena_cef_go_forward(int32_t tab_id);
 ATHENA_CEF_API void athena_cef_reload(int32_t tab_id);
 ATHENA_CEF_API int32_t athena_cef_set_muted(int32_t tab_id, int32_t muted);
+ATHENA_CEF_API void athena_cef_zoom(int32_t tab_id, int32_t command);
+ATHENA_CEF_API void athena_cef_set_zoom_level(int32_t tab_id, double zoom_level);
+ATHENA_CEF_API void athena_cef_query_zoom(int32_t tab_id);
 
 ATHENA_CEF_API int32_t athena_cef_send_devtools(int32_t tab_id, int32_t message_id,
                                                 const char* json_utf8, int32_t json_len);

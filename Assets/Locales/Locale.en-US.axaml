@@ -1868,6 +1868,9 @@
     <x:String x:Key="Browser.Back">Back</x:String>
     <x:String x:Key="Browser.Forward">Forward</x:String>
     <x:String x:Key="Browser.Reload">Reload</x:String>
+    <x:String x:Key="Browser.ZoomIn">Zoom in</x:String>
+    <x:String x:Key="Browser.ZoomOut">Zoom out</x:String>
+    <x:String x:Key="Browser.ZoomResetTip">Zoom: {0}% (click to reset to 100%)</x:String>
     <x:String x:Key="Browser.Empty">Enter a URL or open a link from chat</x:String>
     <x:String x:Key="Browser.TaskEmpty">Start a browser task in the conversation to see the page and AI cursor here</x:String>
     <x:String x:Key="Browser.InvalidAddress">Enter an HTTP or HTTPS address.</x:String>

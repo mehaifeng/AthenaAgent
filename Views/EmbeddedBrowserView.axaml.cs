@@ -45,6 +45,7 @@ public sealed partial class EmbeddedBrowserView : UserControl
     private Bitmap? _frozenPreviewBitmap;
     private ChromeBrowserPage? _frozenPreviewPage;
     private int _frozenPreviewVersion;
+    private DispatcherTimer? _zoomPollTimer;
     private bool _attached;
 
     // Tab edge fade state
@@ -91,6 +92,7 @@ public sealed partial class EmbeddedBrowserView : UserControl
         BrowserTabsControl.AddHandler(PointerMovedEvent, OnTabsPointerMoved, RoutingStrategies.Tunnel);
         BrowserTabsControl.AddHandler(PointerReleasedEvent, OnTabsPointerReleased, RoutingStrategies.Tunnel, handledEventsToo: true);
         BrowserTabsControl.AddHandler(PointerCaptureLostEvent, OnTabsPointerCaptureLost, RoutingStrategies.Bubble, handledEventsToo: true);
+        AddHandler(KeyDownEvent, OnBrowserKeyDown, RoutingStrategies.Tunnel);
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
@@ -122,6 +124,8 @@ public sealed partial class EmbeddedBrowserView : UserControl
         _headlessResizeCts?.Cancel();
         _headlessResizeCts?.Dispose();
         _headlessResizeCts = null;
+        UpdateZoomPollTimer(active: false);
+        _zoomPollTimer = null;
         ClearFrozenPreview();
         _cursorOverlay.Dispose();
         if (_page is not null)
@@ -540,7 +544,57 @@ public sealed partial class EmbeddedBrowserView : UserControl
             ClearFrozenPreview();
         }
 
+        UpdateZoomPollTimer(active: visible && page is { IsPlaceholder: false } && !CefNativeBridge.IsHeadlessRuntime);
         RefreshCursor();
+    }
+
+    private void UpdateZoomPollTimer(bool active)
+    {
+        if (!active)
+        {
+            _zoomPollTimer?.Stop();
+            return;
+        }
+        if (_zoomPollTimer is null)
+        {
+            _zoomPollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+            _zoomPollTimer.Tick += (_, _) =>
+            {
+                if (_attached && CanShowSurface && _model is { HasLivePage: true })
+                    _model.PollActiveZoom();
+            };
+        }
+        if (!_zoomPollTimer.IsEnabled)
+            _zoomPollTimer.Start();
+    }
+
+    private void OnBrowserKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (_model is null || !_model.HasLivePage || _model.IsTaskInteractionLocked || AddressBox.IsFocused)
+            return;
+
+        var mods = e.KeyModifiers;
+        var primaryMod = OperatingSystem.IsMacOS()
+            ? mods.HasFlag(KeyModifiers.Meta) && !mods.HasFlag(KeyModifiers.Control) && !mods.HasFlag(KeyModifiers.Alt)
+            : mods.HasFlag(KeyModifiers.Control) && !mods.HasFlag(KeyModifiers.Alt) && !mods.HasFlag(KeyModifiers.Meta);
+        if (!primaryMod)
+            return;
+
+        if (e.Key is Key.OemPlus or Key.Add)
+        {
+            _model.ZoomInCommand.Execute(null);
+            e.Handled = true;
+        }
+        else if (e.Key is Key.OemMinus or Key.Subtract)
+        {
+            _model.ZoomOutCommand.Execute(null);
+            e.Handled = true;
+        }
+        else if (!mods.HasFlag(KeyModifiers.Shift) && e.Key is Key.D0 or Key.NumPad0)
+        {
+            _model.ZoomResetCommand.Execute(null);
+            e.Handled = true;
+        }
     }
 
     private bool ShouldFreezeBehindOverlay(out ChromeBrowserPage? livePage)

@@ -71,6 +71,7 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
     internal event Action<BrowserInteraction>? InteractionRequested;
     internal event Action<string, bool, bool>? DownloadCompleted;
     internal event Action<ChromeBrowserPage>? UserInteracted;
+    internal event Action<ChromeBrowserPage>? ZoomChanged;
 
     internal void SetPreferredViewport(BrowserViewportSize size) => Volatile.Write(ref _preferredViewport, size);
 
@@ -199,6 +200,8 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
             else _browsingPage = page;
         }
         SyncSurfaceToPages();
+        if (!page.IsPlaceholder && _session is { IsOpen: true } session)
+            session.QueryZoom(page.TabId);
         PagesChanged?.Invoke();
     }
 
@@ -223,20 +226,55 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
         PagesChanged?.Invoke();
     }
 
+    internal void ZoomTab(ChromeBrowserPage page, int command)
+    {
+        if (page.IsPlaceholder) return;
+        if (_session is { IsOpen: true } session)
+        {
+            session.Zoom(page.TabId, command);
+            return;
+        }
+        // In-memory test tabs have no CEF session; step through Chromium's preset zoom stops directly.
+        var nextLevel = ChromeBrowserPage.StepPresetZoomLevel(page.ZoomLevel, command);
+        page.UpdateZoomLevel(nextLevel);
+        ZoomChanged?.Invoke(page);
+    }
+
+    internal void QueryActiveZoom()
+    {
+        if (ActivePage is { IsPlaceholder: false } page && _session is { IsOpen: true } session)
+            session.QueryZoom(page.TabId);
+    }
+
     internal async Task CloseTabsAsync(IEnumerable<ChromeBrowserPage> pages, CancellationToken token)
     {
         var snapshot = pages.ToArray();
+        List<Task>? liveCloses = null;
         foreach (var page in snapshot)
         {
             token.ThrowIfCancellationRequested();
-            try
+            if (page.IsPlaceholder || _session is not { IsOpen: true })
             {
-                await CloseTabAsync(page, token).ConfigureAwait(false);
+                await CloseTabSafeAsync(page, token).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is ChromeDevToolsException or InvalidOperationException)
+            else
             {
-                Log.Debug("Skipping already-closed browser tab {TabId}: {Error}", page.Id, ex.Message);
+                (liveCloses ??= []).Add(CloseTabSafeAsync(page, token));
             }
+        }
+        if (liveCloses is { Count: > 0 })
+            await Task.WhenAll(liveCloses).ConfigureAwait(false);
+    }
+
+    private async Task CloseTabSafeAsync(ChromeBrowserPage page, CancellationToken token)
+    {
+        try
+        {
+            await CloseTabAsync(page, token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is ChromeDevToolsException or InvalidOperationException)
+        {
+            Log.Debug("Skipping already-closed browser tab {TabId}: {Error}", page.Id, ex.Message);
         }
     }
 
@@ -750,6 +788,18 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
             return;
         }
 
+        if (evt.Kind == CefBridgeEventKind.ZoomChanged)
+        {
+            ChromeBrowserPage? page;
+            lock (_pagesGate) _pages.TryGetValue(id, out page);
+            if (page is not null)
+            {
+                page.UpdateZoomLevel(evt.ZoomLevel);
+                ZoomChanged?.Invoke(page);
+            }
+            return;
+        }
+
         if (evt.Kind == CefBridgeEventKind.Interaction)
         {
             bool isTask;
@@ -996,6 +1046,9 @@ internal sealed record BrowserViewportSize(int Width, int Height, double Scale =
 [SuppressMessage("Design", "CA1001", Justification = "No wait handle is created and a viewport lease may complete after the tab closes.")]
 internal sealed class ChromeBrowserPage
 {
+    private static readonly int[] PresetZoomPercents =
+        [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
+
     private readonly SemaphoreSlim _viewportGate = new(1, 1);
     private readonly CefNativeSession? _session;
     private Uri _address = EmbeddedBrowser.Blank;
@@ -1003,6 +1056,7 @@ internal sealed class ChromeBrowserPage
     private int _isMuted;
     private int _canGoBack;
     private int _canGoForward;
+    private double _zoomLevel;
     private ComputerUseCursor? _cursor;
 
     public ChromeBrowserPage(string id, int tabId, bool task, string? opener, ChromeDevTools driver,
@@ -1028,6 +1082,8 @@ internal sealed class ChromeBrowserPage
     public bool IsMuted => Volatile.Read(ref _isMuted) != 0;
     public bool CanGoBack => Volatile.Read(ref _canGoBack) != 0;
     public bool CanGoForward => Volatile.Read(ref _canGoForward) != 0;
+    public double ZoomLevel => Volatile.Read(ref _zoomLevel);
+    public int ZoomPercent => ZoomLevelToPercent(ZoomLevel);
     public BrowserViewportSize? ViewportSize { get; private set; }
     public int ViewportRevision { get; private set; }
     public event Action<ChromeBrowserPage>? CursorChanged;
@@ -1046,6 +1102,41 @@ internal sealed class ChromeBrowserPage
     public void UpdateAddress(Uri target) => Volatile.Write(ref _address, target);
     public void UpdateTitle(string title) => Volatile.Write(ref _title, title);
     public void UpdateMuted(bool muted) => Volatile.Write(ref _isMuted, muted ? 1 : 0);
+    public void UpdateZoomLevel(double zoomLevel) =>
+        Volatile.Write(ref _zoomLevel, double.IsFinite(zoomLevel) ? zoomLevel : 0d);
+
+    internal static int ZoomLevelToPercent(double zoomLevel)
+    {
+        if (!double.IsFinite(zoomLevel) || Math.Abs(zoomLevel) < 1e-4)
+            return 100;
+        var factor = Math.Pow(1.2, zoomLevel);
+        return Math.Clamp((int)Math.Round(factor * 100.0, MidpointRounding.AwayFromZero), 25, 500);
+    }
+
+    internal static double StepPresetZoomLevel(double currentZoomLevel, int command)
+    {
+        if (command == 0)
+            return 0d;
+        var current = ZoomLevelToPercent(currentZoomLevel);
+        var nextPercent = current;
+        if (command > 0)
+        {
+            nextPercent = PresetZoomPercents[^1];
+            foreach (var preset in PresetZoomPercents)
+            {
+                if (preset > current) { nextPercent = preset; break; }
+            }
+        }
+        else
+        {
+            nextPercent = PresetZoomPercents[0];
+            for (var i = PresetZoomPercents.Length - 1; i >= 0; i--)
+            {
+                if (PresetZoomPercents[i] < current) { nextPercent = PresetZoomPercents[i]; break; }
+            }
+        }
+        return nextPercent == 100 ? 0d : Math.Log(nextPercent / 100.0) / Math.Log(1.2);
+    }
     public void UpdateNavigationState(bool canGoBack, bool canGoForward)
     {
         Volatile.Write(ref _canGoBack, canGoBack ? 1 : 0);
