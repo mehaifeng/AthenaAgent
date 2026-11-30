@@ -249,8 +249,16 @@ def build_windows(sdk_dir: Path, build_dir: Path, rid: str, api_version: int) ->
         subprocess.run(cmd_helper, shell=True, check=True, cwd=str(build_dir))
     else:
         vcvars, arch = find_windows_vcvars(rid)
-        script = f'call "{vcvars}" {arch} && {cmd_bridge} && {cmd_helper}'
-        subprocess.run(["cmd", "/c", script], check=True, cwd=str(build_dir))
+        batch = build_dir / "build_cef_bridge.cmd"
+        batch.write_text(
+            "@echo off\n"
+            f'call "{vcvars}" {arch} || exit /b %errorlevel%\n'
+            f"{cmd_bridge} || exit /b %errorlevel%\n"
+            f"{cmd_helper} || exit /b %errorlevel%\n",
+            encoding="utf-8",
+            newline="\r\n",
+        )
+        subprocess.run(["cmd", "/c", str(batch)], check=True, cwd=str(build_dir))
 
 
 def stage_mac(sdk_dir: Path, build_dir: Path, dest: Path, version: str) -> None:

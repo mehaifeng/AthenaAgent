@@ -1095,7 +1095,9 @@ struct AppBox : RefBox<AppBox, cef_app_t> {
         };
         add_val("ozone-platform", "x11");
         add_val("disable-features", "Vulkan");
-        if (!box->headless_mode) {
+        if (box->headless_mode) {
+            add_val("password-store", "basic");
+        } else {
             double detected_scale = athena_cef::PlatformDetectDeviceScaleFactor();
             if (detected_scale > 0.0 && std::fabs(detected_scale - 1.0) > 0.01) {
                 std::ostringstream oss;
@@ -1114,6 +1116,17 @@ struct AppBox : RefBox<AppBox, cef_app_t> {
 
     static cef_browser_process_handler_t* CEF_CALLBACK GetBph(cef_app_t* self) {
         return static_cast<AppBox*>(RefBox::FromBase(&self->base))->bph.add_ref_out();
+    }
+};
+
+struct FlushCookiesCallbackBox : RefBox<FlushCookiesCallbackBox, cef_completion_callback_t> {
+    std::shared_ptr<std::atomic<bool>> done;
+    explicit FlushCookiesCallbackBox(std::shared_ptr<std::atomic<bool>> flag) : done(std::move(flag)) {
+        cef.on_complete = &OnComplete;
+    }
+    static void CEF_CALLBACK OnComplete(cef_completion_callback_t* self) {
+        auto* box = static_cast<FlushCookiesCallbackBox*>(RefBox::FromBase(&self->base));
+        if (box->done) box->done->store(true, std::memory_order_release);
     }
 };
 
@@ -1302,11 +1315,6 @@ ATHENA_CEF_API void athena_cef_shutdown(void) {
         if (empty) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    // Pump a few extra cycles so final renderer/cookie flushes finish cleanly.
-    for (int i = 0; i < 10; ++i) {
-        athena_cef::PlatformDoMessageLoopWork();
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
 #else
     for (int i = 0; i < 150; ++i) {
         bool empty = false;
@@ -1315,6 +1323,40 @@ ATHENA_CEF_API void athena_cef_shutdown(void) {
             empty = g.tabs.empty();
         }
         if (empty) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+#endif
+
+    // Flush pending cookie store writes before cef_shutdown so restart persistence stays reliable.
+    auto cookie_flushed = std::make_shared<std::atomic<bool>>(false);
+    RunOnUiThread([cookie_flushed]() {
+        auto ctx = CefHandle<cef_request_context_t>::Adopt(cef_request_context_get_global_context());
+        if (!ctx) {
+            cookie_flushed->store(true, std::memory_order_release);
+            return;
+        }
+        auto cm = CefHandle<cef_cookie_manager_t>::Adopt(ctx->get_cookie_manager(ctx.get(), nullptr));
+        if (!cm) {
+            cookie_flushed->store(true, std::memory_order_release);
+            return;
+        }
+        auto* cb = new FlushCookiesCallbackBox(cookie_flushed);
+        if (!cm->flush_store(cm.get(), &cb->cef)) {
+            cookie_flushed->store(true, std::memory_order_release);
+        }
+    });
+#if defined(__APPLE__)
+    for (int i = 0; i < 100 && !cookie_flushed->load(std::memory_order_acquire); ++i) {
+        athena_cef::PlatformDoMessageLoopWork();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    // Pump a few extra cycles so final renderer/storage flushes finish cleanly.
+    for (int i = 0; i < 10; ++i) {
+        athena_cef::PlatformDoMessageLoopWork();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+#else
+    for (int i = 0; i < 100 && !cookie_flushed->load(std::memory_order_acquire); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
 #endif
