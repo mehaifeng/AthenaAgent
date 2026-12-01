@@ -472,6 +472,7 @@ done
 bash "$REPO_ROOT/Libraries/Ptc/scripts/build-local-feed.sh"
 
 mkdir -p "$OUTPUT_DIR"
+OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 
 MANIFEST_PACKAGES=""
 MANIFEST_SEPARATOR=""
