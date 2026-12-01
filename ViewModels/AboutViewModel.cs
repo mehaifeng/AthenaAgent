@@ -111,6 +111,10 @@ public partial class AboutViewModel : ViewModelBase
             var publishedAt = checkResult.PublishedAt?.LocalDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.CurrentCulture)
                 ?? GetString("About.Update.UnknownDate", "Unknown");
             var releaseNotes = BuildReleaseNotesPreview(checkResult.ReleaseNotes);
+            var sizeNote = FormatDownloadSizeSummary(checkResult);
+            var details = string.IsNullOrEmpty(sizeNote)
+                ? releaseNotes
+                : $"{sizeNote}\n\n{releaseNotes}";
             var confirmMessage = string.Format(
                 CultureInfo.CurrentCulture,
                 GetString(
@@ -119,7 +123,7 @@ public partial class AboutViewModel : ViewModelBase
                 checkResult.CurrentVersion,
                 checkResult.LatestVersion,
                 publishedAt,
-                releaseNotes);
+                details);
 
             var confirmResult = await MessageBox.ShowAsync(
                 message: confirmMessage,
@@ -254,6 +258,16 @@ public partial class AboutViewModel : ViewModelBase
 
     private string FormatDownloadStatus(UpdateProgressInfo progress)
     {
+        if (progress.Progress.HasValue && progress.BytesReceived.HasValue && progress.TotalBytes is > 0)
+        {
+            return string.Format(
+                CultureInfo.CurrentCulture,
+                GetString("About.Update.Progress.Downloading.WithBytes", "Downloading update… {0:0}% ({1} / {2})"),
+                progress.Progress.Value * 100d,
+                FormatMegabytes(progress.BytesReceived.Value),
+                FormatMegabytes(progress.TotalBytes.Value));
+        }
+
         if (progress.Progress.HasValue)
         {
             return string.Format(
@@ -263,6 +277,33 @@ public partial class AboutViewModel : ViewModelBase
         }
 
         return GetString("About.Update.Progress.Downloading", "Downloading update package...");
+    }
+
+    private string FormatDownloadSizeSummary(UpdateCheckResult result)
+    {
+        if (result.DownloadBytes is not > 0)
+        {
+            return string.Empty;
+        }
+
+        var sizeText = FormatMegabytes(result.DownloadBytes.Value);
+        return result.IsIncrementalUpdate
+            ? string.Format(
+                CultureInfo.CurrentCulture,
+                GetString("About.Update.Available.SizeIncremental", "Download size: {0} (incremental update, BrowserRuntime unchanged)"),
+                sizeText)
+            : string.Format(
+                CultureInfo.CurrentCulture,
+                GetString("About.Update.Available.SizeFull", "Download size: {0}"),
+                sizeText);
+    }
+
+    private static string FormatMegabytes(long bytes)
+    {
+        var mb = bytes / (1024d * 1024d);
+        return mb >= 10d
+            ? string.Format(CultureInfo.InvariantCulture, "{0:0.0} MB", mb)
+            : string.Format(CultureInfo.InvariantCulture, "{0:0.00} MB", mb);
     }
 
     private void ResetUpdateProgress()

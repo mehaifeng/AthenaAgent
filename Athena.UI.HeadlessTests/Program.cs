@@ -228,6 +228,11 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "browser-runti
         "checking bundled browser persistence and input ownership", 120000);
     Environment.Exit(0);
 }
+if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "updater")
+{
+    PumpForCompletion(AppUpdateTests.RunAsync(), "verifying direct mirror signed manifest, incremental updates, Range resume and failover");
+    Environment.Exit(0);
+}
 if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "computer-use")
 {
     TestComputerUseToolPolicy();
@@ -256,6 +261,7 @@ if (Environment.GetEnvironmentVariable("ATHENA_OWL_TEST_ONLY") == "1")
     Environment.Exit(0);
 }
 TestMermaidMarkdownRendering();
+PumpForCompletion(AppUpdateTests.RunAsync(), "verifying direct mirror signed manifest, incremental updates, Range resume and failover");
 PumpForCompletion(DesktopPerformanceTests.RunMarkdownAsync(), "testing chat Markdown rendering");
 TestComputerUseToolPolicy();
 PumpForCompletion(DesktopComputerUseTests.VerifyNativeContractAsync(), "checking native desktop input contracts");

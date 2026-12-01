@@ -202,10 +202,11 @@
     <Content Include="../Assets/Providers/orcarouter.json"
              Link="Assets/Providers/orcarouter.json"
              CopyToOutputDirectory="PreserveNewest" />
-    <!-- 更新器的 .app 布局归位与包内版本读取；不链 Program.cs，它与本项目的入口点冲突。 -->
+    <!-- 更新器的 .app 布局归位、增量应用与包内版本读取；不链 Program.cs，它与本项目的入口点冲突。 -->
     <Compile Include="../Athena.Updater/MacAppBundle.cs" Link="Source/Updater/MacAppBundle.cs" />
     <Compile Include="../Athena.Updater/StagedPayload.cs" Link="Source/Updater/StagedPayload.cs" />
     <Compile Include="../Athena.Updater/UpdateFileCopier.cs" Link="Source/Updater/UpdateFileCopier.cs" />
+    <Compile Include="../Athena.Updater/UpdateApplier.cs" Link="Source/Updater/UpdateApplier.cs" />
     <!-- 游戏模式：城邦扫描、建筑汇总、布局账本、存档、差异、归属、意图校验都是纯函数（M1 起在 Services/GameMode，进应用）；
          合成夹具只是开发期数据，留在 Tools/GameMode/Polis，不进应用。 -->
     <Compile Include="../Services/GameMode/*.cs" Link="Source/Services/GameMode/%(Filename)%(Extension)" />

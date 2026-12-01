@@ -55,6 +55,15 @@ sha256_file() {
   die "Could not find shasum, sha256sum, or openssl to compute SHA-256."
 }
 
+file_size_bytes() {
+  wc -c < "$1" | tr -d '[:space:]'
+}
+
+browser_runtime_version() {
+  python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["version"])' \
+    "$REPO_ROOT/Services/ComputerUse/BrowserRuntime.json"
+}
+
 validate_rid() {
   case "$1" in
     osx-x64|osx-arm64|win-x64|win-arm64|linux-x64|linux-arm64)
@@ -178,6 +187,57 @@ archive_package() {
     # with `find -mindepth 1 -maxdepth 1` keeps the full tree (tar recurses into
     # the listed directories) but never writes the "./" record.
     find . -mindepth 1 -maxdepth 1 -print0 | tar -czf "$archive_path" --null -T -
+  )
+}
+
+archive_app_only_package() {
+  local rid="$1"
+  local package_dir="$2"
+  local archive_path="$3"
+  local archive_type
+
+  archive_type="$(archive_type_for_rid "$rid")"
+  rm -f "$archive_path"
+
+  if [ "$archive_type" = "zip" ]; then
+    require_command zip
+    (
+      cd "$package_dir"
+      zip -qr "$archive_path" . -x 'BrowserRuntime/*' 'BrowserRuntime'
+    )
+    return
+  fi
+
+  require_command tar
+  (
+    cd "$package_dir"
+    find . -mindepth 1 -maxdepth 1 ! -name 'BrowserRuntime' -print0 | tar -czf "$archive_path" --null -T -
+  )
+}
+
+archive_runtime_only_package() {
+  local rid="$1"
+  local package_dir="$2"
+  local archive_path="$3"
+  local archive_type
+
+  [ -d "$package_dir/BrowserRuntime" ] || die "Missing BrowserRuntime directory in $package_dir"
+  archive_type="$(archive_type_for_rid "$rid")"
+  rm -f "$archive_path"
+
+  if [ "$archive_type" = "zip" ]; then
+    require_command zip
+    (
+      cd "$package_dir"
+      zip -qr "$archive_path" BrowserRuntime
+    )
+    return
+  fi
+
+  require_command tar
+  (
+    cd "$package_dir"
+    tar -czf "$archive_path" BrowserRuntime
   )
 }
 
@@ -478,9 +538,27 @@ bash "$REPO_ROOT/Libraries/Ptc/scripts/build-local-feed.sh"
 mkdir -p "$OUTPUT_DIR"
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 
-MANIFEST_PACKAGES=""
-MANIFEST_SEPARATOR=""
+MANIFEST_PATH="$OUTPUT_DIR/update-manifest.json"
+PUBLISHED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+python3 - "$MANIFEST_PATH" "$VERSION" "$TAG" "$PUBLISHED_AT" "https://github.com/$REPO/releases/tag/$TAG" <<'PY'
+import json, pathlib, sys
+manifest_path, version, tag, published_at, notes_url = sys.argv[1:6]
+data = {
+    "schemaVersion": 2,
+    "version": version,
+    "tag": tag,
+    "publishedAt": published_at,
+    "releaseNotes": "",
+    "releaseNotesUrl": notes_url,
+    "preservePaths": ["AthenaData"],
+    "packages": {},
+    "installers": {},
+}
+pathlib.Path(manifest_path).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+PY
+
 ASSET_PATHS=()
+CEF_VERSION="$(browser_runtime_version)"
 
 echo "Releasing Athena $TAG"
 echo "Repo: $REPO"
@@ -498,6 +576,10 @@ for rid in "${PLATFORMS[@]}"; do
   archive_type="$(archive_type_for_rid "$rid")"
   archive_name="Athena-$rid.$archive_type"
   archive_path="$OUTPUT_DIR/$archive_name"
+  app_archive_name="Athena-app-$rid.$archive_type"
+  app_archive_path="$OUTPUT_DIR/$app_archive_name"
+  runtime_archive_name="Athena-runtime-$rid.$archive_type"
+  runtime_archive_path="$OUTPUT_DIR/$runtime_archive_name"
   entry_executable="$(entry_executable_for_rid "$rid")"
   updater_executable="$(updater_executable_for_rid "$rid")"
 
@@ -517,6 +599,8 @@ for rid in "${PLATFORMS[@]}"; do
 
   [ -f "$package_dir/$entry_executable" ] || die "Missing entry executable for $rid: $entry_executable"
   [ -f "$package_dir/updater/$updater_executable" ] || die "Missing updater executable for $rid: $updater_executable"
+  [ -f "$package_dir/BrowserRuntime/.cef-stamp" ] || die "Missing BrowserRuntime/.cef-stamp for $rid"
+  cef_stamp="$(tr -d '[:space:]' < "$package_dir/BrowserRuntime/.cef-stamp")"
 
   case "$rid" in
     win-*)
@@ -530,23 +614,31 @@ for rid in "${PLATFORMS[@]}"; do
     linux-*) package_desktop_integration "$package_dir" ;;
   esac
 
-  # --- tar.gz (always, for updater) ---
+  # --- Full archive (backward compat for <=1.11.0 updaters + Linux first-install) ---
   archive_package "$rid" "$package_dir" "$archive_path"
   sha256="$(sha256_file "$archive_path")"
+  full_size="$(file_size_bytes "$archive_path")"
   asset_url="https://github.com/$REPO/releases/download/$TAG/$archive_name"
-
   ASSET_PATHS+=("$archive_path")
-  MANIFEST_PACKAGES="${MANIFEST_PACKAGES}${MANIFEST_SEPARATOR}
-    \"${rid}\": {
-      \"url\": \"${asset_url}\",
-      \"sha256\": \"${sha256}\",
-      \"archiveType\": \"${archive_type}\",
-      \"entryExecutable\": \"${entry_executable}\"
-    }"
-  MANIFEST_SEPARATOR=","
 
-  echo "Created $archive_name"
-  echo "SHA256  $sha256"
+  # --- Split incremental archives (app-only + BrowserRuntime-only) ---
+  archive_app_only_package "$rid" "$package_dir" "$app_archive_path"
+  app_sha256="$(sha256_file "$app_archive_path")"
+  app_size="$(file_size_bytes "$app_archive_path")"
+  ASSET_PATHS+=("$app_archive_path")
+
+  archive_runtime_only_package "$rid" "$package_dir" "$runtime_archive_path"
+  runtime_sha256="$(sha256_file "$runtime_archive_path")"
+  runtime_size="$(file_size_bytes "$runtime_archive_path")"
+  ASSET_PATHS+=("$runtime_archive_path")
+
+  echo "Created $archive_name ($full_size bytes, sha256 $sha256)"
+  echo "Created $app_archive_name ($app_size bytes, sha256 $app_sha256)"
+  echo "Created $runtime_archive_name ($runtime_size bytes, sha256 $runtime_sha256, stamp ${cef_stamp:0:12})"
+
+  installer_name=""
+  installer_sha256=""
+  installer_size="0"
 
   # --- DMG (optional, macOS only, for first-time install) ---
   if [ "$DMG" -eq 1 ]; then
@@ -556,28 +648,71 @@ for rid in "${PLATFORMS[@]}"; do
         dmg_path="$OUTPUT_DIR/$dmg_name"
         create_dmg "$rid" "$package_dir" "$dmg_path" "$VERSION"
         ASSET_PATHS+=("$dmg_path")
-        echo "Created $dmg_name"
+        installer_name="$dmg_name"
+        installer_sha256="$(sha256_file "$dmg_path")"
+        installer_size="$(file_size_bytes "$dmg_path")"
+        echo "Created $dmg_name ($installer_size bytes, sha256 $installer_sha256)"
         ;;
       *)
         echo "Skipping DMG for $rid (not macOS)"
         ;;
     esac
   fi
-done
 
-MANIFEST_PATH="$OUTPUT_DIR/update-manifest.json"
-cat >"$MANIFEST_PATH" <<EOF
-{
-  "version": "$VERSION",
-  "releaseNotesUrl": "https://github.com/$REPO/releases/tag/$TAG",
-  "preservePaths": [
-    "AthenaData"
-  ],
-  "packages": {
-$MANIFEST_PACKAGES
-  }
+  case "$rid" in
+    linux-*)
+      installer_name="$archive_name"
+      installer_sha256="$sha256"
+      installer_size="$full_size"
+      ;;
+  esac
+
+  python3 - "$MANIFEST_PATH" "$rid" \
+    "$asset_url" "$sha256" "$full_size" "$archive_type" "$entry_executable" \
+    "$app_archive_name" "$app_sha256" "$app_size" \
+    "$CEF_VERSION" "$cef_stamp" "$runtime_archive_name" "$runtime_sha256" "$runtime_size" \
+    "$installer_name" "$installer_sha256" "$installer_size" <<'PY'
+import json, pathlib, sys
+(
+    manifest_path, rid,
+    full_url, full_sha, full_size, archive_type, entry_exe,
+    app_name, app_sha, app_size,
+    cef_ver, cef_stamp, rt_name, rt_sha, rt_size,
+    inst_name, inst_sha, inst_size,
+) = sys.argv[1:19]
+p = pathlib.Path(manifest_path)
+data = json.loads(p.read_text(encoding="utf-8"))
+data["packages"][rid] = {
+    "url": full_url,
+    "sha256": full_sha,
+    "size": int(full_size),
+    "archiveType": archive_type,
+    "entryExecutable": entry_exe,
+    "app": {
+        "url": app_name,
+        "sha256": app_sha,
+        "size": int(app_size),
+        "archiveType": archive_type,
+    },
+    "runtime": {
+        "version": cef_ver,
+        "stamp": cef_stamp,
+        "url": rt_name,
+        "sha256": rt_sha,
+        "size": int(rt_size),
+        "archiveType": archive_type,
+    },
 }
-EOF
+if inst_name:
+    data["installers"][rid] = {
+        "fileName": inst_name,
+        "url": inst_name,
+        "sha256": inst_sha,
+        "size": int(inst_size),
+    }
+p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+PY
+done
 
 echo
 echo "Generated manifest: $MANIFEST_PATH"

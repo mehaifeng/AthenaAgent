@@ -218,6 +218,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("recognizes a macOS bundle install directory", TestUpdaterResolvesBundleLayoutAsync),
     ("the updater preserves identical macOS files and installs changed bytes and modes", TestUpdaterCopyAsync),
     ("an in-app update writes the installed version into the bundle's Info.plist", TestUpdaterRewritesBundleVersionAsync),
+    ("the updater preserves BrowserRuntime on incremental updates and cleanly swaps CEF + symlinks on runtime updates", TestUpdaterIncrementalAndRuntimeSwapAsync),
     ("OrcaRouter PKCE material is S256-derived, url-safe and never reused", TestOrcaRouterPkceAsync),
     ("the shipped OrcaRouter endpoints parse, and a foreign host or plaintext url does not", TestOrcaRouterEndpointsAsync),
     ("an OrcaRouter connection is bound once per host and never repoints a chosen model", TestOrcaRouterProviderBindingAsync),
@@ -9504,6 +9505,133 @@ static Task TestUpdaterRewritesBundleVersionAsync()
         catch (IOException)
         {
             // 临时目录清理失败不影响断言结论，留给操作系统回收。
+        }
+    }
+}
+
+static Task TestUpdaterIncrementalAndRuntimeSwapAsync()
+{
+    var root = Path.Combine(Path.GetTempPath(), $"athena-updater-split-{Guid.NewGuid():N}");
+    Directory.CreateDirectory(root);
+    try
+    {
+        // 1. Flat install: incremental update preserves BrowserRuntime and AthenaData while updating app binaries.
+        var flatInstall = Path.Combine(root, "flat-install");
+        Directory.CreateDirectory(Path.Combine(flatInstall, "AthenaData"));
+        Directory.CreateDirectory(Path.Combine(flatInstall, "BrowserRuntime"));
+        File.WriteAllText(Path.Combine(flatInstall, "AthenaData", "config.json"), "{\"keep\":true}");
+        File.WriteAllText(Path.Combine(flatInstall, "BrowserRuntime", ".cef-stamp"), "stamp-v1");
+        File.WriteAllText(Path.Combine(flatInstall, "BrowserRuntime", "libcef.so"), "cef-binary-v1");
+        File.WriteAllText(Path.Combine(flatInstall, "Athena.UI.dll"), "app-v1");
+
+        var incStaging = Path.Combine(root, "inc-staging");
+        Directory.CreateDirectory(Path.Combine(incStaging, "AthenaData"));
+        File.WriteAllText(Path.Combine(incStaging, "AthenaData", "config.json"), "{\"overwrite\":true}");
+        File.WriteAllText(Path.Combine(incStaging, "Athena.UI.dll"), "app-v2");
+
+        Athena.Updater.UpdateApplier.ApplyUpdate(new Athena.Updater.UpdaterSession
+        {
+            InstallDirectory = flatInstall,
+            StagingDirectory = incStaging,
+            EntryExecutable = "Athena.UI",
+            Version = "1.12.0",
+            ReplaceBrowserRuntime = false,
+            PreservePaths = ["AthenaData", "BrowserRuntime"]
+        });
+
+        AssertEqual("app-v2", File.ReadAllText(Path.Combine(flatInstall, "Athena.UI.dll")), "增量更新必须覆盖主程序文件");
+        AssertEqual("{\"keep\":true}", File.ReadAllText(Path.Combine(flatInstall, "AthenaData", "config.json")), "增量更新必须保留 AthenaData");
+        AssertEqual("stamp-v1", File.ReadAllText(Path.Combine(flatInstall, "BrowserRuntime", ".cef-stamp")), "增量更新必须保留本地 BrowserRuntime");
+        AssertEqual("cef-binary-v1", File.ReadAllText(Path.Combine(flatInstall, "BrowserRuntime", "libcef.so")), "增量更新不得动到 CEF 运行时");
+
+        // 2. Flat install: runtime upgrade clears stale CEF files and preserves symlinks.
+        File.WriteAllText(Path.Combine(flatInstall, "BrowserRuntime", "stale-old-cef.pak"), "old-stale");
+        var fullStaging = Path.Combine(root, "full-staging");
+        Directory.CreateDirectory(Path.Combine(fullStaging, "BrowserRuntime"));
+        File.WriteAllText(Path.Combine(fullStaging, "Athena.UI.dll"), "app-v3");
+        File.WriteAllText(Path.Combine(fullStaging, "BrowserRuntime", ".cef-stamp"), "stamp-v2");
+        File.WriteAllText(Path.Combine(fullStaging, "BrowserRuntime", "libcef.so.2"), "cef-binary-v2");
+        if (!OperatingSystem.IsWindows())
+        {
+            File.CreateSymbolicLink(Path.Combine(fullStaging, "BrowserRuntime", "libcef.so"), "libcef.so.2");
+        }
+
+        Athena.Updater.UpdateApplier.ApplyUpdate(new Athena.Updater.UpdaterSession
+        {
+            InstallDirectory = flatInstall,
+            StagingDirectory = fullStaging,
+            EntryExecutable = "Athena.UI",
+            Version = "1.13.0",
+            ReplaceBrowserRuntime = true,
+            PreservePaths = ["AthenaData"]
+        });
+
+        AssertEqual("app-v3", File.ReadAllText(Path.Combine(flatInstall, "Athena.UI.dll")), "全量更新必须更新主程序");
+        AssertEqual("stamp-v2", File.ReadAllText(Path.Combine(flatInstall, "BrowserRuntime", ".cef-stamp")), "运行时更新必须写入新 .cef-stamp");
+        AssertFalse(File.Exists(Path.Combine(flatInstall, "BrowserRuntime", "stale-old-cef.pak")), "运行时替换必须清理旧 CEF 残留文件");
+        if (!OperatingSystem.IsWindows())
+        {
+            var link = new FileInfo(Path.Combine(flatInstall, "BrowserRuntime", "libcef.so"));
+            AssertEqual("libcef.so.2", link.LinkTarget ?? string.Empty, "运行时复制必须保持符号链接而不是解引用复制");
+        }
+
+        // 3. macOS .app bundle layout: relocates staged BrowserRuntime/Frameworks into Contents/Frameworks preserving symlinks.
+        var appBundle = Path.Combine(root, "Athena.app");
+        var macOsDir = Path.Combine(appBundle, "Contents", "MacOS");
+        var frameworksDir = Path.Combine(appBundle, "Contents", "Frameworks");
+        Directory.CreateDirectory(Path.Combine(macOsDir, "BrowserRuntime"));
+        Directory.CreateDirectory(Path.Combine(frameworksDir, "Old.framework"));
+        File.WriteAllText(Path.Combine(appBundle, "Contents", "Info.plist"), "<plist><dict></dict></plist>");
+        File.WriteAllText(Path.Combine(frameworksDir, "Old.framework", "old"), "stale");
+        File.WriteAllText(Path.Combine(macOsDir, "BrowserRuntime", ".cef-stamp"), "mac-v1");
+
+        var macStaging = Path.Combine(root, "mac-staging");
+        var stagedFw = Path.Combine(macStaging, "BrowserRuntime", "Frameworks", "Chromium Embedded Framework.framework", "Versions", "A");
+        Directory.CreateDirectory(stagedFw);
+        File.WriteAllText(Path.Combine(stagedFw, "Chromium Embedded Framework"), "new-cef");
+        if (!OperatingSystem.IsWindows())
+        {
+            Directory.CreateSymbolicLink(
+                Path.Combine(macStaging, "BrowserRuntime", "Frameworks", "Chromium Embedded Framework.framework", "Versions", "Current"),
+                "A");
+        }
+        File.WriteAllText(Path.Combine(macStaging, "BrowserRuntime", "libathena_cef_bridge.dylib"), "bridge-v2");
+        File.WriteAllText(Path.Combine(macStaging, "BrowserRuntime", ".cef-stamp"), "mac-v2");
+        File.WriteAllText(Path.Combine(macStaging, "Athena.UI"), "mac-app-v2");
+
+        Athena.Updater.UpdateApplier.ApplyUpdate(new Athena.Updater.UpdaterSession
+        {
+            InstallDirectory = macOsDir,
+            StagingDirectory = macStaging,
+            EntryExecutable = "Athena.UI",
+            Version = "1.13.0",
+            ReplaceBrowserRuntime = true,
+            PreservePaths = ["AthenaData"]
+        });
+
+        AssertEqual("mac-v2", File.ReadAllText(Path.Combine(macOsDir, "BrowserRuntime", ".cef-stamp")), "macOS .app 应更新 Contents/MacOS/BrowserRuntime/.cef-stamp");
+        AssertEqual("bridge-v2", File.ReadAllText(Path.Combine(macOsDir, "BrowserRuntime", "libathena_cef_bridge.dylib")), "macOS .app 应更新桥接 dylib");
+        AssertFalse(Directory.Exists(Path.Combine(macOsDir, "BrowserRuntime", "Frameworks")), "macOS .app 不得在 Contents/MacOS/BrowserRuntime 下残留 Frameworks");
+        AssertFalse(Directory.Exists(Path.Combine(frameworksDir, "Old.framework")), "macOS .app 替换框架时应移除旧框架目录");
+        AssertEqual("new-cef",
+            File.ReadAllText(Path.Combine(frameworksDir, "Chromium Embedded Framework.framework", "Versions", "A", "Chromium Embedded Framework")),
+            "macOS .app 应把 CEF 框架归位到 Contents/Frameworks");
+        if (!OperatingSystem.IsWindows())
+        {
+            var currentLink = new DirectoryInfo(Path.Combine(frameworksDir, "Chromium Embedded Framework.framework", "Versions", "Current"));
+            AssertEqual("A", currentLink.LinkTarget ?? string.Empty, "macOS .app CEF 框架符号链接必须原样保留");
+        }
+
+        return Task.CompletedTask;
+    }
+    finally
+    {
+        try
+        {
+            Directory.Delete(root, true);
+        }
+        catch (IOException)
+        {
         }
     }
 }
