@@ -3403,7 +3403,9 @@ static void TestEmbeddedBrowserPane(bool runChrome, string? previewPath = null)
         PumpForCompletion(computerUse.DisposeAsync().AsTask(), "stopping Computer Use");
         PumpForCompletion(host.DisposeAsync().AsTask(), "closing Chrome");
         PumpForCompletion(appProvider.DisposeAsync().AsTask(), "disposing browser test services");
-        fixtureRoot.Delete(recursive: true);
+        try { fixtureRoot.Delete(recursive: true); }
+        catch (IOException) { /* Best-effort cleanup while CEF still holds cef.log open on Windows. */ }
+        catch (UnauthorizedAccessException) { /* Best-effort cleanup of temp CEF profile files on Windows. */ }
     }
 }
 
