@@ -303,10 +303,14 @@ PLIST
       [ -d "$helper_app" ] || continue
       codesign --force --sign - "$helper_app" || die "ad-hoc codesign of $helper_app failed"
     done
-    if [ -f "$app_bundle/Contents/MacOS/BrowserRuntime/libathena_cef_bridge.dylib" ]; then
-      codesign --force --sign - "$app_bundle/Contents/MacOS/BrowserRuntime/libathena_cef_bridge.dylib" || \
-        die "ad-hoc codesign of libathena_cef_bridge.dylib failed"
-    fi
+    # Sign nested .NET assemblies, native libraries, updater, and executables
+    # under Contents/MacOS inside-out so the outer bundle seals cleanly without
+    # running --deep over CEF.framework.
+    find "$app_bundle/Contents/MacOS" -type f \
+      ! -path "$app_bundle/Contents/MacOS/Athena.UI" \
+      \( -name '*.dll' -o -name '*.dylib' -o -name '*.so' -o -name '*.exe' -o -perm -100 \) \
+      -exec codesign --force --sign - {} + || \
+      die "ad-hoc codesign of Contents/MacOS subcomponents failed"
     codesign --force --sign - "$app_bundle" || \
       die "ad-hoc codesign of $app_bundle failed"
   fi
