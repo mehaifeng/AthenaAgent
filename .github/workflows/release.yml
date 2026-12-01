@@ -461,42 +461,21 @@ jobs:
           chmod 700 "$SSH_DIR"
           trap 'rm -rf "$STAGE_DIR" "$SSH_DIR"' EXIT
 
-          # Stage only manifest, signature, split app/runtime archives, and first-install packages.
-          python3 - "$STAGE_DIR" <<'PY'
-          import json
-          from pathlib import Path
-          import shutil
-          import sys
-
-          combined = Path("combined")
-          stage = Path(sys.argv[1])
-          manifest = json.loads((combined / "update-manifest.json").read_text(encoding="utf-8"))
-          needed = {"update-manifest.json", "update-manifest.json.sig"}
-          for pkg in (manifest.get("packages") or {}).values():
-              for key in ("app", "runtime"):
-                  art = pkg.get(key)
-                  if isinstance(art, dict) and art.get("url") and not str(art["url"]).startswith(("http://", "https://")):
-                      needed.add(str(art["url"]))
-          for inst in (manifest.get("installers") or {}).values():
-              if isinstance(inst, dict) and inst.get("url") and not str(inst["url"]).startswith(("http://", "https://")):
-                  needed.add(str(inst["url"]))
-          for name in sorted(needed):
-              src = combined / name
-              assert src.is_file(), f"Missing artifact for direct mirror: {name}"
-              shutil.copy2(src, stage / name)
-          print(f"Staged {len(needed)} files for Tencent Cloud direct mirror:")
-          for name in sorted(needed):
-              print(f"  {name} ({(stage / name).stat().st_size} bytes)")
-          PY
+          # Upload only the signed manifest (4 KB) via SSH, then let the Tencent Cloud server
+          # pull changed release artifacts from GitHub Releases (reusing unchanged CEF runtimes
+          # locally via SHA-256 hardlink), verify every SHA-256, atomically swap latest/, and
+          # prune previous versions immediately.
+          cp combined/update-manifest.json "$STAGE_DIR/update-manifest.json"
+          cp combined/update-manifest.json.sig "$STAGE_DIR/update-manifest.json.sig"
 
           printf '%s\n' "$TENCENT_SSH_KEY" > "$SSH_DIR/id_ed25519"
           chmod 600 "$SSH_DIR/id_ed25519"
           printf '%s\n' "$TENCENT_KNOWN_HOSTS" > "$SSH_DIR/known_hosts"
           chmod 600 "$SSH_DIR/known_hosts"
 
-          SSH_CMD="ssh -i $SSH_DIR/id_ed25519 -p $SSH_PORT -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$SSH_DIR/known_hosts"
+          SSH_CMD="ssh -i $SSH_DIR/id_ed25519 -p $SSH_PORT -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$SSH_DIR/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=60"
           rsync -rlptD --delete -e "$SSH_CMD" "$STAGE_DIR/" "${SSH_USER}@${TENCENT_HOST}:/var/www/athena-releases/.staging/${TAG}/"
-          $SSH_CMD "${SSH_USER}@${TENCENT_HOST}" "publish ${TAG}"
+          $SSH_CMD "${SSH_USER}@${TENCENT_HOST}" "pull ${TAG}"
           $SSH_CMD "${SSH_USER}@${TENCENT_HOST}" "status"
 
           # Verify public direct mirror serves the exact new manifest and valid signature.
