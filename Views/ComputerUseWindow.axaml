@@ -9,7 +9,7 @@
         Title="{loc:Loc ComputerUse.DesktopTitle}"
         Width="950" Height="650" MinWidth="600" MinHeight="440"
         WindowStartupLocation="CenterScreen">
-    <Grid Margin="22" RowDefinitions="Auto,Auto,*,Auto" RowSpacing="14">
+    <Grid Margin="22" RowDefinitions="Auto,Auto,Auto,Auto,*,Auto" RowSpacing="12">
         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
             <StackPanel Spacing="4">
                 <TextBlock Text="{loc:Loc ComputerUse.DesktopTitle}" FontSize="24" FontWeight="SemiBold"/>
@@ -17,10 +17,44 @@
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                 <Button Name="DemoButton" Content="{loc:Loc ComputerUse.PlayDemo}" Click="OnDemo"/>
+                <Button Name="TakeoverButton" Content="{loc:Loc ComputerUse.Takeover}" Click="OnTakeover"
+                        IsVisible="{Binding CanTakeover}"/>
+                <Button Name="ResumeHeaderButton" Content="{loc:Loc ComputerUse.Resume}" Click="OnResume"
+                        IsVisible="{Binding CanResume}" Classes="Primary"/>
                 <Button Name="StopButton" Content="{loc:Loc ComputerUse.Stop}" Click="OnStop" IsEnabled="{Binding Busy}"/>
             </StackPanel>
         </Grid>
-        <Grid Name="Targets" Grid.Row="1" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" IsEnabled="{Binding !Busy}">
+
+        <!-- macOS TCC Permission Pre-flight Banner -->
+        <Border Name="MacPermissionBanner" Grid.Row="1" IsVisible="{Binding NeedsMacPermissions}"
+                CornerRadius="10" Padding="12,10" Background="#1CE09A3E" BorderBrush="#66E09A3E" BorderThickness="1">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <TextBlock Text="{Binding MacPermissionSummary}" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="12.5"/>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Button Content="{loc:Loc ComputerUse.OpenScreenRecording}" Click="OnOpenScreenRecording"
+                            IsVisible="{Binding MissingScreenRecording}" FontSize="12" Padding="10,5"/>
+                    <Button Content="{loc:Loc ComputerUse.OpenAccessibility}" Click="OnOpenAccessibility"
+                            IsVisible="{Binding MissingAccessibility}" FontSize="12" Padding="10,5"/>
+                    <Button Content="{loc:Loc ComputerUse.RecheckPermissions}" Click="OnRecheckPermissions"
+                            FontSize="12" Padding="10,5"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Human Handoff / Takeover Banner -->
+        <Border Name="DesktopPauseBanner" Grid.Row="2" IsVisible="{Binding IsPaused}"
+                CornerRadius="10" Padding="12,10" Background="#1FB47B46" BorderBrush="#66B47B46" BorderThickness="1">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <StackPanel Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="{loc:Loc ComputerUse.Paused}" FontWeight="SemiBold" FontSize="13"/>
+                    <TextBlock Text="{Binding PauseReason}" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource App.TextMuted}"/>
+                </StackPanel>
+                <Button Grid.Column="1" Content="{loc:Loc ComputerUse.Resume}" Click="OnResume"
+                        VerticalAlignment="Center" Classes="Primary" Padding="14,6"/>
+            </Grid>
+        </Border>
+
+        <Grid Name="Targets" Grid.Row="3" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" IsEnabled="{Binding !Busy}">
             <TextBlock Text="{loc:Loc ComputerUse.Target}" VerticalAlignment="Center"/>
             <ComboBox Grid.Column="1" ItemsSource="{Binding Windows}" SelectedItem="{Binding SelectedWindow}"
                       HorizontalAlignment="Stretch" PlaceholderText="{loc:Loc ComputerUse.SelectTarget}">
@@ -32,7 +66,8 @@
             </ComboBox>
             <Button Grid.Column="2" Content="{loc:Loc ComputerUse.Refresh}" Click="OnRefresh"/>
         </Grid>
-        <Border Grid.Row="2" CornerRadius="12" ClipToBounds="True" Background="{DynamicResource App.PanelBackgroundBrush}"
+
+        <Border Grid.Row="4" CornerRadius="12" ClipToBounds="True" Background="{DynamicResource App.PanelBackgroundBrush}"
                 BorderBrush="{DynamicResource SemiGreyLowBrush}" BorderThickness="1">
             <Panel>
                 <TextBlock VerticalAlignment="Center" HorizontalAlignment="Center"
@@ -41,7 +76,8 @@
                 <controls:ComputerUsePreview Name="Preview" IsHitTestVisible="False"/>
             </Panel>
         </Border>
-        <StackPanel Grid.Row="3" Spacing="4">
+
+        <StackPanel Grid.Row="5" Spacing="4">
             <TextBlock Text="{Binding Status}" FontSize="15" FontWeight="SemiBold"/>
             <TextBlock Text="{Binding Detail}" TextWrapping="Wrap" Foreground="{DynamicResource App.TextMuted}"/>
         </StackPanel>

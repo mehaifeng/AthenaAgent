@@ -97,6 +97,11 @@ internal static class BrowserRuntimeTests
                 await VerifyActiveTimeLimitAsync(browser, site, token);
                 await VerifyShadowDialogInputAsync(browser, site, token);
                 await VerifyHorizontalScrollingAsync(browser, site, token);
+                await VerifyFastTaskTabCloseAsync(browser, site, token);
+                await VerifyResizeImmunityAsync(browser, site, token);
+                await VerifyBatchExecutionAndExtractionAsync(browser, site, token);
+                await VerifyMultiTabTaskSessionAsync(browser, site, token);
+                await VerifyInnerScrollAndInteractionLockAsync(browser, site, token);
             }
             else if (phase == "phase2")
             {
@@ -474,6 +479,197 @@ internal static class BrowserRuntimeTests
         Console.WriteLine("[PASS] Narrow 2× viewport scrolls the page and nested panel horizontally with overlap, then clicks newly visible controls");
     }
 
+    private static async Task VerifyFastTaskTabCloseAsync(EmbeddedBrowser browser, Uri site, CancellationToken token)
+    {
+        for (var i = 0; i < 3; i++)
+        {
+            var tab = await browser.OpenTaskAsync(new Uri(site, "session"), token);
+            var sw = Stopwatch.StartNew();
+            await browser.CloseTabAsync(tab, token);
+            sw.Stop();
+            Assert(sw.ElapsedMilliseconds < 2000,
+                $"Closing a CEF task tab must complete promptly without hitting the 5s timeout (took {sw.ElapsedMilliseconds} ms).");
+            Assert(browser.AllTabs().All(t => t.Id != tab.Id), "Closed task tab must be removed from AllTabs.");
+        }
+        Console.WriteLine("[PASS] CEF task tabs close promptly without hitting the 5s confirmation timeout");
+    }
+
+    private static async Task VerifyResizeImmunityAsync(EmbeddedBrowser browser, Uri site, CancellationToken token)
+    {
+        var narrow = new BrowserViewportSize(460, 600, 1);
+        var wide = new BrowserViewportSize(920, 640, 1);
+        browser.SetPreferredViewport(narrow);
+        var page = await browser.OpenTaskAsync(new Uri(site, "responsive-resize"), token);
+        await page.ResizeAsync(narrow, token);
+        await using var session = new BrowserComputerUseSession(browser, page);
+
+        var frameBeforeResize = await session.ObserveAsync(token);
+        Assert(frameBeforeResize.Elements.Any(e => e.Label == "Book Now" && e.X < 250 && e.Y < 200),
+            "Before resize, the responsive button must sit near the top-left of the narrow viewport.");
+        session.SetThinkingCursor("准备点击");
+        Assert(page.Cursor is { State: ComputerUseCursorState.Thinking }, "Thinking cursor must be active before resize.");
+
+        // Simulate user dragging the right browser splitter wider AFTER observation.
+        await page.ResizeAsync(wide, token);
+        Assert(page.Cursor is not null, "Resizing the browser viewport must preserve the active virtual cursor.");
+
+        // 1. Raw-pixel click (no semantic ref/selector) MUST still be rejected after viewport resize.
+        var rawDecision = new BrowserPlanDecision(BrowserDecisionKind.Act,
+            [new BrowserStepAction("click", X: 60, Y: 60)], Intention: "raw click");
+        var rawOutcome = await session.ExecuteBatchAsync(frameBeforeResize, rawDecision, () => false, null, token);
+        Assert(!rawOutcome.AllSucceeded && rawOutcome.Report.Contains("The browser viewport changed.", StringComparison.Ordinal)
+            && await IsTrue(page, "!window.responsiveClicked", token),
+            "Pure raw-pixel clicks must still be rejected after viewport resize.");
+
+        // 2. Semantic ref click MUST survive viewport resize via live DOM re-resolution and land on the reflowed button!
+        var btnRef = frameBeforeResize.Elements.Single(e => e.Label == "Book Now").Token;
+        var semanticDecision = new BrowserPlanDecision(BrowserDecisionKind.Act,
+            [new BrowserStepAction("click", Ref: btnRef)], Intention: "click reflowed button");
+        var semanticOutcome = await session.ExecuteBatchAsync(frameBeforeResize, semanticDecision, () => false, null, token);
+        Assert(semanticOutcome.AllSucceeded && await IsTrue(page, "window.responsiveClicked === true", token),
+            $"Semantic ref click must survive responsive viewport reflow: {semanticOutcome.Report}");
+        Assert(page.Cursor is { HighlightRect: { Left: > 0.5 } },
+            "Live DOM resolution must track the target element's new highlight rectangle on the widened layout.");
+        Console.WriteLine("[PASS] Semantic ref clicks survive responsive viewport resizing with live cursor tracking while raw-pixel clicks remain safely guarded");
+    }
+
+    private static async Task VerifyBatchExecutionAndExtractionAsync(EmbeddedBrowser browser, Uri site, CancellationToken token)
+    {
+        var viewport = new BrowserViewportSize(900, 680, 1);
+        browser.SetPreferredViewport(viewport);
+        var page = await browser.OpenTaskAsync(new Uri(site, "batch-12306"), token);
+        await page.ResizeAsync(viewport, token);
+        await using var session = new BrowserComputerUseSession(browser, page);
+
+        var frame = await session.ObserveAsync(token);
+        var fromRef = frame.Elements.Single(e => e.Label.Contains("出发地", StringComparison.Ordinal)).Token;
+        var searchRef = frame.Elements.Single(e => e.Label == "查询").Token;
+
+        var batch = new BrowserPlanDecision(BrowserDecisionKind.Act,
+        [
+            new BrowserStepAction("type_text", Ref: fromRef, Text: "jiaxing", Clear: true),
+            new BrowserStepAction("wait", Selector: "#panel_cities", TargetText: "嘉兴南", WaitMs: 3000),
+            new BrowserStepAction("click", Selector: "#panel_cities", TargetText: "嘉兴南"),
+            new BrowserStepAction("click", Ref: searchRef),
+            new BrowserStepAction("wait", Selector: "#result-table tr", TargetText: "G3391", WaitMs: 3000),
+            new BrowserStepAction("extract", ExtractKind: "table", Selector: "#result-table")
+        ], Intention: "查询嘉兴南车次");
+
+        var result = await session.ExecuteBatchAsync(frame, batch, () => false, null, token);
+        Assert(result.AllSucceeded && result.ExecutedCount == 6,
+            $"6-step batch must complete in one turn: {result.Report}");
+        Assert(await IsTrue(page, "window.selectedStationCode === 'EPH'", token),
+            "Autocomplete selection inside the batch must commit the station code.");
+        Assert(result.ExtractedData is { } table
+            && table.Contains("G566", StringComparison.Ordinal)
+            && table.Contains("G3391", StringComparison.Ordinal)
+            && table.Contains("¥816", StringComparison.Ordinal),
+            $"Table extraction must return all rendered rows directly: {result.ExtractedData}");
+
+        // Verify mid-batch human superseding immediately halts remaining steps
+        var calls = 0;
+        var halted = await session.ExecuteBatchAsync(frame,
+            new BrowserPlanDecision(BrowserDecisionKind.Act,
+            [
+                new BrowserStepAction("wait", WaitMs: 100),
+                new BrowserStepAction("wait", WaitMs: 100)
+            ]),
+            isSuperseded: () => Interlocked.Increment(ref calls) > 1,
+            onPhase: null,
+            token);
+        Assert(halted.StoppedForHuman && halted.ExecutedCount == 1,
+            "Mid-batch user interruption must halt remaining steps immediately.");
+        Console.WriteLine("[PASS] Single-turn 6-step batch completes autocomplete, wait, query, and table extraction, and halts cleanly on human takeover");
+    }
+
+    private static async Task VerifyMultiTabTaskSessionAsync(EmbeddedBrowser browser, Uri site, CancellationToken token)
+    {
+        var viewport = new BrowserViewportSize(800, 620, 1);
+        browser.SetPreferredViewport(viewport);
+        var first = await browser.OpenTaskAsync(new Uri(site, "session"), token);
+        await first.ResizeAsync(viewport, token);
+        await using var session = new BrowserComputerUseSession(browser, first);
+        var frame1 = await session.ObserveAsync(token);
+
+        // Verify tab(new) followed by a raw-pixel click in the SAME batch stops cleanly for fresh observation
+        // instead of throwing "Observe the page before sending input."!
+        var openSecond = await session.ExecuteBatchAsync(frame1,
+            new BrowserPlanDecision(BrowserDecisionKind.Act,
+            [
+                new BrowserStepAction("tab", TabOp: "new", Url: new Uri(site, "batch-12306").AbsoluteUri),
+                new BrowserStepAction("click", X: 120, Y: 120)
+            ]),
+            () => false, null, token);
+        Assert(openSecond.AllSucceeded && openSecond.StoppedForNavigation && openSecond.ExecutedCount == 1
+            && browser.Tabs(true).Count == 2,
+            $"tab(new) + stale raw click must stop cleanly for observation without throwing: {openSecond.Report}");
+        var secondId = browser.TaskPage!.Id;
+        Assert(secondId != first.Id, "The newly opened task tab must become active.");
+        await browser.TaskPage.ResizeAsync(viewport, token);
+
+        var frame2 = await session.ObserveAsync(token);
+        Assert(frame2.Tree.Contains("Open task tabs:", StringComparison.Ordinal),
+            "Observation must expose the multi-tab summary when multiple task tabs are open.");
+
+        var switchAndClose = await session.ExecuteBatchAsync(frame2,
+            new BrowserPlanDecision(BrowserDecisionKind.Act,
+            [
+                new BrowserStepAction("tab", TabOp: "switch", TabId: first.Id),
+                new BrowserStepAction("tab", TabOp: "close", TabId: secondId)
+            ]),
+            () => false, null, token);
+        Assert(switchAndClose.AllSucceeded && browser.Tabs(true).Count == 1 && browser.TaskPage!.Id == first.Id,
+            $"Multi-tab switch and close must leave the original tab active: {switchAndClose.Report}");
+        Console.WriteLine("[PASS] Browser Computer Use supports multi-tab new, switch, and close within one task session without unobserved-viewport crashes");
+    }
+
+    private static async Task VerifyInnerScrollAndInteractionLockAsync(EmbeddedBrowser browser, Uri site, CancellationToken token)
+    {
+        var viewport = new BrowserViewportSize(800, 620, 1);
+        browser.SetPreferredViewport(viewport);
+        var page = await browser.OpenTaskAsync(new Uri(site, "inner-scroll"), token);
+        await page.ResizeAsync(viewport, token);
+        await using var session = new BrowserComputerUseSession(browser, page);
+        var frame = await session.ObserveAsync(token);
+
+        // Scroll inside an inner overflow:auto container while window.scrollY remains 0.
+        // Fingerprint and EffectDiff must recognize inner container scrolling so stagnation guard never falsely aborts!
+        var scrollResult = await session.ExecuteBatchAsync(frame,
+            new BrowserPlanDecision(BrowserDecisionKind.Act,
+            [new BrowserStepAction("scroll", Direction: "down", X: 260, Y: 260, Amount: "320")],
+            Intention: "滚动内部列表"),
+            () => false, null, token);
+        Assert(scrollResult.AllSucceeded && scrollResult.HadAnyEffect
+            && (scrollResult.Report.Contains("scrolled inner container", StringComparison.Ordinal)
+                || scrollResult.Report.Contains("visible content updated", StringComparison.Ordinal)),
+            $"Inner container scroll must register as observable page progress: {scrollResult.Report}");
+
+        // Verify ViewModel interaction lock state tracks AI running -> paused takeover -> resumed -> finished!
+        var config = new HeadlessConfigService(new AppConfig());
+        await using var service = new ComputerUseService(config, Log.Logger, browser, new ModelRoleProbeService());
+        var localization = new LocalizationService();
+        using var vm = new Athena.UI.ViewModels.EmbeddedBrowserViewModel(browser, service, localization, new BrowserTestUrlOpener());
+        var observing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = service.RunAsync(ComputerUseTarget.FromBrowserAddress(new Uri(site, "inner-scroll").AbsoluteUri)!,
+            async (_, _, _, ct) =>
+            {
+                observing.TrySetResult();
+                await release.Task.WaitAsync(ct);
+                return new ComputerUseAction("finish", Success: true, Summary: "Done");
+            }, token);
+        await observing.Task.WaitAsync(token);
+        Assert(vm.IsTaskInteractionLocked, "Interaction shield lock must be active while AI runs on a task tab.");
+        service.RequestBrowserTakeover();
+        Assert(!vm.IsTaskInteractionLocked && vm.IsTaskPaused, "Interaction shield lock must unlock immediately when paused for takeover.");
+        await service.ResumeBrowserAsync(token);
+        Assert(vm.IsTaskInteractionLocked && !vm.IsTaskPaused, "Interaction shield lock must re-engage when task resumes.");
+        release.TrySetResult();
+        var done = await run.WaitAsync(token);
+        Assert(done.Success && !vm.IsTaskInteractionLocked, "Interaction shield lock must unlock when task finishes.");
+        Console.WriteLine("[PASS] Inner SPA container scroll updates page fingerprint, and AI interaction lock toggles cleanly across run/pause/resume/finish");
+    }
+
     private static async Task<JsonElement> Evaluate(ChromeBrowserPage page, string expression, CancellationToken token)
     {
         var result = await page.Driver.CallAsync("Runtime.evaluate", new { expression, returnByValue = true, userGesture = true }, token);
@@ -508,14 +704,16 @@ internal static class BrowserRuntimeTests
             while (!token.IsCancellationRequested)
             {
                 var request = await listener.GetContextAsync().WaitAsync(token);
-                using var response = request.Response;
-                var path = request.Request.Url?.AbsolutePath;
-                var html = "";
-                if (path == "/login")
+                try
                 {
-                    response.AppendHeader("Set-Cookie", "authentication=fixture; Path=/; Max-Age=600; HttpOnly; SameSite=Lax");
-                    html = "<title>Signed in</title><script>localStorage.setItem('fixture','ready')</script><p>Signed in";
-                }
+                    using var response = request.Response;
+                    var path = request.Request.Url?.AbsolutePath;
+                    var html = "";
+                    if (path == "/login")
+                    {
+                        response.AppendHeader("Set-Cookie", "authentication=fixture; Path=/; Max-Age=600; HttpOnly; SameSite=Lax");
+                        html = "<title>Signed in</title><script>localStorage.setItem('fixture','ready')</script><p>Signed in";
+                    }
                 else if (path == "/download")
                 {
                     response.AppendHeader("Content-Disposition", "attachment; filename=fixture.txt");
@@ -531,6 +729,72 @@ internal static class BrowserRuntimeTests
                           root.innerHTML = '<dialog><input aria-label="Search" style="position:fixed;left:20px;top:20px;width:180px"></dialog>';
                           root.querySelector('dialog').showModal();
                         </script>
+                        """;
+                }
+                else if (path == "/responsive-resize")
+                {
+                    html = """
+                        <!doctype html><meta charset=utf-8><title>Responsive Resize</title>
+                        <style>
+                          body { margin: 0; position: relative; width: 100vw; height: 100vh; }
+                          #action-btn { position: absolute; left: 20px; top: 40px; width: 120px; height: 42px; }
+                          @media (min-width: 700px) {
+                            #action-btn { left: 640px; top: 420px; }
+                          }
+                        </style>
+                        <button id="action-btn" onclick="window.responsiveClicked=true">Book Now</button>
+                        """;
+                }
+                else if (path == "/batch-12306")
+                {
+                    html = """
+                        <!doctype html><meta charset=utf-8><title>Batch 12306 Fixture</title>
+                        <input id="from" aria-label="出发地" value="旧值" style="width:180px;height:32px">
+                        <button id="search-btn" style="height:32px">查询</button>
+                        <div id="panel_cities" style="display:none;margin-top:8px;border:1px solid #999;padding:6px"></div>
+                        <table id="result-table" style="margin-top:16px"><tbody></tbody></table>
+                        <script>
+                          const from = document.getElementById('from');
+                          const panel = document.getElementById('panel_cities');
+                          const tbody = document.querySelector('#result-table tbody');
+                          from.addEventListener('input', () => {
+                            if (from.value.toLowerCase().includes('jiaxing')) {
+                              setTimeout(() => {
+                                panel.style.display = 'block';
+                                panel.innerHTML = '<div class="city" data-code="JXH" style="cursor:pointer;padding:4px">嘉兴</div><div class="city" data-code="EPH" style="cursor:pointer;padding:4px">嘉兴南</div>';
+                                panel.querySelectorAll('.city').forEach(el => {
+                                  el.onclick = () => {
+                                    from.value = el.textContent;
+                                    window.selectedStationCode = el.dataset.code;
+                                    panel.style.display = 'none';
+                                  };
+                                });
+                              }, 140);
+                            }
+                          });
+                          document.getElementById('search-btn').onclick = () => {
+                            setTimeout(() => {
+                              tbody.innerHTML =
+                                '<tr><th>车次</th><th>区间</th><th>二等座</th></tr>' +
+                                '<tr><td>G566</td><td>嘉兴南→南京南</td><td>¥176</td></tr>' +
+                                '<tr><td>G3391</td><td>南京南→简阳南</td><td>¥816</td></tr>' +
+                                '<tr><td>G2189</td><td>嘉兴南→成都东</td><td>¥1041</td></tr>';
+                            }, 140);
+                          };
+                        </script>
+                        """;
+                }
+                else if (path == "/inner-scroll")
+                {
+                    var items = string.Join("", Enumerable.Range(1, 40).Select(i =>
+                        $"<div class='row' style='height:44px;border-bottom:1px solid #ddd;display:flex;align-items:center;padding:0 12px'>Flight Row #{i} — ¥{500 + i * 10}</div>"));
+                    html = $$"""
+                        <!doctype html><meta charset=utf-8><title>Inner Scroll SPA</title>
+                        <style>
+                          html, body { margin:0; height:100%; overflow:hidden; font-family:sans-serif; }
+                          #scroller { width:520px; height:360px; margin:40px; overflow-y:auto; border:1px solid #999; }
+                        </style>
+                        <div id="scroller">{{items}}</div>
                         """;
                 }
                 else if (path == "/horizontal-scroll")
@@ -571,6 +835,8 @@ internal static class BrowserRuntimeTests
                 }
                 response.ContentType ??= "text/html; charset=utf-8";
                 await response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(html), token);
+                }
+                catch (HttpListenerException) when (!token.IsCancellationRequested) { }
             }
         }
         catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException or OperationCanceledException) { }

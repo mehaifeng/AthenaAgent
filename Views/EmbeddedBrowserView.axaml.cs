@@ -7,6 +7,7 @@ using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Serilog;
@@ -14,6 +15,7 @@ using System;
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -39,6 +41,11 @@ public sealed partial class EmbeddedBrowserView : UserControl
     private ChromeBrowserPage? _page;
     private CancellationTokenSource? _headlessResizeCts;
     private BrowserViewportSize? _lastHeadlessSize;
+    private CancellationTokenSource? _frozenPreviewCts;
+    private Bitmap? _frozenPreviewBitmap;
+    private ChromeBrowserPage? _frozenPreviewPage;
+    private int _frozenPreviewVersion;
+    private DispatcherTimer? _zoomPollTimer;
     private bool _attached;
 
     // Tab edge fade state
@@ -61,6 +68,8 @@ public sealed partial class EmbeddedBrowserView : UserControl
     }
 
     internal ComputerUseCursor? ActiveCursor { get; private set; }
+    internal bool IsInteractionShieldActive { get; private set; }
+    internal bool HasFrozenPreview => FrozenPreviewImage.IsVisible && FrozenPreviewImage.Source is not null;
     internal bool IsRightTabEdgeFaded { get; private set; }
     internal bool IsLeftTabEdgeFaded { get; private set; }
 
@@ -83,6 +92,7 @@ public sealed partial class EmbeddedBrowserView : UserControl
         BrowserTabsControl.AddHandler(PointerMovedEvent, OnTabsPointerMoved, RoutingStrategies.Tunnel);
         BrowserTabsControl.AddHandler(PointerReleasedEvent, OnTabsPointerReleased, RoutingStrategies.Tunnel, handledEventsToo: true);
         BrowserTabsControl.AddHandler(PointerCaptureLostEvent, OnTabsPointerCaptureLost, RoutingStrategies.Bubble, handledEventsToo: true);
+        AddHandler(KeyDownEvent, OnBrowserKeyDown, RoutingStrategies.Tunnel);
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
@@ -114,10 +124,14 @@ public sealed partial class EmbeddedBrowserView : UserControl
         _headlessResizeCts?.Cancel();
         _headlessResizeCts?.Dispose();
         _headlessResizeCts = null;
+        UpdateZoomPollTimer(active: false);
+        _zoomPollTimer = null;
+        ClearFrozenPreview();
         _cursorOverlay.Dispose();
         if (_page is not null)
         {
             _page.CursorChanged -= OnCursorChanged;
+            _page.ViewportChanged -= OnCursorChanged;
             _page = null;
         }
         _model?.DetachSurface();
@@ -152,6 +166,7 @@ public sealed partial class EmbeddedBrowserView : UserControl
         {
             _model.PropertyChanged -= OnModelPropertyChanged;
             _model.Tabs.CollectionChanged -= OnTabsCollectionChanged;
+            _model.TaskFrameCaptured -= OnTaskFrameCaptured;
             _model.SetClipboardHandler(null);
         }
         _model = _attached ? DataContext as EmbeddedBrowserViewModel : null;
@@ -159,6 +174,7 @@ public sealed partial class EmbeddedBrowserView : UserControl
         {
             _model.PropertyChanged += OnModelPropertyChanged;
             _model.Tabs.CollectionChanged += OnTabsCollectionChanged;
+            _model.TaskFrameCaptured += OnTaskFrameCaptured;
             _model.SetClipboardHandler(CopyTextToTopLevelClipboardAsync);
             CefHost.SetRuntimeDirectory(_model.RuntimeDirectory);
         }
@@ -203,7 +219,9 @@ public sealed partial class EmbeddedBrowserView : UserControl
                 UpdateTabStripEdgeFade();
             }, DispatcherPriority.Render);
         }
-        else if (e.PropertyName == nameof(EmbeddedBrowserViewModel.CanTakeOver))
+        else if (e.PropertyName is nameof(EmbeddedBrowserViewModel.CanTakeOver)
+                 or nameof(EmbeddedBrowserViewModel.CanResume)
+                 or nameof(EmbeddedBrowserViewModel.IsTaskInteractionLocked))
         {
             RefreshCursor();
         }
@@ -480,36 +498,213 @@ public sealed partial class EmbeddedBrowserView : UserControl
 
         if (!ReferenceEquals(page, _page))
         {
-            if (_page is not null) _page.CursorChanged -= OnCursorChanged;
+            if (_page is not null)
+            {
+                _page.CursorChanged -= OnCursorChanged;
+                _page.ViewportChanged -= OnCursorChanged;
+            }
             _page = page;
             _lastHeadlessSize = null;
-            if (_page is not null) _page.CursorChanged += OnCursorChanged;
+            if (_page is not null)
+            {
+                _page.CursorChanged += OnCursorChanged;
+                _page.ViewportChanged += OnCursorChanged;
+            }
         }
 
         if (_model is not null)
         {
             var bounds = BrowserSurface.Bounds;
             var scale = _owner?.RenderScaling ?? 1d;
-            if (visible && bounds.Width > 0 && bounds.Height > 0)
-            {
-                var size = new BrowserViewportSize(
+            var surfaceSize = bounds.Width > 0 && bounds.Height > 0
+                ? new BrowserViewportSize(
                     Math.Max(1, (int)Math.Round(bounds.Width)),
                     Math.Max(1, (int)Math.Round(bounds.Height)),
-                    scale);
-                _model.UpdateSurface(CefHost.NativeHandle, size, visible: page is not null, displayedPage: page);
-                if (CefNativeBridge.IsHeadlessRuntime && page is not null && size != _lastHeadlessSize)
+                    scale)
+                : new BrowserViewportSize(800, 720, scale);
+
+            if (visible && bounds.Width > 0 && bounds.Height > 0)
+            {
+                ClearFrozenPreview();
+                _model.UpdateSurface(CefHost.NativeHandle, surfaceSize, visible: page is not null, displayedPage: page);
+                if (CefNativeBridge.IsHeadlessRuntime && page is not null && surfaceSize != _lastHeadlessSize)
                 {
-                    _lastHeadlessSize = size;
-                    ScheduleHeadlessResize(page, size);
+                    _lastHeadlessSize = surfaceSize;
+                    ScheduleHeadlessResize(page, surfaceSize);
                 }
             }
             else
             {
-                _model.UpdateSurface(CefHost.NativeHandle, new BrowserViewportSize(800, 720, scale), visible: false, displayedPage: null);
+                _model.UpdateSurface(CefHost.NativeHandle, surfaceSize, visible: false, displayedPage: null);
+                UpdateFrozenPreviewBackdrop();
             }
         }
+        else
+        {
+            ClearFrozenPreview();
+        }
 
+        UpdateZoomPollTimer(active: visible && page is { IsPlaceholder: false } && !CefNativeBridge.IsHeadlessRuntime);
         RefreshCursor();
+    }
+
+    private void UpdateZoomPollTimer(bool active)
+    {
+        if (!active)
+        {
+            _zoomPollTimer?.Stop();
+            return;
+        }
+        if (_zoomPollTimer is null)
+        {
+            _zoomPollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+            _zoomPollTimer.Tick += (_, _) =>
+            {
+                if (_attached && CanShowSurface && _model is { HasLivePage: true })
+                    _model.PollActiveZoom();
+            };
+        }
+        if (!_zoomPollTimer.IsEnabled)
+            _zoomPollTimer.Start();
+    }
+
+    private void OnBrowserKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (_model is null || !_model.HasLivePage || _model.IsTaskInteractionLocked || AddressBox.IsFocused)
+            return;
+
+        var mods = e.KeyModifiers;
+        var primaryMod = OperatingSystem.IsMacOS()
+            ? mods.HasFlag(KeyModifiers.Meta) && !mods.HasFlag(KeyModifiers.Control) && !mods.HasFlag(KeyModifiers.Alt)
+            : mods.HasFlag(KeyModifiers.Control) && !mods.HasFlag(KeyModifiers.Alt) && !mods.HasFlag(KeyModifiers.Meta);
+        if (!primaryMod)
+            return;
+
+        if (e.Key is Key.OemPlus or Key.Add)
+        {
+            _model.ZoomInCommand.Execute(null);
+            e.Handled = true;
+        }
+        else if (e.Key is Key.OemMinus or Key.Subtract)
+        {
+            _model.ZoomOutCommand.Execute(null);
+            e.Handled = true;
+        }
+        else if (!mods.HasFlag(KeyModifiers.Shift) && e.Key is Key.D0 or Key.NumPad0)
+        {
+            _model.ZoomResetCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
+    private bool ShouldFreezeBehindOverlay(out ChromeBrowserPage? livePage)
+    {
+        livePage = null;
+        if (CanShowSurface || !_attached || !IsEffectivelyVisible || PreviewEnabled)
+            return false;
+        if (_model is null || _model.IsConversationTabSelected
+            || _owner is { WindowState: WindowState.Minimized } || _owner is { IsVisible: false })
+            return false;
+        if (_model.CurrentPage is not { IsPlaceholder: false } current || current.Address == EmbeddedBrowser.Blank)
+            return false;
+        livePage = current;
+        return true;
+    }
+
+    private void UpdateFrozenPreviewBackdrop()
+    {
+        if (!ShouldFreezeBehindOverlay(out var livePage) || livePage is null)
+        {
+            ClearFrozenPreview();
+            return;
+        }
+
+        if (ReferenceEquals(_frozenPreviewPage, livePage) && (_frozenPreviewBitmap is not null || _frozenPreviewCts is not null))
+            return;
+
+        _frozenPreviewCts?.Cancel();
+        _frozenPreviewCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _frozenPreviewCts = cts;
+        _frozenPreviewPage = livePage;
+        var version = Interlocked.Increment(ref _frozenPreviewVersion);
+
+        // If an AI browser task already has a fresh observation frame, show it immediately (0 ms) while refreshing via CDP.
+        if (livePage.IsTask && _model?.LatestTaskFrameImage is { Length: > 0 } cachedFrame)
+            _ = DecodeAndApplyFrozenBitmapAsync(cachedFrame, livePage, version, cts.Token);
+
+        _ = CaptureAndApplyFrozenPreviewAsync(livePage, version, cts.Token);
+    }
+
+    private async Task CaptureAndApplyFrozenPreviewAsync(ChromeBrowserPage page, int version, CancellationToken token)
+    {
+        var bytes = await page.CaptureViewportSnapshotAsync(token).ConfigureAwait(false);
+        if (bytes is null || bytes.Length == 0 || token.IsCancellationRequested)
+            return;
+        await DecodeAndApplyFrozenBitmapAsync(bytes, page, version, token).ConfigureAwait(false);
+    }
+
+    private void OnTaskFrameCaptured(byte[] imageBytes)
+    {
+        if (imageBytes.Length == 0) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_attached || !ShouldFreezeBehindOverlay(out var livePage) || livePage is null || !livePage.IsTask)
+                return;
+            _frozenPreviewPage = livePage;
+            var version = Volatile.Read(ref _frozenPreviewVersion);
+            var token = _frozenPreviewCts?.Token ?? CancellationToken.None;
+            _ = DecodeAndApplyFrozenBitmapAsync(imageBytes, livePage, version, token);
+        });
+    }
+
+    private async Task DecodeAndApplyFrozenBitmapAsync(byte[] imageBytes, ChromeBrowserPage page, int version, CancellationToken token)
+    {
+        Bitmap? decoded = null;
+        try
+        {
+            decoded = await Task.Run(() =>
+            {
+                using var stream = new MemoryStream(imageBytes, writable: false);
+                return new Bitmap(stream);
+            }, token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ArgumentException or InvalidOperationException or NotSupportedException)
+        {
+            decoded?.Dispose();
+            return;
+        }
+
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (token.IsCancellationRequested
+                || version != Volatile.Read(ref _frozenPreviewVersion)
+                || !ShouldFreezeBehindOverlay(out var activePage)
+                || !ReferenceEquals(activePage, page))
+            {
+                decoded.Dispose();
+                return;
+            }
+
+            var previous = _frozenPreviewBitmap;
+            _frozenPreviewBitmap = decoded;
+            FrozenPreviewImage.Source = decoded;
+            FrozenPreviewImage.IsVisible = true;
+            previous?.Dispose();
+        });
+    }
+
+    private void ClearFrozenPreview()
+    {
+        Interlocked.Increment(ref _frozenPreviewVersion);
+        _frozenPreviewCts?.Cancel();
+        _frozenPreviewCts?.Dispose();
+        _frozenPreviewCts = null;
+        _frozenPreviewPage = null;
+        FrozenPreviewImage.IsVisible = false;
+        FrozenPreviewImage.Source = null;
+        _frozenPreviewBitmap?.Dispose();
+        _frozenPreviewBitmap = null;
     }
 
     private void ScheduleHeadlessResize(ChromeBrowserPage page, BrowserViewportSize size)
@@ -544,8 +739,21 @@ public sealed partial class EmbeddedBrowserView : UserControl
 
     private void RefreshCursor()
     {
-        var cursor = CanShowSurface && _model?.CanTakeOver == true ? _page?.Cursor : null;
+        var viewingTaskTab = CanShowSurface && _page?.IsTask == true;
+        var lockInteraction = viewingTaskTab && _model?.IsTaskInteractionLocked == true;
+        var showPausedCursor = viewingTaskTab && _model?.CanResume == true;
+        var cursor = lockInteraction
+            ? (_page?.Cursor ?? ComputerUseCursor.Observe(null))
+            : (showPausedCursor ? _page?.Cursor : null);
+
+        var wasLocked = IsInteractionShieldActive;
+        IsInteractionShieldActive = lockInteraction;
         ActiveCursor = cursor;
+
+        // Release native CEF keyboard focus immediately when locking the page for AI execution.
+        if (lockInteraction && !wasLocked)
+            _model?.SetSurfaceFocus(false);
+
         if (cursor is null || _owner is null || BrowserSurface.Bounds is not { Width: > 0, Height: > 0 } bounds)
         {
             _cursorOverlay.Hide();
@@ -556,6 +764,13 @@ public sealed partial class EmbeddedBrowserView : UserControl
         var bottomRight = BrowserSurface.PointToScreen(new Point(bounds.Width, bounds.Height));
         var region = new PixelRect(topLeft, bottomRight);
         var scale = OperatingSystem.IsMacOS() ? 1d : _owner.RenderScaling;
-        _cursorOverlay.Show(_owner, region, scale, cursor);
+        _cursorOverlay.Show(
+            _owner,
+            region,
+            scale,
+            cursor,
+            blockUserInput: lockInteraction,
+            shieldBadgeText: _model?.ShieldBadgeText,
+            shieldBlockedHintText: _model?.ShieldBlockedHintText);
     }
 }

@@ -4,6 +4,7 @@ using Serilog;
 using System;
 using System.ClientModel.Primitives;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -28,15 +29,19 @@ public sealed record ComputerUseFrame(byte[] Image, string MimeType, int Width, 
 {
     internal Avalonia.PixelRect? PortalMonitor { get; init; }
     internal bool FromPortal { get; init; }
+    internal string? FrontmostWindowKey { get; init; }
+    internal IReadOnlyList<DesktopWindowInfo>? VisibleWindows { get; init; }
+    internal DesktopFrameFingerprint? VisualFingerprint { get; init; }
 }
 
-public sealed record ComputerUseElement(int Index, string Token, string Role, string Label, double? X = null, double? Y = null);
+public sealed record ComputerUseElement(int Index, string Token, string Role, string Label, double? X = null, double? Y = null,
+    double? Width = null, double? Height = null);
 
 public sealed record ComputerUseAction(string Action, double? X = null, double? Y = null,
     int? Element = null, string? Text = null, string? Key = null, string? Direction = null,
     bool Success = false, string? Summary = null, string? Url = null);
 
-public enum ComputerUsePhase { Observing, Moving, Clicking, Typing, Navigating, OtherAction, Paused, Resumed, Completed, Stopped, Failed, TimedOut }
+public enum ComputerUsePhase { Observing, Moving, Clicking, Typing, Navigating, OtherAction, Paused, Resumed, Completed, Stopped, Failed, TimedOut, Thinking, Scrolling, Waiting, Extracting }
 
 public sealed record ComputerUseProgress(ComputerUsePhase Phase, ComputerUseFrame? Frame = null,
     double? X = null, double? Y = null, string? Detail = null, bool InBrowser = false,
@@ -82,6 +87,7 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
     private TaskCompletionSource? _runEnded;
     private bool _activeRunInBrowser;
     private BrowserTaskControl? _browserControl;
+    private DesktopTaskControl? _desktopControl;
     private bool _disposed;
     private ComputerUseTarget? _selectedTarget;
     internal IDesktopCursorDisplay? CursorDisplay { get; init; }
@@ -93,11 +99,47 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
     public bool IsAvailable => IsDesktopAvailable || browser.IsAvailable;
     internal bool HasBrowserTask => Volatile.Read(ref _browserControl) != null;
     internal bool IsBrowserPaused => Volatile.Read(ref _browserControl)?.IsPaused == true;
+    internal string? BrowserPauseReason => Volatile.Read(ref _browserControl)?.PauseReason;
+    internal BrowserPauseKind? ActiveBrowserPauseKind => Volatile.Read(ref _browserControl)?.PauseKind;
     internal bool IsBrowserTaskRunning => Volatile.Read(ref _browserControl) is { IsPaused: false };
-    internal void RequestBrowserTakeover(string? reason = null) => Volatile.Read(ref _browserControl)?.Pause(reason);
+    internal void RequestBrowserTakeover(string? reason = null, BrowserPauseKind kind = BrowserPauseKind.UserTakeover) =>
+        Volatile.Read(ref _browserControl)?.Pause(reason, kind);
+    internal void TouchBrowserHumanActivity() => Volatile.Read(ref _browserControl)?.TouchHumanActivity();
     internal void BrowserTaskPageChanged() => Volatile.Read(ref _browserControl)?.PageChanged();
     internal Task ResumeBrowserAsync(CancellationToken token) =>
         Volatile.Read(ref _browserControl)?.ResumeAsync(token) ?? Task.CompletedTask;
+    internal bool HasDesktopTask => Volatile.Read(ref _desktopControl) != null;
+    internal bool IsDesktopPaused => Volatile.Read(ref _desktopControl)?.IsPaused == true;
+    internal string? DesktopPauseReason => Volatile.Read(ref _desktopControl)?.PauseReason;
+    internal DesktopPauseKind? ActiveDesktopPauseKind => Volatile.Read(ref _desktopControl)?.PauseKind;
+    internal bool IsDesktopTaskRunning => Volatile.Read(ref _desktopControl) is { IsPaused: false };
+    internal void RequestDesktopTakeover(string? reason = null, DesktopPauseKind kind = DesktopPauseKind.UserTakeover) =>
+        Volatile.Read(ref _desktopControl)?.Pause(reason, kind);
+    internal Task ResumeDesktopAsync(CancellationToken token) =>
+        Volatile.Read(ref _desktopControl)?.ResumeAsync(token) ?? Task.CompletedTask;
+
+    internal async Task<DesktopPermissionStatus> CheckMacPermissionsAsync(CancellationToken cancellationToken)
+    {
+        if (!OperatingSystem.IsMacOS() || !HasWindowDriver)
+            return new(ScreenRecording: true, Accessibility: true, PostEvent: true);
+        try
+        {
+            return await NativeDesktopSession.CheckPermissionsAsync(CallAsync, cancellationToken, probeLiveMacPostEvent: true).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.Debug(ex, "macOS permission probe failed");
+            return new(ScreenRecording: false, Accessibility: false, Note: ex.Message, PostEvent: false);
+        }
+    }
+    internal void StopBrowser()
+    {
+        lock (_gate)
+        {
+            if (_activeRunInBrowser)
+                _activeRun?.Cancel();
+        }
+    }
     internal Task WithManualBrowserInputAsync(ChromeBrowserPage page, Func<Task> send, CancellationToken token, bool changesPage = true) =>
         page.IsTask && Volatile.Read(ref _browserControl) is { } control
             ? control.WithHumanInputAsync(send, token, changesPage) : send();
@@ -110,6 +152,11 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
     internal ComputerUseTarget? CurrentBrowserTarget =>
         (browser.BrowsingPage ?? browser.TaskPage)?.Address is { } address
             ? ComputerUseTarget.FromBrowserAddress(address.AbsoluteUri)
+            : null;
+
+    internal ComputerUseTarget? DefaultBrowserTarget =>
+        browser.HomePage is { } home
+            ? ComputerUseTarget.FromBrowserAddress(home.AbsoluteUri)
             : null;
 
     public async Task<IReadOnlyList<ComputerUseTarget>> ListWindowsAsync(
@@ -135,10 +182,1009 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
         var browserSettings = current.EmbeddedBrowser;
         var model = roleProbes.Resolve(current, AiModelRole.ComputerUse);
         var needsProof = roleProbes.NeedsVisionProof(model);
-        var planner = new ComputerUsePlanner(model, goal, target.BrowserUri is not null, modelTransport, browserSettings.ActionRetryCount, target.IsDesktop);
-        return RunAsync(target, planner.DecideAsync, cancellationToken, planner.RememberProgress,
-            TimeSpan.FromMinutes(browserSettings.TaskTimeoutMinutes),
-            needsProof ? token => roleProbes.TestAsync(model, token, modelTransport) : null);
+        Func<CancellationToken, Task>? prepare = needsProof ? token => roleProbes.TestAsync(model, token, modelTransport) : null;
+
+        if (target.BrowserUri is not null)
+        {
+            var browserPlanner = new BrowserUsePlanner(model, goal, modelTransport,
+                browserSettings.ActionRetryCount,
+                onStructuredOutputRejected: () => roleProbes.MarkStructuredOutputUnsupported(model),
+                onEffortResolved: working => roleProbes.RecordWorkingEffort(model, working));
+            return RunBrowserPlanAsync(target, browserPlanner, cancellationToken,
+                TimeSpan.FromMinutes(browserSettings.TaskTimeoutMinutes), prepare);
+        }
+
+        var desktopPlanner = new DesktopUsePlanner(model, goal, isDesktop: target.IsDesktop, modelTransport,
+            browserSettings.ActionRetryCount,
+            onStructuredOutputRejected: () => roleProbes.MarkStructuredOutputUnsupported(model),
+            onEffortResolved: working => roleProbes.RecordWorkingEffort(model, working));
+        return RunDesktopPlanAsync(target, desktopPlanner, cancellationToken,
+            TimeSpan.FromMinutes(browserSettings.TaskTimeoutMinutes), prepare);
+    }
+
+    internal async Task<FunctionResult> RunDesktopPlanAsync(
+        ComputerUseTarget target,
+        DesktopUsePlanner planner,
+        CancellationToken cancellationToken,
+        TimeSpan? desktopTimeLimit = null,
+        Func<CancellationToken, Task>? prepare = null,
+        TimeSpan? handoffIdleLimit = null,
+        Func<CancellationToken, Task<IDesktopBatchSession>>? sessionFactory = null)
+    {
+        var timeLimit = desktopTimeLimit ?? TimeSpan.FromMinutes(config.Load().EmbeddedBrowser.TaskTimeoutMinutes);
+        using var deadline = new CancellationTokenSource();
+        using var run = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        DesktopTaskControl control;
+        ComputerUseFrame? lastObservedFrame = null;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_activeRun is not null)
+                return FunctionResult.FailureResult("Another Computer Use task is running.");
+            _activeRun = run;
+            _activeRunInBrowser = false;
+            _runEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _desktopControl = control = new DesktopTaskControl(run.Token, deadline, timeLimit,
+                (reason, kind) =>
+                {
+                    logger.Information("Desktop task paused ({Kind}): {Reason}", kind, reason ?? "(manual takeover)");
+                    if (target.IsDesktop && lastObservedFrame is { } curFrame)
+                        _ = ShowCursorAsync(curFrame, ComputerUseCursor.Pause(_desktopCursor, reason ?? "Paused"));
+                    Publish(new(ComputerUsePhase.Paused, lastObservedFrame, Detail: reason, InBrowser: false));
+                },
+                () =>
+                {
+                    logger.Information("Desktop task resumed by user");
+                    Publish(new(ComputerUsePhase.Resumed, lastObservedFrame, InBrowser: false));
+                },
+                handoffIdleLimit: handoffIdleLimit);
+        }
+
+        var token = run.Token;
+        var taskSw = Stopwatch.StartNew();
+        var stagnation = new DesktopStagnationGuard();
+        var progressTracker = new DesktopRunProgressTracker();
+        ComputerUseFrame? frame = null;
+        ComputerUseFrame? pendingNextFrame = null;
+        var completedTurns = 0;
+
+        logger.Information("Desktop task started on {Target} (isDesktop={IsDesktop}, limit={LimitSec:F0}s, effort={Effort}, wire={Wire})",
+            target.DisplayName, target.IsDesktop, timeLimit.TotalSeconds, planner.ActiveEffort, planner.WireMode);
+
+        try
+        {
+            if (OperatingSystem.IsMacOS() && sessionFactory is null)
+            {
+                var perms = await CheckMacPermissionsAsync(token).ConfigureAwait(false);
+                if (!perms.IsReady)
+                {
+                    var hostLabel = !string.IsNullOrWhiteSpace(perms.ResponsibleBundleId)
+                        ? perms.ResponsibleBundleId
+                        : "Athena";
+                    string msg;
+                    if (perms.NeedsRestartForPostEvent)
+                    {
+                        msg = $"macOS input-posting permission (CGEventPost / PostEvent) is not active yet in host '{hostLabel}' even though Accessibility is enabled. Quit (Cmd+Q) and reopen '{hostLabel}' (and verify Accessibility / Input Monitoring in System Settings → Privacy & Security) so mouse clicks and keyboard events are delivered.";
+                    }
+                    else
+                    {
+                        var missing = new List<string>(3);
+                        if (!perms.ScreenRecording) missing.Add("Screen Recording / 屏幕录制");
+                        if (!perms.Accessibility) missing.Add("Accessibility / 辅助功能");
+                        if (!perms.PostEvent) missing.Add("Input Posting (PostEvent) / 输入投递");
+                        msg = $"macOS permission required before running desktop Computer Use: missing {string.Join(" & ", missing)} for host '{hostLabel}'. Open System Settings → Privacy & Security to grant access, then restart '{hostLabel}'.";
+                    }
+                    logger.Warning("Desktop task pre-flight failed: {Message}", msg);
+                    Publish(new(ComputerUsePhase.Failed, Detail: msg, InBrowser: false));
+                    return FunctionResult.FailureResult(msg);
+                }
+            }
+
+            Publish(new(ComputerUsePhase.Observing, Detail: target.Title, InBrowser: false));
+            if (prepare is not null) await prepare(token).ConfigureAwait(false);
+
+            await using var session = sessionFactory is not null
+                ? await sessionFactory(token).ConfigureAwait(false)
+                : await OpenDesktopBatchSessionAsync(target, token).ConfigureAwait(false);
+
+            var previousResult = "";
+            var generation = 0;
+            for (var step = 0; ;)
+            {
+                var (observedGeneration, observationToken, afterTakeover) =
+                    await control.NextObservationAsync(token).ConfigureAwait(false);
+                if (observedGeneration != generation)
+                {
+                    generation = observedGeneration;
+                    stagnation.Reset();
+                    pendingNextFrame = null;
+                    previousResult = afterTakeover
+                        ? "The user returned control. Observe the current desktop carefully before acting."
+                        : "Desktop control resumed. Observe the current desktop before acting.";
+                }
+
+                DesktopPlanDecision decision;
+                var turnSw = Stopwatch.StartNew();
+                try
+                {
+                    if (pendingNextFrame is not null)
+                    {
+                        frame = pendingNextFrame;
+                        pendingNextFrame = null;
+                    }
+                    else
+                    {
+                        if (target.IsDesktop && lastObservedFrame is { } prevFrame)
+                            await ShowCursorAsync(prevFrame, ComputerUseCursor.Observe(_desktopCursor, "Observing")).ConfigureAwait(false);
+                        frame = await ObserveAsync(session, target.IsDesktop, observationToken).ConfigureAwait(false);
+                    }
+                    observationToken.ThrowIfCancellationRequested();
+                    lastObservedFrame = frame;
+                    progressTracker.RecordObservation(frame);
+                    Publish(new(ComputerUsePhase.Observing, frame, Detail: target.Title, InBrowser: false));
+
+                    if (target.IsDesktop)
+                        await ShowCursorAsync(frame, ComputerUseCursor.Think(_desktopCursor, "Thinking")).ConfigureAwait(false);
+                    Publish(new(ComputerUsePhase.Thinking, frame, Detail: target.Title, InBrowser: false));
+
+                    decision = await planner.DecideAsync(frame, previousResult, step, observationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested && observationToken.IsCancellationRequested)
+                {
+                    continue;
+                }
+                token.ThrowIfCancellationRequested();
+
+                using (var input = await control.BeginAgentInputAsync(generation, token).ConfigureAwait(false))
+                {
+                    if (input is null) continue;
+                    if (decision.Kind == DesktopDecisionKind.Handoff)
+                    {
+                        var reason = string.IsNullOrWhiteSpace(decision.Summary)
+                            ? "The desktop task requires your direct input (password, OS authorization, or confirmation)."
+                            : decision.Summary;
+                        pendingNextFrame = null;
+                        control.Pause(reason, DesktopPauseKind.AgentHandoff);
+                        continue;
+                    }
+                    if (decision.Kind == DesktopDecisionKind.Finish)
+                    {
+                        var summary = string.IsNullOrWhiteSpace(decision.Summary) ? "Computer Use finished." : decision.Summary;
+                        logger.Information("Desktop task finished (success={Success}, turns={Turns}, elapsed={ElapsedMs}ms, effort={Effort}, wire={Wire})",
+                            decision.Success, completedTurns + 1, taskSw.ElapsedMilliseconds, planner.ActiveEffort, planner.WireMode);
+                        Publish(new(decision.Success ? ComputerUsePhase.Completed : ComputerUsePhase.Failed, frame,
+                            Detail: summary, InBrowser: false));
+                        if (decision.Success)
+                            return FunctionResult.SuccessResult(summary);
+                        var partialOnFinishFail = progressTracker.BuildFailurePayload(
+                            "agent_reported_failure", taskSw.ElapsedMilliseconds, completedTurns + 1, planner.Notes);
+                        return FunctionResult.FailureResult(summary, partialOnFinishFail);
+                    }
+
+                    var batchResult = await session.ExecuteBatchAsync(
+                        frame,
+                        decision,
+                        isSuperseded: () => control.IsSuperseded(generation),
+                        onPhase: async (phase, detail, cursor) =>
+                        {
+                            if (target.IsDesktop && cursor is not null)
+                                await ShowCursorAsync(frame, cursor).ConfigureAwait(false);
+                            var cx = cursor?.X ?? _desktopCursor?.X;
+                            var cy = cursor?.Y ?? _desktopCursor?.Y;
+                            Publish(new(phase, frame, cx, cy, Detail: detail, InBrowser: false));
+                        },
+                        observeFresh: ct => ObserveAsync(session, target.IsDesktop, ct),
+                        token).ConfigureAwait(false);
+
+                    pendingNextFrame = batchResult.StoppedForHuman ? null : batchResult.NextFrame;
+                    if (pendingNextFrame is not null)
+                        lastObservedFrame = pendingNextFrame;
+
+                    progressTracker.RecordTurn(step + 1, frame, decision, batchResult);
+
+                    var (hasSecurityGate, gateSummary) = DesktopFrameAnalyzer.DetectSecurityGate(
+                        (pendingNextFrame ?? frame).VisibleWindows,
+                        (pendingNextFrame ?? frame).Elements,
+                        (pendingNextFrame ?? frame).Tree);
+                    var stag = stagnation.Evaluate(frame.VisualFingerprint, batchResult, hasSecurityGate, gateSummary);
+                    if (stag.ShouldHandoff)
+                    {
+                        var handoffReason = string.IsNullOrWhiteSpace(stag.Message)
+                            ? "系统安全或密码认证弹窗需要您亲自操作，请完成后点击「继续」。"
+                            : stag.Message;
+                        logger.Information("Auto-escalating persistent desktop security gate at turn {Turn} to AgentHandoff", step + 1);
+                        planner.RecordExecution(frame, decision, batchResult);
+                        completedTurns++;
+                        pendingNextFrame = null;
+                        control.Pause(handoffReason, DesktopPauseKind.AgentHandoff);
+                        step++;
+                        continue;
+                    }
+                    if (stag.ShouldAbort)
+                    {
+                        logger.Warning("Desktop task aborted due to stagnation at turn {Turn}: {Reason}",
+                            step + 1, stag.Message);
+                        Publish(new(ComputerUsePhase.Failed, lastObservedFrame ?? frame, Detail: stag.Message, InBrowser: false));
+                        var partialOnStag = progressTracker.BuildFailurePayload(
+                            "stagnation_abort", taskSw.ElapsedMilliseconds, completedTurns + 1, planner.Notes);
+                        return FunctionResult.FailureResult(stag.Message, partialOnStag);
+                    }
+
+                    var enrichedReport = string.IsNullOrEmpty(stag.Warning)
+                        ? batchResult.Report
+                        : $"{batchResult.Report}\n{stag.Warning}";
+                    var enrichedBatch = string.IsNullOrEmpty(stag.Warning)
+                        ? batchResult
+                        : batchResult with { Report = enrichedReport };
+
+                    planner.RecordExecution(frame, decision, enrichedBatch);
+                    previousResult = enrichedReport;
+                    completedTurns++;
+                    logger.Information("Desktop turn {Turn}: steps={Exec}/{Total} effect={Effect} winChange={WinChange} elapsed={TurnMs}ms effort={Effort} intent={Intent}",
+                        step + 1, batchResult.ExecutedCount, batchResult.TotalCount, batchResult.HadAnyEffect,
+                        batchResult.StoppedForWindowChange, turnSw.ElapsedMilliseconds, planner.ActiveEffort, decision.Intention ?? "");
+                }
+
+                step++;
+                await Task.Delay(80, token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            if (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                var timeoutMessage = control.TimedOutWhilePaused
+                    ? $"The desktop task timed out while waiting for user action ({control.PauseReason ?? "paused for takeover"})."
+                    : "The desktop task reached its active time limit.";
+                logger.Warning("Desktop task timed out after {ElapsedMs}ms (whilePaused={WhilePaused}): {Msg}",
+                    taskSw.ElapsedMilliseconds, control.TimedOutWhilePaused, timeoutMessage);
+                Publish(new(ComputerUsePhase.TimedOut, lastObservedFrame ?? frame, Detail: timeoutMessage, InBrowser: false));
+                var partialOnTimeout = progressTracker.BuildFailurePayload(
+                    control.TimedOutWhilePaused ? "paused_timeout" : "active_timeout",
+                    taskSw.ElapsedMilliseconds, completedTurns, planner.Notes);
+                return FunctionResult.FailureResult(timeoutMessage, partialOnTimeout);
+            }
+            logger.Information("Desktop task stopped after {ElapsedMs}ms", taskSw.ElapsedMilliseconds);
+            Publish(new(ComputerUsePhase.Stopped, lastObservedFrame ?? frame, InBrowser: false));
+            var partialOnStop = progressTracker.BuildFailurePayload(
+                "user_stopped", taskSw.ElapsedMilliseconds, completedTurns, planner.Notes);
+            return FunctionResult.FailureResult("Computer Use stopped.", partialOnStop);
+        }
+        catch (Exception exception)
+        {
+            logger.Warning("Desktop Computer Use task failed after {ElapsedMs}ms: {Error}", taskSw.ElapsedMilliseconds, exception.Message);
+            Publish(new(ComputerUsePhase.Failed, lastObservedFrame ?? frame, Detail: exception.Message, InBrowser: false));
+            var partialOnError = progressTracker.BuildFailurePayload(
+                "runtime_error", taskSw.ElapsedMilliseconds, completedTurns, planner.Notes);
+            return FunctionResult.FailureResult(exception.Message, partialOnError);
+        }
+        finally
+        {
+            if (target.IsDesktop)
+            {
+                _desktopCursor = null;
+                if (CursorDisplay is { } display)
+                {
+                    try { await display.CloseAsync().ConfigureAwait(false); }
+                    catch (Exception e) { logger.Debug(e, "Desktop cursor presentation ended during shutdown"); }
+                }
+            }
+            lock (_gate)
+            {
+                _desktopControl = null;
+                control.Dispose();
+                _activeRun = null;
+                _runEnded?.TrySetResult();
+                _runEnded = null;
+            }
+        }
+    }
+
+    internal sealed class DesktopStagnationGuard
+    {
+        private const int WarnSameTargetNoOps = 3;
+        private const int AbortSameTargetNoOps = 4;
+        private const int WarnUnchangedFrames = 4;
+        private const int AbortUnchangedFrames = 6;
+        private const int MaxSecurityGateTurns = 2;
+
+        private string? _lastNoOpTarget;
+        private int _sameTargetNoOpCount;
+        private DesktopFrameFingerprint? _anchorFingerprint;
+        private int _unchangedFrames;
+        private int _securityGateTurns;
+
+        public void Reset()
+        {
+            _lastNoOpTarget = null;
+            _sameTargetNoOpCount = 0;
+            _anchorFingerprint = null;
+            _unchangedFrames = 0;
+            _securityGateTurns = 0;
+        }
+
+        public StagnationOutcome Evaluate(
+            DesktopFrameFingerprint? beforeFrame,
+            DesktopBatchExecutionResult result,
+            bool hasSecurityGate = false,
+            string? securityGateSummary = null)
+        {
+            if (result.StoppedForHuman || result.StoppedForWindowChange)
+            {
+                Reset();
+                return new(false, false, null, "");
+            }
+
+            if (hasSecurityGate)
+            {
+                _securityGateTurns++;
+                if (_securityGateTurns >= MaxSecurityGateTurns)
+                {
+                    var detail = string.IsNullOrWhiteSpace(securityGateSummary) ? "" : $" ({securityGateSummary})";
+                    return new(false, true, null,
+                        $"检测到系统安全/密码验证弹窗，需要您亲自输入密码或完成认证后点击「继续」{detail}");
+                }
+            }
+            else
+            {
+                _securityGateTurns = 0;
+            }
+
+            if (result.FinalFingerprint is { } after)
+            {
+                var baseline = _anchorFingerprint ?? beforeFrame;
+                var diff = DesktopFrameAnalyzer.Compare(baseline, after);
+                if (diff.VisuallyChanged)
+                {
+                    _anchorFingerprint = after;
+                    _unchangedFrames = 0;
+                }
+                else
+                {
+                    _anchorFingerprint ??= baseline;
+                    _unchangedFrames++;
+                }
+            }
+
+            if (result.HadAnyEffect && string.IsNullOrEmpty(result.NoOpTargetKey))
+            {
+                _lastNoOpTarget = null;
+                _sameTargetNoOpCount = 0;
+            }
+            else if (!result.HadAnyEffect && !string.IsNullOrEmpty(result.NoOpTargetKey))
+            {
+                if (string.Equals(_lastNoOpTarget, result.NoOpTargetKey, StringComparison.Ordinal))
+                    _sameTargetNoOpCount++;
+                else
+                {
+                    _lastNoOpTarget = result.NoOpTargetKey;
+                    _sameTargetNoOpCount = 1;
+                }
+            }
+
+            if (_sameTargetNoOpCount >= AbortSameTargetNoOps)
+            {
+                return new(true, false, null,
+                    $"Desktop task stopped to prevent a dead-end loop: repeated {_sameTargetNoOpCount} ineffective interactions on the same target ({_lastNoOpTarget}) with no visual change.");
+            }
+            if (_unchangedFrames >= AbortUnchangedFrames)
+            {
+                return new(true, false, null,
+                    $"Desktop task stopped to prevent a dead-end loop: the desktop view did not change visually across {_unchangedFrames} consecutive turns.");
+            }
+
+            if (_sameTargetNoOpCount >= WarnSameTargetNoOps)
+            {
+                return new(false, false,
+                    $"[STAGNATION WARNING] Your last {_sameTargetNoOpCount} clicks on ({_lastNoOpTarget}) produced ZERO visual change. Stop clicking that spot — check foreground focus, use focus_window, pick a different control, or call desktop_finish(success=false) if blocked.",
+                    "");
+            }
+            if (_unchangedFrames >= WarnUnchangedFrames)
+            {
+                return new(false, false,
+                    $"[STAGNATION WARNING] The desktop has not visibly changed across {_unchangedFrames} consecutive turns. Try a different control or window, call desktop_handoff if blocked by a security/login prompt, or call desktop_finish now.",
+                    "");
+            }
+
+            return new(false, false, null, "");
+        }
+    }
+
+    internal sealed class DesktopRunProgressTracker
+    {
+        private const int MaxVisitedWindows = 12;
+        private const int MaxRecentActions = 10;
+        private const int MaxClipboardEntries = 4;
+        private const int MaxClipboardChars = 1200;
+        private const int MaxObservationExcerptChars = 1600;
+
+        private readonly List<string> _observedWindows = [];
+        private readonly Queue<string> _recentActions = new();
+        private readonly List<string> _clipboardReads = [];
+        private string? _lastFrontmostWindow;
+        private string? _lastObservationExcerpt;
+
+        public void RecordObservation(ComputerUseFrame frame)
+        {
+            var win = frame.FrontmostWindowKey;
+            if (!string.IsNullOrWhiteSpace(win))
+            {
+                _lastFrontmostWindow = win;
+                if (!_observedWindows.Contains(win, StringComparer.Ordinal))
+                {
+                    _observedWindows.Add(win);
+                    if (_observedWindows.Count > MaxVisitedWindows)
+                        _observedWindows.RemoveAt(0);
+                }
+            }
+            if (!string.IsNullOrWhiteSpace(frame.Tree))
+                _lastObservationExcerpt = Clip(frame.Tree, MaxObservationExcerptChars);
+        }
+
+        public void RecordTurn(int turn, ComputerUseFrame frame, DesktopPlanDecision decision, DesktopBatchExecutionResult batch)
+        {
+            var intent = string.IsNullOrWhiteSpace(decision.Intention) ? "desktop_act" : Clip(decision.Intention, 40);
+            var reportLine = Clip(batch.Report.Replace('\r', ' ').Replace('\n', ' '), 180);
+            _recentActions.Enqueue($"Turn {turn} [{intent}]: {reportLine}");
+            while (_recentActions.Count > MaxRecentActions)
+                _recentActions.Dequeue();
+
+            if (!string.IsNullOrWhiteSpace(batch.ClipboardData))
+            {
+                var snippet = Clip(batch.ClipboardData, MaxClipboardChars);
+                if (!_clipboardReads.Contains(snippet, StringComparer.Ordinal))
+                {
+                    _clipboardReads.Add(snippet);
+                    if (_clipboardReads.Count > MaxClipboardEntries)
+                        _clipboardReads.RemoveAt(0);
+                }
+            }
+        }
+
+        public object? BuildFailurePayload(
+            string stopReason,
+            long elapsedMs,
+            int completedTurns,
+            IReadOnlyDictionary<string, string>? notes)
+        {
+            var hasNotes = notes is { Count: > 0 };
+            if (_observedWindows.Count == 0 && _recentActions.Count == 0 && _clipboardReads.Count == 0 && !hasNotes && _lastObservationExcerpt is null)
+                return null;
+
+            return new
+            {
+                partialProgress = true,
+                note = "The desktop task did not complete normally, but the exploratory observations and actions gathered before stopping are preserved below. Reuse these findings or resume from the current window instead of repeating earlier steps.",
+                stopReason,
+                completedTurns,
+                elapsedMs,
+                observedWindows = _observedWindows.ToArray(),
+                recordedNotes = hasNotes
+                    ? notes!.ToDictionary(kv => kv.Key, kv => Clip(kv.Value, 600), StringComparer.Ordinal)
+                    : null,
+                clipboardReads = _clipboardReads.Count > 0 ? _clipboardReads.ToArray() : null,
+                recentActions = _recentActions.Count > 0 ? _recentActions.ToArray() : null,
+                lastObservedState = new
+                {
+                    frontmostWindow = _lastFrontmostWindow ?? "",
+                    observationExcerpt = _lastObservationExcerpt ?? ""
+                }
+            };
+        }
+
+        private static string Clip(string text, int max)
+        {
+            var trimmed = text.Trim();
+            return trimmed.Length <= max ? trimmed : trimmed[..max] + "…";
+        }
+    }
+
+    internal async Task<FunctionResult> RunBrowserPlanAsync(
+        ComputerUseTarget target,
+        BrowserUsePlanner planner,
+        CancellationToken cancellationToken,
+        TimeSpan? browserTimeLimit = null,
+        Func<CancellationToken, Task>? prepare = null,
+        TimeSpan? handoffIdleLimit = null)
+    {
+        var timeLimit = browserTimeLimit ?? TimeSpan.FromMinutes(config.Load().EmbeddedBrowser.TaskTimeoutMinutes);
+        using var deadline = new CancellationTokenSource();
+        using var run = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        BrowserTaskControl control;
+        BrowserComputerUseSession? activeSession = null;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_activeRun is not null)
+                return FunctionResult.FailureResult("Another Computer Use task is running.");
+            _activeRun = run;
+            _activeRunInBrowser = true;
+            _runEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _browserControl = control = new BrowserTaskControl(run.Token, deadline, timeLimit,
+                (reason, kind) =>
+                {
+                    logger.Information("Browser task paused ({Kind}): {Reason}", kind, reason ?? "(manual takeover)");
+                    activeSession?.SetPausedCursor(reason);
+                    Publish(new(ComputerUsePhase.Paused, Detail: reason, InBrowser: true));
+                },
+                () =>
+                {
+                    logger.Information("Browser task resumed by user");
+                    Publish(new(ComputerUsePhase.Resumed, InBrowser: true));
+                },
+                handoffIdleLimit: handoffIdleLimit);
+        }
+
+        var token = run.Token;
+        var taskSw = Stopwatch.StartNew();
+        var stagnation = new BrowserStagnationGuard();
+        var progressTracker = new BrowserRunProgressTracker();
+        ComputerUseFrame? frame = null;
+        var completedTurns = 0;
+        logger.Information("Browser task started on {Url} (limit={LimitSec:F0}s, effort={Effort}, wire={Wire})",
+            target.BrowserUri, timeLimit.TotalSeconds, planner.ActiveEffort, planner.WireMode);
+        try
+        {
+            Publish(new(ComputerUsePhase.Observing, Detail: target.Title, InBrowser: true, Address: target.BrowserUri));
+            if (prepare is not null) await prepare(token).ConfigureAwait(false);
+            var browserSession = new BrowserComputerUseSession(browser,
+                await browser.OpenTaskAsync(target.BrowserUri!, token).ConfigureAwait(false));
+            activeSession = browserSession;
+            await using var _ = browserSession;
+
+            var previousResult = "";
+            var generation = 0;
+            for (var step = 0; ;)
+            {
+                var (observedGeneration, observationToken, afterTakeover) =
+                    await control.NextObservationAsync(token).ConfigureAwait(false);
+                if (observedGeneration != generation)
+                {
+                    generation = observedGeneration;
+                    stagnation.Reset();
+                    previousResult = afterTakeover
+                        ? "The user returned control. Observe the current page before acting."
+                        : "The user interacted with the browser. Observe the current page before acting.";
+                }
+
+                BrowserPlanDecision decision;
+                var turnSw = Stopwatch.StartNew();
+                try
+                {
+                    browserSession.SetObservingCursor();
+                    frame = await browserSession.ObserveAsync(observationToken).ConfigureAwait(false);
+                    observationToken.ThrowIfCancellationRequested();
+                    progressTracker.RecordObservation(frame);
+                    Publish(new(ComputerUsePhase.Observing, frame, Detail: target.Title, InBrowser: true));
+
+                    browserSession.SetThinkingCursor();
+                    Publish(new(ComputerUsePhase.Thinking, frame, Detail: target.Title, InBrowser: true));
+                    decision = await planner.DecideAsync(frame, previousResult, step, observationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested && observationToken.IsCancellationRequested)
+                {
+                    continue;
+                }
+                token.ThrowIfCancellationRequested();
+
+                using (var input = await control.BeginAgentInputAsync(generation, token).ConfigureAwait(false))
+                {
+                    if (input is null) continue;
+                    if (decision.Kind == BrowserDecisionKind.Handoff)
+                    {
+                        var reason = string.IsNullOrWhiteSpace(decision.Summary)
+                            ? "The webpage requires your direct input (login, CAPTCHA, or confirmation)."
+                            : decision.Summary;
+                        control.Pause(reason, BrowserPauseKind.AgentHandoff);
+                        continue;
+                    }
+                    if (decision.Kind == BrowserDecisionKind.Finish)
+                    {
+                        var summary = string.IsNullOrWhiteSpace(decision.Summary) ? "Computer Use finished." : decision.Summary;
+                        logger.Information("Browser task finished (success={Success}, turns={Turns}, elapsed={ElapsedMs}ms, effort={Effort}, wire={Wire})",
+                            decision.Success, completedTurns + 1, taskSw.ElapsedMilliseconds, planner.ActiveEffort, planner.WireMode);
+                        Publish(new(decision.Success ? ComputerUsePhase.Completed : ComputerUsePhase.Failed, frame,
+                            Detail: summary, InBrowser: true));
+                        if (decision.Success)
+                            return FunctionResult.SuccessResult(summary);
+                        var partialOnFinishFail = progressTracker.BuildFailurePayload(
+                            "agent_reported_failure", taskSw.ElapsedMilliseconds, completedTurns + 1, planner.PageNotes, browser.Tabs(true));
+                        return FunctionResult.FailureResult(summary, partialOnFinishFail);
+                    }
+
+                    var batchResult = await browserSession.ExecuteBatchAsync(
+                        frame,
+                        decision,
+                        isSuperseded: () => control.IsSuperseded(generation),
+                        onPhase: (phase, detail) => Publish(new(phase, frame, Detail: detail, InBrowser: true)),
+                        token).ConfigureAwait(false);
+
+                    progressTracker.RecordTurn(step + 1, frame, decision, batchResult);
+
+                    var stag = stagnation.Evaluate(batchResult);
+                    if (stag.ShouldHandoff)
+                    {
+                        var handoffReason = string.IsNullOrWhiteSpace(stag.Message)
+                            ? "The webpage is blocked by a login or human-verification gate that cannot be dismissed automatically. Please complete it in the browser, then resume."
+                            : stag.Message;
+                        logger.Information("Auto-escalating persistent blocking gate at turn {Turn} on {Url} to AgentHandoff",
+                            step + 1, frame.BrowserUri);
+                        planner.RecordExecution(frame, decision, batchResult);
+                        completedTurns++;
+                        control.Pause(handoffReason, BrowserPauseKind.AgentHandoff);
+                        step++;
+                        continue;
+                    }
+                    if (stag.ShouldAbort)
+                    {
+                        logger.Warning("Browser task aborted due to stagnation loop at turn {Turn} on {Url}: {Reason}",
+                            step + 1, frame.BrowserUri, stag.Message);
+                        Publish(new(ComputerUsePhase.Failed, frame, Detail: stag.Message, InBrowser: true));
+                        var partialOnStag = progressTracker.BuildFailurePayload(
+                            "stagnation_abort", taskSw.ElapsedMilliseconds, completedTurns + 1, planner.PageNotes, browser.Tabs(true));
+                        return FunctionResult.FailureResult(stag.Message, partialOnStag);
+                    }
+
+                    var enrichedReport = string.IsNullOrEmpty(stag.Warning)
+                        ? batchResult.Report
+                        : $"{batchResult.Report}\n{stag.Warning}";
+                    var enrichedBatch = string.IsNullOrEmpty(stag.Warning)
+                        ? batchResult
+                        : batchResult with { Report = enrichedReport };
+
+                    planner.RecordExecution(frame, decision, enrichedBatch);
+                    previousResult = enrichedReport;
+                    completedTurns++;
+                    logger.Information("Browser turn {Turn}: steps={Exec}/{Total} effect={Effect} nonInteractive={NonInteractive} elapsed={TurnMs}ms effort={Effort} intent={Intent}",
+                        step + 1, batchResult.ExecutedCount, batchResult.TotalCount, batchResult.HadAnyEffect,
+                        batchResult.HitNonInteractiveElement, turnSw.ElapsedMilliseconds, planner.ActiveEffort, decision.Intention ?? "");
+                }
+                step++;
+                await Task.Delay(80, token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            if (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                var timeoutMessage = control.TimedOutWhilePaused
+                    ? $"The browser task timed out while waiting for user action ({control.PauseReason ?? "paused for takeover"})."
+                    : "The browser task reached its active time limit.";
+                logger.Warning("Browser task timed out after {ElapsedMs}ms (whilePaused={WhilePaused}): {Msg}",
+                    taskSw.ElapsedMilliseconds, control.TimedOutWhilePaused, timeoutMessage);
+                Publish(new(ComputerUsePhase.TimedOut, frame, Detail: timeoutMessage, InBrowser: true));
+                var partialOnTimeout = progressTracker.BuildFailurePayload(
+                    control.TimedOutWhilePaused ? "paused_timeout" : "active_timeout",
+                    taskSw.ElapsedMilliseconds, completedTurns, planner.PageNotes, browser.Tabs(true));
+                return FunctionResult.FailureResult(timeoutMessage, partialOnTimeout);
+            }
+            logger.Information("Browser task stopped after {ElapsedMs}ms", taskSw.ElapsedMilliseconds);
+            Publish(new(ComputerUsePhase.Stopped, frame, InBrowser: true));
+            var partialOnStop = progressTracker.BuildFailurePayload(
+                "user_stopped", taskSw.ElapsedMilliseconds, completedTurns, planner.PageNotes, browser.Tabs(true));
+            return FunctionResult.FailureResult("Computer Use stopped.", partialOnStop);
+        }
+        catch (Exception exception)
+        {
+            logger.Warning("Computer Use task failed after {ElapsedMs}ms: {Error}", taskSw.ElapsedMilliseconds, exception.Message);
+            Publish(new(ComputerUsePhase.Failed, frame, Detail: exception.Message, InBrowser: true));
+            var partialOnError = progressTracker.BuildFailurePayload(
+                "runtime_error", taskSw.ElapsedMilliseconds, completedTurns, planner.PageNotes, browser.Tabs(true));
+            return FunctionResult.FailureResult(exception.Message, partialOnError);
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _browserControl = null;
+                control.Dispose();
+                _activeRun = null;
+                _runEnded?.TrySetResult();
+                _runEnded = null;
+            }
+        }
+    }
+
+    internal sealed record StagnationOutcome(bool ShouldAbort, bool ShouldHandoff, string? Warning, string Message);
+
+    internal sealed class BrowserStagnationGuard
+    {
+        private const int MaxSameTargetNoOps = 3;
+        private const int MaxConsecutiveNoOpTurns = 5;
+        private const int MaxSameFingerprintTurns = 6;
+        private const int MaxBlockingGateTurns = 3;
+
+        private string? _lastNoOpTarget;
+        private int _sameTargetNoOpCount;
+        private int _consecutiveNoOpTurns;
+        private int _consecutiveNonInteractiveHits;
+        private string? _lastFingerprint;
+        private int _sameFingerprintTurns;
+        private int _blockingGateTurns;
+
+        public void Reset()
+        {
+            _lastNoOpTarget = null;
+            _sameTargetNoOpCount = 0;
+            _consecutiveNoOpTurns = 0;
+            _consecutiveNonInteractiveHits = 0;
+            _lastFingerprint = null;
+            _sameFingerprintTurns = 0;
+            _blockingGateTurns = 0;
+        }
+
+        public StagnationOutcome Evaluate(BrowserBatchExecutionResult result)
+        {
+            if (result.StoppedForHuman)
+            {
+                Reset();
+                return new(false, false, null, "");
+            }
+
+            // 1. Track persistent blocking login / CAPTCHA gates across turns (even across reloads or URL workarounds)
+            if (result.HasBlockingGate)
+            {
+                _blockingGateTurns++;
+                if (_blockingGateTurns >= MaxBlockingGateTurns)
+                {
+                    var kind = string.IsNullOrWhiteSpace(result.BlockingGateKind) ? "login/verification" : result.BlockingGateKind;
+                    var detail = string.IsNullOrWhiteSpace(result.BlockingGateSummary) ? "" : $" ({result.BlockingGateSummary})";
+                    return new(false, true, null,
+                        $"网页持续被 {kind} 弹窗拦截，自动关闭无效。请在浏览器中完成登录或人机验证后点击「继续」{detail}");
+                }
+            }
+            else
+            {
+                _blockingGateTurns = 0;
+            }
+
+            // 2. Track identical PageFingerprint across consecutive turns (catches infinite extract/wait/scroll-at-edge loops on dead-end pages)
+            if (!result.StoppedForNavigation && !string.IsNullOrEmpty(result.FinalFingerprint))
+            {
+                if (string.Equals(_lastFingerprint, result.FinalFingerprint, StringComparison.Ordinal))
+                    _sameFingerprintTurns++;
+                else
+                {
+                    _lastFingerprint = result.FinalFingerprint;
+                    _sameFingerprintTurns = 1;
+                }
+            }
+            else if (result.StoppedForNavigation)
+            {
+                _lastFingerprint = result.FinalFingerprint;
+                _sameFingerprintTurns = string.IsNullOrEmpty(result.FinalFingerprint) ? 0 : 1;
+            }
+
+            if (result.StoppedForNavigation)
+            {
+                _lastNoOpTarget = null;
+                _sameTargetNoOpCount = 0;
+                _consecutiveNoOpTurns = 0;
+                _consecutiveNonInteractiveHits = 0;
+                return BuildGateWarningIfNeeded(result);
+            }
+
+            // 3. Track ineffective actions & non-interactive clicks
+            if (result.HadAnyEffect && string.IsNullOrEmpty(result.NoOpTargetKey) && !result.HitNonInteractiveElement)
+            {
+                _lastNoOpTarget = null;
+                _sameTargetNoOpCount = 0;
+                _consecutiveNoOpTurns = 0;
+                _consecutiveNonInteractiveHits = 0;
+            }
+            else if (!result.HadAnyEffect)
+            {
+                _consecutiveNoOpTurns++;
+                if (result.HitNonInteractiveElement)
+                    _consecutiveNonInteractiveHits++;
+                else
+                    _consecutiveNonInteractiveHits = 0;
+
+                if (!string.IsNullOrEmpty(result.NoOpTargetKey))
+                {
+                    if (string.Equals(_lastNoOpTarget, result.NoOpTargetKey, StringComparison.Ordinal))
+                        _sameTargetNoOpCount++;
+                    else
+                    {
+                        _lastNoOpTarget = result.NoOpTargetKey;
+                        _sameTargetNoOpCount = 1;
+                    }
+                }
+            }
+
+            if (_sameTargetNoOpCount >= MaxSameTargetNoOps)
+            {
+                return new(true, false, null,
+                    $"Browser task stopped to prevent an infinite loop: repeated {_sameTargetNoOpCount} ineffective interactions on the same target ({_lastNoOpTarget}) with zero page change.");
+            }
+            if (_consecutiveNoOpTurns >= MaxConsecutiveNoOpTurns)
+            {
+                return new(true, false, null,
+                    $"Browser task stopped to prevent an infinite loop: {_consecutiveNoOpTurns} consecutive turns produced no observable page progress.");
+            }
+            if (_sameFingerprintTurns >= MaxSameFingerprintTurns)
+            {
+                if (result.HasBlockingGate)
+                {
+                    return new(false, true, null,
+                        "网页持续被登录或验证弹窗阻塞，请在浏览器中完成操作后点击「继续」。");
+                }
+                return new(true, false, null,
+                    $"Browser task stopped to prevent a dead-end loop: the webpage state did not change across {_sameFingerprintTurns} consecutive turns.");
+            }
+
+            var gateWarning = BuildGateWarningIfNeeded(result);
+            if (!string.IsNullOrEmpty(gateWarning.Warning))
+                return gateWarning;
+
+            if (_sameTargetNoOpCount == 2 || _consecutiveNonInteractiveHits >= 2)
+            {
+                return new(false, false,
+                    "[STAGNATION WARNING] Your recent click(s) hit a non-interactive element or caused ZERO page change. Do NOT click the same target again — choose a different listed [eN] interactive control, scroll, navigate to another URL, or call browser_finish(success=false) if blocked.",
+                    "");
+            }
+            if (_sameFingerprintTurns >= MaxSameFingerprintTurns - 2)
+            {
+                return new(false, false,
+                    $"[STAGNATION WARNING] The webpage state has not changed across {_sameFingerprintTurns} consecutive turns. Stop repeating passive extract/wait/clicks on an unchanging page — either interact with a different listed [eN] control, navigate to a better page, call browser_handoff if login/CAPTCHA blocks you, or call browser_finish now with what you have confirmed.",
+                    "");
+            }
+
+            return new(false, false, null, "");
+        }
+
+        private StagnationOutcome BuildGateWarningIfNeeded(BrowserBatchExecutionResult result)
+        {
+            if (!result.HasBlockingGate)
+                return new(false, false, null, "");
+            if (_blockingGateTurns == 1 && !result.BlockingGateDismissible)
+            {
+                return new(false, false,
+                    "[BLOCKING GATE] A mandatory login or verification overlay with NO close button is blocking this page. Call browser_handoff IMMEDIATELY on your next turn — do NOT reload, click the backdrop, or try alternate URLs.",
+                    "");
+            }
+            if (_blockingGateTurns >= 2)
+            {
+                return new(false, false,
+                    "[BLOCKING GATE WARNING] The login/verification gate is STILL blocking the page after your previous attempt. Call browser_handoff IMMEDIATELY so the user can sign in or complete verification.",
+                    "");
+            }
+            return new(false, false, null, "");
+        }
+    }
+
+    /// <summary>
+    /// Accumulates compact exploratory findings during a browser Computer Use session so that if the task
+    /// times out, hits a stagnation/loop abort, is stopped by the user, or encounters a runtime error,
+    /// the main conversation model still receives every visited URL, recorded note, extracted table/list,
+    /// recent action trail, and the last observed page excerpt instead of losing all progress.
+    /// </summary>
+    internal sealed class BrowserRunProgressTracker
+    {
+        private const int MaxVisitedPages = 12;
+        private const int MaxRecentActions = 10;
+        private const int MaxRecentExtracts = 4;
+        private const int MaxExtractChars = 1400;
+        private const int MaxVisibleExcerptChars = 1600;
+
+        private readonly List<(string Url, string Title)> _visitedPages = [];
+        private readonly Queue<string> _recentActions = new();
+        private readonly List<(string Url, string Content)> _recentExtracts = [];
+        private string? _lastUrl;
+        private string? _lastTitle;
+        private string? _lastVisibleExcerpt;
+
+        public void RecordObservation(ComputerUseFrame frame)
+        {
+            var url = frame.BrowserUri?.AbsoluteUri;
+            if (string.IsNullOrWhiteSpace(url)) return;
+            var (title, excerpt) = ParseObservationTree(frame.Tree);
+            _lastUrl = url;
+            _lastTitle = title;
+            _lastVisibleExcerpt = excerpt;
+
+            var existingIndex = _visitedPages.FindIndex(p => string.Equals(p.Url, url, StringComparison.Ordinal));
+            if (existingIndex >= 0)
+            {
+                if (!string.IsNullOrWhiteSpace(title))
+                    _visitedPages[existingIndex] = (url, title);
+            }
+            else
+            {
+                _visitedPages.Add((url, title));
+                if (_visitedPages.Count > MaxVisitedPages)
+                    _visitedPages.RemoveAt(0);
+            }
+        }
+
+        public void RecordTurn(int turn, ComputerUseFrame frame, BrowserPlanDecision decision, BrowserBatchExecutionResult batch)
+        {
+            var url = frame.BrowserUri?.AbsoluteUri ?? _lastUrl ?? "";
+            var intent = string.IsNullOrWhiteSpace(decision.Intention) ? "browser_act" : Clip(decision.Intention, 40);
+            var reportLine = Clip(batch.Report.Replace('\r', ' ').Replace('\n', ' '), 180);
+            _recentActions.Enqueue($"Turn {turn} [{intent}]: {reportLine}");
+            while (_recentActions.Count > MaxRecentActions)
+                _recentActions.Dequeue();
+
+            if (!string.IsNullOrWhiteSpace(batch.ExtractedData))
+            {
+                var snippet = Clip(batch.ExtractedData, MaxExtractChars);
+                var dupIdx = _recentExtracts.FindIndex(e => string.Equals(e.Url, url, StringComparison.Ordinal)
+                    && string.Equals(e.Content, snippet, StringComparison.Ordinal));
+                if (dupIdx >= 0)
+                    _recentExtracts.RemoveAt(dupIdx);
+                _recentExtracts.Add((url, snippet));
+                if (_recentExtracts.Count > MaxRecentExtracts)
+                    _recentExtracts.RemoveAt(0);
+            }
+        }
+
+        public object? BuildFailurePayload(
+            string stopReason,
+            long elapsedMs,
+            int completedTurns,
+            IReadOnlyDictionary<string, string>? pageNotes,
+            IReadOnlyList<ChromeBrowserPage>? openTabs)
+        {
+            var hasNotes = pageNotes is { Count: > 0 };
+            if (_visitedPages.Count == 0 && _recentActions.Count == 0 && _recentExtracts.Count == 0 && !hasNotes && _lastUrl is null)
+                return null;
+
+            return new
+            {
+                partialProgress = true,
+                note = "The browser task did not complete normally, but the exploratory findings gathered before stopping are preserved below. Reuse these verified URLs/extracts directly or resume from the last page instead of starting over from scratch.",
+                stopReason,
+                completedTurns,
+                elapsedMs,
+                visitedPages = _visitedPages.Select(p => new { url = p.Url, title = p.Title }).ToArray(),
+                openTabs = (openTabs ?? []).Select(t => new { id = t.Id, url = t.Address.AbsoluteUri, title = t.Title }).ToArray(),
+                recordedNotes = pageNotes is { Count: > 0 }
+                    ? pageNotes.ToDictionary(kv => kv.Key, kv => Clip(kv.Value, 600), StringComparer.Ordinal)
+                    : null,
+                recentExtracts = _recentExtracts.Count > 0
+                    ? _recentExtracts.Select(e => new { url = e.Url, content = e.Content }).ToArray()
+                    : null,
+                recentActions = _recentActions.Count > 0 ? _recentActions.ToArray() : null,
+                lastObservedPage = _lastUrl is not null
+                    ? new { url = _lastUrl, title = _lastTitle ?? "", visibleTextExcerpt = _lastVisibleExcerpt ?? "" }
+                    : null
+            };
+        }
+
+        private static (string Title, string Excerpt) ParseObservationTree(string? tree)
+        {
+            if (string.IsNullOrWhiteSpace(tree)) return ("", "");
+            var lines = tree.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            var title = lines.Length > 0 ? Clip(lines[0].Trim(), 120) : "";
+            var sb = new System.Text.StringBuilder();
+            for (var i = 2; i < lines.Length; i++)
+            {
+                var line = lines[i].Trim();
+                if (line.Length == 0) continue;
+                // Skip raw element-coordinate catalog lines and viewport boilerplate so the excerpt focuses on readable content.
+                if (line.StartsWith("[e", StringComparison.Ordinal)
+                    || line.StartsWith("Viewport:", StringComparison.Ordinal)
+                    || line.StartsWith("Open task tabs:", StringComparison.Ordinal)
+                    || line.StartsWith("Horizontal page scroll", StringComparison.Ordinal))
+                    continue;
+                if (sb.Length + line.Length + 1 > MaxVisibleExcerptChars)
+                {
+                    var rem = MaxVisibleExcerptChars - sb.Length;
+                    if (rem > 24) sb.Append(line.AsSpan(0, Math.Min(line.Length, rem - 1))).Append('…');
+                    break;
+                }
+                if (sb.Length > 0) sb.Append('\n');
+                sb.Append(line);
+            }
+            return (title, sb.ToString());
+        }
+
+        private static string Clip(string text, int max)
+        {
+            var trimmed = text.Trim();
+            return trimmed.Length <= max ? trimmed : trimmed[..max] + "…";
+        }
     }
 
     internal async Task<FunctionResult> RunAsync(ComputerUseTarget target,
@@ -163,7 +1209,7 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
             _runEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
             if (inBrowser)
                 _browserControl = control = new BrowserTaskControl(run.Token, deadline, timeLimit,
-                    reason => Publish(new(ComputerUsePhase.Paused, Detail: reason, InBrowser: true)),
+                    (reason, _) => Publish(new(ComputerUsePhase.Paused, Detail: reason, InBrowser: true)),
                     () => Publish(new(ComputerUsePhase.Resumed, InBrowser: true)));
         }
 
@@ -206,7 +1252,7 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
                     if (control != null && input == null) continue;
                     if (control != null && action.Action == "handoff")
                     {
-                        control.Pause(action.Summary);
+                        control.Pause(action.Summary, BrowserPauseKind.AgentHandoff);
                         continue;
                     }
                     if (action.Action == "finish")
@@ -276,43 +1322,470 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
     private async Task<IComputerUseSession> OpenSessionAsync(ComputerUseTarget target, CancellationToken token)
     {
         if (target.BrowserUri is { } address) return await OpenBrowserAsync(address, token).ConfigureAwait(false);
-        if (target.IsDesktop && PortalDesktopSession.IsWayland) return await PortalDesktopSession.OpenAsync(token).ConfigureAwait(false);
+        return await OpenDesktopBatchSessionAsync(target, token).ConfigureAwait(false);
+    }
+
+    private async Task<IDesktopBatchSession> OpenDesktopBatchSessionAsync(ComputerUseTarget target, CancellationToken token)
+    {
+        if (target.IsDesktop && PortalDesktopSession.IsWayland)
+            return await PortalDesktopSession.OpenAsync(token).ConfigureAwait(false);
         return await OpenWindowAsync(target, token).ConfigureAwait(false);
     }
 
-    private async Task<IComputerUseSession> OpenWindowAsync(ComputerUseTarget target, CancellationToken token)
+    private async Task<IDesktopBatchSession> OpenWindowAsync(ComputerUseTarget target, CancellationToken token)
     {
         var session = $"athena-{Guid.NewGuid():N}";
-        await CallAsync("start_session", new { session, capture_scope = target.IsDesktop ? "desktop" : "window" }, token).ConfigureAwait(false);
+        await CallAsync("start_session", new { session }, token).ConfigureAwait(false);
         if (!target.IsDesktop) return new WindowSession(this, target, session);
         var desktop = new NativeDesktopSession(session, CallAsync);
+        if (CursorDisplay is not null)
+        {
+            await TryDisableDriverCursorAsync(CallAsync, session, logger, token).ConfigureAwait(false);
+        }
+        return desktop;
+    }
+
+    internal static async Task TryDisableDriverCursorAsync(
+        Func<string, object, CancellationToken, Task<JsonElement>> driverCall,
+        string session,
+        ILogger log,
+        CancellationToken token)
+    {
         try
         {
-            if (CursorDisplay is not null)
-                await CallAsync("set_agent_cursor_enabled", new { session, enabled = false }, token).ConfigureAwait(false);
-            return desktop;
+            await driverCall("set_agent_cursor_enabled", new { session, enabled = false }, token).ConfigureAwait(false);
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            await ((IAsyncDisposable)desktop).DisposeAsync().ConfigureAwait(false);
-            throw;
+            // In embedded C ABI mode on macOS, Cua Driver's built-in cursor overlay is already unavailable
+            // ("no certified AppKit main-thread host adapter"); Athena renders its own DesktopCursorDisplay,
+            // so failing to disable a cursor overlay that is not running is harmless.
+            log.Debug("Cua Driver built-in cursor overlay disable skipped (already unavailable): {Reason}", ex.Message);
         }
     }
 
     private async Task<IComputerUseSession> OpenBrowserAsync(Uri address, CancellationToken token) =>
         new BrowserComputerUseSession(browser, await browser.OpenTaskAsync(address, token).ConfigureAwait(false));
 
-    private sealed class WindowSession(ComputerUseService owner, ComputerUseTarget target, string id) : IComputerUseSession
+    private sealed class WindowSession(ComputerUseService owner, ComputerUseTarget target, string id) : IDesktopBatchSession
     {
-        public Task<ComputerUseFrame> ObserveAsync(CancellationToken token) => owner.ReadFrameAsync(target, id, token);
+        private ComputerUseFrame? _latest;
+        private int _captureWidth, _captureHeight;
+
+        public async Task<ComputerUseFrame> ObserveAsync(CancellationToken token)
+        {
+            var (frame, rawW, rawH) = await owner.ReadFrameWithRawSizeAsync(target, id, token).ConfigureAwait(false);
+            _captureWidth = rawW;
+            _captureHeight = rawH;
+            _latest = frame;
+            return frame;
+        }
 
         public Task<string> ActAsync(ComputerUseFrame frame, ComputerUseAction action, double x, double y, CancellationToken token) =>
             owner.ActOnWindowAsync(target, id, frame, action, x, y, token);
 
+        public async Task<DesktopBatchExecutionResult> ExecuteBatchAsync(
+            ComputerUseFrame frame,
+            DesktopPlanDecision decision,
+            Func<bool> isSuperseded,
+            Func<ComputerUsePhase, string?, ComputerUseCursor?, Task> onPhase,
+            Func<CancellationToken, Task<ComputerUseFrame>> observeFresh,
+            CancellationToken token)
+        {
+            if (!ReferenceEquals(frame, _latest))
+                throw new InvalidOperationException("Observe the window again before sending input.");
+            _latest = null;
+
+            var steps = decision.Steps;
+            var logLines = new List<string>(steps.Count + 2);
+            var executed = 0;
+            var allSucceeded = true;
+            var stoppedForHuman = false;
+            var captureIdAvailable = !string.IsNullOrWhiteSpace(frame.CaptureId);
+            string? clipboardData = null;
+            string? lastClickTargetKey = null;
+            var onlyPassiveActions = true;
+            var intention = decision.Intention;
+
+            for (var i = 0; i < steps.Count; i++)
+            {
+                if (isSuperseded())
+                {
+                    stoppedForHuman = true;
+                    logLines.Add($"Step {i + 1}: paused for human takeover.");
+                    break;
+                }
+                token.ThrowIfCancellationRequested();
+
+                var step = steps[i];
+                try
+                {
+                    switch (step.Action)
+                    {
+                        case "click":
+                        {
+                            onlyPassiveActions = false;
+                            var elem = ResolveElement(frame, step);
+                            var args = new Dictionary<string, object> { ["session"] = id };
+                            if (elem is not null && step.ClickCount == 1 && !string.Equals(step.Button, "right", StringComparison.OrdinalIgnoreCase))
+                            {
+                                args["element_token"] = elem.Token;
+                                args["delivery_mode"] = "background";
+                                lastClickTargetKey = NativeDesktopSession.BuildTargetBucketKey(elem, elem.X ?? 0, elem.Y ?? 0);
+                            }
+                            else
+                            {
+                                var (x, y) = ResolvePixel(frame, step, elem);
+                                var (dx, dy) = MapCapture(frame, x, y);
+                                args["pid"] = target.Pid;
+                                args["window_id"] = target.WindowId;
+                                args["delivery_mode"] = "foreground";
+                                args["x"] = dx;
+                                args["y"] = dy;
+                                if (step.ClickCount >= 2) args["count"] = 2;
+                                if (string.Equals(step.Button, "right", StringComparison.OrdinalIgnoreCase)) args["button"] = "right";
+                                if (captureIdAvailable && !string.IsNullOrWhiteSpace(frame.CaptureId))
+                                {
+                                    args["capture_id"] = frame.CaptureId!;
+                                    captureIdAvailable = false;
+                                }
+                                lastClickTargetKey = NativeDesktopSession.BuildTargetBucketKey(elem, x, y);
+                            }
+                            await onPhase(ComputerUsePhase.Clicking, intention ?? step.Describe(), null).ConfigureAwait(false);
+                            await owner.CallAsync("click", args, token).ConfigureAwait(false);
+                            executed++;
+                            logLines.Add($"Step {i + 1}: {step.Describe()} -> ok");
+                            break;
+                        }
+
+                        case "hover":
+                        {
+                            onlyPassiveActions = false;
+                            var elem = ResolveElement(frame, step);
+                            var (x, y) = ResolvePixel(frame, step, elem);
+                            var (dx, dy) = MapCapture(frame, x, y);
+                            await onPhase(ComputerUsePhase.Moving, step.Describe(), null).ConfigureAwait(false);
+                            await owner.CallAsync("move_cursor", new Dictionary<string, object>
+                            {
+                                ["session"] = id,
+                                ["target"] = new Dictionary<string, object> { ["kind"] = "window", ["pid"] = target.Pid, ["window_id"] = target.WindowId },
+                                ["x"] = dx,
+                                ["y"] = dy
+                            }, token).ConfigureAwait(false);
+                            executed++;
+                            logLines.Add($"Step {i + 1}: {step.Describe()} -> ok");
+                            break;
+                        }
+
+                        case "drag":
+                        {
+                            onlyPassiveActions = false;
+                            var (fx, fy) = ResolvePixel(frame, step.X, step.Y);
+                            var (tx, ty) = ResolvePixel(frame, step.ToX, step.ToY);
+                            var (dfx, dfy) = MapCapture(frame, fx, fy);
+                            var (dtx, dty) = MapCapture(frame, tx, ty);
+                            await onPhase(ComputerUsePhase.OtherAction, step.Describe(), null).ConfigureAwait(false);
+                            var dragDurationMs = Math.Clamp(step.DurationMs ?? 420, 80, 2000);
+                            var dragSteps = Math.Clamp(dragDurationMs / 20, 6, 40);
+                            await owner.CallAsync("drag", new Dictionary<string, object>
+                            {
+                                ["session"] = id,
+                                ["pid"] = target.Pid,
+                                ["window_id"] = target.WindowId,
+                                ["delivery_mode"] = "foreground",
+                                ["from_x"] = dfx,
+                                ["from_y"] = dfy,
+                                ["to_x"] = dtx,
+                                ["to_y"] = dty,
+                                ["duration_ms"] = dragDurationMs,
+                                ["steps"] = dragSteps
+                            }, token).ConfigureAwait(false);
+                            executed++;
+                            logLines.Add($"Step {i + 1}: {step.Describe()} -> ok");
+                            break;
+                        }
+
+                        case "type_text":
+                        {
+                            onlyPassiveActions = false;
+                            var elem = ResolveElement(frame, step);
+                            await onPhase(ComputerUsePhase.Typing, intention ?? step.Describe(), null).ConfigureAwait(false);
+                            if (step.Clear)
+                            {
+                                if (elem is not null)
+                                {
+                                    await owner.CallAsync("click", new Dictionary<string, object>
+                                    {
+                                        ["session"] = id,
+                                        ["element_token"] = elem.Token,
+                                        ["delivery_mode"] = "foreground"
+                                    }, token).ConfigureAwait(false);
+                                }
+                                else if (step.X is not null && step.Y is not null)
+                                {
+                                    var (cx, cy) = ResolvePixel(frame, step.X, step.Y);
+                                    var (dcx, dcy) = MapCapture(frame, cx, cy);
+                                    await owner.CallAsync("click", new Dictionary<string, object>
+                                    {
+                                        ["session"] = id,
+                                        ["pid"] = target.Pid,
+                                        ["window_id"] = target.WindowId,
+                                        ["delivery_mode"] = "foreground",
+                                        ["x"] = dcx,
+                                        ["y"] = dcy
+                                    }, token).ConfigureAwait(false);
+                                }
+                                var selectAll = OperatingSystem.IsMacOS() ? new[] { "cmd", "a" } : new[] { "ctrl", "a" };
+                                await owner.CallAsync("hotkey", new Dictionary<string, object>
+                                {
+                                    ["session"] = id,
+                                    ["pid"] = target.Pid,
+                                    ["window_id"] = target.WindowId,
+                                    ["delivery_mode"] = "foreground",
+                                    ["keys"] = selectAll
+                                }, token).ConfigureAwait(false);
+                                await owner.CallAsync("press_key", new Dictionary<string, object>
+                                {
+                                    ["session"] = id,
+                                    ["pid"] = target.Pid,
+                                    ["window_id"] = target.WindowId,
+                                    ["delivery_mode"] = "foreground",
+                                    ["key"] = "backspace"
+                                }, token).ConfigureAwait(false);
+                            }
+
+                            var args = new Dictionary<string, object> { ["session"] = id, ["text"] = step.Text! };
+                            if (elem is not null)
+                            {
+                                args["element_token"] = elem.Token;
+                                args["delivery_mode"] = "background";
+                            }
+                            else
+                            {
+                                args["pid"] = target.Pid;
+                                args["window_id"] = target.WindowId;
+                                args["delivery_mode"] = "foreground";
+                                if (step.X is not null && step.Y is not null)
+                                {
+                                    var (tx, ty) = ResolvePixel(frame, step.X, step.Y);
+                                    var (dtx, dty) = MapCapture(frame, tx, ty);
+                                    args["x"] = dtx;
+                                    args["y"] = dty;
+                                }
+                            }
+                            await owner.CallAsync("type_text", args, token).ConfigureAwait(false);
+
+                            if (step.PressEnter)
+                            {
+                                await Task.Delay(60, token).ConfigureAwait(false);
+                                await owner.CallAsync("press_key", new Dictionary<string, object>
+                                {
+                                    ["session"] = id,
+                                    ["pid"] = target.Pid,
+                                    ["window_id"] = target.WindowId,
+                                    ["delivery_mode"] = "foreground",
+                                    ["key"] = "enter"
+                                }, token).ConfigureAwait(false);
+                            }
+                            executed++;
+                            logLines.Add($"Step {i + 1}: {step.Describe()} -> ok");
+                            break;
+                        }
+
+                        case "press_key":
+                        {
+                            onlyPassiveActions = false;
+                            if (!DesktopKeys.TryParse(step.Key, out var keys))
+                                throw new InvalidOperationException($"Unsupported key '{step.Key}'.");
+                            await onPhase(ComputerUsePhase.OtherAction, step.Describe(), null).ConfigureAwait(false);
+                            if (keys.Length == 1)
+                            {
+                                await owner.CallAsync("press_key", new Dictionary<string, object>
+                                {
+                                    ["session"] = id,
+                                    ["pid"] = target.Pid,
+                                    ["window_id"] = target.WindowId,
+                                    ["delivery_mode"] = "foreground",
+                                    ["key"] = keys[0]
+                                }, token).ConfigureAwait(false);
+                            }
+                            else
+                            {
+                                await owner.CallAsync("hotkey", new Dictionary<string, object>
+                                {
+                                    ["session"] = id,
+                                    ["pid"] = target.Pid,
+                                    ["window_id"] = target.WindowId,
+                                    ["delivery_mode"] = "foreground",
+                                    ["keys"] = keys
+                                }, token).ConfigureAwait(false);
+                            }
+                            executed++;
+                            logLines.Add($"Step {i + 1}: {step.Describe()} -> ok");
+                            break;
+                        }
+
+                        case "scroll":
+                        {
+                            onlyPassiveActions = false;
+                            var elem = ResolveElement(frame, step);
+                            await onPhase(ComputerUsePhase.Scrolling, step.Describe(), null).ConfigureAwait(false);
+                            var args = new Dictionary<string, object>
+                            {
+                                ["session"] = id,
+                                ["direction"] = step.Direction!,
+                                ["amount"] = step.Amount ?? 3
+                            };
+                            if (elem is not null)
+                            {
+                                args["element_token"] = elem.Token;
+                                args["delivery_mode"] = "background";
+                            }
+                            else
+                            {
+                                var (sx, sy) = step.X is not null && step.Y is not null
+                                    ? ResolvePixel(frame, step.X, step.Y)
+                                    : (frame.Width / 2.0, frame.Height / 2.0);
+                                var (dsx, dsy) = MapCapture(frame, sx, sy);
+                                args["pid"] = target.Pid;
+                                args["window_id"] = target.WindowId;
+                                args["delivery_mode"] = "foreground";
+                                args["x"] = dsx;
+                                args["y"] = dsy;
+                            }
+                            await owner.CallAsync("scroll", args, token).ConfigureAwait(false);
+                            executed++;
+                            logLines.Add($"Step {i + 1}: {step.Describe()} -> ok");
+                            break;
+                        }
+
+                        case "wait":
+                        {
+                            var ms = Math.Clamp(step.WaitMs ?? 600, 100, 5000);
+                            await onPhase(ComputerUsePhase.Waiting, step.Describe(), null).ConfigureAwait(false);
+                            await Task.Delay(ms, token).ConfigureAwait(false);
+                            executed++;
+                            logLines.Add($"Step {i + 1}: waited {ms}ms");
+                            break;
+                        }
+
+                        case "clipboard_read":
+                        {
+                            await onPhase(ComputerUsePhase.Extracting, step.Describe(), null).ConfigureAwait(false);
+                            var clipRes = await owner.CallAsync("clipboard_read", new { session = id, include_text = true }, token).ConfigureAwait(false);
+                            var (supported, privacy, text) = NativeDesktopSession.ParseClipboardRead(clipRes);
+                            if (supported && !privacy)
+                            {
+                                clipboardData = text ?? "";
+                                logLines.Add($"Step {i + 1}: clipboard_read -> read {clipboardData.Length} chars.");
+                            }
+                            else
+                            {
+                                logLines.Add($"Step {i + 1}: clipboard_read -> unavailable or privacy-sensitive.");
+                            }
+                            executed++;
+                            break;
+                        }
+
+                        case "focus_window":
+                        case "launch_app":
+                            logLines.Add($"Step {i + 1}: {step.Action} is only available in full-desktop mode; stay within the selected window '{target.Title}'.");
+                            break;
+
+                        default:
+                            throw new InvalidOperationException($"Unsupported window action '{step.Action}'.");
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    allSucceeded = false;
+                    logLines.Add($"Step {i + 1} ({step.Describe()}) FAILED: {ex.Message}");
+                    break;
+                }
+                if (i + 1 < steps.Count)
+                    await Task.Delay(80, token).ConfigureAwait(false);
+            }
+
+            if (!stoppedForHuman && executed > 0)
+                await Task.Delay(180, token).ConfigureAwait(false);
+
+            DesktopFrameFingerprint? finalFingerprint = null;
+            ComputerUseFrame? nextFrame = null;
+            var hadVisualEffect = !string.IsNullOrEmpty(clipboardData);
+            string? noOpTargetKey = null;
+
+            if (!stoppedForHuman && executed > 0)
+            {
+                try
+                {
+                    var afterFrame = await observeFresh(token).ConfigureAwait(false);
+                    nextFrame = afterFrame;
+                    finalFingerprint = afterFrame.VisualFingerprint;
+                    var diff = DesktopFrameAnalyzer.Compare(frame.VisualFingerprint, finalFingerprint);
+                    if (diff.VisuallyChanged)
+                        hadVisualEffect = true;
+                    else if (!onlyPassiveActions && string.IsNullOrEmpty(clipboardData))
+                    {
+                        hadVisualEffect = false;
+                        noOpTargetKey = lastClickTargetKey;
+                        logLines.Add("NO VISUAL CHANGE detected in the target window after executing this batch.");
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Log.Debug(ex, "Post-batch window verification frame skipped");
+                }
+            }
+
+            return new DesktopBatchExecutionResult(
+                AllSucceeded: allSucceeded,
+                ExecutedCount: executed,
+                TotalCount: steps.Count,
+                StoppedForWindowChange: false,
+                StoppedForHuman: stoppedForHuman,
+                Report: string.Join('\n', logLines),
+                ClipboardData: clipboardData,
+                HadAnyEffect: hadVisualEffect,
+                NoOpTargetKey: noOpTargetKey,
+                FinalFingerprint: finalFingerprint,
+                FrontmostWindowKey: frame.FrontmostWindowKey,
+                NextFrame: nextFrame);
+        }
+
         public Task EndAsync(CancellationToken token) => owner.CallAsync("end_session", new { session = id }, token);
+
+        private static ComputerUseElement? ResolveElement(ComputerUseFrame frame, DesktopStepAction step)
+        {
+            if (step.EffectiveElementIndex is not { } idx) return null;
+            return frame.Elements.FirstOrDefault(e => e.Index == idx)
+                ?? throw new InvalidOperationException($"Control [e{idx}] is not present in the current window observation.");
+        }
+
+        private static (double X, double Y) ResolvePixel(ComputerUseFrame frame, DesktopStepAction step, ComputerUseElement? elem)
+        {
+            if (step.X is not null && step.Y is not null)
+                return ResolvePixel(frame, step.X, step.Y);
+            if (elem?.X is { } ex && elem.Y is { } ey && double.IsFinite(ex) && double.IsFinite(ey))
+                return (Math.Clamp(ex, 0, frame.Width - 1), Math.Clamp(ey, 0, frame.Height - 1));
+            throw new InvalidOperationException("Action requires screenshot coordinates or a control with a valid bounding box.");
+        }
+
+        private static (double X, double Y) ResolvePixel(ComputerUseFrame frame, double? x, double? y)
+        {
+            if (x is not double vx || y is not double vy || !double.IsFinite(vx) || !double.IsFinite(vy)
+                || vx < 0 || vy < 0 || vx >= frame.Width || vy >= frame.Height)
+                throw new InvalidOperationException("Coordinates must lie inside the latest window screenshot.");
+            return (vx, vy);
+        }
+
+        private (double X, double Y) MapCapture(ComputerUseFrame frame, double x, double y) =>
+            _captureWidth <= 0 || _captureHeight <= 0 || (_captureWidth == frame.Width && _captureHeight == frame.Height)
+                ? (x, y)
+                : (x * _captureWidth / frame.Width, y * _captureHeight / frame.Height);
     }
 
-    private async Task<ComputerUseFrame> ReadFrameAsync(ComputerUseTarget target, string session, CancellationToken token)
+    private async Task<(ComputerUseFrame Frame, int RawWidth, int RawHeight)> ReadFrameWithRawSizeAsync(
+        ComputerUseTarget target, string session, CancellationToken token)
     {
         var result = await CallAsync("get_window_state", new
         {
@@ -329,9 +1802,27 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
         if (image.ValueKind != JsonValueKind.Object)
             throw new InvalidOperationException($"Cua Driver could not capture '{target.Title}'. Select a visible capture-capable window.");
 
-        return new(image.GetProperty("data").GetBytesFromBase64(), ReadString(image, "mimeType"),
-            state.GetProperty("screenshot_width").GetInt32(), state.GetProperty("screenshot_height").GetInt32(),
-            ReadString(state, "tree_markdown"), ReadString(state, "capture_id"), ReadElements(state));
+        var rawW = state.GetProperty("screenshot_width").GetInt32();
+        var rawH = state.GetProperty("screenshot_height").GetInt32();
+        var rawBytes = image.GetProperty("data").GetBytesFromBase64();
+        var rawMime = ReadString(image, "mimeType");
+        var optimized = DesktopFrameAnalyzer.OptimizeScreenshot(rawBytes, rawMime, rawW, rawH);
+        var windowKey = $"{target.App} — {target.Title} (#{target.Pid}:{target.WindowId})";
+        var fingerprint = DesktopFrameAnalyzer.ComputeFingerprint(optimized.Bytes, windowKey, optimized.Width, optimized.Height);
+
+        var frame = new ComputerUseFrame(
+            optimized.Bytes,
+            optimized.MimeType,
+            optimized.Width,
+            optimized.Height,
+            ReadString(state, "tree_markdown"),
+            ReadString(state, "capture_id"),
+            NativeDesktopSession.ReadAxElements(state))
+        {
+            FrontmostWindowKey = windowKey,
+            VisualFingerprint = fingerprint
+        };
+        return (frame, rawW, rawH);
     }
 
     private async Task<string> ExecuteAsync(IComputerUseSession session, ComputerUseFrame frame, ComputerUseAction action,
@@ -488,17 +1979,6 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
         if (result.TryGetProperty("isError", out var error) && error.ValueKind == JsonValueKind.True)
             throw new InvalidOperationException(ReadText(result));
         return result;
-    }
-
-    private static ComputerUseElement[] ReadElements(JsonElement state)
-    {
-        if (!state.TryGetProperty("elements", out var elements) || elements.ValueKind != JsonValueKind.Array)
-            return [];
-        return elements.EnumerateArray()
-            .Select(element => new ComputerUseElement(element.GetProperty("element_index").GetInt32(),
-                ReadString(element, "element_token"), ReadString(element, "role"), ReadString(element, "label")))
-            .Where(element => element.Token.Length != 0)
-            .ToArray();
     }
 
     private static string ReadText(JsonElement result) => result.TryGetProperty("content", out var content)

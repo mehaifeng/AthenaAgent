@@ -1,3 +1,4 @@
+using System.ClientModel;
 using System.ClientModel.Primitives;
 using System.Globalization;
 using System.Net;
@@ -6,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using Athena.UI.Models;
 using Athena.UI.Services;
+using Athena.UI.Services.ComputerUse;
 using Athena.UI.ViewModels;
 using SkiaSharp;
 
@@ -65,7 +67,168 @@ internal static class ModelRoleProbeTests
         catch (InvalidOperationException ex) when (ex.Message.Contains("expected Computer Use action", StringComparison.Ordinal)) { }
         Check(service.NeedsVisionProof(broken), "A visually incorrect answer cannot authorize Computer Use.");
         Console.WriteLine("[PASS] Role model tests use Chat Completions, Responses, real synthetic image codes and finite embeddings");
+        VerifyActionSchemasPortable();
+        await VerifyStructuredOutputFallbackAsync();
         await VerifyRowStateAsync();
+    }
+
+    private static void VerifyActionSchemasPortable()
+    {
+        foreach (var (name, raw) in new[]
+        {
+            ("BrowserActionSchema", ComputerUsePlanner.BrowserActionSchema),
+            ("DesktopActionSchema", ComputerUsePlanner.DesktopActionSchema)
+        })
+        {
+            using var doc = JsonDocument.Parse(raw.ToMemory());
+            var root = doc.RootElement;
+            Check(root.GetProperty("additionalProperties").ValueKind == JsonValueKind.False,
+                $"{name} must keep additionalProperties=false.");
+            var propNames = root.GetProperty("properties").EnumerateObject().Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
+            var requiredNames = root.GetProperty("required").EnumerateArray().Select(e => e.GetString()!).ToHashSet(StringComparer.Ordinal);
+            Check(propNames.SetEquals(requiredNames), $"{name} must require every declared property for strict structured outputs.");
+            AssertPortableSchemaNode(name, root, "$");
+        }
+
+        // Inline <think> blocks (MiniMax Chat Completions) must be stripped without breaking valid JSON containing </think>.
+        var fromThink = ComputerUsePlanner.ReadScreenAction(
+            "<think>Maybe {\"action\":\"click\",\"x\":1,\"y\":1}</think>\n{\"action\":\"finish\",\"success\":true,\"summary\":\"654321\"}", false);
+        Check(fromThink is { Action: "finish", Success: true, Summary: "654321" },
+            "ReadScreenAction must ignore JSON snippets inside leading <think> blocks.");
+        var literalCloseTag = ComputerUsePlanner.ReadScreenAction(
+            "{\"action\":\"finish\",\"success\":true,\"summary\":\"literal </think> tag\"}", false);
+        Check(literalCloseTag.Summary == "literal </think> tag",
+            "ReadScreenAction must preserve literal </think> text inside a JSON string.");
+        bool unclosedRejected = false;
+        try { ComputerUsePlanner.ReadScreenAction("<think>unfinished {\"action\":\"finish\",\"success\":true,\"summary\":\"1\"}", false); }
+        catch (JsonException) { unclosedRejected = true; }
+        Check(unclosedRejected, "An unclosed <think> block must not execute draft JSON inside the thought.");
+        Console.WriteLine("[PASS] Computer Use action schemas use single-string types with strict-safe anyOf and strip inline <think> blocks");
+    }
+
+    private static void AssertPortableSchemaNode(string schemaName, JsonElement node, string path)
+    {
+        if (node.ValueKind == JsonValueKind.Array)
+        {
+            var i = 0;
+            foreach (var item in node.EnumerateArray())
+                AssertPortableSchemaNode(schemaName, item, $"{path}[{i++}]");
+            return;
+        }
+        if (node.ValueKind != JsonValueKind.Object) return;
+
+        var properties = node.EnumerateObject().ToArray();
+        if (properties.Any(p => p.NameEquals("anyOf")))
+        {
+            Check(properties.Length == 1,
+                $"{schemaName} at {path}: OpenAI strict mode rejects sibling keywords alongside anyOf.");
+            var anyOf = node.GetProperty("anyOf");
+            Check(anyOf.ValueKind == JsonValueKind.Array && anyOf.GetArrayLength() >= 2,
+                $"{schemaName} at {path}: anyOf must list at least two branches.");
+        }
+        foreach (var property in properties)
+        {
+            if (property.NameEquals("type"))
+            {
+                Check(property.Value.ValueKind == JsonValueKind.String,
+                    $"{schemaName} at {path}.type must be a single string, not an array (rejected by MiniMax 2013).");
+            }
+            AssertPortableSchemaNode(schemaName, property.Value, $"{path}.{property.Name}");
+        }
+    }
+
+    private static async Task VerifyStructuredOutputFallbackAsync()
+    {
+        var config = new AppConfig();
+        var provider = new OpenAiProviderConfiguration
+        {
+            DisplayName = "Minimax",
+            ProviderPreset = "Minimax",
+            BaseUrl = "https://api.minimaxi.invalid/v1",
+            ApiKey = "minimax-test-key"
+        };
+        provider.Models.Add(new() { Id = "MiniMax-M3.1-Flash", Capability = ModelCapability.Text });
+        config.AiModels.Providers.Add(provider);
+        config.AiModels.ModelMetadataProfiles.Add(new()
+        {
+            ProviderId = provider.Id,
+            ExternalModelId = "MiniMax-M3.1-Flash",
+            Overrides = new() { SupportsStructuredOutput = true }
+        });
+        config.AiModels.ComputerUse.ProviderId = provider.Id;
+        config.AiModels.ComputerUse.Model = "MiniMax-M3.1-Flash";
+        config.AiModels.ImageRecognition.ProviderId = provider.Id;
+        config.AiModels.ImageRecognition.Model = "MiniMax-M3.1-Flash";
+
+        var service = new ModelRoleProbeService();
+        using var endpoint = new ProbeEndpoint
+        {
+            RejectStructuredOutput = true,
+            WrapInThinkBlock = true
+        };
+        using var http = new HttpClient(endpoint, disposeHandler: false);
+        using var transport = new HttpClientPipelineTransport(http);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        // 1. Chat Completions rejects response_format with MiniMax 400 (2013), retries without it, succeeds and caches.
+        var initial = service.Resolve(config, AiModelRole.ComputerUse);
+        Check(initial.StructuredOutput, "Explicitly supported model must start with structured output enabled.");
+        await service.TestAsync(initial, timeout.Token, transport);
+        Check(endpoint.Requests == 2 && endpoint.StructuredRejections == 1,
+            "A structured-output 400 must fall back once without response_format and succeed.");
+        var afterFallback = service.Resolve(config, AiModelRole.ComputerUse);
+        Check(!afterFallback.StructuredOutput && !service.NeedsVisionProof(afterFallback),
+            "After proven structured-output rejection, Resolve must disable it and preserve the verified vision proof.");
+        await service.TestAsync(afterFallback, timeout.Token, transport);
+        Check(endpoint.Requests == 3 && endpoint.StructuredRejections == 1,
+            "Cached structured-output rejection must skip response_format on subsequent calls.");
+
+        // 2. ImageRecognition also tolerates inline <think>...</think> before the six digits.
+        await service.TestAsync(service.Resolve(config, AiModelRole.ImageRecognition), timeout.Token, transport);
+        Check(endpoint.Requests == 4, "ImageRecognition probe must accept digits preceded by a <think> block.");
+
+        // 3. Switching to Responses resets the per-protocol structured-output key and also falls back cleanly.
+        provider.Protocol = ProviderProtocol.Responses;
+        var responsesRequest = service.Resolve(config, AiModelRole.ComputerUse);
+        Check(responsesRequest.StructuredOutput, "Protocol changes must not inherit a Chat Completions structured-output rejection.");
+        await service.TestAsync(responsesRequest, timeout.Token, transport);
+        Check(endpoint.Requests == 6 && endpoint.StructuredRejections == 2
+            && !service.Resolve(config, AiModelRole.ComputerUse).StructuredOutput,
+            "Responses API structured-output 400 must also fall back cleanly and cache per protocol.");
+
+        // 4. UnsupportedModality 400 must NOT retry without structured output or poison the cache.
+        var modalityConfig = new AppConfig();
+        var modalityProvider = new OpenAiProviderConfiguration { BaseUrl = "https://modality.invalid/v1", ApiKey = "k" };
+        modalityProvider.Models.Add(new() { Id = "text-model" });
+        modalityConfig.AiModels.Providers.Add(modalityProvider);
+        modalityConfig.AiModels.ModelMetadataProfiles.Add(new()
+        {
+            ProviderId = modalityProvider.Id, ExternalModelId = "text-model",
+            Overrides = new() { SupportsStructuredOutput = true }
+        });
+        modalityConfig.AiModels.ComputerUse = new() { ProviderId = modalityProvider.Id, Model = "text-model" };
+        var modalityService = new ModelRoleProbeService();
+        using var modalityEndpoint = new ProbeEndpoint { AlwaysRejectStatus = 400, AlwaysRejectMessage = "This model does not support image input." };
+        using var modalityHttp = new HttpClient(modalityEndpoint, disposeHandler: false);
+        using var modalityTransport = new HttpClientPipelineTransport(modalityHttp);
+        bool modalityFailed = false;
+        try { await modalityService.TestAsync(modalityService.Resolve(modalityConfig, AiModelRole.ComputerUse), timeout.Token, modalityTransport); }
+        catch (ClientResultException) { modalityFailed = true; }
+        Check(modalityFailed && modalityEndpoint.Requests == 1 && modalityService.Resolve(modalityConfig, AiModelRole.ComputerUse).StructuredOutput,
+            "UnsupportedModality 400 must surface immediately without retrying or disabling structured output.");
+
+        // 5. An unrelated InvalidRequest 400 that still fails without response_format must NOT poison the cache.
+        var badModelService = new ModelRoleProbeService();
+        using var badModelEndpoint = new ProbeEndpoint { AlwaysRejectStatus = 400, AlwaysRejectMessage = "model 'text-model' not found" };
+        using var badModelHttp = new HttpClient(badModelEndpoint, disposeHandler: false);
+        using var badModelTransport = new HttpClientPipelineTransport(badModelHttp);
+        bool badModelFailed = false;
+        try { await badModelService.TestAsync(badModelService.Resolve(modalityConfig, AiModelRole.ComputerUse), timeout.Token, badModelTransport); }
+        catch (ClientResultException) { badModelFailed = true; }
+        Check(badModelFailed && badModelEndpoint.Requests == 2 && badModelService.Resolve(modalityConfig, AiModelRole.ComputerUse).StructuredOutput,
+            "A 400 that still fails without response_format must not disable structured output in the cache.");
+
+        Console.WriteLine("[PASS] Computer Use falls back cleanly from structured-output 400s without masking modality or unrelated errors");
     }
 
     private static async Task VerifyMigrationAsync()
@@ -140,16 +303,19 @@ internal static class ModelRoleProbeTests
 
     private static async Task RespondAsync(HttpListenerContext context, string model, int status, CancellationToken token)
     {
-        using var response = context.Response;
-        response.StatusCode = status;
-        response.ContentType = "application/json";
         var body = status == 200 ? JsonSerializer.Serialize(new
         {
             id = "chat_model_rows", @object = "chat.completion", model,
             choices = new[] { new { index = 0, message = new { role = "assistant", content = "OK" }, finish_reason = "stop" } }
         }) : "{\"error\":{\"message\":\"Rejected key second-secret\"}}";
-        try { await response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(body), token); }
-        catch (HttpListenerException) { /* Settings changes may have cancelled the old request. */ }
+        try
+        {
+            using var response = context.Response;
+            response.StatusCode = status;
+            response.ContentType = "application/json";
+            await response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(body), token);
+        }
+        catch (HttpListenerException) { /* Settings changes may have cancelled the old request (including on Windows HTTP.sys Dispose). */ }
     }
 
     private static void Check(bool condition, string message)
@@ -161,13 +327,22 @@ internal static class ModelRoleProbeTests
     {
         public int Requests { get; private set; }
         public int ImagesRead { get; private set; }
+        public int StructuredRejections { get; private set; }
         public bool BreakImage { get; set; }
+        public bool RejectStructuredOutput { get; set; }
+        public bool WrapInThinkBlock { get; set; }
+        public int? AlwaysRejectStatus { get; set; }
+        public string? AlwaysRejectMessage { get; set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             Requests++;
             using var incoming = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
             var root = incoming.RootElement;
+            if (AlwaysRejectStatus is { } rejectStatus)
+            {
+                return ErrorReply((HttpStatusCode)rejectStatus, AlwaysRejectMessage ?? "invalid params");
+            }
             var model = root.GetProperty("model").GetString()!;
             var path = request.RequestUri!.AbsolutePath;
             if (path.EndsWith("/embeddings", StringComparison.Ordinal))
@@ -177,9 +352,22 @@ internal static class ModelRoleProbeTests
             }
 
             var responses = path.EndsWith("/responses", StringComparison.Ordinal);
+            if (RejectStructuredOutput)
+            {
+                var hasStructured = responses
+                    ? root.TryGetProperty("text", out var textNode) && textNode.TryGetProperty("format", out _)
+                    : root.TryGetProperty("response_format", out _);
+                if (hasStructured)
+                {
+                    StructuredRejections++;
+                    return ErrorReply(HttpStatusCode.BadRequest,
+                        "invalid params, structured output json_schema rejected (2013)");
+                }
+            }
             var messages = root.GetProperty(responses ? "input" : "messages").EnumerateArray().ToArray();
             var code = "OK";
-            if (model == "vision")
+            var isVisionRequest = model == "vision" || model == "MiniMax-M3.1-Flash";
+            if (isVisionRequest)
             {
                 var image = messages.Last().GetProperty("content").EnumerateArray().Last().GetProperty("image_url");
                 var uri = image.ValueKind == JsonValueKind.Object ? image.GetProperty("url").GetString()! : image.GetString()!;
@@ -193,6 +381,8 @@ internal static class ModelRoleProbeTests
                     || responses && root.GetProperty("instructions").GetString()?.Contains("Operate the user's", StringComparison.Ordinal) == true
                     || !responses && messages.Length > 1)
                     code = JsonSerializer.Serialize(new { action = "finish", success = true, summary = code });
+                if (WrapInThinkBlock)
+                    code = "<think>Draft {\"action\":\"click\",\"x\":1,\"y\":1}</think>\n" + code;
             }
 
             return responses ? Reply(new
@@ -226,6 +416,12 @@ internal static class ModelRoleProbeTests
         private static HttpResponseMessage Reply(object body) => new(HttpStatusCode.OK)
         {
             Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json")
+        };
+
+        private static HttpResponseMessage ErrorReply(HttpStatusCode status, string message) => new(status)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(new { error = new { type = "bad_request_error", message } }),
+                Encoding.UTF8, "application/json")
         };
     }
 }

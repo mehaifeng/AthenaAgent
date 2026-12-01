@@ -29,6 +29,7 @@ void PlatformAttachBrowserView(cef_browser_t* browser, int64_t parent_handle,
 void PlatformResizeBrowserView(cef_browser_t* browser, int32_t width, int32_t height,
                                double scale, bool visible);
 int PlatformCloseNativeView(cef_browser_t* browser);
+double PlatformDetectDeviceScaleFactor();
 
 }  // namespace athena_cef
 

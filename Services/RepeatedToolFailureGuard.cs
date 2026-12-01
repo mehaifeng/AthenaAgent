@@ -19,6 +19,7 @@ namespace Athena.UI.Services;
 public sealed class RepeatedToolFailureGuard
 {
     private readonly ConcurrentDictionary<string, int> _failures = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, ToolErrorStreak> _toolErrorStreaks = new(StringComparer.Ordinal);
     private readonly int _limit;
 
     public RepeatedToolFailureGuard(int limit = 3)
@@ -26,29 +27,70 @@ public sealed class RepeatedToolFailureGuard
         _limit = Math.Max(1, limit);
     }
 
-    /// <summary>该调用是否已连续失败到上限、不应再执行。</summary>
+    /// <summary>该调用是否已连续失败到上限、不应再执行（含同参数重复或同工具连续相同根因错误）。</summary>
     public bool ShouldBlock(string functionName, string? argumentsJson)
-        => FailureCount(functionName, argumentsJson) >= _limit;
+        => FailureCount(functionName, argumentsJson) >= _limit
+           || GetToolErrorStreak(functionName).Count >= _limit;
 
     public int FailureCount(string functionName, string? argumentsJson)
         => _failures.TryGetValue(BuildKey(functionName, argumentsJson), out var count) ? count : 0;
 
     /// <summary>记录一次真实执行的结果。被 <see cref="ShouldBlock"/> 拦下的调用不得调用此方法。</summary>
-    public void Record(string functionName, string? argumentsJson, bool succeeded)
+    public void Record(string functionName, string? argumentsJson, bool succeeded, string? errorMessage = null)
     {
         var key = BuildKey(functionName, argumentsJson);
-        if (succeeded) _failures.TryRemove(key, out _);
-        else _failures.AddOrUpdate(key, 1, static (_, count) => count + 1);
+        if (succeeded)
+        {
+            _failures.TryRemove(key, out _);
+            _toolErrorStreaks.TryRemove(functionName, out _);
+            return;
+        }
+
+        _failures.AddOrUpdate(key, 1, static (_, count) => count + 1);
+
+        var normalizedError = NormalizeErrorSignature(errorMessage);
+        if (normalizedError.Length > 0)
+        {
+            _toolErrorStreaks.AddOrUpdate(
+                functionName,
+                _ => new ToolErrorStreak(normalizedError, 1),
+                (_, prev) => string.Equals(prev.ErrorSignature, normalizedError, StringComparison.Ordinal)
+                    ? new ToolErrorStreak(normalizedError, prev.Count + 1)
+                    : new ToolErrorStreak(normalizedError, 1));
+        }
     }
 
     /// <summary>给模型的说明：说清没有执行、为什么重试没用、以及有哪些出路。</summary>
-    public string BuildBlockedMessage(string functionName, string? argumentsJson) =>
-        $"Not executed: '{functionName}' already failed {FailureCount(functionName, argumentsJson)} times with exactly these arguments. "
-        + "An identical call cannot produce a different result. Re-read the earlier error message, then do one of: "
-        + "change the arguments, use a different tool, accept that the goal is already satisfied and move on, "
-        + "or stop and tell the user what is blocking you.";
+    public string BuildBlockedMessage(string functionName, string? argumentsJson)
+    {
+        var exactCount = FailureCount(functionName, argumentsJson);
+        if (exactCount >= _limit)
+        {
+            return $"Not executed: '{functionName}' already failed {exactCount} times with exactly these arguments. "
+                + "An identical call cannot produce a different result. Re-read the earlier error message, then do one of: "
+                + "change the arguments, use a different tool, accept that the goal is already satisfied and move on, "
+                + "or stop and tell the user what is blocking you.";
+        }
+
+        var streak = GetToolErrorStreak(functionName);
+        return $"Not executed: '{functionName}' already failed {streak.Count} consecutive times with the same underlying error ({streak.ErrorSignature}). "
+            + "Changing URLs or arguments will not resolve a repeated provider, model, runtime, or configuration error. "
+            + "Stop calling this tool and explain the exact error and what the user can check or adjust.";
+    }
+
+    private ToolErrorStreak GetToolErrorStreak(string functionName)
+        => _toolErrorStreaks.TryGetValue(functionName, out var streak) ? streak : default;
 
     // 用 NUL 作分隔符：工具名与参数 JSON 都不可能包含它，因此不同调用不会撞键。
     private static string BuildKey(string functionName, string? argumentsJson)
         => functionName + '\0' + (argumentsJson ?? string.Empty);
+
+    private static string NormalizeErrorSignature(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message)) return string.Empty;
+        var trimmed = message.Trim().Replace('\r', ' ').Replace('\n', ' ');
+        return trimmed.Length <= 180 ? trimmed : trimmed[..180];
+    }
+
+    private readonly record struct ToolErrorStreak(string ErrorSignature, int Count);
 }

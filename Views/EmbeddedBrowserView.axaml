@@ -4,6 +4,7 @@
              xmlns:controls="using:Athena.UI.Controls"
              xmlns:loc="using:Athena.UI.Markup"
              x:Class="Athena.UI.Views.EmbeddedBrowserView"
+             x:Name="RootBrowserView"
              x:DataType="vm:EmbeddedBrowserViewModel">
     <UserControl.Styles>
         <Style Selector="Border#BrowserPanelBorder">
@@ -61,6 +62,22 @@
             <Setter Property="MinHeight" Value="20"/>
             <Setter Property="Padding" Value="0"/>
             <Setter Property="CornerRadius" Value="4"/>
+        </Style>
+        <Style Selector="Button.browser-zoom-step">
+            <Setter Property="Width" Value="22"/>
+            <Setter Property="Height" Value="24"/>
+            <Setter Property="MinWidth" Value="22"/>
+            <Setter Property="MinHeight" Value="24"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="CornerRadius" Value="4"/>
+        </Style>
+        <Style Selector="Button.browser-zoom-value">
+            <Setter Property="MinWidth" Value="42"/>
+            <Setter Property="Height" Value="24"/>
+            <Setter Property="MinHeight" Value="24"/>
+            <Setter Property="Padding" Value="4,0"/>
+            <Setter Property="CornerRadius" Value="4"/>
+            <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Caption}"/>
         </Style>
     </UserControl.Styles>
 
@@ -239,9 +256,10 @@
                 </StackPanel>
             </Grid>
 
-            <!-- Row 1: Navigation toolbar -->
-            <Grid Grid.Row="1" Margin="9,0,9,6" ColumnDefinitions="Auto,Auto,Auto,*" ColumnSpacing="4"
-                  IsVisible="{Binding !IsConversationTabSelected}">
+            <!-- Row 1: Navigation toolbar (locked while AI actively drives a task tab) -->
+            <Grid Grid.Row="1" Margin="9,0,9,6" ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="4"
+                  IsVisible="{Binding !IsConversationTabSelected}"
+                  IsEnabled="{Binding !IsTaskInteractionLocked}">
                 <Button Classes="icon-plain" Content="‹" Command="{Binding BackCommand}"
                         ToolTip.Tip="{loc:Loc Browser.Back}" AutomationProperties.Name="{loc:Loc Browser.Back}"/>
                 <Button Grid.Column="1" Classes="icon-plain" Content="›" Command="{Binding ForwardCommand}"
@@ -256,11 +274,64 @@
                         <KeyBinding Gesture="Enter" Command="{Binding NavigateCommand}"/>
                     </TextBox.KeyBindings>
                 </TextBox>
+                <Border x:Name="ZoomControlsBar"
+                        Grid.Column="4"
+                        IsVisible="{Binding ShowZoomIndicator}"
+                        VerticalAlignment="Center"
+                        Height="30"
+                        Padding="2,0"
+                        CornerRadius="6"
+                        BorderThickness="1"
+                        BorderBrush="{DynamicResource App.SurfaceBorder}"
+                        Background="{DynamicResource App.HoverOverlayFaded}">
+                    <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                        <Button x:Name="ZoomOutButton"
+                                Classes="icon-plain browser-zoom-step"
+                                Content="−"
+                                Command="{Binding ZoomOutCommand}"
+                                ToolTip.Tip="{loc:Loc Browser.ZoomOut}"
+                                AutomationProperties.Name="{loc:Loc Browser.ZoomOut}"/>
+                        <Button x:Name="ZoomResetButton"
+                                Classes="icon-plain browser-zoom-value"
+                                Content="{Binding ZoomPercentText}"
+                                Command="{Binding ZoomResetCommand}"
+                                ToolTip.Tip="{Binding ZoomResetToolTip}"
+                                AutomationProperties.Name="{Binding ZoomResetToolTip}"/>
+                        <Button x:Name="ZoomInButton"
+                                Classes="icon-plain browser-zoom-step"
+                                Content="+"
+                                Command="{Binding ZoomInCommand}"
+                                ToolTip.Tip="{loc:Loc Browser.ZoomIn}"
+                                AutomationProperties.Name="{loc:Loc Browser.ZoomIn}"/>
+                    </StackPanel>
+                </Border>
             </Grid>
 
             <!-- Row 2: Non-overlapping info banner row: never clipped by native CEF child window airspace -->
             <StackPanel Grid.Row="2" Margin="9,0,9,6" Spacing="6"
                         IsVisible="{Binding !IsConversationTabSelected}">
+                <Border x:Name="BrowserPauseBanner" IsVisible="{Binding IsTaskPaused}" Padding="10,8"
+                        CornerRadius="8" BorderThickness="1" BorderBrush="#66B89B72"
+                        Background="{DynamicResource App.PanelBackgroundBrush}">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <Ellipse Width="7" Height="7" Fill="#B89B72" VerticalAlignment="Center"/>
+                                <TextBlock Text="{Binding PauseBannerTitle}" FontWeight="SemiBold"
+                                           FontSize="{DynamicResource App.FontSize.Body}"
+                                           Foreground="{DynamicResource App.TextPrimary}"/>
+                            </StackPanel>
+                            <TextBlock Text="{Binding PauseBannerDetail}" TextWrapping="Wrap" MaxLines="3"
+                                       TextTrimming="CharacterEllipsis"
+                                       FontSize="{DynamicResource App.FontSize.Caption}"
+                                       Foreground="{DynamicResource App.TextMuted}"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Button Content="{loc:Loc Browser.Resume}" Command="{Binding ResumeCommand}" IsVisible="{Binding CanResume}"/>
+                            <Button Content="{loc:Loc Browser.StopTask}" Command="{Binding StopTaskCommand}" IsVisible="{Binding CanStopTask}"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
                 <Border x:Name="BrowserNotice" IsVisible="{Binding HasNotice}" Padding="10,7"
                         CornerRadius="8" BorderThickness="1" BorderBrush="{DynamicResource App.PanelBorderBrush}"
                         Background="{DynamicResource App.PanelBackgroundBrush}">
@@ -303,7 +374,18 @@
                         <TextBlock IsVisible="{Binding IsTask}" TextWrapping="Wrap" TextAlignment="Center"
                                    Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Browser.TaskEmpty}"/>
                     </Panel>
-                    <controls:CefBrowserHostControl x:Name="CefHost" IsVisible="{Binding HasLivePage}"/>
+                    <controls:CefBrowserHostControl x:Name="CefHost">
+                        <controls:CefBrowserHostControl.IsVisible>
+                            <MultiBinding Converter="{x:Static BoolConverters.And}">
+                                <Binding Path="HasLivePage"/>
+                                <Binding Path="#RootBrowserView.PreviewEnabled"/>
+                            </MultiBinding>
+                        </controls:CefBrowserHostControl.IsVisible>
+                    </controls:CefBrowserHostControl>
+                    <Image x:Name="FrozenPreviewImage"
+                           Stretch="Fill"
+                           IsHitTestVisible="False"
+                           IsVisible="False"/>
                 </Panel>
             </Border>
 
@@ -316,10 +398,11 @@
                     <TextBlock IsVisible="{Binding IsBrowsing}" Text="{Binding BrowseStatus}" TextWrapping="Wrap" MaxLines="2"
                                TextTrimming="CharacterEllipsis" Foreground="{DynamicResource App.TextMuted}"/>
                 </Panel>
-                <Panel Grid.Column="1">
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                     <Button Content="{loc:Loc Browser.TakeOver}" Command="{Binding TakeOverCommand}" IsVisible="{Binding CanTakeOver}"/>
                     <Button Content="{loc:Loc Browser.Resume}" Command="{Binding ResumeCommand}" IsVisible="{Binding CanResume}"/>
-                </Panel>
+                    <Button Content="{loc:Loc Browser.StopTask}" Command="{Binding StopTaskCommand}" IsVisible="{Binding CanStopTask}"/>
+                </StackPanel>
             </Grid>
         </Grid>
     </Border>

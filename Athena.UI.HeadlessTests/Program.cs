@@ -216,6 +216,11 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "game-mode")
     TestGameModeDebate();
     Environment.Exit(0);
 }
+if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "browser-pane")
+{
+    TestEmbeddedBrowserPane(runChrome: false);
+    Environment.Exit(0);
+}
 if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "browser-runtime")
 {
     PumpForCompletion(BrowserRuntimeTests.RunAsync(
@@ -228,6 +233,7 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "computer-use"
     TestComputerUseToolPolicy();
     PumpForCompletion(DesktopComputerUseTests.VerifyNativeContractAsync(), "checking native desktop input contracts");
     TestComputerUseBrowserTarget();
+    PumpForCompletion(BrowserPlannerAndCursorTests.RunAsync(), "checking multi-turn browser planner, fallback, and 9-state cursor rendering");
     TestEmbeddedBrowserExecutionSettings();
     PumpForCompletion(ModelRoleProbeTests.RunAsync(), "proving each role protocol and visual input");
     var smokeRuntime = Environment.GetEnvironmentVariable("ATHENA_BROWSER_SMOKE") == "1";
@@ -254,6 +260,7 @@ PumpForCompletion(DesktopPerformanceTests.RunMarkdownAsync(), "testing chat Mark
 TestComputerUseToolPolicy();
 PumpForCompletion(DesktopComputerUseTests.VerifyNativeContractAsync(), "checking native desktop input contracts");
 TestComputerUseBrowserTarget();
+PumpForCompletion(BrowserPlannerAndCursorTests.RunAsync(), "checking multi-turn browser planner, fallback, and 9-state cursor rendering");
 TestEmbeddedBrowserExecutionSettings();
 PumpForCompletion(ModelRoleProbeTests.RunAsync(), "proving each role protocol and visual input");
 TestEmbeddedBrowserPane(runChrome: false);
@@ -2847,11 +2854,37 @@ static void TestEmbeddedBrowserPane(bool runChrome, string? previewPath = null)
             PumpUntil(() => pane.IsVisible && pane.PreviewEnabled && !config.MainLayout.RightPanelCollapsed);
             AssertEveryIconResolved(window);
 
-            // Clicking '+' without a custom homepage opens a second blank tab immediately; closing all tabs closes the browser pane
+            // Clicking '+' without a custom homepage opens a second blank tab immediately; closing all tabs via the real ContextMenu closes the browser pane
             newTabBtn.Command!.Execute(null);
             PumpUntil(() => browser.Tabs.Count == 2 && browser.Tabs[1].IsActive && !browser.HasLivePage);
-            PumpForCompletion(browser.CloseAllTabsAsync(), "closing initial blank tabs");
-            PumpUntil(() => browser.Tabs.Count == 0 && !browser.IsOpen && !pane.IsVisible && !browser.IsFullView);
+            using (window.CaptureRenderedFrame()) { }
+            var initialBlankBorders = tabsControl.GetVisualDescendants().OfType<Border>()
+                .Where(b => b.Classes.Contains("browser-tab")).ToArray();
+            if (initialBlankBorders.Length != 2)
+                throw new InvalidOperationException($"Expected 2 blank tab borders, found {initialBlankBorders.Length}.");
+            var blankMenu = initialBlankBorders[0].ContextMenu
+                ?? throw new InvalidOperationException("Blank browser tab must define a ContextMenu.");
+            blankMenu.Open(initialBlankBorders[0]);
+            Dispatcher.UIThread.RunJobs();
+            if (!blankMenu.IsOpen)
+                throw new InvalidOperationException("Blank browser tab ContextMenu failed to open.");
+            var blankMenuItems = blankMenu.Items.OfType<MenuItem>().ToArray();
+            if (blankMenuItems.Length != 7 || blankMenuItems.Any(item => item.Command is null))
+                throw new InvalidOperationException("All 7 browser tab ContextMenu items must resolve non-null Commands when opened.");
+            var closeAllHeader = localization.GetString("Browser.Tab.CloseAll", "Close all tabs");
+            var closeAllItem = blankMenuItems.FirstOrDefault(item => string.Equals(item.Header?.ToString(), closeAllHeader, StringComparison.Ordinal))
+                ?? throw new InvalidOperationException("Could not find 'Close all tabs' item in blank tab ContextMenu.");
+            var closeAllTop = TopLevel.GetTopLevel(closeAllItem)
+                ?? throw new InvalidOperationException("Opened ContextMenu item must belong to a TopLevel.");
+            using (window.CaptureRenderedFrame()) { }
+            var closeAllPt = closeAllItem.TranslatePoint(new Point(closeAllItem.Bounds.Width / 2, closeAllItem.Bounds.Height / 2), (Visual)closeAllTop)
+                ?? throw new InvalidOperationException("Close all MenuItem has no layout bounds.");
+            closeAllTop.MouseMove(closeAllPt);
+            closeAllTop.MouseDown(closeAllPt, MouseButton.Left);
+            closeAllTop.MouseUp(closeAllPt, MouseButton.Left);
+            Dispatcher.UIThread.RunJobs();
+            PumpUntil(() => browser.Tabs.Count == 0 && !browser.IsOpen && !pane.IsVisible && !browser.IsFullView,
+                5000, "Clicking 'Close all tabs' in a blank tab's ContextMenu must close all tabs and hide the browser pane.");
 
             // Reopening after closing with a custom bare-domain homepage selects a tab targeting that homepage
             // (use an isolated unstaged browser instance so no background CEF launch races with the synthetic tab suite)
@@ -3050,6 +3083,41 @@ static void TestEmbeddedBrowserPane(bool runChrome, string? previewPath = null)
                 && !browser.IsConversationTabSelected && !pane.IsVisible && rightSplitter.IsVisible
                 && conversationPanel.IsVisible && Grid.GetRow(conversationPanel) == 0 && Grid.GetRowSpan(conversationPanel) == 2);
 
+            // Re-open with two live test tabs for zoom indicator assertions, then leave one blank tab for splitter overscroll
+            var z1 = host.AddTestTab("z1", new Uri("https://zoom-a.example/"), "Zoom A");
+            var z2 = host.AddTestTab("z2", new Uri("https://zoom-b.example/"), "Zoom B");
+            opener.Command!.Execute(null);
+            PumpUntil(() => pane.IsVisible && browser.Tabs.Count == 2);
+            host.Select(z1);
+            PumpUntil(() => browser.ActivePage?.Id == "z1");
+            var zoomBar = pane.FindControl<Border>("ZoomControlsBar")!;
+            var zoomOutBtn = pane.FindControl<Button>("ZoomOutButton")!;
+            var zoomResetBtn = pane.FindControl<Button>("ZoomResetButton")!;
+            var zoomInBtn = pane.FindControl<Button>("ZoomInButton")!;
+            if (ChromeBrowserPage.ZoomLevelToPercent(0d) != 100
+                || ChromeBrowserPage.ZoomLevelToPercent(Math.Log(1.25) / Math.Log(1.2)) != 125
+                || ChromeBrowserPage.ZoomLevelToPercent(Math.Log(0.75) / Math.Log(1.2)) != 75
+                || ChromeBrowserPage.ZoomLevelToPercent(Math.Log(1.5) / Math.Log(1.2)) != 150
+                || ChromeBrowserPage.ZoomLevelToPercent(double.NaN) != 100)
+                throw new InvalidOperationException("ZoomLevelToPercent conversion did not match Chromium zoom stops.");
+            if (browser.ShowZoomIndicator || zoomBar.IsVisible || browser.ZoomPercentText != "100%")
+                throw new InvalidOperationException("Zoom indicator must stay hidden at default 100% zoom.");
+            zoomInBtn.Command!.Execute(null);
+            PumpUntil(() => browser.ShowZoomIndicator && zoomBar.IsVisible && browser.ZoomPercentText == "110%" && z1.ZoomPercent == 110);
+            zoomInBtn.Command!.Execute(null);
+            PumpUntil(() => browser.ZoomPercentText == "125%" && z1.ZoomPercent == 125);
+            host.Select(z2);
+            PumpUntil(() => browser.ActivePage?.Id == "z2" && !browser.ShowZoomIndicator && !zoomBar.IsVisible && browser.ZoomPercentText == "100%");
+            host.Select(z1);
+            PumpUntil(() => browser.ActivePage?.Id == "z1" && browser.ShowZoomIndicator && zoomBar.IsVisible && browser.ZoomPercentText == "125%");
+            zoomOutBtn.Command!.Execute(null);
+            PumpUntil(() => browser.ZoomPercentText == "110%" && z1.ZoomPercent == 110);
+            zoomResetBtn.Command!.Execute(null);
+            PumpUntil(() => browser.ZoomPercentText == "100%" && z1.ZoomPercent == 100 && browser.ShowZoomIndicator);
+            PumpForCompletion(browser.CloseAllTabsAsync(), "closing zoom test tabs");
+            PumpUntil(() => browser.Tabs.Count == 0 && !browser.IsOpen);
+            Console.WriteLine("[PASS] Browser zoom indicator displays exact Chromium percentage, tracks per-tab zoom, and supports +/-/reset");
+
             // Re-open with a tab for the splitter overscroll assertions below
             opener.Command!.Execute(null);
             PumpUntil(() => pane.IsVisible && browser.Tabs.Count == 1);
@@ -3198,6 +3266,20 @@ static void TestEmbeddedBrowserPane(bool runChrome, string? previewPath = null)
         PumpUntil(() => browser.Address == nextAddress);
         PumpForCompletion(browser.ForwardCommand.ExecuteAsync(null), "going forward in the embedded browser");
         PumpUntil(() => browser.Address == manualPage.AbsoluteUri);
+
+        // Verify opening an in-window modal popup (MainPageOverlay) parks native CEF without leaving a blank pane:
+        // FrozenPreviewImage captures a live viewport snapshot behind the blurred backdrop, then clears on modal close.
+        var setActivePage = typeof(MainWindowViewModel).GetMethod("SetActivePage", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        if (!pane.PreviewEnabled || pane.HasFrozenPreview || !cefHost.IsVisible)
+            throw new InvalidOperationException("Live browsing must show native CEF with no frozen backdrop before opening a modal.");
+        setActivePage.Invoke(shell, [new ModalOverlayFixtureViewModel()]);
+        PumpUntil(() => !shell.IsConversationPageActive && !pane.PreviewEnabled && !cefHost.IsVisible && pane.HasFrozenPreview,
+            7000, "Opening a modal popup over a live webpage must display a frozen snapshot backdrop while hiding the native CEF host.");
+        shell.ReturnToConversationCommand.Execute(null);
+        PumpUntil(() => shell.IsConversationPageActive && pane.PreviewEnabled && cefHost.IsVisible && !pane.HasFrozenPreview,
+            5000, "Closing the modal popup must restore native CEF and clear the frozen snapshot backdrop.");
+        Console.WriteLine("[PASS] Opening a modal popup preserves the webpage via a frozen blurred snapshot backdrop and restores live CEF on close");
+
         window.Width = 1440;
         window.Height = 800;
         config.MainLayout.RightPanelCollapsed = true;
@@ -3321,7 +3403,9 @@ static void TestEmbeddedBrowserPane(bool runChrome, string? previewPath = null)
         PumpForCompletion(computerUse.DisposeAsync().AsTask(), "stopping Computer Use");
         PumpForCompletion(host.DisposeAsync().AsTask(), "closing Chrome");
         PumpForCompletion(appProvider.DisposeAsync().AsTask(), "disposing browser test services");
-        fixtureRoot.Delete(recursive: true);
+        try { fixtureRoot.Delete(recursive: true); }
+        catch (IOException) { /* Best-effort cleanup while CEF still holds cef.log open on Windows. */ }
+        catch (UnauthorizedAccessException) { /* Best-effort cleanup of temp CEF profile files on Windows. */ }
     }
 }
 
@@ -3386,10 +3470,14 @@ static async Task ServeBrowserFixtureAsync(HttpListener listener, CancellationTo
                 _ => "<title>Manual browsing</title><p>Browsing remains available.</p>"
             };
             var bytes = Encoding.UTF8.GetBytes(html);
-            using var response = request.Response;
-            response.ContentType = "text/html; charset=utf-8";
-            response.ContentLength64 = bytes.Length;
-            await response.OutputStream.WriteAsync(bytes, token).ConfigureAwait(false);
+            try
+            {
+                using var response = request.Response;
+                response.ContentType = "text/html; charset=utf-8";
+                response.ContentLength64 = bytes.Length;
+                await response.OutputStream.WriteAsync(bytes, token).ConfigureAwait(false);
+            }
+            catch (HttpListenerException) when (!token.IsCancellationRequested) { }
         }
     }
     catch (Exception exception) when (exception is OperationCanceledException or HttpListenerException or ObjectDisposedException) { }
@@ -16554,3 +16642,5 @@ sealed class InjectableFileSystemWatcher(string path) : FileSystemWatcher(path)
     /// <summary>送一条"新建"事件，不等平台事件（它们的延迟各平台不同：inotify 几乎立刻，FSEvents 会攒一会儿）。</summary>
     public void InjectCreated(string name) => OnCreated(new FileSystemEventArgs(WatcherChangeTypes.Created, Path, name));
 }
+
+sealed class ModalOverlayFixtureViewModel : ViewModelBase { }

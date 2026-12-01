@@ -18,6 +18,7 @@ internal enum CefBridgeEventKind
     Interaction,
     DownloadCompleted,
     UserInteraction,
+    ZoomChanged,
     Disconnected
 }
 
@@ -37,7 +38,8 @@ internal sealed record CefBridgeEvent(
     string InteractionKind = "",
     string PayloadJson = "",
     string FileName = "",
-    bool DownloadOk = false);
+    bool DownloadOk = false,
+    double ZoomLevel = 0);
 
 /// <summary>
 /// Process-wide native P/Invoke wrapper for <c>libathena_cef_bridge</c>.
@@ -80,6 +82,7 @@ internal static class CefNativeBridge
         public nint OnUserInteraction;
         public nint OnSiteDataCleared;
         public nint OnSchedulePumpWork;
+        public nint OnZoomChanged;
     }
 
     // Native exports
@@ -109,6 +112,10 @@ internal static class CefNativeBridge
     private delegate void TabActionFn(int tabId);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int SetMutedFn(int tabId, int muted);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void ZoomFn(int tabId, int command);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void SetZoomLevelFn(int tabId, double zoomLevel);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int SendDevToolsFn(int tabId, int messageId, nint jsonUtf8, int jsonLen);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -145,6 +152,8 @@ internal static class CefNativeBridge
     private delegate void SiteDataClearedCb(nint userData, int requestId, int ok);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void SchedulePumpWorkCb(nint userData, long delayMs);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void ZoomChangedCb(nint userData, int tabId, double zoomLevel);
 
     private static readonly ContextInitializedCb ContextInitializedDelegate = OnContextInitialized;
     private static readonly TabOpenedCb TabOpenedDelegate = OnTabOpened;
@@ -158,6 +167,7 @@ internal static class CefNativeBridge
     private static readonly UserInteractionCb UserInteractionDelegate = OnUserInteraction;
     private static readonly SiteDataClearedCb SiteDataClearedDelegate = OnSiteDataCleared;
     private static readonly SchedulePumpWorkCb SchedulePumpWorkDelegate = OnSchedulePumpWork;
+    private static readonly ZoomChangedCb ZoomChangedDelegate = OnZoomChanged;
 
     private static readonly object LibraryGate = new();
     private static readonly SemaphoreSlim LifecycleGate = new(1, 1);
@@ -182,6 +192,9 @@ internal static class CefNativeBridge
     private static TabActionFn? _goForward;
     private static TabActionFn? _reload;
     private static SetMutedFn? _setMuted;
+    private static ZoomFn? _zoom;
+    private static SetZoomLevelFn? _setZoomLevel;
+    private static TabActionFn? _queryZoom;
     private static SendDevToolsFn? _sendDevTools;
     private static ReplyInteractionFn? _replyInteraction;
     private static ClearSiteDataFn? _clearSiteData;
@@ -501,6 +514,12 @@ internal static class CefNativeBridge
         return _setMuted(tabId, muted ? 1 : 0) != 0;
     }
 
+    internal static void Zoom(int tabId, int command) { if (IsInitialized) _zoom?.Invoke(tabId, command); }
+    internal static void SetZoomLevel(int tabId, double zoomLevel) { if (IsInitialized) _setZoomLevel?.Invoke(tabId, zoomLevel); }
+    internal static void QueryZoom(int tabId) { if (IsInitialized) _queryZoom?.Invoke(tabId); }
+
+    private static readonly TimeSpan DefaultDevToolsTimeout = TimeSpan.FromSeconds(20);
+
     internal static async Task<JsonElement> SendDevToolsAsync(int tabId, string method, object parameters, CancellationToken token)
     {
         EnsureActive();
@@ -522,7 +541,16 @@ internal static class CefNativeBridge
             {
                 Marshal.FreeHGlobal(buf);
             }
-            return await tcs.Task.WaitAsync(token).ConfigureAwait(false);
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+            limit.CancelAfter(DefaultDevToolsTimeout);
+            try
+            {
+                return await tcs.Task.WaitAsync(limit.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            {
+                throw new ChromeDevToolsException($"Browser DevTools command '{method}' timed out after {(int)DefaultDevToolsTimeout.TotalSeconds}s.");
+            }
         }
         finally
         {
@@ -591,6 +619,9 @@ internal static class CefNativeBridge
             _goForward = Bind<TabActionFn>(handle, "athena_cef_go_forward");
             _reload = Bind<TabActionFn>(handle, "athena_cef_reload");
             _setMuted = Bind<SetMutedFn>(handle, "athena_cef_set_muted");
+            _zoom = Bind<ZoomFn>(handle, "athena_cef_zoom");
+            _setZoomLevel = Bind<SetZoomLevelFn>(handle, "athena_cef_set_zoom_level");
+            _queryZoom = Bind<TabActionFn>(handle, "athena_cef_query_zoom");
             _sendDevTools = Bind<SendDevToolsFn>(handle, "athena_cef_send_devtools");
             _replyInteraction = Bind<ReplyInteractionFn>(handle, "athena_cef_reply_interaction");
             _clearSiteData = Bind<ClearSiteDataFn>(handle, "athena_cef_clear_site_data");
@@ -618,7 +649,8 @@ internal static class CefNativeBridge
         OnDownloadCompleted = Marshal.GetFunctionPointerForDelegate(DownloadCompletedDelegate),
         OnUserInteraction = Marshal.GetFunctionPointerForDelegate(UserInteractionDelegate),
         OnSiteDataCleared = Marshal.GetFunctionPointerForDelegate(SiteDataClearedDelegate),
-        OnSchedulePumpWork = Marshal.GetFunctionPointerForDelegate(SchedulePumpWorkDelegate)
+        OnSchedulePumpWork = Marshal.GetFunctionPointerForDelegate(SchedulePumpWorkDelegate),
+        OnZoomChanged = Marshal.GetFunctionPointerForDelegate(ZoomChangedDelegate)
     };
 
     private static void StartHeadlessPump()
@@ -866,6 +898,15 @@ internal static class CefNativeBridge
         }
         catch (Exception ex) { Log.Warning(ex, "CEF OnSchedulePumpWork callback failed"); }
     }
+
+    private static void OnZoomChanged(nint userData, int tabId, double zoomLevel)
+    {
+        try
+        {
+            DispatchEvent(new CefBridgeEvent(CefBridgeEventKind.ZoomChanged, tabId, ZoomLevel: zoomLevel));
+        }
+        catch (Exception ex) { Log.Warning(ex, "CEF OnZoomChanged callback failed"); }
+    }
 }
 
 internal sealed class CefNativeSession(Action<CefBridgeEvent> handler) : IAsyncDisposable
@@ -897,6 +938,9 @@ internal sealed class CefNativeSession(Action<CefBridgeEvent> handler) : IAsyncD
     public void GoForward(int tabId) => CefNativeBridge.GoForward(tabId);
     public void Reload(int tabId) => CefNativeBridge.Reload(tabId);
     public bool SetMuted(int tabId, bool muted) => CefNativeBridge.SetMuted(tabId, muted);
+    public void Zoom(int tabId, int command) => CefNativeBridge.Zoom(tabId, command);
+    public void SetZoomLevel(int tabId, double zoomLevel) => CefNativeBridge.SetZoomLevel(tabId, zoomLevel);
+    public void QueryZoom(int tabId) => CefNativeBridge.QueryZoom(tabId);
 
     public Task<JsonElement> SendDevToolsAsync(int tabId, string method, object parameters, CancellationToken token) =>
         CefNativeBridge.SendDevToolsAsync(tabId, method, parameters, token);

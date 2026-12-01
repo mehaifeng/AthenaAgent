@@ -373,28 +373,23 @@ int PlatformCloseNativeView(cef_browser_t* browser) {
     host->base.release(&host->base);
     if (!raw_view) return 0;
 
-    RunOnMainSync(^{
-        NSView* child = (__bridge NSView*)raw_view;
-        // Move the child NSView into a disposable offscreen window and close ONLY that window
-        // so CEF receives NSWindowWillCloseNotification and fires OnBeforeClose without ever
-        // sending performClose: to Avalonia's MainWindow.
-        NSWindow* tempWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(-10000, -10000, 1, 1)
-                                                           styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskClosable
-                                                             backing:NSBackingStoreBuffered
-                                                               defer:NO];
-        [tempWindow setReleasedWhenClosed:NO];
-        [tempWindow setIgnoresMouseEvents:YES];
-        NSView* container = [[AthenaCefHostView alloc] initWithFrame:NSMakeRect(0, 0, 1, 1)];
-        [tempWindow setContentView:container];
-        [child removeFromSuperview];
-        [container addSubview:child];
-        [tempWindow close];
-        // Keep tempWindow alive through the current run-loop turn while CEF tears down the view.
-        dispatch_async(dispatch_get_main_queue(), ^{
-            (void)tempWindow;
-        });
+    // On macOS CEF Alloy, CefBrowserHostView triggers browser_->WindowDestroyed() (and thus
+    // OnBeforeClose) from its -dealloc once detached from its superview with no extra references.
+    // Using a weak reference on the next main-queue turn inside an explicit @autoreleasepool
+    // unwinds DoClose cleanly, drops the superview ref, triggers -dealloc -> OnBeforeClose in ~5ms,
+    // and never touches Avalonia's host MainWindow.
+    __weak NSView* weakChild = (__bridge NSView*)raw_view;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            NSView* child = weakChild;
+            if (child) {
+                [child removeFromSuperview];
+            }
+        }
     });
     return 1;
 }
+
+double PlatformDetectDeviceScaleFactor() { return 0.0; }
 
 }  // namespace athena_cef

@@ -1,3 +1,7 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
 #include "athena_cef_abi.h"
 #include "cef_bridge_platform.h"
 
@@ -35,9 +39,11 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <locale>
 #include <memory>
 #include <mutex>
 #include <chrono>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -283,6 +289,7 @@ struct TabState {
     bool windowless = false;
     bool can_go_back = false;
     bool can_go_forward = false;
+    double last_zoom_level = 0.0;
     std::atomic<bool> agent_input_active{false};
     CefHandle<cef_browser_t> browser;
     CefHandle<cef_registration_t> devtools_reg;
@@ -362,6 +369,28 @@ static std::string PermissionLabel(uint32_t mask, bool media) {
 
 // Forward declaration for popup child creation.
 static CefHandle<cef_client_t> CreateTabClient(std::shared_ptr<TabState> state);
+
+static void ReportZoomOnUi(const std::shared_ptr<TabState>& st, cef_browser_t* browser, bool force) {
+    if (!st || !browser || st->tab_id == 0) return;
+    auto host = CefHandle<cef_browser_host_t>::Adopt(browser->get_host(browser));
+    if (!host) return;
+    double level = host->get_zoom_level(host.get());
+    if (!std::isfinite(level)) return;
+    void (*cb)(void*, int32_t, double) = nullptr;
+    void* user_data = nullptr;
+    int32_t tab_id = 0;
+    {
+        std::lock_guard<std::mutex> lock(g.mu);
+        if (!force && std::fabs(level - st->last_zoom_level) <= 0.001) return;
+        st->last_zoom_level = level;
+        cb = g.cb.on_zoom_changed;
+        user_data = g.cb.user_data;
+        tab_id = st->tab_id;
+    }
+    if (cb && tab_id != 0) {
+        cb(user_data, tab_id, level);
+    }
+}
 
 // ---- DevTools observer ----
 struct DevToolsObserverBox : RefBox<DevToolsObserverBox, cef_dev_tools_message_observer_t> {
@@ -472,6 +501,7 @@ struct LifeSpanHandlerBox : RefBox<LifeSpanHandlerBox, cef_life_span_handler_t> 
             g.cb.on_tab_opened(g.cb.user_data, st->request_id, tab_id, st->opener_id,
                                st->group.c_str(), st->url.c_str(), st->title.c_str(), muted);
         }
+        ReportZoomOnUi(st, b.get(), false);
     }
 
     static int CEF_CALLBACK DoClose(cef_life_span_handler_t* self, cef_browser_t* browser) {
@@ -541,6 +571,7 @@ struct DisplayHandlerBox : RefBox<DisplayHandlerBox, cef_display_handler_t> {
             g.cb.on_navigation(g.cb.user_data, box->state->tab_id, "address",
                                next_url.c_str(), title.c_str(), back, fwd);
         }
+        ReportZoomOnUi(box->state, b.get(), false);
     }
     static void CEF_CALLBACK OnTitleChange(cef_display_handler_t* self, cef_browser_t* browser,
                                            const cef_string_t* title) {
@@ -600,6 +631,7 @@ struct LoadHandlerBox : RefBox<LoadHandlerBox, cef_load_handler_t> {
             g.cb.on_navigation(g.cb.user_data, box->state->tab_id, kind,
                                url.c_str(), title.c_str(), back, fwd);
         }
+        ReportZoomOnUi(box->state, b.get(), false);
     }
 };
 
@@ -855,12 +887,49 @@ struct InputHandlerBox : RefBox<InputHandlerBox, cef_input_handler_t> {
         }
     }
     static int CEF_CALLBACK OnPreKey(cef_input_handler_t* self, cef_browser_t* browser,
-                                     const cef_keyboard_input_event_t*, const cef_input_event_context_t*,
+                                     const cef_keyboard_input_event_t* event, const cef_input_event_context_t*,
                                      int* is_shortcut) {
-        CefHandle<cef_browser_t>::Adopt(browser);
+        auto b = CefHandle<cef_browser_t>::Adopt(browser);
         if (is_shortcut) *is_shortcut = 0;
         auto* box = static_cast<InputHandlerBox*>(RefBox::FromBase(&self->base));
         NotifyUserInput(box->state);
+        if (event && b && event->type == CEF_KEY_EVENT_RAWKEYDOWN &&
+            !box->state->agent_input_active.load(std::memory_order_acquire)) {
+            uint32_t mods = event->modifiers;
+#if defined(__APPLE__)
+            bool primary_mod = (mods & CEF_EVENTFLAG_COMMAND_DOWN) != 0 &&
+                               (mods & (CEF_EVENTFLAG_CONTROL_DOWN | CEF_EVENTFLAG_ALT_DOWN)) == 0;
+#else
+            bool primary_mod = (mods & CEF_EVENTFLAG_CONTROL_DOWN) != 0 &&
+                               (mods & (CEF_EVENTFLAG_ALT_DOWN | CEF_EVENTFLAG_ALTGR_DOWN |
+                                        CEF_EVENTFLAG_COMMAND_DOWN)) == 0;
+#endif
+            if (primary_mod) {
+                int vk = event->windows_key_code;
+                char16_t ch = event->unmodified_text[0];
+                bool matched = false;
+                cef_zoom_command_t cmd = CEF_ZOOM_COMMAND_RESET;
+                if (vk == 0xBB || vk == 0x6B || ch == u'+' || ch == u'=') {
+                    cmd = CEF_ZOOM_COMMAND_IN;
+                    matched = true;
+                } else if (vk == 0xBD || vk == 0x6D || ch == u'-') {
+                    cmd = CEF_ZOOM_COMMAND_OUT;
+                    matched = true;
+                } else if ((mods & CEF_EVENTFLAG_SHIFT_DOWN) == 0 &&
+                           (vk == 0x30 || vk == 0x60 || ch == u'0')) {
+                    cmd = CEF_ZOOM_COMMAND_RESET;
+                    matched = true;
+                }
+                if (matched) {
+                    auto host = CefHandle<cef_browser_host_t>::Adopt(b->get_host(b.get()));
+                    if (host) {
+                        host->zoom(host.get(), cmd);
+                        ReportZoomOnUi(box->state, b.get(), true);
+                    }
+                    return 1;
+                }
+            }
+        }
         return 0;
     }
     static int CEF_CALLBACK OnPreMouse(cef_input_handler_t* self, cef_browser_t* browser,
@@ -1030,6 +1099,18 @@ struct AppBox : RefBox<AppBox, cef_app_t> {
         };
         add_val("ozone-platform", "x11");
         add_val("disable-features", "Vulkan");
+        if (box->headless_mode) {
+            add_val("password-store", "basic");
+        } else {
+            double detected_scale = athena_cef::PlatformDetectDeviceScaleFactor();
+            if (detected_scale > 0.0 && std::fabs(detected_scale - 1.0) > 0.01) {
+                std::ostringstream oss;
+                oss.imbue(std::locale::classic());
+                oss.precision(4);
+                oss << detected_scale;
+                add_val("force-device-scale-factor", oss.str().c_str());
+            }
+        }
 #endif
         if (box->headless_mode) {
             add_switch("disable-gpu");
@@ -1039,6 +1120,17 @@ struct AppBox : RefBox<AppBox, cef_app_t> {
 
     static cef_browser_process_handler_t* CEF_CALLBACK GetBph(cef_app_t* self) {
         return static_cast<AppBox*>(RefBox::FromBase(&self->base))->bph.add_ref_out();
+    }
+};
+
+struct FlushCookiesCallbackBox : RefBox<FlushCookiesCallbackBox, cef_completion_callback_t> {
+    std::shared_ptr<std::atomic<bool>> done;
+    explicit FlushCookiesCallbackBox(std::shared_ptr<std::atomic<bool>> flag) : done(std::move(flag)) {
+        cef.on_complete = &OnComplete;
+    }
+    static void CEF_CALLBACK OnComplete(cef_completion_callback_t* self) {
+        auto* box = static_cast<FlushCookiesCallbackBox*>(RefBox::FromBase(&self->base));
+        if (box->done) box->done->store(true, std::memory_order_release);
     }
 };
 
@@ -1227,11 +1319,6 @@ ATHENA_CEF_API void athena_cef_shutdown(void) {
         if (empty) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    // Pump a few extra cycles so final renderer/cookie flushes finish cleanly.
-    for (int i = 0; i < 10; ++i) {
-        athena_cef::PlatformDoMessageLoopWork();
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
 #else
     for (int i = 0; i < 150; ++i) {
         bool empty = false;
@@ -1240,6 +1327,40 @@ ATHENA_CEF_API void athena_cef_shutdown(void) {
             empty = g.tabs.empty();
         }
         if (empty) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+#endif
+
+    // Flush pending cookie store writes before cef_shutdown so restart persistence stays reliable.
+    auto cookie_flushed = std::make_shared<std::atomic<bool>>(false);
+    RunOnUiThread([cookie_flushed]() {
+        auto ctx = CefHandle<cef_request_context_t>::Adopt(cef_request_context_get_global_context());
+        if (!ctx) {
+            cookie_flushed->store(true, std::memory_order_release);
+            return;
+        }
+        auto cm = CefHandle<cef_cookie_manager_t>::Adopt(ctx->get_cookie_manager(ctx.get(), nullptr));
+        if (!cm) {
+            cookie_flushed->store(true, std::memory_order_release);
+            return;
+        }
+        auto* cb = new FlushCookiesCallbackBox(cookie_flushed);
+        if (!cm->flush_store(cm.get(), &cb->cef)) {
+            cookie_flushed->store(true, std::memory_order_release);
+        }
+    });
+#if defined(__APPLE__)
+    for (int i = 0; i < 100 && !cookie_flushed->load(std::memory_order_acquire); ++i) {
+        athena_cef::PlatformDoMessageLoopWork();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    // Pump a few extra cycles so final renderer/storage flushes finish cleanly.
+    for (int i = 0; i < 10; ++i) {
+        athena_cef::PlatformDoMessageLoopWork();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+#else
+    for (int i = 0; i < 100 && !cookie_flushed->load(std::memory_order_acquire); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
 #endif
@@ -1443,6 +1564,41 @@ ATHENA_CEF_API int32_t athena_cef_set_muted(int32_t tab_id, int32_t muted) {
         }
     });
     return 1;
+}
+
+ATHENA_CEF_API void athena_cef_zoom(int32_t tab_id, int32_t command) {
+    auto st = FindTab(tab_id);
+    if (!st) return;
+    RunOnUiThread([st, command]() {
+        if (!st->browser) return;
+        auto host = CefHandle<cef_browser_host_t>::Adopt(st->browser->get_host(st->browser.get()));
+        if (!host) return;
+        cef_zoom_command_t cef_cmd = command > 0 ? CEF_ZOOM_COMMAND_IN
+            : (command < 0 ? CEF_ZOOM_COMMAND_OUT : CEF_ZOOM_COMMAND_RESET);
+        host->zoom(host.get(), cef_cmd);
+        ReportZoomOnUi(st, st->browser.get(), true);
+    });
+}
+
+ATHENA_CEF_API void athena_cef_set_zoom_level(int32_t tab_id, double zoom_level) {
+    auto st = FindTab(tab_id);
+    if (!st) return;
+    RunOnUiThread([st, zoom_level]() {
+        if (!st->browser) return;
+        auto host = CefHandle<cef_browser_host_t>::Adopt(st->browser->get_host(st->browser.get()));
+        if (!host) return;
+        host->set_zoom_level(host.get(), std::isfinite(zoom_level) ? zoom_level : 0.0);
+        ReportZoomOnUi(st, st->browser.get(), true);
+    });
+}
+
+ATHENA_CEF_API void athena_cef_query_zoom(int32_t tab_id) {
+    auto st = FindTab(tab_id);
+    if (!st) return;
+    RunOnUiThread([st]() {
+        if (!st->browser) return;
+        ReportZoomOnUi(st, st->browser.get(), false);
+    });
 }
 
 ATHENA_CEF_API int32_t athena_cef_send_devtools(int32_t tab_id, int32_t message_id,

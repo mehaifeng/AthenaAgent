@@ -9,6 +9,7 @@ using Avalonia.Input.Platform;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Serilog;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -770,6 +771,8 @@ public partial class ProviderRoleSelectionViewModel : ViewModelBase, IDisposable
             TestFailed = true;
             var safe = new ProviderErrorClassifier().Classify(ex).SafeProviderMessage;
             if (!string.IsNullOrEmpty(request?.Model.ApiKey)) safe = safe.Replace(request.Model.ApiKey, "[redacted]", StringComparison.Ordinal);
+            Log.Warning("Model role test failed for {Role} ({Provider}/{Model}): {Error}",
+                _role, request?.Model.ProviderDisplayName, request?.Model.Model, safe);
             TestDetail = safe.Length > 500 ? safe[..500] + "…" : safe;
         }
         catch (Exception) when (cancellation.IsCancellationRequested) { }

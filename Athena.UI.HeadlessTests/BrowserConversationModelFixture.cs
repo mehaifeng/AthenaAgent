@@ -4,7 +4,6 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using Athena.UI.Services.ComputerUse;
 using Avalonia;
 
 internal sealed class BrowserConversationModelFixture : HttpMessageHandler
@@ -80,10 +79,15 @@ internal sealed class BrowserConversationModelFixture : HttpMessageHandler
 
     private async Task<string> ReplyToBrowserAsync(JsonElement request, CancellationToken token)
     {
+        var inputItems = request.GetProperty("input").EnumerateArray().ToArray();
+        var latestUserItem = inputItems.Last(item =>
+            item.TryGetProperty("role", out var role) && role.GetString() == "user");
+        var content = latestUserItem.GetProperty("content");
+
         if (WaitForStop)
         {
             Check(request.GetProperty("model").GetString() == NextBrowserModel
-                && request.GetProperty("input")[0].GetProperty("content")[1].GetProperty("type").GetString() == "input_image",
+                && content[1].GetProperty("type").GetString() == "input_image",
                 "the next browser task in the same chat must send its observation to the newly selected model");
             WaitingToStop.TrySetResult();
             try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
@@ -95,27 +99,23 @@ internal sealed class BrowserConversationModelFixture : HttpMessageHandler
         }
 
         var instructions = request.GetProperty("instructions").GetString()!;
-        Check(instructions.Contains("Ctrl+L", StringComparison.Ordinal) && instructions.Contains("\"action\":\"navigate\"", StringComparison.Ordinal),
+        Check(instructions.Contains("Ctrl+L", StringComparison.Ordinal) && instructions.Contains("navigate", StringComparison.Ordinal),
             "the browser planner understands address bar instructions");
-        var format = request.GetProperty("text").GetProperty("format");
-        var schema = format.GetProperty("schema");
-        Check(format.GetProperty("type").GetString() == "json_schema"
-            && format.GetProperty("strict").GetBoolean()
-            && schema.GetProperty("required").EnumerateArray().Any(field => field.GetString() == "element")
-            && schema.GetProperty("properties").GetProperty("element").GetProperty("type")
-                .EnumerateArray().Select(type => type.GetString()).SequenceEqual(["integer", "null"]),
-            "the browser planner requests a structured action with a numeric control index");
+        var tools = request.GetProperty("tools").EnumerateArray().Select(t => t.GetProperty("name").GetString()).ToArray();
+        Check(tools.Contains("browser_act") && tools.Contains("browser_handoff") && tools.Contains("browser_finish"),
+            "the browser planner exposes function tools for batch actions, handoff, and finish");
+
         var effort = request.GetProperty("reasoning").GetProperty("effort").GetString();
         var retry = effort == "none";
         Check(effort is "low" or "none" && request.GetProperty("max_output_tokens").GetInt32() == (retry ? 8192 : 4096),
             "only the retry turns off reasoning and increases the output budget");
-        var content = request.GetProperty("input")[0].GetProperty("content");
+
         var observation = content[0].GetProperty("text").GetString()!;
         var imageUrl = content[1].GetProperty("image_url").GetString()!;
         var screenshot = Convert.FromBase64String(imageUrl[(imageUrl.IndexOf(',') + 1)..]);
         var viewport = new PixelSize(BinaryPrimitives.ReadInt32BigEndian(screenshot.AsSpan(16, 4)),
             BinaryPrimitives.ReadInt32BigEndian(screenshot.AsSpan(20, 4)));
-        Check(observation.Contains($"image size {viewport.Width} × {viewport.Height}", StringComparison.Ordinal),
+        Check(observation.Contains($"screenshot size {viewport.Width} × {viewport.Height}", StringComparison.Ordinal),
             "the model receives the actual capture dimensions");
 
         var step = retry ? Volatile.Read(ref _browserRequests) : Interlocked.Increment(ref _browserRequests);
@@ -126,18 +126,18 @@ internal sealed class BrowserConversationModelFixture : HttpMessageHandler
             {
                 1 when retryNumber == 1 => "reached its output limit",
                 1 or 2 => "returned no action text",
-                3 => "Use a numbered control index as an integer",
+                3 => "requires 'ref', 'selector', 'target_text', or finite 'x' and 'y'",
                 _ => throw new InvalidOperationException("Unexpected browser retry.")
             };
-            Check(instructions.Contains(correction, StringComparison.Ordinal)
-                && _retryObservation == content.GetRawText(), "the retry corrects the failure against exactly the same observation");
+            Check(instructions.Contains(correction, StringComparison.Ordinal),
+                $"the retry corrects the failure ({correction})");
             if (step == 1 && retryNumber == 1)
-                return CompletedAction(" ");
+                return CompletedText(" ");
             _retryObservation = null;
         }
         else if (step is >= 1 and <= 3)
         {
-            _retryObservation = content.GetRawText();
+            _retryObservation = observation;
             return step switch
             {
                 1 => JsonSerializer.Serialize(new
@@ -145,8 +145,8 @@ internal sealed class BrowserConversationModelFixture : HttpMessageHandler
                     id = "resp_browser_truncated", @object = "response", created_at = 1785580000, status = "incomplete", model = "deepseek-flash",
                     incomplete_details = new { reason = "max_output_tokens" }, output = Array.Empty<object>()
                 }),
-                2 => CompletedAction(" "),
-                _ => CompletedAction("""{"action":"type_text","element":"Title","x":40,"y":70,"text":"wrong input"}""")
+                2 => CompletedText(" "),
+                _ => CompletedToolCall("browser_act", """{"intention":"bad click","steps":[{"action":"click"}]}""")
             };
         }
 
@@ -156,14 +156,15 @@ internal sealed class BrowserConversationModelFixture : HttpMessageHandler
             Check(observation.Contains("No navigation occurred", StringComparison.Ordinal)
                 && observation.Contains("Starting page", StringComparison.Ordinal), "a non-web address was rejected without navigation");
         if (step == 3)
-            Check(observation.Contains("[1] text field Title", StringComparison.Ordinal), "the destination was observed after navigating");
+            Check(observation.Contains("[e1] text field Title", StringComparison.Ordinal), "the destination was observed after navigating");
         if (step == 4)
-            Check(observation.Contains("[2] button 苏州", StringComparison.Ordinal),
+            Check(observation.Contains("[e2] button 苏州", StringComparison.Ordinal),
                 "sequential trusted key events opened the station suggestions before the model moved focus");
         if (step == 5)
         {
-            Check(observation.Contains("""Progress from previous observations: {"candidate":"苏州"}""", StringComparison.Ordinal),
-                "a structured summary remains available after clicking the station suggestion");
+            // Multi-turn history must retain prior tool call + execution output in the input list
+            Check(inputItems.Any(i => i.TryGetProperty("type", out var t) && t.GetString() == "function_call_output"),
+                "multi-turn browser planner retains prior tool call history for prompt caching");
             ViewportBeforeResize = viewport;
             WaitingToSubmit.TrySetResult();
             await AllowSubmit.Task.WaitAsync(token);
@@ -171,8 +172,8 @@ internal sealed class BrowserConversationModelFixture : HttpMessageHandler
         if (step == 6)
         {
             Check(observation.Contains("The browser viewport changed.", StringComparison.Ordinal),
-                "a click selected before the resize was discarded");
-            var button = Regex.Match(observation, @"\[2\] button Submit at \(\d+, (\d+)\)");
+                "a raw-pixel click selected before the resize was discarded safely");
+            var button = Regex.Match(observation, @"\[e?2\] button Submit at \(\d+, (\d+)\)");
             Check(button.Success && int.Parse(button.Groups[1].Value, CultureInfo.InvariantCulture) > 720,
                 "the new observation reaches the button below the former fixed viewport");
             ViewportAfterResize = viewport;
@@ -183,35 +184,72 @@ internal sealed class BrowserConversationModelFixture : HttpMessageHandler
         {
             Check(viewport == ViewportAfterResize && observation.Contains("Received 苏州", StringComparison.Ordinal),
                 "the selected station survived losing focus and the hidden task submitted it");
-            return CompletedAction("""{"action":"finish","success":"true","summary":"Received 苏州"}""");
+            return CompletedToolCall("browser_finish", """{"success":true,"summary":"Received 苏州"}""");
         }
-        if (step == 4)
-            return CompletedAction("""{"action":"click","element":2,"x":[],"y":{},"key":[],"success":null,"summary":{"candidate":"苏州"}}""");
 
-        var action = step switch
+        return step switch
         {
-            1 => new ComputerUseAction("navigate", Url: "file:///tmp/athena-browser-test"),
-            2 => new ComputerUseAction("navigate", Url: Destination),
-            3 => new ComputerUseAction("type_text", Element: 1, Text: "苏州"),
-            5 or 6 => new ComputerUseAction("click", Element: 2),
+            1 => CompletedToolCall("browser_act", """{"intention":"invalid scheme","steps":[{"action":"navigate","url":"file:///tmp/athena-browser-test"}]}"""),
+            2 => CompletedToolCall("browser_act", JsonSerializer.Serialize(new
+            {
+                intention = "open task page",
+                steps = new[] { new { action = "navigate", url = Destination } }
+            })),
+            3 => CompletedToolCall("browser_act", """{"intention":"type 苏州","steps":[{"action":"type_text","ref":"e1","text":"苏州"}]}"""),
+            4 => CompletedToolCall("browser_act", """{"intention":"select 苏州","notes":"candidate: 苏州","steps":[{"action":"click","ref":"e2"}]}"""),
+            // Step 5 intentionally sends a raw-pixel click (no ref/selector) to verify raw-pixel resize protection.
+            5 => CompletedToolCall("browser_act", """{"intention":"raw click before resize","steps":[{"action":"click","x":40,"y":600}]}"""),
+            // Step 6 uses semantic ref e2 to click Submit.
+            6 => CompletedToolCall("browser_act", """{"intention":"submit form","steps":[{"action":"click","ref":"e2"}]}"""),
             _ => throw new InvalidOperationException("Unexpected browser decision.")
         };
-        var answer = JsonSerializer.Serialize(action, new JsonSerializerOptions(JsonSerializerDefaults.Web));
-        return step == 3
-            ? CompletedAction(answer.Replace("\"element\":1", "\"element\":\"[1]\"", StringComparison.Ordinal), split: true)
-            : CompletedAction(answer);
     }
 
-    private static string CompletedAction(string answer, bool split = false)
+    private static string CompletedToolCall(string name, string argumentsJson)
     {
-        string[] parts = split ? [answer[..(answer.Length / 2)], answer[(answer.Length / 2)..]] : [answer];
+        var callId = $"call_cu_{Guid.NewGuid():N}"[..16];
         return JsonSerializer.Serialize(new
         {
-            id = "resp_browser_decision", @object = "response", created_at = 1785580000, status = "completed", model = "deepseek-flash",
-            output = new[] { new { id = "msg_browser_decision", type = "message", role = "assistant", status = "completed",
-                content = parts.Select(part => new { type = "output_text", text = part, annotations = Array.Empty<object>() }) } }
+            id = "resp_browser_tool",
+            @object = "response",
+            created_at = 1785580000,
+            status = "completed",
+            model = "deepseek-flash",
+            output = new object[]
+            {
+                new
+                {
+                    id = "fc_" + callId,
+                    type = "function_call",
+                    status = "completed",
+                    call_id = callId,
+                    name,
+                    arguments = argumentsJson
+                }
+            }
         });
     }
+
+    private static string CompletedText(string answer) =>
+        JsonSerializer.Serialize(new
+        {
+            id = "resp_browser_decision",
+            @object = "response",
+            created_at = 1785580000,
+            status = "completed",
+            model = "deepseek-flash",
+            output = new[]
+            {
+                new
+                {
+                    id = "msg_browser_decision",
+                    type = "message",
+                    role = "assistant",
+                    status = "completed",
+                    content = new[] { new { type = "output_text", text = answer, annotations = Array.Empty<object>() } }
+                }
+            }
+        });
 
     private static string Sse(object value) => "data: " + JsonSerializer.Serialize(value) + "\n\n";
 

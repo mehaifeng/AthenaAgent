@@ -34,12 +34,24 @@ public sealed class ComputerUsePreview : Control, IDisposable
         }
         if (progress.Frame?.IsDesktop == true)
             SetCursor(progress.DesktopCursor);
+        else if (progress.Phase == ComputerUsePhase.Observing)
+            SetCursor(ComputerUseCursor.Observe(_cursor, progress.Detail));
+        else if (progress.Phase == ComputerUsePhase.Thinking)
+            SetCursor(ComputerUseCursor.Think(_cursor, progress.Detail));
         else if (progress.Phase == ComputerUsePhase.Moving && progress.X is { } x && progress.Y is { } y)
             SetCursor(ComputerUseCursor.Move(_cursor, x, y));
         else if (progress.Phase == ComputerUsePhase.Clicking && _cursor is { } cursor)
             SetCursor(cursor.Click());
         else if (progress.Phase == ComputerUsePhase.Typing && _cursor is { } typing)
-            SetCursor(typing with { IsTyping = true });
+            SetCursor(typing with { IsTyping = true, State = ComputerUseCursorState.Typing });
+        else if (progress.Phase == ComputerUsePhase.Scrolling)
+            SetCursor(ComputerUseCursor.ScrollAt(_cursor, progress.X ?? _cursor?.X ?? 0.5, progress.Y ?? _cursor?.Y ?? 0.5, "down", progress.Detail));
+        else if (progress.Phase == ComputerUsePhase.Waiting)
+            SetCursor(ComputerUseCursor.Wait(_cursor, progress.Detail));
+        else if (progress.Phase == ComputerUsePhase.Extracting)
+            SetCursor(ComputerUseCursor.Extract(_cursor, progress.Detail));
+        else if (progress.Phase == ComputerUsePhase.Paused)
+            SetCursor(ComputerUseCursor.Pause(_cursor, progress.Detail));
         if (progress.Phase is ComputerUsePhase.Completed or ComputerUsePhase.Stopped or ComputerUsePhase.Failed or ComputerUsePhase.TimedOut)
             SetCursor(null);
         InvalidateVisual();

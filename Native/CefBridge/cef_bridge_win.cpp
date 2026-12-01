@@ -163,4 +163,6 @@ int PlatformCloseNativeView(cef_browser_t* browser) {
     return 1;
 }
 
+double PlatformDetectDeviceScaleFactor() { return 0.0; }
+
 }  // namespace athena_cef

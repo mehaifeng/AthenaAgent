@@ -18,10 +18,10 @@ public sealed class ComputerUseFunctions(ComputerUseService service)
             return FunctionResult.FailureResult("A Computer Use instruction is required.");
         if (target is not (null or "desktop" or "browser") || target == "desktop" && startingUrl is not null)
             return FunctionResult.FailureResult("Choose desktop, or choose browser with an optional startingUrl.");
-        var destination = ResolveTarget(startingUrl, target, service.SelectedTarget, service.CurrentBrowserTarget);
+        var destination = ResolveTarget(startingUrl, target, service.SelectedTarget, service.CurrentBrowserTarget, service.DefaultBrowserTarget);
         if (destination is null)
             return FunctionResult.FailureResult(startingUrl is null
-                ? "Open a webpage in the built-in browser or provide a startingUrl."
+                ? "No webpage is currently open in the built-in browser. Provide a complete HTTP(S) startingUrl (for example https://www.12306.cn/ or https://www.bing.com/)."
                 : "startingUrl must be a complete HTTP or HTTPS address without embedded credentials.");
         try
         {
@@ -34,11 +34,11 @@ public sealed class ComputerUseFunctions(ComputerUseService service)
     }
 
     internal static ComputerUseTarget? ResolveTarget(string? startingUrl, string? target,
-        ComputerUseTarget? selected, ComputerUseTarget? currentBrowser) => target switch
+        ComputerUseTarget? selected, ComputerUseTarget? currentBrowser, ComputerUseTarget? defaultBrowser = null) => target switch
     {
         "desktop" => ComputerUseTarget.Desktop,
         _ when startingUrl is not null => ComputerUseTarget.FromBrowserAddress(startingUrl),
-        "browser" => currentBrowser,
+        "browser" => currentBrowser ?? defaultBrowser,
         _ => selected ?? ComputerUseTarget.Desktop
     };
 }

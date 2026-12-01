@@ -25,7 +25,9 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Queue<BrowserInteraction> _interactions = new();
     private ChromeBrowserPage? _lastPage;
+    private byte[]? _latestTaskFrameImage;
     private IDisposable? _noticeTimeout;
+    private IDisposable? _zoomHideTimeout;
     private bool _handlingInteraction;
     private bool _updatingTabs;
     private bool _addressEditing;
@@ -42,6 +44,9 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
     [ObservableProperty] private BrowserTabItemViewModel? _activePage;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPrompt))]
     private BrowserUserPrompt? _prompt;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(ZoomPercentText)), NotifyPropertyChangedFor(nameof(ZoomResetToolTip))]
+    private int _zoomPercent = 100;
+    [ObservableProperty] private bool _showZoomIndicator;
 
     public EmbeddedBrowserViewModel(
         EmbeddedBrowser browser,
@@ -61,11 +66,14 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
         _browser.InteractionRequested += OnInteractionRequested;
         _browser.DownloadCompleted += OnDownloadCompleted;
         _browser.UserInteracted += OnBrowserUserInteracted;
+        _browser.ZoomChanged += OnBrowserZoomChanged;
         _computerUse.ProgressChanged += OnProgress;
         _localization.LanguageChanged += OnLanguageChanged;
     }
 
     public event EventHandler? RevealRequested;
+    internal event Action<byte[]>? TaskFrameCaptured;
+    internal byte[]? LatestTaskFrameImage => Volatile.Read(ref _latestTaskFrameImage);
     public ObservableCollection<BrowserTabItemViewModel> Tabs { get; } = [];
     public IReadOnlyList<BrowserTabItemViewModel> Pages => Tabs;
     public bool IsTask => CurrentPage?.IsTask == true || (CurrentPage is null && _computerUse.HasBrowserTask);
@@ -75,12 +83,27 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
     public bool HasMultipleTabs => Tabs.Count > 1;
     public bool HasPrompt => Prompt != null;
     public bool HasNotice => IsTask && Notice.Length != 0;
+    public bool IsTaskPaused => IsTask && _computerUse.IsBrowserPaused;
     public bool CanTakeOver => IsTask && _computerUse.HasBrowserTask && !_computerUse.IsBrowserPaused;
+    public bool IsTaskInteractionLocked => CanTakeOver;
     public bool CanResume => IsTask && _computerUse.IsBrowserPaused && !_handlingInteraction;
+    public bool CanStopTask => IsTask && _computerUse.HasBrowserTask;
+    public string ShieldBadgeText => T("Browser.ShieldActive", "AI active · Input locked");
+    public string ShieldBlockedHintText => T("Browser.ShieldBlockedHint", "AI is operating · Click Take over to interact");
+    public string PauseBannerTitle => _computerUse.ActiveBrowserPauseKind == BrowserPauseKind.AgentHandoff
+        ? T("Browser.HandoffTitle", "Action needed · Task paused")
+        : T("Browser.TakeoverTitle", "Browser taken over · Task paused");
+    public string PauseBannerDetail => string.IsNullOrWhiteSpace(_computerUse.BrowserPauseReason)
+        ? T("Browser.PausedHint", "Complete your action in the page, then click Resume to continue (auto-stops if idle).")
+        : _computerUse.BrowserPauseReason;
     public string FullViewToggleIconKey => IsFullView ? "AthenaIconBrowserExitFullView" : "AthenaIconBrowserEnterFullView";
     public string FullViewToggleTip => IsFullView
         ? T("Browser.ExitFullView", "Exit full view")
         : T("Browser.EnterFullView", "Enter full view");
+    public string ZoomPercentText => $"{ZoomPercent}%";
+    public string ZoomResetToolTip => string.Format(
+        T("Browser.ZoomResetTip", "Zoom: {0}% (click to reset to 100%)"),
+        ZoomPercent);
     internal ChromeBrowserPage? CurrentPage => _browser.ActivePage;
     internal string RuntimeDirectory => _browser.RuntimeDirectory;
 
@@ -90,6 +113,7 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
         _browser.UpdateSurface(parentHandle, size, visible, displayedPage);
     internal void DetachSurface() => _browser.DetachSurface();
     internal void SetSurfaceFocus(bool focused) => _browser.SetSurfaceFocus(focused);
+    internal void PollActiveZoom() => _browser.QueryActiveZoom();
     internal void SetAddressEditing(bool editing)
     {
         _addressEditing = editing;
@@ -124,6 +148,7 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
     {
         if (_disposed) return;
         OnPropertyChanged(nameof(FullViewToggleTip));
+        OnPropertyChanged(nameof(ZoomResetToolTip));
         RefreshPage();
     });
 
@@ -215,6 +240,7 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
             OnPropertyChanged(nameof(CurrentPage));
             OnPropertyChanged(nameof(HasPage));
             OnPropertyChanged(nameof(HasLivePage));
+            SyncZoomForSelectedPage(selected);
         }
 
         // Closing the last remaining tab closes the browser pane (and exits full view if active),
@@ -365,6 +391,27 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
     private Task ReloadAsync() => WithLivePageAsync((page, token) => page.Driver.CallAsync("Page.reload", new { }, token));
 
     [RelayCommand]
+    private void ZoomIn()
+    {
+        if (CurrentPage is not { IsPlaceholder: false } page || IsTaskInteractionLocked) return;
+        _browser.ZoomTab(page, 1);
+    }
+
+    [RelayCommand]
+    private void ZoomOut()
+    {
+        if (CurrentPage is not { IsPlaceholder: false } page || IsTaskInteractionLocked) return;
+        _browser.ZoomTab(page, -1);
+    }
+
+    [RelayCommand]
+    private void ZoomReset()
+    {
+        if (CurrentPage is not { IsPlaceholder: false } page || IsTaskInteractionLocked) return;
+        _browser.ZoomTab(page, 0);
+    }
+
+    [RelayCommand]
     private Task NewTabAsync()
     {
         IsConversationTabSelected = false;
@@ -452,10 +499,13 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
     }
 
     [RelayCommand]
-    private void TakeOver() => _computerUse.RequestBrowserTakeover();
+    private void TakeOver() => _computerUse.RequestBrowserTakeover(kind: BrowserPauseKind.UserTakeover);
 
     [RelayCommand]
     private Task ResumeAsync() => BrowseAsync(_computerUse.ResumeBrowserAsync, inTask: true);
+
+    [RelayCommand]
+    private void StopTask() => _computerUse.StopBrowser();
 
     private Task WithPageAsync(Func<ChromeBrowserPage, CancellationToken, Task> operation) =>
         CurrentPage is { } page
@@ -511,6 +561,16 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
     private void OnProgress(ComputerUseProgress progress)
     {
         if (!progress.InBrowser) return;
+        if (progress.Frame is { Image.Length: > 0 } capturedFrame)
+        {
+            Volatile.Write(ref _latestTaskFrameImage, capturedFrame.Image);
+            TaskFrameCaptured?.Invoke(capturedFrame.Image);
+        }
+        else if (progress.Phase is ComputerUsePhase.Completed or ComputerUsePhase.Failed
+                 or ComputerUsePhase.Stopped or ComputerUsePhase.TimedOut)
+        {
+            Volatile.Write(ref _latestTaskFrameImage, null);
+        }
         Dispatcher.UIThread.Post(() =>
         {
             if (_disposed) return;
@@ -538,12 +598,18 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
                 {
                     ComputerUsePhase.Completed or ComputerUsePhase.Failed or ComputerUsePhase.Stopped =>
                         progress.Detail ?? T("ComputerUse.Stopped", "Stopped"),
-                    ComputerUsePhase.TimedOut => T("Browser.TimedOut", "The browser task reached its active time limit."),
-                    ComputerUsePhase.Typing => T("ComputerUse.Typing", "Entering text"),
-                    ComputerUsePhase.Moving => T("ComputerUse.Moving", "Moving the AI cursor"),
-                    ComputerUsePhase.Clicking => T("ComputerUse.Clicking", "Clicked"),
-                    ComputerUsePhase.Navigating => T("Browser.Navigating", "Navigating to address"),
-                    ComputerUsePhase.OtherAction => T("ComputerUse.OtherAction", "Input sent"),
+                    ComputerUsePhase.TimedOut => string.IsNullOrWhiteSpace(progress.Detail)
+                        ? T("Browser.TimedOut", "The browser task reached its active time limit.")
+                        : progress.Detail,
+                    ComputerUsePhase.Thinking => T("Browser.Thinking", "Planning next steps"),
+                    ComputerUsePhase.Typing => string.IsNullOrWhiteSpace(progress.Detail) ? T("ComputerUse.Typing", "Entering text") : progress.Detail,
+                    ComputerUsePhase.Moving => string.IsNullOrWhiteSpace(progress.Detail) ? T("ComputerUse.Moving", "Moving the AI cursor") : progress.Detail,
+                    ComputerUsePhase.Clicking => string.IsNullOrWhiteSpace(progress.Detail) ? T("ComputerUse.Clicking", "Clicked") : progress.Detail,
+                    ComputerUsePhase.Scrolling => string.IsNullOrWhiteSpace(progress.Detail) ? T("Browser.Scrolling", "Scrolling webpage") : progress.Detail,
+                    ComputerUsePhase.Waiting => string.IsNullOrWhiteSpace(progress.Detail) ? T("Browser.Waiting", "Waiting for webpage") : progress.Detail,
+                    ComputerUsePhase.Extracting => string.IsNullOrWhiteSpace(progress.Detail) ? T("Browser.Extracting", "Extracting page data") : progress.Detail,
+                    ComputerUsePhase.Navigating => string.IsNullOrWhiteSpace(progress.Detail) ? T("Browser.Navigating", "Navigating to address") : progress.Detail,
+                    ComputerUsePhase.OtherAction => string.IsNullOrWhiteSpace(progress.Detail) ? T("ComputerUse.OtherAction", "Input sent") : progress.Detail,
                     _ => T("Browser.Observing", "Observing webpage")
                 };
             }
@@ -553,15 +619,22 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
 
     private void RefreshControl()
     {
+        OnPropertyChanged(nameof(IsTaskPaused));
         OnPropertyChanged(nameof(CanTakeOver));
+        OnPropertyChanged(nameof(IsTaskInteractionLocked));
         OnPropertyChanged(nameof(CanResume));
+        OnPropertyChanged(nameof(CanStopTask));
+        OnPropertyChanged(nameof(PauseBannerTitle));
+        OnPropertyChanged(nameof(PauseBannerDetail));
+        OnPropertyChanged(nameof(ShieldBadgeText));
+        OnPropertyChanged(nameof(ShieldBlockedHintText));
     }
 
     private void OnInteractionRequested(BrowserInteraction request)
     {
         if (DeclineRunningTaskPermission(request)) return;
         if (request.InTask && request.Kind != "permission")
-            _computerUse.RequestBrowserTakeover(T("Browser.Interaction.Required", "The website needs your input."));
+            _computerUse.RequestBrowserTakeover(T("Browser.Interaction.Required", "The website needs your input."), BrowserPauseKind.SiteInteraction);
         Dispatcher.UIThread.Post(() =>
         {
             if (_disposed)
@@ -653,13 +726,56 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
 
     private void OnBrowserUserInteracted(ChromeBrowserPage page)
     {
-        if (!page.IsTask || !_computerUse.IsBrowserTaskRunning) return;
+        if (!page.IsTask) return;
+        if (_computerUse.IsBrowserPaused)
+        {
+            _computerUse.TouchBrowserHumanActivity();
+            return;
+        }
+        if (!_computerUse.IsBrowserTaskRunning) return;
         _computerUse.BrowserTaskPageChanged();
         Dispatcher.UIThread.Post(() =>
         {
             if (!_disposed) WarnAboutManualInput();
         });
     }
+
+    private void SyncZoomForSelectedPage(ChromeBrowserPage? page)
+    {
+        _zoomHideTimeout?.Dispose();
+        _zoomHideTimeout = null;
+        if (page is { IsPlaceholder: false })
+        {
+            ZoomPercent = page.ZoomPercent;
+            ShowZoomIndicator = ZoomPercent != 100;
+        }
+        else
+        {
+            ZoomPercent = 100;
+            ShowZoomIndicator = false;
+        }
+    }
+
+    private void OnBrowserZoomChanged(ChromeBrowserPage page) => Dispatcher.UIThread.Post(() =>
+    {
+        if (_disposed || !ReferenceEquals(page, CurrentPage) || page.IsPlaceholder)
+            return;
+
+        var next = page.ZoomPercent;
+        ZoomPercent = next;
+        _zoomHideTimeout?.Dispose();
+        _zoomHideTimeout = null;
+        ShowZoomIndicator = true;
+        if (next == 100)
+        {
+            _zoomHideTimeout = DispatcherTimer.RunOnce(() =>
+            {
+                _zoomHideTimeout = null;
+                if (!_disposed && ZoomPercent == 100)
+                    ShowZoomIndicator = false;
+            }, TimeSpan.FromSeconds(2));
+        }
+    });
 
     private void OnDownloadCompleted(string name, bool success, bool task) => Dispatcher.UIThread.Post(() =>
     {
@@ -690,10 +806,12 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
         _browser.InteractionRequested -= OnInteractionRequested;
         _browser.DownloadCompleted -= OnDownloadCompleted;
         _browser.UserInteracted -= OnBrowserUserInteracted;
+        _browser.ZoomChanged -= OnBrowserZoomChanged;
         _computerUse.ProgressChanged -= OnProgress;
         _localization.LanguageChanged -= OnLanguageChanged;
         Prompt?.Confirmation.TrySetResult(false);
         _noticeTimeout?.Dispose();
+        _zoomHideTimeout?.Dispose();
         _lifetime.Cancel();
         _lifetime.Dispose();
     }
