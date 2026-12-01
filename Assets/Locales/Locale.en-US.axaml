@@ -726,6 +726,8 @@
     <system:String x:Key="About.Update.UpToDate.Message">You are already on the latest version ({0}).</system:String>
     <system:String x:Key="About.Update.Available.Title">New version available</system:String>
     <system:String x:Key="About.Update.Available.Message">Current version: {0}\nLatest version: {1}\nReleased: {2}\n\n{3}\n\nDownload and install now?</system:String>
+    <system:String x:Key="About.Update.Available.SizeIncremental">Download size: ~{0} (incremental update, BrowserRuntime unchanged)</system:String>
+    <system:String x:Key="About.Update.Available.SizeFull">Download size: ~{0}</system:String>
     <system:String x:Key="About.Update.PermissionDenied.Title">Insufficient permissions</system:String>
     <system:String x:Key="About.Update.PermissionDenied.Message">Cannot write to the install directory. Please restart Athena with administrator/root privileges and try again.</system:String>
     <system:String x:Key="About.Update.UnknownDate">Unknown</system:String>
@@ -733,6 +735,7 @@
     <system:String x:Key="About.Update.Progress.Manifest">Fetching update manifest…</system:String>
     <system:String x:Key="About.Update.Progress.Downloading">Downloading update…</system:String>
     <system:String x:Key="About.Update.Progress.Downloading.WithPercent">Downloading update… {0:0}%</system:String>
+    <system:String x:Key="About.Update.Progress.Downloading.WithBytes">Downloading update… {0:0}% ({1} / {2})</system:String>
     <system:String x:Key="About.Update.Progress.Verifying">Verifying update…</system:String>
     <system:String x:Key="About.Update.Progress.Extracting">Extracting update…</system:String>
     <system:String x:Key="About.Update.Progress.Launching">Launching updater…</system:String>

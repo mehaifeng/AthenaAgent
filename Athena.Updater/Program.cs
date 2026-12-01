@@ -1,8 +1,6 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
@@ -24,7 +22,7 @@ internal static class Program
             }
 
             var sessionJson = await File.ReadAllTextAsync(sessionPath);
-            var session = JsonSerializer.Deserialize<UpdateSession>(sessionJson, new JsonSerializerOptions
+            var session = JsonSerializer.Deserialize<UpdaterSession>(sessionJson, new JsonSerializerOptions
             {
                 PropertyNameCaseInsensitive = true
             });
@@ -35,7 +33,7 @@ internal static class Program
             }
 
             await WaitForProcessExitAsync(session.MainProcessId, timeoutSeconds: 60);
-            ApplyUpdate(session);
+            UpdateApplier.ApplyUpdate(session);
             UpdateBundleVersion(session);
             StartMainApp(session);
             return 0;
@@ -86,43 +84,7 @@ internal static class Program
         }
     }
 
-    private static void ApplyUpdate(UpdateSession session)
-    {
-        Directory.CreateDirectory(session.InstallDirectory);
-        var files = new UpdateFileCopier();
-        var preserveRoots = new HashSet<string>(
-            (session.PreservePaths ?? new List<string>())
-            .Select(NormalizeRelativePath)
-            .Where(p => !string.IsNullOrWhiteSpace(p)),
-            StringComparer.OrdinalIgnoreCase);
-
-        foreach (var sourceDir in Directory.GetDirectories(session.StagingDirectory))
-        {
-            var relative = Path.GetRelativePath(session.StagingDirectory, sourceDir);
-            if (ShouldPreserve(relative, preserveRoots))
-            {
-                continue;
-            }
-
-            var destinationDir = Path.Combine(session.InstallDirectory, relative);
-            CopyDirectory(sourceDir, destinationDir, files);
-        }
-
-        foreach (var sourceFile in Directory.GetFiles(session.StagingDirectory))
-        {
-            var relative = Path.GetRelativePath(session.StagingDirectory, sourceFile);
-            if (ShouldPreserve(relative, preserveRoots))
-            {
-                continue;
-            }
-
-            var destinationFile = Path.Combine(session.InstallDirectory, relative);
-            Directory.CreateDirectory(Path.GetDirectoryName(destinationFile) ?? session.InstallDirectory);
-            files.Copy(sourceFile, destinationFile);
-        }
-    }
-
-    private static void UpdateBundleVersion(UpdateSession session)
+    private static void UpdateBundleVersion(UpdaterSession session)
     {
         try
         {
@@ -143,41 +105,7 @@ internal static class Program
         }
     }
 
-    private static void CopyDirectory(string sourceDir, string destinationDir, UpdateFileCopier files)
-    {
-        Directory.CreateDirectory(destinationDir);
-        foreach (var file in Directory.GetFiles(sourceDir))
-        {
-            var destinationFile = Path.Combine(destinationDir, Path.GetFileName(file));
-            files.Copy(file, destinationFile);
-        }
-
-        foreach (var dir in Directory.GetDirectories(sourceDir))
-        {
-            var childDestination = Path.Combine(destinationDir, Path.GetFileName(dir));
-            CopyDirectory(dir, childDestination, files);
-        }
-    }
-
-    private static bool ShouldPreserve(string relativePath, HashSet<string> preserveRoots)
-    {
-        var normalized = NormalizeRelativePath(relativePath);
-        if (string.IsNullOrWhiteSpace(normalized))
-        {
-            return false;
-        }
-
-        return preserveRoots.Any(root =>
-            normalized.Equals(root, StringComparison.OrdinalIgnoreCase) ||
-            normalized.StartsWith($"{root}/", StringComparison.OrdinalIgnoreCase));
-    }
-
-    private static string NormalizeRelativePath(string value)
-    {
-        return value.Replace('\\', '/').Trim('/');
-    }
-
-    private static void StartMainApp(UpdateSession session)
+    private static void StartMainApp(UpdaterSession session)
     {
         var executablePath = Path.Combine(session.InstallDirectory, session.EntryExecutable);
         if (!File.Exists(executablePath))
@@ -188,6 +116,11 @@ internal static class Program
         if (!OperatingSystem.IsWindows())
         {
             TryEnsureExecutable(executablePath);
+            var cefHelper = Path.Combine(session.InstallDirectory, "BrowserRuntime", "athena_cef_helper");
+            if (File.Exists(cefHelper))
+            {
+                TryEnsureExecutable(cefHelper);
+            }
         }
 
         Process.Start(new ProcessStartInfo
@@ -220,20 +153,5 @@ internal static class Program
         {
             // Best effort.
         }
-    }
-
-    private sealed class UpdateSession
-    {
-        public int MainProcessId { get; init; }
-        public string InstallDirectory { get; init; } = string.Empty;
-        public string StagingDirectory { get; init; } = string.Empty;
-        public string EntryExecutable { get; init; } = string.Empty;
-
-        // Absent from sessions written by an app older than this field — the session comes
-        // from the installed app, the updater from the downloaded package. StagedPayload
-        // covers that case; never treat a missing version as a reason to stop.
-        public string Version { get; init; } = string.Empty;
-
-        public List<string>? PreservePaths { get; init; }
     }
 }

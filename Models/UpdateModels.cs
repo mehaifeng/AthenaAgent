@@ -14,6 +14,11 @@ public sealed class UpdateCheckResult
     public string ReleaseNotes { get; init; } = string.Empty;
     public string ReleaseNotesUrl { get; init; } = string.Empty;
     public string ManifestDownloadUrl { get; init; } = string.Empty;
+    public string ManifestSignatureUrl { get; init; } = string.Empty;
+    public string SourceName { get; init; } = string.Empty;
+    public bool IsIncrementalUpdate { get; init; }
+    public long? DownloadBytes { get; init; }
+    public UpdateManifest? Manifest { get; init; }
     public string ErrorMessage { get; init; } = string.Empty;
 }
 
@@ -45,18 +50,43 @@ public sealed class UpdateProgressInfo
 
 public sealed class UpdateManifest
 {
+    public int SchemaVersion { get; init; }
     public string Version { get; init; } = string.Empty;
+    public string Tag { get; init; } = string.Empty;
+    public DateTimeOffset? PublishedAt { get; init; }
+    public string ReleaseNotes { get; init; } = string.Empty;
     public string ReleaseNotesUrl { get; init; } = string.Empty;
     public Dictionary<string, UpdatePackageEntry> Packages { get; init; } = new(StringComparer.OrdinalIgnoreCase);
     public List<string> PreservePaths { get; init; } = new();
+}
+
+public sealed class UpdateArchiveArtifact
+{
+    public string Url { get; init; } = string.Empty;
+    public string Sha256 { get; init; } = string.Empty;
+    public long? Size { get; init; }
+    public string ArchiveType { get; init; } = string.Empty;
+}
+
+public sealed class UpdateRuntimeArtifact
+{
+    public string Version { get; init; } = string.Empty;
+    public string Stamp { get; init; } = string.Empty;
+    public string Url { get; init; } = string.Empty;
+    public string Sha256 { get; init; } = string.Empty;
+    public long? Size { get; init; }
+    public string ArchiveType { get; init; } = string.Empty;
 }
 
 public sealed class UpdatePackageEntry
 {
     public string Url { get; init; } = string.Empty;
     public string Sha256 { get; init; } = string.Empty;
+    public long? Size { get; init; }
     public string ArchiveType { get; init; } = string.Empty;
     public string EntryExecutable { get; init; } = string.Empty;
+    public UpdateArchiveArtifact? App { get; init; }
+    public UpdateRuntimeArtifact? Runtime { get; init; }
 }
 
 public sealed class UpdateSession
@@ -74,6 +104,12 @@ public sealed class UpdateSession
     /// 不带本字段的旧会话。更新器必须能从缺省值继续，不能因此中断更新。
     /// </remarks>
     public string Version { get; init; } = string.Empty;
+
+    /// <summary>
+    /// 为 true 时表示本次更新包含新的 BrowserRuntime，更新器应先清理旧运行时再写入新运行时
+    /// （在 macOS .app 包中同步更新 Contents/Frameworks）。为 false 时表示增量更新，保留本地 BrowserRuntime。
+    /// </summary>
+    public bool ReplaceBrowserRuntime { get; init; }
 
     public List<string> PreservePaths { get; init; } = new();
 }

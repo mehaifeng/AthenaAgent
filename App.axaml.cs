@@ -1051,8 +1051,8 @@ public partial class App : Application, IAsyncDisposable
 
         services.AddSingleton<IUpdateService>(sp =>
         {
-            var logger = Log.ForContext<GitHubUpdateService>();
-            return new GitHubUpdateService(logger);
+            var logger = Log.ForContext<AppUpdateService>();
+            return new AppUpdateService(logger);
         });
 
         services.AddSingleton<IAttachmentStoreService>(sp =>

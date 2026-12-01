@@ -71,6 +71,8 @@ jobs:
           name: release-linux-x64
           path: |
             release-artifacts/linux-x64/Athena-linux-x64.tar.gz
+            release-artifacts/linux-x64/Athena-app-linux-x64.tar.gz
+            release-artifacts/linux-x64/Athena-runtime-linux-x64.tar.gz
             release-artifacts/linux-x64/update-manifest.json
 
   build-macos:
@@ -116,6 +118,8 @@ jobs:
           name: release-osx-arm64
           path: |
             release-artifacts/osx-arm64/Athena-osx-arm64.tar.gz
+            release-artifacts/osx-arm64/Athena-app-osx-arm64.tar.gz
+            release-artifacts/osx-arm64/Athena-runtime-osx-arm64.tar.gz
             release-artifacts/osx-arm64/Athena-*.dmg
             release-artifacts/osx-arm64/update-manifest.json
 
@@ -149,11 +153,12 @@ jobs:
         shell: bash
         run: bash Libraries/Ptc/scripts/build-local-feed.sh
 
-      - name: Publish win-x64, stage CEF runtime, and archive zip
+      - name: Publish win-x64 and stage CEF runtime
         shell: pwsh
         run: |
           $tag = "${{ steps.options.outputs.tag }}"
           $version = $tag -replace '^v', ''
+          "TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
           $out = "publish/win-x64"
           dotnet publish Athena.UI.csproj -c Release -r win-x64 --self-contained true `
@@ -169,23 +174,6 @@ jobs:
           python Scripts/stage-browser-runtime.py win-x64 $out
           if ($LASTEXITCODE -ne 0) { throw "Bundled CEF browser runtime failed to build or stage" }
           New-Item -ItemType Directory -Force -Path "release-artifacts/win-x64" | Out-Null
-          $zipPath = "release-artifacts/win-x64/Athena-win-x64.zip"
-          Compress-Archive -Path "$out/*" -DestinationPath $zipPath -Force
-          $sha256 = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-          $manifest = @{
-            version = $version
-            releaseNotesUrl = "https://github.com/${env:GITHUB_REPOSITORY}/releases/tag/$tag"
-            preservePaths = @("AthenaData")
-            packages = @{
-              "win-x64" = @{
-                url = "https://github.com/${env:GITHUB_REPOSITORY}/releases/download/$tag/Athena-win-x64.zip"
-                sha256 = $sha256
-                archiveType = "zip"
-                entryExecutable = "Athena.UI.exe"
-              }
-            }
-          } | ConvertTo-Json -Depth 5
-          Set-Content -Path "release-artifacts/win-x64/update-manifest.json" -Value $manifest -Encoding utf8
 
       - name: Install Inno Setup
         shell: pwsh
@@ -214,17 +202,119 @@ jobs:
             "$root\Scripts\windows-installer.iss"
           Get-ChildItem "$root\release-artifacts\win-x64"
 
+      - name: Archive full and split win-x64 packages and generate manifest
+        shell: bash
+        run: |
+          python - <<'PY'
+          import datetime
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import zipfile
+
+          tag = os.environ["TAG"]
+          version = os.environ["VERSION"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          out_dir = Path("publish/win-x64").resolve()
+          art_dir = Path("release-artifacts/win-x64").resolve()
+          art_dir.mkdir(parents=True, exist_ok=True)
+
+          def sha256_file(path: Path) -> str:
+              h = hashlib.sha256()
+              with path.open("rb") as f:
+                  while chunk := f.read(1024 * 1024):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          def make_zip(zip_path: Path, include_fn) -> tuple[str, int]:
+              if zip_path.exists():
+                  zip_path.unlink()
+              with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+                  for item in sorted(out_dir.rglob("*")):
+                      rel = item.relative_to(out_dir)
+                      if not include_fn(rel):
+                          continue
+                      if item.is_file():
+                          zf.write(item, rel.as_posix())
+              return sha256_file(zip_path), zip_path.stat().st_size
+
+          full_zip = art_dir / "Athena-win-x64.zip"
+          app_zip = art_dir / "Athena-app-win-x64.zip"
+          rt_zip = art_dir / "Athena-runtime-win-x64.zip"
+
+          full_sha, full_size = make_zip(full_zip, lambda rel: True)
+          app_sha, app_size = make_zip(app_zip, lambda rel: rel.parts[0].lower() != "browserruntime")
+          rt_sha, rt_size = make_zip(rt_zip, lambda rel: rel.parts[0].lower() == "browserruntime")
+
+          stamp_file = out_dir / "BrowserRuntime" / ".cef-stamp"
+          assert stamp_file.is_file(), f"Missing {stamp_file}"
+          cef_stamp = stamp_file.read_text(encoding="utf-8").strip()
+          cef_ver = json.loads(Path("Services/ComputerUse/BrowserRuntime.json").read_text(encoding="utf-8"))["version"]
+
+          setup_exes = sorted(art_dir.glob("Athena-*-win-x64-setup.exe"))
+          assert setup_exes, "Missing Inno Setup installer .exe"
+          setup_exe = setup_exes[0]
+          setup_sha = sha256_file(setup_exe)
+          setup_size = setup_exe.stat().st_size
+
+          manifest = {
+              "schemaVersion": 2,
+              "version": version,
+              "tag": tag,
+              "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "releaseNotes": "",
+              "releaseNotesUrl": f"https://github.com/{repo}/releases/tag/{tag}",
+              "preservePaths": ["AthenaData"],
+              "packages": {
+                  "win-x64": {
+                      "url": f"https://github.com/{repo}/releases/download/{tag}/Athena-win-x64.zip",
+                      "sha256": full_sha,
+                      "size": full_size,
+                      "archiveType": "zip",
+                      "entryExecutable": "Athena.UI.exe",
+                      "app": {
+                          "url": "Athena-app-win-x64.zip",
+                          "sha256": app_sha,
+                          "size": app_size,
+                          "archiveType": "zip",
+                      },
+                      "runtime": {
+                          "version": cef_ver,
+                          "stamp": cef_stamp,
+                          "url": "Athena-runtime-win-x64.zip",
+                          "sha256": rt_sha,
+                          "size": rt_size,
+                          "archiveType": "zip",
+                      },
+                  }
+              },
+              "installers": {
+                  "win-x64": {
+                      "fileName": setup_exe.name,
+                      "url": setup_exe.name,
+                      "sha256": setup_sha,
+                      "size": setup_size,
+                  }
+              },
+          }
+          (art_dir / "update-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          print(f"Created full={full_size}B app={app_size}B runtime={rt_size}B installer={setup_size}B")
+          PY
+
       - name: Upload Windows release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: release-win-x64
           path: |
             release-artifacts/win-x64/Athena-win-x64.zip
+            release-artifacts/win-x64/Athena-app-win-x64.zip
+            release-artifacts/win-x64/Athena-runtime-win-x64.zip
             release-artifacts/win-x64/Athena-*-win-x64-setup.exe
             release-artifacts/win-x64/update-manifest.json
 
   publish-release:
-    name: Merge Manifest & Publish GitHub Release
+    name: Merge Manifest & Publish GitHub Release + Direct Mirror
     needs: [build-linux, build-macos, build-windows]
     runs-on: ubuntu-latest
 
@@ -234,7 +324,9 @@ jobs:
         shell: bash
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+            TAG="${{ inputs.tag }}"
+            echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+            echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
             if [ "${{ inputs.prerelease }}" = "true" ]; then
               echo "prerelease=--prerelease" >> "$GITHUB_OUTPUT"
             fi
@@ -242,7 +334,9 @@ jobs:
               echo "draft=--draft" >> "$GITHUB_OUTPUT"
             fi
           else
-            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            TAG="${GITHUB_REF_NAME}"
+            echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+            echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Download all platform artifacts
@@ -250,15 +344,34 @@ jobs:
         with:
           path: downloaded
 
-      - name: Merge update-manifest.json and collect assets
+      - name: Merge update-manifest.json, attach release notes, and sign manifest
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNING_KEY: ${{ secrets.ATHENA_UPDATE_SIGNING_KEY }}
+          TAG: ${{ steps.options.outputs.tag }}
+          VERSION: ${{ steps.options.outputs.version }}
         run: |
+          set -euo pipefail
           mkdir -p combined
-          python3 - <<'PY'
+
+          NOTES_FILE="$(mktemp)"
+          trap 'rm -f "$NOTES_FILE"' EXIT
+          if gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" -f tag_name="${TAG}" --jq '.body' > "$NOTES_FILE" 2>/dev/null; then
+            echo "Generated release notes for ${TAG}"
+          else
+            : > "$NOTES_FILE"
+          fi
+
+          python3 - "$NOTES_FILE" <<'PY'
+          import datetime
           import json
+          import os
           from pathlib import Path
           import shutil
+          import sys
 
+          notes_text = Path(sys.argv[1]).read_text(encoding="utf-8").strip()
           combined = Path("combined")
           merged = None
           for sub in sorted(Path("downloaded").iterdir()):
@@ -269,16 +382,40 @@ jobs:
                   data = json.loads(manifest_file.read_text(encoding="utf-8-sig"))
                   if merged is None:
                       merged = data
+                      merged.setdefault("packages", {})
+                      merged.setdefault("installers", {})
                   else:
-                      merged["packages"].update(data["packages"])
+                      merged["packages"].update(data.get("packages") or {})
+                      merged["installers"].update(data.get("installers") or {})
               for item in sub.iterdir():
                   if item.name != "update-manifest.json":
                       shutil.copy2(item, combined / item.name)
           assert merged is not None, "No platform manifests found"
+          merged["schemaVersion"] = 2
+          merged["version"] = os.environ["VERSION"]
+          merged["tag"] = os.environ["TAG"]
+          merged["publishedAt"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          merged["releaseNotes"] = notes_text
           (combined / "update-manifest.json").write_text(
-              json.dumps(merged, indent=2) + "\n", encoding="utf-8"
+              json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
           )
           PY
+
+          if [ -z "${SIGNING_KEY:-}" ]; then
+            echo "ERROR: ATHENA_UPDATE_SIGNING_KEY secret is required to sign update-manifest.json" >&2
+            exit 1
+          fi
+          KEY_DIR="$(mktemp -d)"
+          chmod 700 "$KEY_DIR"
+          trap 'rm -rf "$KEY_DIR" "$NOTES_FILE"' EXIT
+          printf '%s\n' "$SIGNING_KEY" > "$KEY_DIR/key.pem"
+          chmod 600 "$KEY_DIR/key.pem"
+          openssl pkey -in "$KEY_DIR/key.pem" -pubout -out "$KEY_DIR/pub.pem"
+          openssl dgst -sha256 -sign "$KEY_DIR/key.pem" -out "$KEY_DIR/manifest.sig.bin" combined/update-manifest.json
+          openssl dgst -sha256 -verify "$KEY_DIR/pub.pem" -signature "$KEY_DIR/manifest.sig.bin" combined/update-manifest.json
+          base64 -w 0 "$KEY_DIR/manifest.sig.bin" > combined/update-manifest.json.sig
+          printf '\n' >> combined/update-manifest.json.sig
+
           ls -lh combined/
           cat combined/update-manifest.json
 
@@ -298,3 +435,73 @@ jobs:
               ${{ steps.options.outputs.draft }} \
               combined/*
           fi
+
+      - name: Sync latest release to Mainland China direct mirror (Tencent Cloud)
+        if: steps.options.outputs.draft == '' && steps.options.outputs.prerelease == ''
+        shell: bash
+        env:
+          TENCENT_SSH_KEY: ${{ secrets.ATHENA_TENCENT_SSH_KEY }}
+          TENCENT_HOST: ${{ secrets.ATHENA_TENCENT_HOST }}
+          TENCENT_SSH_USER: ${{ secrets.ATHENA_TENCENT_SSH_USER }}
+          TENCENT_SSH_PORT: ${{ secrets.ATHENA_TENCENT_SSH_PORT }}
+          TENCENT_KNOWN_HOSTS: ${{ secrets.ATHENA_TENCENT_KNOWN_HOSTS }}
+          TAG: ${{ steps.options.outputs.tag }}
+          VERSION: ${{ steps.options.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TENCENT_SSH_KEY:-}" ] || [ -z "${TENCENT_HOST:-}" ]; then
+            echo "Tencent Cloud mirror secrets not configured; skipping direct mirror sync."
+            exit 0
+          fi
+          SSH_USER="${TENCENT_SSH_USER:-athena-release}"
+          SSH_PORT="${TENCENT_SSH_PORT:-22}"
+
+          STAGE_DIR="$(mktemp -d)"
+          SSH_DIR="$(mktemp -d)"
+          chmod 700 "$SSH_DIR"
+          trap 'rm -rf "$STAGE_DIR" "$SSH_DIR"' EXIT
+
+          # Stage only manifest, signature, split app/runtime archives, and first-install packages.
+          python3 - "$STAGE_DIR" <<'PY'
+          import json
+          from pathlib import Path
+          import shutil
+          import sys
+
+          combined = Path("combined")
+          stage = Path(sys.argv[1])
+          manifest = json.loads((combined / "update-manifest.json").read_text(encoding="utf-8"))
+          needed = {"update-manifest.json", "update-manifest.json.sig"}
+          for pkg in (manifest.get("packages") or {}).values():
+              for key in ("app", "runtime"):
+                  art = pkg.get(key)
+                  if isinstance(art, dict) and art.get("url") and not str(art["url"]).startswith(("http://", "https://")):
+                      needed.add(str(art["url"]))
+          for inst in (manifest.get("installers") or {}).values():
+              if isinstance(inst, dict) and inst.get("url") and not str(inst["url"]).startswith(("http://", "https://")):
+                  needed.add(str(inst["url"]))
+          for name in sorted(needed):
+              src = combined / name
+              assert src.is_file(), f"Missing artifact for direct mirror: {name}"
+              shutil.copy2(src, stage / name)
+          print(f"Staged {len(needed)} files for Tencent Cloud direct mirror:")
+          for name in sorted(needed):
+              print(f"  {name} ({(stage / name).stat().st_size} bytes)")
+          PY
+
+          printf '%s\n' "$TENCENT_SSH_KEY" > "$SSH_DIR/id_ed25519"
+          chmod 600 "$SSH_DIR/id_ed25519"
+          printf '%s\n' "$TENCENT_KNOWN_HOSTS" > "$SSH_DIR/known_hosts"
+          chmod 600 "$SSH_DIR/known_hosts"
+
+          SSH_CMD="ssh -i $SSH_DIR/id_ed25519 -p $SSH_PORT -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$SSH_DIR/known_hosts"
+          rsync -rlptD --delete -e "$SSH_CMD" "$STAGE_DIR/" "${SSH_USER}@${TENCENT_HOST}:/var/www/athena-releases/.staging/${TAG}/"
+          $SSH_CMD "${SSH_USER}@${TENCENT_HOST}" "publish ${TAG}"
+          $SSH_CMD "${SSH_USER}@${TENCENT_HOST}" "status"
+
+          # Verify public direct mirror serves the exact new manifest and valid signature.
+          curl -fsSL --max-time 20 -o "$SSH_DIR/live-manifest.json" "http://${TENCENT_HOST}/athena-releases/latest/update-manifest.json"
+          curl -fsSL --max-time 20 -o "$SSH_DIR/live-manifest.json.sig" "http://${TENCENT_HOST}/athena-releases/latest/update-manifest.json.sig"
+          cmp -s combined/update-manifest.json "$SSH_DIR/live-manifest.json"
+          cmp -s combined/update-manifest.json.sig "$SSH_DIR/live-manifest.json.sig"
+          echo "Verified live Tencent Cloud direct mirror serves exact signed manifest for ${VERSION}"
