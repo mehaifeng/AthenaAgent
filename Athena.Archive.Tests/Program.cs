@@ -69,6 +69,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("config v5 default context values migrate to current schema without losing providers", TestConfigV5DefaultMigrationAsync),
     ("config v5 custom context values migrate as LegacyCustom", TestConfigV5CustomMigrationAsync),
     ("legacy compression keys migrate to the full-compaction policy and are never written back", TestLegacyContextPolicyMigrationAsync),
+    ("legacy streamingReplyEffect migrates to StreamingReplyAnimationEnabled and is never written back", TestLegacyStreamingReplyEffectMigrationAsync),
     ("workspace knowledge budget migrates from tokens to characters (x3) and the old key is never written back", TestCharBudgetMigrationAsync),
     ("tool result clearing keeps a char-measured recent zone, clears everything older and only grows", TestToolResultClearingAsync),
     ("clearing tool results invalidates anchors measured before it", TestClearingInvalidatesAnchorsAsync),
@@ -415,6 +416,30 @@ static async Task TestLegacyContextPolicyMigrationAsync()
     foreach (var legacy in new[] { "keepRecentRounds", "compressionStrength", "targetSummaryTokens" })
         AssertFalse(savedProfile.Contains(legacy, StringComparison.OrdinalIgnoreCase), $"workspace {legacy} must not be written back");
     AssertTrue(savedProfile.Contains("\"summaryMaxTokens\": 3000"), "the workspace override persists the new key");
+}
+
+static async Task TestLegacyStreamingReplyEffectMigrationAsync()
+{
+    using var harness = new TestHarness();
+    var configPath = harness.PathService.GetConfigFilePath();
+
+    foreach (var (legacyValue, expected) in new[] { ("\"Character\"", true), ("\"Line\"", true), ("\"None\"", false), ("\"none\"", false), ("123", true) })
+    {
+        File.WriteAllText(configPath, $"{{\"configSchemaVersion\":8,\"streamingReplyEffect\":{legacyValue}}}");
+        var migrated = await new ConfigService(harness.PathService).LoadAsync();
+        AssertEqual(expected, migrated.StreamingReplyAnimationEnabled, $"legacy streamingReplyEffect {legacyValue} must map to {expected}");
+        var written = File.ReadAllText(configPath);
+        AssertFalse(written.Contains("streamingReplyEffect", StringComparison.OrdinalIgnoreCase), "streamingReplyEffect must not be written back");
+        AssertTrue(written.Contains($"\"streamingReplyAnimationEnabled\": {(expected ? "true" : "false")}"),
+            "the migrated streamingReplyAnimationEnabled value must be persisted");
+    }
+
+    File.WriteAllText(configPath,
+        "{\"configSchemaVersion\":8,\"streamingReplyEffect\":\"None\",\"streamingReplyAnimationEnabled\":true}");
+    var explicitWins = await new ConfigService(harness.PathService).LoadAsync();
+    AssertTrue(explicitWins.StreamingReplyAnimationEnabled, "an explicit streamingReplyAnimationEnabled key must win over legacy streamingReplyEffect");
+    AssertFalse(File.ReadAllText(configPath).Contains("streamingReplyEffect", StringComparison.OrdinalIgnoreCase),
+        "legacy streamingReplyEffect must still be dropped when the new key is present");
 }
 
 static ContextMessage ClearingTool(string id, string callId, int chars)

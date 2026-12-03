@@ -56,12 +56,12 @@ internal static partial class DesktopPerformanceTests
             else
                 await UntilAsync(() => settled.GetVisualDescendants().OfType<MarkdownTextBlock>().Any(b => b.LayoutText.Contains("$x^2$")));
             Check(stream.StreamingRevealMode == MarkdownStreamingRevealMode.Character, "The assistant template did not enable reveal");
-            MarkdownConfiguration.ApplyStreamingEffect("Line");
-            Check(stream.StreamingRevealMode == MarkdownStreamingRevealMode.Line && settled.StreamingRevealMode == MarkdownStreamingRevealMode.None,
-                "Changing reply animation must update only the live reply");
-            MarkdownConfiguration.ApplyStreamingEffect("None");
-            Check(stream.StreamingRevealMode == MarkdownStreamingRevealMode.None, "Disabling reply animation was ignored");
-            MarkdownConfiguration.ApplyStreamingEffect("Character");
+            MarkdownConfiguration.ApplyStreamingEffect(false);
+            Check(stream.StreamingRevealMode == MarkdownStreamingRevealMode.None && settled.StreamingRevealMode == MarkdownStreamingRevealMode.None,
+                "Disabling reply animation was ignored");
+            MarkdownConfiguration.ApplyStreamingEffect(true);
+            Check(stream.StreamingRevealMode == MarkdownStreamingRevealMode.Character && settled.StreamingRevealMode == MarkdownStreamingRevealMode.None,
+                "Re-enabling reply animation must update only the live reply");
             bool HasReveal(MarkdownTextBlock? block) => block != null && ElementComposition.GetElementChildVisual(block) is CompositionCustomVisual;
             bool PaintAndCheck(Func<bool> condition)
             {
@@ -113,7 +113,7 @@ internal static partial class DesktopPerformanceTests
             await UntilAsync(() => !popup.IsOpen);
             Console.WriteLine("[PASS] cached history, RaTeX, compositor reveals for Chinese and code, reply selection, search and link previews");
         }
-        finally { MarkdownConfiguration.ApplyStreamingEffect("Character"); window.Close(); }
+        finally { MarkdownConfiguration.ApplyStreamingEffect(true); window.Close(); }
     }
 
     private sealed class PreviewEndpoint : HttpMessageHandler

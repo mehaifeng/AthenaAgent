@@ -57,7 +57,7 @@ public partial class AppConfig : ObservableObject
     private string _fontScale = "Medium";
 
     [ObservableProperty]
-    private string _streamingReplyEffect = "Character";
+    private bool _streamingReplyAnimationEnabled = true;
 
     [ObservableProperty]
     private double _topP = 1.0;
