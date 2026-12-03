@@ -28,6 +28,8 @@ public static class ToolCallParallelism
     /// </summary>
     public static bool IsParallelSafe(string functionName, string? argumentsJson, ToolApprovalMode mode, SensitiveLocations sensitiveLocations)
     {
+        // 纯人机交互工具必须独占串行批次，避免与相邻只读工具或其他提问并发竞态。
+        if (ToolRiskClassifier.IsUserInteractionChannel(functionName)) return false;
         if (mode != ToolApprovalMode.Off && mode != ToolApprovalMode.Balanced) return false;
         return ToolRiskClassifier.Classify(functionName, argumentsJson, sensitiveLocations).Risk == ToolRisk.ReadOnly;
     }

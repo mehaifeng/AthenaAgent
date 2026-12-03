@@ -169,6 +169,10 @@
     <Compile Include="../Services/Interfaces/IConversationArchiveStore.cs" Link="Source/Services/Interfaces/IConversationArchiveStore.cs" />
     <Compile Include="../Services/Interfaces/IConversationModelTasks.cs" Link="Source/Services/Interfaces/IConversationModelTasks.cs" />
     <Compile Include="../Services/Interfaces/IFunctionRegistry.cs" Link="Source/Services/Interfaces/IFunctionRegistry.cs" />
+    <Compile Include="../Services/Interfaces/IUserClarificationPrompter.cs" Link="Source/Services/Interfaces/IUserClarificationPrompter.cs" />
+    <Compile Include="../Models/UserClarification.cs" Link="Source/Models/UserClarification.cs" />
+    <Compile Include="../Services/SubAgents/ToolExecutionContext.cs" Link="Source/Services/SubAgents/ToolExecutionContext.cs" />
+    <Compile Include="../Services/Functions/ClarificationFunctions.cs" Link="Source/Services/Functions/ClarificationFunctions.cs" />
     <Compile Include="../Services/Interfaces/IConversationSessionAccessor.cs" Link="Source/Services/Interfaces/IConversationSessionAccessor.cs" />
     <Compile Include="../Services/Interfaces/IImageGenerationService.cs" Link="Source/Services/Interfaces/IImageGenerationService.cs" />
     <Compile Include="../Services/Interfaces/IImageGenerationSessionService.cs" Link="Source/Services/Interfaces/IImageGenerationSessionService.cs" />

@@ -4541,7 +4541,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             return null;
         }
 
-        var (success, preview) = ToolCallDisplay.ParseResult(resultJson);
+        var (success, preview) = ToolCallDisplay.ParseResult(entry.Name, resultJson);
         entry.Status = success ? ToolCallStatus.Success : ToolCallStatus.Failed;
         entry.Result = preview;
         return success;

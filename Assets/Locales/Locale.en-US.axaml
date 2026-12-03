@@ -1994,4 +1994,21 @@
     <system:String x:Key="Browser.Password">Password</system:String>
     <system:String x:Key="Browser.Downloaded">Saved {0}</system:String>
     <system:String x:Key="Browser.DownloadFailed">Could not save {0}</system:String>
+
+    <!-- Structured clarification (ask_user) -->
+    <system:String x:Key="Clarification.Heading">Clarification needed</system:String>
+    <system:String x:Key="Clarification.MultiSelectHint">Select all that apply</system:String>
+    <system:String x:Key="Clarification.RecommendedBadge">Recommended</system:String>
+    <system:String x:Key="Clarification.OtherLabel">Other (custom input)</system:String>
+    <system:String x:Key="Clarification.OtherPlaceholder">Type your answer or additional notes…</system:String>
+    <system:String x:Key="Clarification.Button.Previous">Previous</system:String>
+    <system:String x:Key="Clarification.Button.Next">Next</system:String>
+    <system:String x:Key="Clarification.Button.Submit">Submit</system:String>
+    <system:String x:Key="Clarification.Button.Skip">Skip</system:String>
+    <system:String x:Key="Clarification.Summary.MultipleQuestions">{0} ({1} questions)</system:String>
+    <system:String x:Key="Notification.Clarification.Title">Athena has a question for you</system:String>
+    <system:String x:Key="Notification.Clarification.BodyMultiple">{0} (and {1} more waiting)</system:String>
+    <system:String x:Key="Session.Status.WaitingForClarification">Awaiting your answer</system:String>
+    <system:String x:Key="Tool.Name.AskUser">Clarify with you</system:String>
+    <system:String x:Key="Timeline.Kind.Clarification">clarification wait</system:String>
 </ResourceDictionary>

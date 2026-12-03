@@ -46,6 +46,7 @@ public class FunctionRegistry : IFunctionRegistry
         DocumentFunctions documentFunctions,
         PresentationFunctions presentationFunctions,
         PtcFunctions ptcFunctions,
+        ClarificationFunctions clarificationFunctions,
         IConfigService? configService,
         ILogger logger,
         IToolApprovalService? approvalService = null,
@@ -58,6 +59,54 @@ public class FunctionRegistry : IFunctionRegistry
         _approvalService = approvalService;
         _logger = logger.ForContext<FunctionRegistry>();
         _ptcFunctions = ptcFunctions ?? throw new ArgumentNullException(nameof(ptcFunctions));
+        ArgumentNullException.ThrowIfNull(clarificationFunctions);
+
+        RegisterFunction("ask_user", clarificationFunctions.AskUserAsync, ClarificationFunctions.Description,
+            new
+            {
+                type = "object",
+                properties = new
+                {
+                    title = new { type = "string", minLength = 1, maxLength = UserClarificationNormalizer.MaxTitleLength, description = "Optional short card heading summarizing what you need clarified." },
+                    questions = new
+                    {
+                        type = "array",
+                        minItems = UserClarificationNormalizer.MinQuestions,
+                        maxItems = UserClarificationNormalizer.MaxQuestions,
+                        description = "1 to 4 focused clarification questions presented as a step-by-step interactive card.",
+                        items = new
+                        {
+                            type = "object",
+                            properties = new
+                            {
+                                header = new { type = "string", minLength = 1, maxLength = UserClarificationNormalizer.MaxHeaderLength, description = "Optional short step tab label (e.g. 'Layout', 'Approval')." },
+                                question = new { type = "string", minLength = 1, maxLength = UserClarificationNormalizer.MaxQuestionLength, description = "Clear, specific question text. Do not append 'select all that apply'—the UI shows it when allowMultiple is true." },
+                                allowMultiple = new { type = "boolean", @default = false, description = "True if the user may select multiple options; false (default) for single-choice." },
+                                options = new
+                                {
+                                    type = "array",
+                                    minItems = UserClarificationNormalizer.MinOptions,
+                                    maxItems = UserClarificationNormalizer.MaxOptions,
+                                    description = "2 to 5 distinct choices. Place the recommended choice first with recommended=true. Do NOT include an 'Other' option—the UI adds custom input automatically.",
+                                    items = new
+                                    {
+                                        type = "object",
+                                        properties = new
+                                        {
+                                            label = new { type = "string", minLength = 1, maxLength = UserClarificationNormalizer.MaxOptionLabelLength, description = "Concise option label without leading numbers." },
+                                            description = new { type = "string", minLength = 1, maxLength = UserClarificationNormalizer.MaxOptionDescriptionLength, description = "Optional brief rationale or trade-off for this option." },
+                                            recommended = new { type = "boolean", @default = false, description = "Set true on your single recommended option (placed first)." }
+                                        },
+                                        required = new[] { "label" }
+                                    }
+                                }
+                            },
+                            required = new[] { "question", "options" }
+                        }
+                    }
+                },
+                required = new[] { "questions" }
+            });
 
         RegisterFunction("execute_program", ptcFunctions.ExecuteProgramAsync, PtcFunctions.Description,
             new
@@ -980,7 +1029,10 @@ public class FunctionRegistry : IFunctionRegistry
             : string.Empty;
 
     public IEnumerable<object> GetToolDefinitions(bool includeOfficeTools = false)
-        => FilterTools(_tools, includeOfficeTools);
+        => GetToolDefinitions(includeOfficeTools, allowInteractiveTools: true);
+
+    public IEnumerable<object> GetToolDefinitions(bool includeOfficeTools, bool allowInteractiveTools)
+        => FilterTools(_tools, includeOfficeTools, allowInteractiveTools);
 
     /// <summary>
     /// 按名单取工具（子代理预设、知识库维护）。名单是调用方明确挑好的，
@@ -990,8 +1042,12 @@ public class FunctionRegistry : IFunctionRegistry
     {
         var nameSet = new HashSet<string>(toolNames, StringComparer.OrdinalIgnoreCase);
         return FilterTools(
-            _tools.Where(t => t is ChatTool chatTool && chatTool.FunctionName != "execute_program" && nameSet.Contains(chatTool.FunctionName)),
-            includeOfficeTools: true);
+            _tools.Where(t => t is ChatTool chatTool
+                && chatTool.FunctionName != "execute_program"
+                && !ToolRiskClassifier.IsUserInteractionChannel(chatTool.FunctionName)
+                && nameSet.Contains(chatTool.FunctionName)),
+            includeOfficeTools: true,
+            allowInteractiveTools: false);
     }
 
     public async Task<FunctionResult> ExecuteAsync(string functionName, string argumentsJson)
@@ -1114,7 +1170,7 @@ public class FunctionRegistry : IFunctionRegistry
         return result;
     }
 
-    private IEnumerable<object> FilterTools(IEnumerable<object> tools, bool includeOfficeTools)
+    private IEnumerable<object> FilterTools(IEnumerable<object> tools, bool includeOfficeTools, bool allowInteractiveTools = true)
     {
         var config = _configService?.Load();
 
@@ -1132,6 +1188,9 @@ public class FunctionRegistry : IFunctionRegistry
                 yield return tool;
                 continue;
             }
+
+            if (!allowInteractiveTools && ToolRiskClassifier.IsUserInteractionChannel(chatTool.FunctionName))
+                continue;
 
             if (chatTool.FunctionName == "execute_program" && config?.PtcEnabled != true)
                 continue;

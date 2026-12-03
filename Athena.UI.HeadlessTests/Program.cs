@@ -227,6 +227,11 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "updater")
     PumpForCompletion(AppUpdateTests.RunAsync(), "verifying direct mirror signed manifest, incremental updates, Range resume and failover");
     Environment.Exit(0);
 }
+if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "clarification")
+{
+    ClarificationHeadlessTests.Run();
+    Environment.Exit(0);
+}
 if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "computer-use")
 {
     TestComputerUseToolPolicy();
@@ -282,6 +287,7 @@ ToolRoundTests.VerifySettings();
 Task.Run(PtcTests.RunAsync).GetAwaiter().GetResult();
 PtcTests.VerifyUiProjection();
 ExecutionTimelineHeadlessTests.Run();
+ClarificationHeadlessTests.Run();
 Task.Run(TestResponsesTruncatedToolCallRetryAsync).GetAwaiter().GetResult();
 Task.Run(TestResponsesReasoningTextAsync).GetAwaiter().GetResult();
 Task.Run(TestResponsesThirdPartyNoIncludeAsync).GetAwaiter().GetResult();

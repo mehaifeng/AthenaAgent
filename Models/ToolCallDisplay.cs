@@ -63,6 +63,7 @@ public static class ToolCallDisplay
         "run_task_now" => "AthenaIconScheduledRun",
         "view_self_configuration" => "AthenaIconSettings",
         "modify_self_configuration" => "AthenaIconSettings",
+        "ask_user" => "AthenaIconClarification",
 
         _ => "AthenaIconToolGeneric"
     };
@@ -98,6 +99,7 @@ public static class ToolCallDisplay
             "create_task" or "update_task" => Str(args, "name") ?? Str(args, "instruction"),
             "run_task_now" or "cancel_task" => Str(args, "taskId"),
             "create_new_memory" => Str(args, "content") ?? Str(args, "intent"),
+            "ask_user" => SummarizeClarification(args, localizationService),
             _ => FirstStringValue(args)
         };
 
@@ -130,6 +132,35 @@ public static class ToolCallDisplay
         {
             return argumentsJson.Trim();
         }
+    }
+
+    /// <summary>
+    /// 按工具名定制结果预览：ask_user 的 message 已包含可读 Q&amp;A 摘要，避免在展开区重复贴出原始 JSON。
+    /// </summary>
+    public static (bool success, string preview) ParseResult(string? functionName, string? resultJson)
+    {
+        if (string.Equals(functionName, "ask_user", System.StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(resultJson))
+        {
+            try
+            {
+                if (JsonNode.Parse(resultJson) is JsonObject obj)
+                {
+                    var success = obj["success"]?.GetValue<bool>() ?? true;
+                    var message = obj["message"]?.ToString()?.Trim();
+                    if (!string.IsNullOrWhiteSpace(message))
+                    {
+                        return (success, Truncate(message, ResultPreviewMaxLength));
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+                // 非法 JSON 回退到通用解析，保证预览不抛异常。
+            }
+        }
+
+        return ParseResult(resultJson);
     }
 
     /// <summary>
@@ -209,12 +240,41 @@ public static class ToolCallDisplay
             "run_task_now" => ("Tool.Name.RunTaskNow", "Run task now"),
             "view_self_configuration" => ("Tool.Name.ViewConfiguration", "View configuration"),
             "modify_self_configuration" => ("Tool.Name.ModifyConfiguration", "Modify configuration"),
+            "ask_user" => ("Tool.Name.AskUser", "Clarify with you"),
             _ => (string.Empty, functionName)
         };
 
         return string.IsNullOrEmpty(key)
             ? fallback
             : localizationService?.GetString(key, fallback) ?? fallback;
+    }
+
+    private static string? SummarizeClarification(JsonObject? args, ILocalizationService? localizationService)
+    {
+        if (args is null) return null;
+        var title = Str(args, "title");
+        var questions = args["questions"] as JsonArray;
+        var count = questions?.Count ?? 0;
+
+        string? lead = title;
+        if (string.IsNullOrWhiteSpace(lead) && questions is { Count: > 0 } && questions[0] is JsonObject first)
+        {
+            lead = Str(first, "header") ?? Str(first, "question");
+        }
+
+        if (string.IsNullOrWhiteSpace(lead))
+        {
+            return count > 0 ? $"{count}" : null;
+        }
+
+        if (count > 1)
+        {
+            var format = localizationService?.GetString("Clarification.Summary.MultipleQuestions", "{0} ({1} questions)")
+                         ?? "{0} ({1} questions)";
+            return string.Format(System.Globalization.CultureInfo.CurrentCulture, format, lead, count);
+        }
+
+        return lead;
     }
 
     private static string? Str(JsonObject? args, string key)

@@ -25,7 +25,9 @@ public static class ToolRiskClassifier
         // MCP 元工具：仅返回快照/schema，无副作用。真正的调用 mcp_call_tool 仍走 fail-safe Sensitive。
         "mcp_list_tools", "mcp_get_tool_schema", "activate_skill", "read_skill_resource",
         // Office 工具集解锁：只是把工具声明与格式规范放进本次对话，本身不碰任何文件。
-        "enable_office_tools"
+        "enable_office_tools",
+        // 纯人机澄清通道：无本地或外部副作用，仅在交互式对话弹出卡片向用户提问。
+        "ask_user"
     };
 
     // 破坏性且不可逆：始终高危对待（终端命令单独走命令级评估）。
@@ -61,6 +63,14 @@ public static class ToolRiskClassifier
     /// </summary>
     public static bool IsNeverUnattended(string functionName) =>
         !string.IsNullOrEmpty(functionName) && NeverUnattendedTools.Contains(functionName);
+
+    /// <summary>
+    /// 是否为纯人机交互澄清通道（无本地或外部副作用，其执行体本身即弹出原生卡片等用户作答）。
+    /// 审批闸门在 Interactive 主对话中直通放行（避免 Strict/Automatic 套娃审批），在所有无人值守路径上硬性拒绝；
+    /// 并发编排也强制将其串行化，防止同时弹出多张卡片。
+    /// </summary>
+    public static bool IsUserInteractionChannel(string functionName) =>
+        string.Equals(functionName, "ask_user", StringComparison.OrdinalIgnoreCase);
 
     // 写本地状态 / 外部副作用 / 花钱：默认每次询问。
     private static readonly HashSet<string> SensitiveTools = new(StringComparer.OrdinalIgnoreCase)

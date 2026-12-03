@@ -274,13 +274,29 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
     [NotifyPropertyChangedFor(nameof(StatusGlyph))]
     [NotifyPropertyChangedFor(nameof(HasStatusIndicator))]
     [NotifyPropertyChangedFor(nameof(ShowWaitingIndicator))]
+    [NotifyPropertyChangedFor(nameof(ShowClarificationIndicator))]
     [NotifyPropertyChangedFor(nameof(ShowQueuedIndicator))]
     [NotifyPropertyChangedFor(nameof(ShowRunningIndicator))]
     [NotifyPropertyChangedFor(nameof(ShowArchivePendingIndicator))]
     [NotifyPropertyChangedFor(nameof(ShowArchiveFailedIndicator))]
+    [NotifyPropertyChangedFor(nameof(ShowScheduledFailureIndicator))]
     [NotifyPropertyChangedFor(nameof(ShowInterruptedIndicator))]
     [NotifyPropertyChangedFor(nameof(ShowCompletionIndicator))]
     private bool _isWaitingForApproval;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StatusText))]
+    [NotifyPropertyChangedFor(nameof(StatusGlyph))]
+    [NotifyPropertyChangedFor(nameof(HasStatusIndicator))]
+    [NotifyPropertyChangedFor(nameof(ShowClarificationIndicator))]
+    [NotifyPropertyChangedFor(nameof(ShowQueuedIndicator))]
+    [NotifyPropertyChangedFor(nameof(ShowRunningIndicator))]
+    [NotifyPropertyChangedFor(nameof(ShowArchivePendingIndicator))]
+    [NotifyPropertyChangedFor(nameof(ShowArchiveFailedIndicator))]
+    [NotifyPropertyChangedFor(nameof(ShowScheduledFailureIndicator))]
+    [NotifyPropertyChangedFor(nameof(ShowInterruptedIndicator))]
+    [NotifyPropertyChangedFor(nameof(ShowCompletionIndicator))]
+    private bool _isWaitingForClarification;
 
     [ObservableProperty]
     private DateTime _updatedAt = DateTime.Now;
@@ -299,54 +315,59 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
     public bool IsQueued => _chat?.IsQueued == true;
 
     public bool HasStatusIndicator =>
-        IsWaitingForApproval || IsQueued || IsRunning || IsArchivePending || IsArchiveFailed
+        IsWaitingForApproval || IsWaitingForClarification || IsQueued || IsRunning || IsArchivePending || IsArchiveFailed
         || ScheduledRunFailed || WasInterrupted || HasUnreadCompletion;
 
     public bool ShowWaitingIndicator => IsWaitingForApproval;
-    public bool ShowQueuedIndicator => !IsWaitingForApproval && IsQueued;
-    public bool ShowRunningIndicator => !IsWaitingForApproval && !IsQueued && IsRunning;
-    public bool ShowArchivePendingIndicator => !IsWaitingForApproval && !IsQueued && !IsRunning && IsArchivePending;
-    public bool ShowArchiveFailedIndicator => !IsWaitingForApproval && !IsQueued && !IsRunning && !IsArchivePending && IsArchiveFailed;
+    public bool ShowClarificationIndicator => !IsWaitingForApproval && IsWaitingForClarification;
+    public bool ShowQueuedIndicator => !IsWaitingForApproval && !IsWaitingForClarification && IsQueued;
+    public bool ShowRunningIndicator => !IsWaitingForApproval && !IsWaitingForClarification && !IsQueued && IsRunning;
+    public bool ShowArchivePendingIndicator => !IsWaitingForApproval && !IsWaitingForClarification && !IsQueued && !IsRunning && IsArchivePending;
+    public bool ShowArchiveFailedIndicator => !IsWaitingForApproval && !IsWaitingForClarification && !IsQueued && !IsRunning && !IsArchivePending && IsArchiveFailed;
     public bool ShowScheduledFailureIndicator =>
-        !IsWaitingForApproval && !IsQueued && !IsRunning && !IsArchivePending && !IsArchiveFailed && ScheduledRunFailed;
+        !IsWaitingForApproval && !IsWaitingForClarification && !IsQueued && !IsRunning && !IsArchivePending && !IsArchiveFailed && ScheduledRunFailed;
     public bool ShowInterruptedIndicator =>
-        !IsWaitingForApproval && !IsQueued && !IsRunning && !IsArchivePending && !IsArchiveFailed
+        !IsWaitingForApproval && !IsWaitingForClarification && !IsQueued && !IsRunning && !IsArchivePending && !IsArchiveFailed
         && !ScheduledRunFailed && WasInterrupted;
     public bool ShowCompletionIndicator =>
-        !IsWaitingForApproval && !IsQueued && !IsRunning && !IsArchivePending && !IsArchiveFailed
+        !IsWaitingForApproval && !IsWaitingForClarification && !IsQueued && !IsRunning && !IsArchivePending && !IsArchiveFailed
         && !ScheduledRunFailed && !WasInterrupted && HasUnreadCompletion;
 
     public string StatusText => IsWaitingForApproval
         ? L("Session.Status.WaitingForApproval", "Awaiting approval")
-        : IsQueued
-            ? L("Session.Status.Queued", "Queued")
-            : IsRunning
-                ? L("Session.Status.Running", "Running")
-                : IsArchivePending
-                    ? string.IsNullOrWhiteSpace(ArchiveStatusText)
-                        ? L("Session.Status.Archiving", "Archiving…")
-                        : ArchiveStatusText
-                    : IsArchiveFailed
+        : IsWaitingForClarification
+            ? L("Session.Status.WaitingForClarification", "Awaiting your answer")
+            : IsQueued
+                ? L("Session.Status.Queued", "Queued")
+                : IsRunning
+                    ? L("Session.Status.Running", "Running")
+                    : IsArchivePending
                         ? string.IsNullOrWhiteSpace(ArchiveStatusText)
-                            ? L("Session.Status.ArchiveFailed", "Archive failed; retry pending")
+                            ? L("Session.Status.Archiving", "Archiving…")
                             : ArchiveStatusText
-                        : ScheduledRunFailed
-                            ? L("Session.Status.ScheduledRunFailed", "Scheduled run failed")
-                            : WasInterrupted
-                                ? L("Session.Status.Interrupted", "Interrupted")
-                                : HasUnreadCompletion
-                                    ? L("Session.Status.Completed", "Completed")
-                                    : string.Empty;
+                        : IsArchiveFailed
+                            ? string.IsNullOrWhiteSpace(ArchiveStatusText)
+                                ? L("Session.Status.ArchiveFailed", "Archive failed; retry pending")
+                                : ArchiveStatusText
+                            : ScheduledRunFailed
+                                ? L("Session.Status.ScheduledRunFailed", "Scheduled run failed")
+                                : WasInterrupted
+                                    ? L("Session.Status.Interrupted", "Interrupted")
+                                    : HasUnreadCompletion
+                                        ? L("Session.Status.Completed", "Completed")
+                                        : string.Empty;
 
     public string StatusGlyph => IsWaitingForApproval
         ? "◆"
-        : IsQueued || IsRunning || IsArchivePending
-            ? "●"
-            : IsArchiveFailed || ScheduledRunFailed || WasInterrupted
-                ? "!"
-                : HasUnreadCompletion
-                    ? "✓"
-                    : string.Empty;
+        : IsWaitingForClarification
+            ? "?"
+            : IsQueued || IsRunning || IsArchivePending
+                ? "●"
+                : IsArchiveFailed || ScheduledRunFailed || WasInterrupted
+                    ? "!"
+                    : HasUnreadCompletion
+                        ? "✓"
+                        : string.Empty;
 
     public void SetArchivePending(string statusText)
     {

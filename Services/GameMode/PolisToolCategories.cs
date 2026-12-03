@@ -82,6 +82,7 @@ public static class PolisToolCategories
 
         // 工坊：电脑操作、配置、定时任务、图像、技能、MCP 管理与调用
         ["run_computer_task"] = PolisActionCategory.Workshop,
+        ["ask_user"] = PolisActionCategory.Workshop,
         ["view_self_configuration"] = PolisActionCategory.Workshop,
         ["execute_program"] = PolisActionCategory.Workshop,
         ["modify_self_configuration"] = PolisActionCategory.Workshop,

@@ -33,7 +33,7 @@ public static class PolisAccumulation
                 updated,
                 PolisCommissions.CompletedTurns(messages),
                 s.IsRunning || s.IsQueued,
-                s.IsWaitingForApproval,
+                s.IsWaitingForApproval || s.IsWaitingForClarification,
                 s.WasInterrupted,
                 s.CreatedByCronTaskId));
         }

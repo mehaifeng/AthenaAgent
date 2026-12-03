@@ -1220,6 +1220,21 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetService<IAppForegroundProbe>()));
         services.AddSingleton<IToolApprovalPrompter>(sp => sp.GetRequiredService<ApprovalQueueViewModel>());
 
+        services.AddSingleton<ClarificationQueueViewModel>(sp =>
+            new ClarificationQueueViewModel(
+                sp.GetService<IConversationSessionAccessor>(),
+                Log.ForContext<ClarificationQueueViewModel>(),
+                sp.GetService<ILocalizationService>(),
+                sp.GetService<ISystemNotificationService>(),
+                sp.GetService<IAppForegroundProbe>()));
+        services.AddSingleton<IUserClarificationPrompter>(sp => sp.GetRequiredService<ClarificationQueueViewModel>());
+        services.AddSingleton<ClarificationFunctions>(sp =>
+            new ClarificationFunctions(
+                sp.GetService<IUserClarificationPrompter>(),
+                sp.GetRequiredService<IConversationSessionAccessor>(),
+                sp.GetRequiredService<ConversationExecutionCoordinator>(),
+                Log.ForContext<ClarificationFunctions>()));
+
         // 工具审批服务（策略大脑 + 审计）。被 FunctionRegistry 这个唯一 chokepoint 调用。
         services.AddSingleton<IAiToolApprovalEvaluator>(sp =>
             new AiToolApprovalEvaluator(
@@ -1301,7 +1316,7 @@ public partial class App : Application, IAsyncDisposable
             var skillFunctions = sp.GetService<SkillFunctions>();
             var logger = Log.ForContext<FunctionRegistry>();
 
-            return new FunctionRegistry(cronTaskFunctions, knowledgeFunctions, configFunctions, fileSystemFunctions, cliFunctions, webSearchFunctions, webFetchFunctions, imageGenerationFunctions, computerUseFunctions, subAgentFunctions, documentParserFunctions, spreadsheetFunctions, documentFunctions, presentationFunctions, sp.GetRequiredService<PtcFunctions>(), configService, logger, approvalService, mcpDiscoveryFunctions, mcpManagementFunctions, skillFunctions);
+            return new FunctionRegistry(cronTaskFunctions, knowledgeFunctions, configFunctions, fileSystemFunctions, cliFunctions, webSearchFunctions, webFetchFunctions, imageGenerationFunctions, computerUseFunctions, subAgentFunctions, documentParserFunctions, spreadsheetFunctions, documentFunctions, presentationFunctions, sp.GetRequiredService<PtcFunctions>(), sp.GetRequiredService<ClarificationFunctions>(), configService, logger, approvalService, mcpDiscoveryFunctions, mcpManagementFunctions, skillFunctions);
         });
 
         // 知识库整理 headless Agent 运行器（惰性解析 IFunctionRegistry 以断开构造环）
@@ -1523,7 +1538,8 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetRequiredService<Athena.UI.ViewModels.GameMode.GameModeViewModel>(),
                 () => sp.GetRequiredService<ProviderModelsViewModel>(),
                 sp.GetRequiredService<ToolApprovalModePickerViewModel>(),
-                sp.GetRequiredService<EmbeddedBrowserViewModel>());
+                sp.GetRequiredService<EmbeddedBrowserViewModel>(),
+                sp.GetRequiredService<ClarificationQueueViewModel>());
         });
 
         Log.Debug("Dependency injection services configured");

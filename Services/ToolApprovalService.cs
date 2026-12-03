@@ -55,6 +55,24 @@ public class ToolApprovalService : IToolApprovalService
         var config = _configService.Load();
         var mode = config.ToolApprovalMode;
         var execMode = ToolApprovalContext.CurrentMode;
+
+        // 纯人机澄清通道（ask_user）不具备任何本地或外部能力，其本身即向用户提问的原生卡片：
+        // Interactive 下免于套娃审批与审批模型开销，所有无人值守路径（含 Off 模式）一律拒绝。
+        if (ToolRiskClassifier.IsUserInteractionChannel(functionName))
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                var cancelled = ToolApprovalDecision.Cancelled("本轮已取消");
+                Audit(functionName, ToolRisk.ReadOnly, execMode, cancelled);
+                return cancelled;
+            }
+            var interactionDecision = execMode == ToolApprovalContext.ExecutionMode.Interactive
+                ? ToolApprovalDecision.AllowOnce("人机澄清通道：仅交互式对话直通，无副作用")
+                : ToolApprovalDecision.Deny($"'{functionName}' 仅限交互式对话，无人值守路径（{execMode}）一律拒绝");
+            Audit(functionName, ToolRisk.ReadOnly, execMode, interactionDecision);
+            return interactionDecision;
+        }
+
         if (mode == ToolApprovalMode.Automatic && execMode != ToolApprovalContext.ExecutionMode.Trusted)
             return await EvaluateAutomaticallyAsync(functionName, argumentsJson, toolDescription, execMode, cancellationToken);
 
