@@ -5033,17 +5033,22 @@ static void TestConfigurationSession(string artifactDirectory)
     Dispatcher.UIThread.RunJobs();
     Thread.Sleep(650);
 
-    var streamingEffect = appSettingsWindow.GetVisualDescendants().OfType<ComboBox>()
-        .Single(c => c.Name == "StreamingReplyEffectComboBox");
-    if (streamingEffect.ItemCount != 3 || streamingEffect.SelectedIndex != 0 || session.Current.StreamingReplyEffect != "Character")
-        throw new InvalidOperationException("New reply text should fade in by default.");
+    var streamingAnimationCheckBox = appSettingsWindow.GetVisualDescendants().OfType<CheckBox>()
+        .Single(c => c.Name == "StreamingReplyAnimationCheckBox");
+    if (streamingAnimationCheckBox.IsChecked != true || !session.Current.StreamingReplyAnimationEnabled)
+        throw new InvalidOperationException("Streaming reply animation must default to enabled.");
     service.ResetSaveCount();
-    streamingEffect.SelectedIndex = 1;
+    streamingAnimationCheckBox.IsChecked = false;
     Dispatcher.UIThread.RunJobs();
     Thread.Sleep(650);
-    AssertSaveCount(service, 1, "streaming effect edit");
-    if (session.Current.StreamingReplyEffect != "Line")
-        throw new InvalidOperationException("The selected reply animation did not reach the saved configuration.");
+    AssertSaveCount(service, 1, "streaming animation edit");
+    if (session.Current.StreamingReplyAnimationEnabled)
+        throw new InvalidOperationException("Disabling streaming reply animation did not reach the saved configuration.");
+    streamingAnimationCheckBox.IsChecked = true;
+    Dispatcher.UIThread.RunJobs();
+    Thread.Sleep(650);
+    if (!session.Current.StreamingReplyAnimationEnabled)
+        throw new InvalidOperationException("Re-enabling streaming reply animation did not reach the saved configuration.");
 
     // —— 字号档位：ComboBox 渲染、VM 映射、配置持久化、资源整体缩放。 ——
     var fontScaleComboBox = appSettingsWindow.GetVisualDescendants().OfType<ComboBox>()
@@ -5079,12 +5084,20 @@ static void TestConfigurationSession(string artifactDirectory)
     var applierConfigService = new HeadlessConfigService(new AppConfig());
     using var fontApplier = new AppConfigurationApplier(applierConfigService, null, null, null, null);
     applierConfigService.Load().FontScale = "Large";
+    applierConfigService.Load().StreamingReplyAnimationEnabled = false;
     applierConfigService.PublishExternal(applierConfigService.Load());
     Dispatcher.UIThread.RunJobs();
     Thread.Sleep(100);
     var appliedBody = Application.Current.Resources["App.FontSize.Body"];
     if (appliedBody is not double appliedBodyD || Math.Abs(appliedBodyD - 13.0) > 0.01)
         throw new InvalidOperationException($"AppConfigurationApplier did not apply font scale on config change (Body={appliedBody}).");
+    if (!Equals(Application.Current.Resources["Markdown.StreamingReplyEffect"], LiveMarkdown.Avalonia.MarkdownStreamingRevealMode.None))
+        throw new InvalidOperationException("AppConfigurationApplier did not disable streaming reply animation on config change.");
+    applierConfigService.Load().StreamingReplyAnimationEnabled = true;
+    applierConfigService.PublishExternal(applierConfigService.Load());
+    Dispatcher.UIThread.RunJobs();
+    if (!Equals(Application.Current.Resources["Markdown.StreamingReplyEffect"], LiveMarkdown.Avalonia.MarkdownStreamingRevealMode.Character))
+        throw new InvalidOperationException("AppConfigurationApplier did not restore Character streaming reply animation on config change.");
     FontScaleService.Apply("Medium"); // 恢复基准字号，避免影响后续测试的硬编码字号断言。
 
     appShell.ReturnToConversationCommand.Execute(null);

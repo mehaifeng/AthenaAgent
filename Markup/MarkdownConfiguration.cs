@@ -23,14 +23,9 @@ public static class MarkdownConfiguration
     internal static readonly AttachedProperty<string?> LinkTitleProperty =
         AvaloniaProperty.RegisterAttached<MarkdownHelper, Link, string?>("LinkTitle");
 
-    internal static void ApplyStreamingEffect(string effect)
+    internal static void ApplyStreamingEffect(bool enabled)
     {
-        var mode = effect switch
-        {
-            "Line" => MarkdownStreamingRevealMode.Line,
-            "None" => MarkdownStreamingRevealMode.None,
-            _ => MarkdownStreamingRevealMode.Character
-        };
+        var mode = enabled ? MarkdownStreamingRevealMode.Character : MarkdownStreamingRevealMode.None;
         if (Application.Current?.Resources is { } resources && !Equals(resources["Markdown.StreamingReplyEffect"], mode))
             resources["Markdown.StreamingReplyEffect"] = mode;
     }

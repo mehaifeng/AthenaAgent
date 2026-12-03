@@ -176,7 +176,22 @@ public class ConfigService : IConfigService
         // 主对话与子代理不再限制工具轮数。丢弃旧键并重写配置，避免旧上限残留。
         var droppedToolRoundLimits = root?.Remove("mainConversationMaxIterations") == true;
         droppedToolRoundLimits |= root?.Remove("subAgentMaxIterations") == true;
+        var migratedStreamingEffect = false;
+        string? legacyStreamingEffect = null;
+        if (root is not null && root.TryGetPropertyValue("streamingReplyEffect", out var legacyEffectNode))
+        {
+            migratedStreamingEffect = true;
+            if (!root.ContainsKey("streamingReplyAnimationEnabled")
+                && legacyEffectNode is JsonValue legacyEffectValue
+                && legacyEffectValue.TryGetValue<string>(out var legacyEffectText))
+            {
+                legacyStreamingEffect = legacyEffectText;
+            }
+            root.Remove("streamingReplyEffect");
+        }
         var config = root?.Deserialize<AppConfig>(JsonOptions) ?? new AppConfig();
+        if (legacyStreamingEffect is not null)
+            config.StreamingReplyAnimationEnabled = !string.Equals(legacyStreamingEffect, "None", StringComparison.OrdinalIgnoreCase);
         var missingComputerUse = root?["aiModels"] is not JsonObject models || !models.ContainsKey("computerUse");
         if (missingComputerUse)
             Athena.UI.Services.ModelMetadata.ComputerUseModelSelection.MigrateComputerUse(config);
@@ -204,7 +219,7 @@ public class ConfigService : IConfigService
         }
 
         NormalizeCurrentConfig(config);
-        migrated = version < AppConfig.CurrentSchemaVersion || droppedLegacyCompressionKeys || droppedToolRoundLimits || missingComputerUse;
+        migrated = version < AppConfig.CurrentSchemaVersion || droppedLegacyCompressionKeys || droppedToolRoundLimits || missingComputerUse || migratedStreamingEffect;
         return config;
     }
 

@@ -78,7 +78,7 @@ public sealed class AppConfigurationApplier : IDisposable
 
         void ApplyOnUiThread()
         {
-            Markup.MarkdownConfiguration.ApplyStreamingEffect(config.StreamingReplyEffect);
+            Markup.MarkdownConfiguration.ApplyStreamingEffect(config.StreamingReplyAnimationEnabled);
             if (shouldApplyTheme)
                 App.SetTheme(nextThemeIdentity);
             if (shouldApplyColorScheme)
