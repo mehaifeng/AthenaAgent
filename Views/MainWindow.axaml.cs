@@ -62,7 +62,7 @@ public partial class MainWindow : Window
     private const double RightTopMinHeight = 280;
     private const double RightLogMinHeight = 120;
     private const double RightRowSplitterHeight = 5;
-    private const double FullViewSplitterOverscrollThreshold = 56;
+    internal const double FullViewSplitterOverscrollThreshold = 200;
 
     private Panel? _backdropLayer;
     private Border? _mainPageHost;

@@ -3136,11 +3136,16 @@ static void TestEmbeddedBrowserPane(bool runChrome, string? previewPath = null)
             var splitterPt = rightSplitter.TranslatePoint(new Point(rightSplitter.Bounds.Width / 2, rightSplitter.Bounds.Height / 2), window)!.Value;
             var leftColWidth = shellGrid.ColumnDefinitions[0].ActualWidth;
             var shellOriginX = shellGrid.TranslatePoint(new Point(0, 0), window)!.Value.X;
-            var triggerLeftX = shellOriginX + leftColWidth + 5 + 540 - 72;
+            var belowThresholdLeftX = shellOriginX + leftColWidth + 5 + 540 - 72;
+            var triggerLeftX = shellOriginX + leftColWidth + 5 + 540 - (MainWindow.FullViewSplitterOverscrollThreshold + 16);
             window.MouseDown(splitterPt, MouseButton.Left);
+            window.MouseMove(new Point(belowThresholdLeftX, splitterPt.Y), RawInputModifiers.LeftMouseButton);
+            using (window.CaptureRenderedFrame()) { }
+            if (shell.IsBrowserFullView)
+                throw new InvalidOperationException("Dragging the right splitter only 72 DIP past the 540px floor must NOT trigger full view.");
             window.MouseMove(new Point(triggerLeftX, splitterPt.Y), RawInputModifiers.LeftMouseButton);
             PumpUntil(() => shell.IsBrowserFullView && !rightSplitter.IsVisible,
-                5000, "Dragging the right splitter >= 56 DIP past the 540px conversation floor must trigger full view.");
+                5000, $"Dragging the right splitter >= {MainWindow.FullViewSplitterOverscrollThreshold} DIP past the 540px conversation floor must trigger full view.");
             // Dragging back right must NOT exit full view
             window.MouseMove(new Point(splitterPt.X + 80, splitterPt.Y), RawInputModifiers.LeftMouseButton);
             window.MouseUp(new Point(splitterPt.X + 80, splitterPt.Y), MouseButton.Left);
@@ -3158,11 +3163,16 @@ static void TestEmbeddedBrowserPane(bool runChrome, string? previewPath = null)
             using (window.CaptureRenderedFrame()) { }
             var mirrorSplitterPt = rightSplitter.TranslatePoint(new Point(rightSplitter.Bounds.Width / 2, rightSplitter.Bounds.Height / 2), window)!.Value;
             var mirrorLeftSessionWidth = shellGrid.ColumnDefinitions[4].ActualWidth;
-            var triggerRightX = shellOriginX + shellGrid.Bounds.Width - mirrorLeftSessionWidth - 5 - 540 + 72;
+            var belowThresholdRightX = shellOriginX + shellGrid.Bounds.Width - mirrorLeftSessionWidth - 5 - 540 + 72;
+            var triggerRightX = shellOriginX + shellGrid.Bounds.Width - mirrorLeftSessionWidth - 5 - 540 + (MainWindow.FullViewSplitterOverscrollThreshold + 16);
             window.MouseDown(mirrorSplitterPt, MouseButton.Left);
+            window.MouseMove(new Point(belowThresholdRightX, mirrorSplitterPt.Y), RawInputModifiers.LeftMouseButton);
+            using (window.CaptureRenderedFrame()) { }
+            if (shell.IsBrowserFullView)
+                throw new InvalidOperationException("Swapped mirror layout must NOT trigger full view at only 72 DIP overscroll.");
             window.MouseMove(new Point(triggerRightX, mirrorSplitterPt.Y), RawInputModifiers.LeftMouseButton);
             PumpUntil(() => shell.IsBrowserFullView && !rightSplitter.IsVisible,
-                5000, "Swapped mirror layout must trigger full view when dragging the browser splitter >= 56 DIP to the right.");
+                5000, $"Swapped mirror layout must trigger full view when dragging the browser splitter >= {MainWindow.FullViewSplitterOverscrollThreshold} DIP to the right.");
             window.MouseUp(new Point(triggerRightX, mirrorSplitterPt.Y), MouseButton.Left);
             restoreSplitBtn.Command!.Execute(null);
             PumpUntil(() => !shell.IsBrowserFullView && rightSplitter.IsVisible);
