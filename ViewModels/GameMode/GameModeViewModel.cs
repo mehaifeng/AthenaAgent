@@ -1641,7 +1641,7 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
             conversationId = _session.ConversationId,
             busy = chat.IsSending,
             queued = chat.IsQueued,
-            waiting = _session.IsWaitingForApproval,
+            waiting = _session.IsWaitingForApproval || _session.IsWaitingForClarification,
             compressing = chat.IsCompressing,
             canSend = chat.CanAcceptAttachments,
             attachments = chat.PendingAttachments.Select(a => a.DisplayName).ToList(),
@@ -2410,8 +2410,10 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
 
     private void OnSessionPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName != nameof(ConversationSessionItemViewModel.IsWaitingForApproval) || _session == null) return;
-        // 等审批（7.1"定"）只在对话栏上显示：红封印、"她在等你点头"。审批本身照旧在原生审批窗口里——网页没有"批准"。
+        if (e.PropertyName is not (nameof(ConversationSessionItemViewModel.IsWaitingForApproval)
+                or nameof(ConversationSessionItemViewModel.IsWaitingForClarification))
+            || _session == null) return;
+        // 等审批或等澄清只在对话栏上显示等待态，原生卡片仍在 Grid.Row=2 交互。
         PostComposer();
     }
 

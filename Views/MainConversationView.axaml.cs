@@ -85,6 +85,15 @@ public partial class MainConversationView : UserControl
         set => SetValue(ApprovalQueueProperty, value);
     }
 
+    public static readonly StyledProperty<ClarificationQueueViewModel?> ClarificationQueueProperty =
+        AvaloniaProperty.Register<MainConversationView, ClarificationQueueViewModel?>(nameof(ClarificationQueue));
+
+    public ClarificationQueueViewModel? ClarificationQueue
+    {
+        get => GetValue(ClarificationQueueProperty);
+        set => SetValue(ClarificationQueueProperty, value);
+    }
+
     public static readonly StyledProperty<ToolApprovalModePickerViewModel?> ApprovalModePickerProperty =
         AvaloniaProperty.Register<MainConversationView, ToolApprovalModePickerViewModel?>(nameof(ApprovalModePicker));
 

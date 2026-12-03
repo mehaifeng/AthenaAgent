@@ -1994,4 +1994,21 @@
     <system:String x:Key="Browser.Password">密码</system:String>
     <system:String x:Key="Browser.Downloaded">已保存 {0}</system:String>
     <system:String x:Key="Browser.DownloadFailed">无法保存 {0}</system:String>
+
+    <!-- 结构化澄清（ask_user） -->
+    <system:String x:Key="Clarification.Heading">需要你的确认</system:String>
+    <system:String x:Key="Clarification.MultiSelectHint">可多选</system:String>
+    <system:String x:Key="Clarification.RecommendedBadge">推荐</system:String>
+    <system:String x:Key="Clarification.OtherLabel">其他（手动输入）</system:String>
+    <system:String x:Key="Clarification.OtherPlaceholder">输入你的想法或补充说明…</system:String>
+    <system:String x:Key="Clarification.Button.Previous">上一题</system:String>
+    <system:String x:Key="Clarification.Button.Next">下一题</system:String>
+    <system:String x:Key="Clarification.Button.Submit">提交回答</system:String>
+    <system:String x:Key="Clarification.Button.Skip">跳过</system:String>
+    <system:String x:Key="Clarification.Summary.MultipleQuestions">{0}（共 {1} 题）</system:String>
+    <system:String x:Key="Notification.Clarification.Title">Athena 有问题需要你确认</system:String>
+    <system:String x:Key="Notification.Clarification.BodyMultiple">{0}（另有 {1} 个会话在等待）</system:String>
+    <system:String x:Key="Session.Status.WaitingForClarification">等待你回答</system:String>
+    <system:String x:Key="Tool.Name.AskUser">向你确认</system:String>
+    <system:String x:Key="Timeline.Kind.Clarification">等待用户澄清</system:String>
 </ResourceDictionary>

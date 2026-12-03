@@ -43,6 +43,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     private readonly IConversationNavigator? _conversationNavigator;
     private readonly CronExecutionWorker? _cronExecutionWorker;
     private readonly ApprovalQueueViewModel? _approvalQueue;
+    private readonly ClarificationQueueViewModel? _clarificationQueue;
     private readonly ILogService? _logService;
     private readonly Func<SkillsConnectorsViewModel>? _skillsConnectorsFactory;
     private readonly Func<AppSettingsViewModel>? _appSettingsFactory;
@@ -148,6 +149,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     public ViewModelBase? ActivePage => _activePage;
     public bool IsConversationPageActive => ActivePage == null;
     public ApprovalQueueViewModel? ApprovalQueue => _approvalQueue;
+    public ClarificationQueueViewModel? ClarificationQueue => _clarificationQueue;
     public ToolApprovalModePickerViewModel? ApprovalModePicker { get; }
 
     public string ActivePageTitle => ActivePage switch
@@ -407,6 +409,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             MainConversationViewModel = target.Chat;
             DisplayedConversation = target.Chat;
             _approvalQueue?.ShowConversation(target.ConversationId);
+            _clarificationQueue?.ShowConversation(target.ConversationId);
             if (!ReferenceEquals(previousConversation, target.Chat)
                 && ConversationGroups.SelectMany(group => group.Conversations)
                     .All(session => !ReferenceEquals(session.LoadedChat, previousConversation)))
@@ -579,7 +582,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         GameModeViewModel? gameMode = null,
         Func<ProviderModelsViewModel>? providerModelsFactory = null,
         ToolApprovalModePickerViewModel? approvalModePicker = null,
-        EmbeddedBrowserViewModel? browser = null)
+        EmbeddedBrowserViewModel? browser = null,
+        ClarificationQueueViewModel? clarificationQueue = null)
     {
         GameMode = gameMode;
         if (GameMode != null)
@@ -617,6 +621,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         }
         _configurationSession = configurationSession;
         _approvalQueue = approvalQueue;
+        _clarificationQueue = clarificationQueue;
         ApprovalModePicker = approvalModePicker;
         _logService = logService;
         _skillsConnectorsFactory = skillsConnectorsFactory;
@@ -627,6 +632,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         // 跟踪初始配置里的 MainLayout，让面板透明度滑块第一次拖动就能即时反映到主窗口。
         TrackMainLayout(_configurationSession?.Current?.MainLayout);
         if (_approvalQueue != null) _approvalQueue.Pending.CollectionChanged += OnApprovalQueueChanged;
+        if (_clarificationQueue != null) _clarificationQueue.Pending.CollectionChanged += OnClarificationQueueChanged;
         Orchestrator = subAgentOrchestrator;
 
         // Initialize the live feature view models.
@@ -639,6 +645,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         // 中间面板的初始内容与 MainConversationViewModel 同源；此后由 BeginConversationSurfaceSwap 晚一帧跟进。
         _displayedConversation = _mainConversationViewModel;
         _approvalQueue?.ShowConversation(_displayedConversation.ConversationId);
+        _clarificationQueue?.ShowConversation(_displayedConversation.ConversationId);
         _tasksViewModel = new TasksViewModel(
             cronTaskService,
             cronScheduleService ?? new Services.Cron.CronScheduleService(localizationService),
@@ -678,6 +685,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     }
 
     private void OnApprovalQueueChanged(object? sender, NotifyCollectionChangedEventArgs e) => RefreshApprovalStates();
+
+    private void OnClarificationQueueChanged(object? sender, NotifyCollectionChangedEventArgs e) => RefreshApprovalStates();
 
     private void OnLanguageChanged(object? sender, EventArgs e) => OnPropertyChanged(nameof(ActivePageTitle));
 
@@ -1258,6 +1267,19 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         ReturnToConversation();
     }
 
+    [RelayCommand]
+    private void JumpToPendingClarification()
+    {
+        if (_clarificationQueue is { HasVisiblePending: false }
+            && _clarificationQueue.Pending.FirstOrDefault(item => !string.IsNullOrWhiteSpace(item.ConversationId)) is { } pending
+            && TryNavigateToConversationCore(null, pending.ConversationId))
+        {
+            return;
+        }
+
+        ReturnToConversation();
+    }
+
     private void SetActivePage(ViewModelBase? page)
     {
         var previousPage = ActivePage;
@@ -1812,13 +1834,23 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
 
     private void RefreshApprovalStates()
     {
-        var byConversation = _approvalQueue?.Pending.ToLookup(item => item.ConversationId);
+        var approvalsByConversation = _approvalQueue?.Pending.ToLookup(item => item.ConversationId);
+        var clarificationsByConversation = _clarificationQueue?.Pending.ToLookup(item => item.ConversationId);
         foreach (var session in ConversationGroups.SelectMany(group => group.Conversations))
         {
-            var pending = byConversation?[session.ConversationId];
-            session.IsWaitingForApproval = pending?.Any() == true;
-            if (pending == null) continue;
-            foreach (var item in pending) item.ConversationTitle = session.Title;
+            var pendingApprovals = approvalsByConversation?[session.ConversationId];
+            session.IsWaitingForApproval = pendingApprovals?.Any() == true;
+            if (pendingApprovals != null)
+            {
+                foreach (var item in pendingApprovals) item.ConversationTitle = session.Title;
+            }
+
+            var pendingClarifications = clarificationsByConversation?[session.ConversationId];
+            session.IsWaitingForClarification = pendingClarifications?.Any() == true;
+            if (pendingClarifications != null)
+            {
+                foreach (var item in pendingClarifications) item.ConversationTitle = session.Title;
+            }
         }
     }
 
@@ -1833,6 +1865,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             _localizationService.LanguageChanged -= OnLanguageChanged;
         if (_approvalQueue != null)
             _approvalQueue.Pending.CollectionChanged -= OnApprovalQueueChanged;
+        if (_clarificationQueue != null)
+            _clarificationQueue.Pending.CollectionChanged -= OnClarificationQueueChanged;
         if (GameMode != null)
             GameMode.PropertyChanged -= OnGameModePropertyChanged;
         if (_conversationArchiveService != null)

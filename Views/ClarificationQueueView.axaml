@@ -1,0 +1,325 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Athena.UI.ViewModels"
+             xmlns:loc="using:Athena.UI.Markup"
+             x:Class="Athena.UI.Views.ClarificationQueueView"
+             x:DataType="vm:ClarificationQueueViewModel">
+    <UserControl.Styles>
+        <Style Selector="Button.clarification-step">
+            <Setter Property="Background" Value="{DynamicResource App.SectionBg}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.SurfaceBorder}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="12"/>
+            <Setter Property="Padding" Value="8,3"/>
+            <Setter Property="Margin" Value="0,0,6,4"/>
+            <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Caption}"/>
+        </Style>
+        <Style Selector="Button.clarification-step.active">
+            <Setter Property="Background" Value="{DynamicResource App.SelectedBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.EmphasisForeground}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+
+        <Style Selector="Button.clarification-option">
+            <Setter Property="Background" Value="{DynamicResource App.SectionBg}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.SurfaceBorder}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Padding" Value="10,8"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        </Style>
+        <Style Selector="Button.clarification-option:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource App.SelectedBackgroundPointerover}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.EmphasisPointeroverForeground}"/>
+        </Style>
+        <Style Selector="Button.clarification-option.selected">
+            <Setter Property="Background" Value="{DynamicResource App.SelectedBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.EmphasisForeground}"/>
+            <Setter Property="BorderThickness" Value="1.5"/>
+        </Style>
+
+        <Style Selector="Border.clarification-radio">
+            <Setter Property="Width" Value="14"/>
+            <Setter Property="Height" Value="14"/>
+            <Setter Property="CornerRadius" Value="7"/>
+            <Setter Property="BorderThickness" Value="1.5"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.TextMuted}"/>
+            <Setter Property="Background" Value="Transparent"/>
+        </Style>
+        <Style Selector="Border.clarification-radio.selected">
+            <Setter Property="BorderBrush" Value="{DynamicResource App.EmphasisForeground}"/>
+        </Style>
+
+        <Style Selector="Border.clarification-checkbox">
+            <Setter Property="Width" Value="14"/>
+            <Setter Property="Height" Value="14"/>
+            <Setter Property="CornerRadius" Value="3"/>
+            <Setter Property="BorderThickness" Value="1.5"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.TextMuted}"/>
+            <Setter Property="Background" Value="Transparent"/>
+        </Style>
+        <Style Selector="Border.clarification-checkbox.selected">
+            <Setter Property="BorderBrush" Value="{DynamicResource App.EmphasisForeground}"/>
+            <Setter Property="Background" Value="{DynamicResource App.EmphasisForeground}"/>
+        </Style>
+    </UserControl.Styles>
+
+    <ContentControl Content="{Binding ActiveSession}">
+        <ContentControl.ContentTemplate>
+            <DataTemplate x:DataType="vm:ClarificationSessionViewModel">
+                <Border x:Name="ClarificationCard"
+                        Background="{DynamicResource App.PanelVeilBrush}"
+                        BorderBrush="{DynamicResource App.SurfaceBorder}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        ClipToBounds="True">
+                    <Grid RowDefinitions="Auto,Auto,*,Auto">
+                        <!-- 顶栏：图标、标题与 1/N 进度 -->
+                        <Border Grid.Row="0"
+                                Background="{DynamicResource App.SectionBg}"
+                                BorderBrush="{DynamicResource App.SurfaceBorder}"
+                                BorderThickness="0,0,0,1"
+                                Padding="12,8">
+                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                                <PathIcon Grid.Column="0"
+                                          Data="{StaticResource AthenaIconClarification}"
+                                          Width="14" Height="14"
+                                          Foreground="{DynamicResource App.EmphasisForeground}"/>
+                                <TextBlock Grid.Column="1"
+                                           x:Name="ClarificationTitleText"
+                                           Text="{Binding DisplayTitle}"
+                                           FontWeight="SemiBold"
+                                           TextTrimming="CharacterEllipsis"
+                                           VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="2"
+                                           x:Name="ClarificationStepProgress"
+                                           Text="{Binding StepProgressText}"
+                                           IsVisible="{Binding IsMultiQuestion}"
+                                           FontWeight="SemiBold"
+                                           Foreground="{DynamicResource App.EmphasisForeground}"
+                                           VerticalAlignment="Center"/>
+                            </Grid>
+                        </Border>
+
+                        <!-- 步骤切换条（仅多题时显示） -->
+                        <ItemsControl Grid.Row="1"
+                                      ItemsSource="{Binding Questions}"
+                                      IsVisible="{Binding IsMultiQuestion}"
+                                      Margin="10,8,10,0">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <WrapPanel Orientation="Horizontal"/>
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:ClarificationQuestionViewModel">
+                                    <Button Classes="clarification-step"
+                                            Classes.active="{Binding IsCurrent}"
+                                            Command="{Binding SelectThisStepCommand}">
+                                        <StackPanel Orientation="Horizontal" Spacing="4">
+                                            <TextBlock Text="{Binding StepNumberText}"
+                                                       Foreground="{DynamicResource App.TextMuted}"
+                                                       VerticalAlignment="Center"/>
+                                            <TextBlock Text="{Binding StepLabel}"
+                                                       VerticalAlignment="Center"/>
+                                            <TextBlock Text="✓"
+                                                       IsVisible="{Binding IsAnswered}"
+                                                       Foreground="{DynamicResource App.SuccessForeground}"
+                                                       FontWeight="Bold"
+                                                       VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <!-- 当前问题与选项列表 -->
+                        <ContentControl Grid.Row="2"
+                                        Content="{Binding CurrentQuestion}"
+                                        Margin="12,8,12,8">
+                            <ContentControl.ContentTemplate>
+                                <DataTemplate x:DataType="vm:ClarificationQuestionViewModel">
+                                    <StackPanel Spacing="8">
+                                        <WrapPanel Orientation="Horizontal">
+                                            <TextBlock x:Name="ClarificationQuestionText"
+                                                       Text="{Binding Question}"
+                                                       FontWeight="SemiBold"
+                                                       TextWrapping="Wrap"
+                                                       VerticalAlignment="Center"
+                                                       Margin="0,0,8,0"/>
+                                            <Border IsVisible="{Binding AllowMultiple}"
+                                                    Background="{DynamicResource App.SelectedBackground}"
+                                                    CornerRadius="4"
+                                                    Padding="6,1"
+                                                    VerticalAlignment="Center">
+                                                <TextBlock Text="{loc:Loc Clarification.MultiSelectHint}"
+                                                           FontSize="{DynamicResource App.FontSize.Caption}"
+                                                           Foreground="{DynamicResource App.EmphasisForeground}"/>
+                                            </Border>
+                                        </WrapPanel>
+
+                                        <ScrollViewer MaxHeight="240" HorizontalScrollBarVisibility="Disabled">
+                                            <StackPanel Spacing="6">
+                                                <ItemsControl ItemsSource="{Binding Options}">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate x:DataType="vm:ClarificationOptionViewModel">
+                                                            <Button Classes="clarification-option"
+                                                                    Classes.selected="{Binding IsSelected}"
+                                                                    Command="{Binding SelectCommand}"
+                                                                    Margin="0,0,0,6">
+                                                                <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="8">
+                                                                    <!-- 单选圆点 / 多选勾选框 -->
+                                                                    <Border Grid.Column="0"
+                                                                            Classes="clarification-radio"
+                                                                            Classes.selected="{Binding IsSelected}"
+                                                                            IsVisible="{Binding !AllowMultiple}"
+                                                                            VerticalAlignment="Center">
+                                                                        <Ellipse Width="6" Height="6"
+                                                                                 Fill="{DynamicResource App.EmphasisForeground}"
+                                                                                 IsVisible="{Binding IsSelected}"
+                                                                                 HorizontalAlignment="Center"
+                                                                                 VerticalAlignment="Center"/>
+                                                                    </Border>
+                                                                    <Border Grid.Column="0"
+                                                                            Classes="clarification-checkbox"
+                                                                            Classes.selected="{Binding IsSelected}"
+                                                                            IsVisible="{Binding AllowMultiple}"
+                                                                            VerticalAlignment="Center">
+                                                                        <TextBlock Text="✓"
+                                                                                   FontSize="10"
+                                                                                   FontWeight="Bold"
+                                                                                   Foreground="{DynamicResource App.InverseForeground}"
+                                                                                   IsVisible="{Binding IsSelected}"
+                                                                                   HorizontalAlignment="Center"
+                                                                                   VerticalAlignment="Center"/>
+                                                                    </Border>
+
+                                                                    <TextBlock Grid.Column="1"
+                                                                               Text="{Binding NumberLabel}"
+                                                                               FontSize="{DynamicResource App.FontSize.Caption}"
+                                                                               Foreground="{DynamicResource App.TextMuted}"
+                                                                               VerticalAlignment="Center"/>
+
+                                                                    <StackPanel Grid.Column="2" Spacing="2">
+                                                                        <WrapPanel Orientation="Horizontal">
+                                                                            <TextBlock Text="{Binding DisplayLabel}"
+                                                                                       TextWrapping="Wrap"
+                                                                                       FontWeight="Medium"
+                                                                                       VerticalAlignment="Center"
+                                                                                       Margin="0,0,6,0"/>
+                                                                            <Border IsVisible="{Binding IsRecommended}"
+                                                                                    Background="{DynamicResource App.SectionBg}"
+                                                                                    BorderBrush="{DynamicResource App.EmphasisForeground}"
+                                                                                    BorderThickness="1"
+                                                                                    CornerRadius="4"
+                                                                                    Padding="6,1"
+                                                                                    VerticalAlignment="Center">
+                                                                                <TextBlock Text="{loc:Loc Clarification.RecommendedBadge}"
+                                                                                           FontSize="{DynamicResource App.FontSize.Caption}"
+                                                                                           FontWeight="SemiBold"
+                                                                                           Foreground="{DynamicResource App.EmphasisForeground}"/>
+                                                                            </Border>
+                                                                        </WrapPanel>
+                                                                        <TextBlock Text="{Binding Description}"
+                                                                                   IsVisible="{Binding HasDescription}"
+                                                                                   FontSize="{DynamicResource App.FontSize.Caption}"
+                                                                                   Foreground="{DynamicResource App.TextMuted}"
+                                                                                   TextWrapping="Wrap"/>
+                                                                    </StackPanel>
+                                                                </Grid>
+                                                            </Button>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+
+                                                <!-- 前端兜底的「其他（手动输入）」逃生通道 -->
+                                                <StackPanel Spacing="6" IsVisible="{Binding !AllowMultiple}">
+                                                    <Button x:Name="ClarificationOtherOptionButton"
+                                                            Classes="clarification-option"
+                                                            Classes.selected="{Binding IsCustomSelected}"
+                                                            Command="{Binding SelectCustomCommand}">
+                                                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                                                            <Border Grid.Column="0"
+                                                                    Classes="clarification-radio"
+                                                                    Classes.selected="{Binding IsCustomSelected}"
+                                                                    VerticalAlignment="Center">
+                                                                <Ellipse Width="6" Height="6"
+                                                                         Fill="{DynamicResource App.EmphasisForeground}"
+                                                                         IsVisible="{Binding IsCustomSelected}"
+                                                                         HorizontalAlignment="Center"
+                                                                         VerticalAlignment="Center"/>
+                                                            </Border>
+                                                            <TextBlock Grid.Column="1"
+                                                                       Text="{loc:Loc Clarification.OtherLabel}"
+                                                                       VerticalAlignment="Center"/>
+                                                        </Grid>
+                                                    </Button>
+                                                    <TextBox x:Name="SingleCustomInputBox"
+                                                             IsVisible="{Binding IsCustomSelected}"
+                                                             Text="{Binding CustomText}"
+                                                             PlaceholderText="{loc:Loc Clarification.OtherPlaceholder}"
+                                                             Background="{DynamicResource Editor.Background}"
+                                                             BorderBrush="{DynamicResource App.SurfaceBorder}"
+                                                             BorderThickness="1"
+                                                             CornerRadius="6"
+                                                             Padding="10,7"
+                                                             TextWrapping="Wrap"
+                                                             MaxHeight="76"
+                                                             AutomationProperties.Name="{loc:Loc Clarification.OtherLabel}"/>
+                                                </StackPanel>
+
+                                                <TextBox x:Name="MultiCustomInputBox"
+                                                         IsVisible="{Binding AllowMultiple}"
+                                                         Text="{Binding CustomText}"
+                                                         PlaceholderText="{loc:Loc Clarification.OtherPlaceholder}"
+                                                         Background="{DynamicResource Editor.Background}"
+                                                         BorderBrush="{DynamicResource App.SurfaceBorder}"
+                                                         BorderThickness="1"
+                                                         CornerRadius="6"
+                                                         Padding="10,7"
+                                                         TextWrapping="Wrap"
+                                                         MaxHeight="76"
+                                                         AutomationProperties.Name="{loc:Loc Clarification.OtherLabel}"/>
+                                            </StackPanel>
+                                        </ScrollViewer>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ContentControl.ContentTemplate>
+                        </ContentControl>
+
+                        <!-- 底栏：步进导航、跳过与提交 -->
+                        <Border Grid.Row="3"
+                                Background="{DynamicResource App.SectionBg}"
+                                BorderBrush="{DynamicResource App.SurfaceBorder}"
+                                BorderThickness="0,1,0,0"
+                                Padding="10,7">
+                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6">
+                                    <Button x:Name="ClarificationPreviousButton"
+                                            IsVisible="{Binding IsMultiQuestion}"
+                                            Command="{Binding PreviousCommand}"
+                                            Content="{loc:Loc Clarification.Button.Previous}"/>
+                                    <Button x:Name="ClarificationSkipButton"
+                                            Command="{Binding SkipCommand}"
+                                            Content="{loc:Loc Clarification.Button.Skip}"/>
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
+                                    <Button x:Name="ClarificationNextButton"
+                                            IsVisible="{Binding ShowNextButton}"
+                                            Command="{Binding NextCommand}"
+                                            Content="{loc:Loc Clarification.Button.Next}"/>
+                                    <Button x:Name="ClarificationSubmitButton"
+                                            Command="{Binding SubmitCommand}"
+                                            Content="{Binding SubmitButtonText}"
+                                            Theme="{StaticResource AccentButtonTheme}"/>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                    </Grid>
+                </Border>
+            </DataTemplate>
+        </ContentControl.ContentTemplate>
+    </ContentControl>
+</UserControl>

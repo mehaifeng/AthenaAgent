@@ -77,6 +77,23 @@ public static class PromptTemplates
         """;
 
     /// <summary>
+    /// Structured clarification policy injected only when ask_user is present in the turn's tool set.
+    /// Kept separate from the persona so custom personas cannot drop it and unattended turns pay zero tokens.
+    /// </summary>
+    public const string ClarificationPolicy = """
+        # Structured Clarification (`ask_user`)
+
+        When the user's goal is ambiguous or hits a high-impact decision branch where guessing wrong would cause significant rework, pause and call `ask_user` instead of guessing or writing a long list of prose questions.
+
+        Rules:
+        - **Investigate first**: Never ask facts you can check with tools (files, codebase, configuration, or `recall_from_memory`). Ask only genuine user preferences, scope boundaries, or design forks.
+        - **Be restrained**: Do not call `ask_user` for trivial yes/no checks, obvious defaults, or casual conversation. If one short sentence suffices, ask in prose or proceed and state assumptions briefly.
+        - **Batch concisely**: Combine 1–4 high-value questions into a single `ask_user` call. Put the recommended choice first with `recommended: true`. Do not add an "Other" or custom-input option—the UI provides free-text input automatically.
+        - **Respect the answer**: If the user skips, proceed using your recommended defaults, state key assumptions briefly, and do not re-ask the same questions. Never use `ask_user` to ask permission for sensitive or destructive tool actions—the platform's approval gate handles that.
+        - **Match language**: Write questions, options, and descriptions in the user's language.
+        """;
+
+    /// <summary>
     /// 内置的默认人格定义（当外部文件不存在时使用）
     /// </summary>
     private const string DefaultMainPersona = """
@@ -269,7 +286,7 @@ public static class PromptTemplates
         Write the summary as plain text with exactly these nine numbered sections, in this order. Write "None." for an empty section;
         never skip or renumber one.
 
-        1. Primary Request and Intent - what the user is trying to achieve overall, and every explicit constraint they set.
+        1. Primary Request and Intent - what the user is trying to achieve overall, every explicit constraint they set, and any decisions the user confirmed via `ask_user`.
         2. Key Technical Concepts - the technologies, frameworks, APIs and design decisions that matter for continuing.
         3. Files and Code Sections - every file that was read, created or changed, with its full path, why it matters, what changed,
            and the code snippets a continuation would need to see again.

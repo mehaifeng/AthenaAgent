@@ -43,6 +43,7 @@ public static class ToolResultClearing
 
         var newly = new List<string>();
         long retained = 0;
+        IReadOnlyDictionary<string, string>? toolNames = null;
         for (var i = activeMessages.Count - 1; i >= 0; i--)
         {
             var message = activeMessages[i];
@@ -52,6 +53,9 @@ public static class ToolResultClearing
             // 判定放在累加之前，所以横跨边界的那一条仍算保留。
             if (retained >= keep)
             {
+                // 纯人机澄清通道（ask_user）返回的是不可再生的用户决策，体量小且绝不能换成「请重新调用该工具」。
+                toolNames ??= BuildToolNameIndex(activeMessages);
+                if (IsPreservedToolResult(message, toolNames)) continue;
                 newly.Add(message.Id);
                 continue;
             }
@@ -178,6 +182,11 @@ public static class ToolResultClearing
 
     private static bool IsToolResult(ContextMessage message)
         => string.Equals(message.Role, "tool", StringComparison.Ordinal);
+
+    private static bool IsPreservedToolResult(ContextMessage message, IReadOnlyDictionary<string, string> toolNames)
+        => !string.IsNullOrEmpty(message.ToolCallId)
+           && toolNames.TryGetValue(message.ToolCallId, out var toolName)
+           && ToolRiskClassifier.IsUserInteractionChannel(toolName);
 
     private static string? ReadString(JsonElement element, string name)
     {

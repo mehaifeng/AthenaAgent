@@ -9,7 +9,7 @@ public enum ExecutionTimelineLane { Model, Tools, Script, PtcTools, System }
 /// <summary>NotStarted and OutcomeUnknown are never presented as successful or executed work.</summary>
 public enum ExecutionTimelineState { Queued, Running, Succeeded, Failed, Denied, Cancelled, TimedOut, NotStarted, OutcomeUnknown, Incomplete }
 
-public enum ExecutionTimelineKind { ModelRequest, ToolCall, ScriptRun, ToolQueue, Approval, ConversationQueue, RetryWait, Compression, Preparation }
+public enum ExecutionTimelineKind { ModelRequest, ToolCall, ScriptRun, ToolQueue, Approval, ConversationQueue, RetryWait, Compression, Preparation, Clarification }
 
 /// <summary>
 /// Local, metadata-only trace span. Offsets use a single monotonic origin and are persisted in

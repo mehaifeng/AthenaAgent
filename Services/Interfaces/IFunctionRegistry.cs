@@ -81,6 +81,13 @@ public interface IFunctionRegistry
     IEnumerable<object> GetToolDefinitions(bool includeOfficeTools = false);
 
     /// <summary>
+    /// 按需控制交互式工具（例如 ask_user）的可见性：定时任务等无人值守回合传 false，
+    /// 直接从工具列表中隐藏。默认回退单参版本以保持测试替身兼容。
+    /// </summary>
+    IEnumerable<object> GetToolDefinitions(bool includeOfficeTools, bool allowInteractiveTools)
+        => GetToolDefinitions(includeOfficeTools);
+
+    /// <summary>
     /// 根据名称列表获取工具定义
     /// </summary>
     /// <param name="toolNames">工具名称列表</param>

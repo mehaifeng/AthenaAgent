@@ -130,7 +130,11 @@ public partial class MainWindow : Window
         ApplyShellPanelMaterial();
         DataContextChanged += OnMainDataContextChanged;
         SizeChanged += (_, _) => ApplySavedLayout();
-        Activated += (_, _) => _viewModel?.ApprovalQueue?.WithdrawApprovalNotification();
+        Activated += (_, _) =>
+        {
+            _viewModel?.ApprovalQueue?.WithdrawApprovalNotification();
+            _viewModel?.ClarificationQueue?.WithdrawClarificationNotification();
+        };
     }
 
     private void OnMainDataContextChanged(object? sender, EventArgs e)

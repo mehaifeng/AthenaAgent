@@ -113,6 +113,7 @@
     <StaticResource x:Key="AthenaIconTaskList" ResourceKey="CoreIconList"/>
     <StaticResource x:Key="AthenaIconTaskCreate" ResourceKey="CoreIconAlarm"/>
     <StaticResource x:Key="AthenaIconSubAgents" ResourceKey="CoreIconGroup"/>
+    <StaticResource x:Key="AthenaIconClarification" ResourceKey="CoreIconCommentSquare"/>
 
     <!-- cron scheduling: the clock marks both the task itself and the sessions it opens -->
     <StaticResource x:Key="AthenaIconScheduledRun" ResourceKey="CoreIconAlarm"/>

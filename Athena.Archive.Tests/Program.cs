@@ -255,7 +255,10 @@ var tests = new (string Name, Func<Task> Run)[]
     ("polis islands: one island per workspace in creation order around the sanctuary; running islands light up; an island picks its most recent session", TestPolisIslandsAsync),
     ("polis asset manifest: overrides are validated and anything unknown, unsafe or missing falls back to the procedural asset", TestPolisAssetManifestAsync),
     ("polis oracle: the daily oracle is the workspace's task named for it, and create_task follows the approval mode", TestPolisOracleGoesThroughApprovalAsync),
-    ("polis intents (M2): placements, suggestions, islands and residents are checked against what C# published", TestPolisAccumulationIntentsAsync)
+    ("polis intents (M2): placements, suggestions, islands and residents are checked against what C# published", TestPolisAccumulationIntentsAsync),
+    ("clarification: normalization, recommended markers, bounds, duplicates and history formatting", TestClarificationNormalizationAndFormattingAsync),
+    ("clarification: ask_user bypasses approval only in interactive mode, denies unattended paths, and stays serial", TestClarificationApprovalAndParallelismBoundariesAsync),
+    ("clarification: ask_user skips Layer-1 clearing, releases model slots, records private timeline span, and keeps skip non-failing", TestClarificationClearingAndSlotReleaseAsync)
 };
 
 var failures = new List<string>();
@@ -12852,6 +12855,250 @@ partial class Program
         AssertFalse(PolisIntents.KnownTypeNames.Contains("try-resident"), "try-resident 不在封闭集合里了");
         return Task.CompletedTask;
     }
+
+    static Task TestClarificationNormalizationAndFormattingAsync()
+    {
+        var valid = new[]
+        {
+            new UserClarificationQuestionInput
+            {
+                Header = "  存储方案  ",
+                Question = "  希望数据保存在哪里？  ",
+                Options =
+                [
+                    new UserClarificationOptionInput { Label = "本地 SQLite (Recommended)", Description = " 零部署成本 ", Recommended = false },
+                    new UserClarificationOptionInput { Label = "PostgreSQL（推荐）", Description = "适合多人协同", Recommended = true }
+                ]
+            },
+            new UserClarificationQuestionInput
+            {
+                Question = "需要导出哪些格式？",
+                ExtensionData = new Dictionary<string, JsonElement>
+                {
+                    ["allow_multiple"] = JsonDocument.Parse("true").RootElement.Clone()
+                },
+                Options =
+                [
+                    new UserClarificationOptionInput { Label = "Markdown" },
+                    new UserClarificationOptionInput { Label = "PDF" }
+                ]
+            }
+        };
+
+        AssertTrue(UserClarificationNormalizer.TryBuildRequest(valid, "  需求对齐  ", "conv-1", out var req, out var err),
+            $"合法输入应当通过归一化：{err}");
+        AssertEqual("需求对齐", req!.Title, "标题应裁剪空白");
+        AssertEqual("conv-1", req.ConversationId, "会话 ID 应保留");
+        AssertEqual(2, req.Questions.Count, "应包含 2 题");
+        AssertEqual("本地 SQLite", req.Questions[0].Options[0].DisplayLabel, "展示标签应剥离 (Recommended)");
+        AssertEqual("本地 SQLite (Recommended)", req.Questions[0].Options[0].RawLabel, "原始标签应保留以便回传模型");
+        AssertTrue(req.Questions[0].Options[0].IsRecommended, "首项应识别为推荐");
+        AssertFalse(req.Questions[0].Options[1].IsRecommended, "每题最多一个视觉主推项");
+        AssertTrue(req.Questions[1].AllowMultiple, "应兼容 snake_case allow_multiple");
+
+        // 越界与重复校验
+        AssertFalse(UserClarificationNormalizer.TryBuildRequest([], null, "c", out _, out _), "0 题应拒绝");
+        AssertFalse(UserClarificationNormalizer.TryBuildRequest(
+            Enumerable.Range(0, 5).Select(_ => valid[0]).ToArray(), null, "c", out _, out _), "超过 4 题应拒绝");
+        AssertFalse(UserClarificationNormalizer.TryBuildRequest(
+            [new UserClarificationQuestionInput { Question = "单选项？", Options = [new UserClarificationOptionInput { Label = "仅一项" }] }],
+            null, "c", out _, out _), "少于 2 个选项应拒绝");
+        AssertFalse(UserClarificationNormalizer.TryBuildRequest(
+            [new UserClarificationQuestionInput
+            {
+                Question = "重复项？",
+                Options =
+                [
+                    new UserClarificationOptionInput { Label = "SQLite" },
+                    new UserClarificationOptionInput { Label = "sqlite (Recommended)" }
+                ]
+            }], null, "c", out _, out _), "去掉推荐标记后重名选项应拒绝");
+
+        // 历史卡片摘要与可读预览（零归档字段）
+        AssertEqual("AthenaIconClarification", ToolCallDisplay.IconKey("ask_user"), "ask_user 应绑定专用语义图标键");
+        var summary = ToolCallDisplay.Summarize("ask_user",
+            """{"title":"导出方案","questions":[{"header":"格式","question":"Q1?","options":[{"label":"A"},{"label":"B"}]},{"question":"Q2?","options":[{"label":"C"},{"label":"D"}]}]}""");
+        AssertTrue(summary.Contains("导出方案", StringComparison.Ordinal) && summary.Contains("2", StringComparison.Ordinal),
+            $"多题摘要应包含标题与题数：{summary}");
+
+        var response = new UserClarificationResponse(
+            UserClarificationOutcome.Answered,
+            [new UserClarificationAnswer(0, "存储方案", "希望数据保存在哪里？", ["本地 SQLite (Recommended)"], "附带自动备份")]);
+        var resultJson = FunctionResult.SuccessResult(
+            UserClarificationNormalizer.FormatAnsweredMessage(response),
+            new { status = "answered", answers = new[] { new { index = 1 } } }).ToJson();
+        var (ok, preview) = ToolCallDisplay.ParseResult("ask_user", resultJson);
+        AssertTrue(ok, "ask_user 结果应为成功");
+        AssertTrue(preview.Contains("本地 SQLite", StringComparison.Ordinal) && preview.Contains("附带自动备份", StringComparison.Ordinal),
+            $"历史预览应包含问答摘要：{preview}");
+        AssertFalse(preview.Contains("\"status\"", StringComparison.Ordinal),
+            $"ask_user 历史预览不应重复贴出原始 JSON：{preview}");
+
+        return Task.CompletedTask;
+    }
+
+    static async Task TestClarificationApprovalAndParallelismBoundariesAsync()
+    {
+        var locations = SensitiveLocations.From(new FileSystemPolicyConfig(), null);
+        AssertTrue(ToolRiskClassifier.IsUserInteractionChannel("ask_user"), "ask_user 必须被识别为纯人机澄清通道");
+        AssertEqual(ToolRisk.ReadOnly, ToolRiskClassifier.Classify("ask_user", "{}", locations).Risk, "ask_user 静态分级应为 ReadOnly");
+
+        // 并发编排：所有审批模式下均不可并发，强制独占串行批次
+        foreach (var mode in Enum.GetValues<ToolApprovalMode>())
+        {
+            AssertFalse(ToolCallParallelism.IsParallelSafe("ask_user", "{}", mode, locations),
+                $"ask_user 在 {mode} 模式下绝不能并发执行");
+        }
+        var tools = new[] { "read_system_file", "ask_user", "read_system_file" };
+        var batches = ToolCallParallelism.PlanBatches(tools.Length, 4,
+            i => ToolCallParallelism.IsParallelSafe(tools[i], "{}", ToolApprovalMode.Balanced, locations));
+        AssertEqual(3, batches.Count, "[读, ask_user, 读] 应拆为 3 个串行批次不乱序");
+
+        // 审批闸门：Interactive 下四种模式均豁免弹窗与审批模型；所有非交互路径（含 Off 模式）一律硬拒绝
+        foreach (var mode in Enum.GetValues<ToolApprovalMode>())
+        {
+            var config = new AppConfig { ToolApprovalMode = mode, SubAgentsInheritApproval = true };
+            var prompter = new FakeApprovalPrompter(ToolApprovalScope.Deny) { ThrowIfCalled = true };
+            var judge = new CapturingApprovalEvaluator(ToolApprovalDecision.JudgeDenied("should never be called"));
+            var service = new ToolApprovalService(new TestConfigService(config), prompter, Log.Logger, aiEvaluator: judge);
+
+            using (ToolApprovalContext.EnterInteractive("帮我设计导出功能"))
+            {
+                var decision = await service.EvaluateAsync("ask_user", """{"questions":[]}""", CancellationToken.None);
+                AssertTrue(decision.Approved, $"Interactive + {mode} 下 ask_user 必须直通放行");
+                AssertEqual(0, judge.CallCount, $"Interactive + {mode} 下不得消耗审批模型调用");
+            }
+
+            var unattended = new (string Name, Func<IDisposable?> Enter)[]
+            {
+                ("sub-agent", () => ToolApprovalContext.EnterNonInteractive("subtask")),
+                ("scheduled", () => ToolApprovalContext.EnterScheduled("cron", null)),
+                ("trusted", () => ToolApprovalContext.EnterTrusted(new TrustedRoutineGrant("kb", ["read_system_file", "ask_user"], Path.GetTempPath()))),
+                ("unset", () => null)
+            };
+            foreach (var (name, enter) in unattended)
+            {
+                using var scope = enter();
+                var denied = await service.EvaluateAsync("ask_user", """{"questions":[]}""", CancellationToken.None);
+                AssertFalse(denied.Approved, $"无人值守路径 {name} 在 {mode} 模式下也必须硬性拒绝 ask_user");
+                AssertEqual(0, judge.CallCount, $"无人值守路径 {name} 不应调用审批模型");
+            }
+        }
+    }
+
+    static async Task TestClarificationClearingAndSlotReleaseAsync()
+    {
+        // 1) Layer-1 工具结果清理：跳过 ask_user，照常清理其它旧工具结果
+        var active = new List<ContextMessage>
+        {
+            new() { Id = "u1", Role = "user", Content = "帮我改一下" },
+            new()
+            {
+                Id = "a1",
+                Role = "assistant",
+                ToolCallsJson = JsonSerializer.Serialize(new[]
+                {
+                    new { Id = "call_read_old", FunctionName = "read_system_file", Arguments = "{}" },
+                    new { Id = "call_ask", FunctionName = "ask_user", Arguments = "{}" },
+                    new { Id = "call_read_new", FunctionName = "read_system_file", Arguments = "{}" }
+                })
+            },
+            new() { Id = "t_read_old", Role = "tool", ToolCallId = "call_read_old", Content = new string('x', 30_000) },
+            new() { Id = "t_ask", Role = "tool", ToolCallId = "call_ask", Content = "User answered: use SQLite" },
+            new() { Id = "t_read_new", Role = "tool", ToolCallId = "call_read_new", Content = new string('y', 30_000) }
+        };
+        var cleared = ToolResultClearing.SelectNewlyClearable(active, null, keepRecentChars: 20_000);
+        CollectionAssert(["t_read_old"], cleared, "Layer-1 清理应跳过 ask_user 结果，同时清理更旧的普通工具结果");
+
+        // 2) ConversationContext.ActiveTurnDirective 预留点：Clone 保留、Reset 清空
+        var ctx = new ConversationContext { ActiveTurnDirective = "Plan mode: ask_user before proposing edits." };
+        AssertEqual(ctx.ActiveTurnDirective, ctx.Clone().ActiveTurnDirective, "Clone 应保留 ActiveTurnDirective");
+        ctx.Reset();
+        AssertEqual<string?>(null, ctx.ActiveTurnDirective, "Reset 应清空 ActiveTurnDirective");
+
+        // 3) ClarificationFunctions：等待期间释放并发槽位、记录无敏感内容的 Timeline span、跳过返回 Success=true、非交互直接拒绝
+        var cfg = new AppConfig { MainConversationMaxParallel = 1 };
+        var coordinator = new ConversationExecutionCoordinator(new TestConfigService(cfg));
+        var sessions = new FakeConversationSessionAccessor();
+        var promptStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releasePrompt = new TaskCompletionSource<UserClarificationResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var prompter = new ScriptedClarificationPrompter(_ =>
+        {
+            promptStarted.TrySetResult();
+            return releasePrompt.Task;
+        });
+        var fn = new ClarificationFunctions(prompter, sessions, coordinator, Log.Logger);
+        var input = new[]
+        {
+            new UserClarificationQuestionInput
+            {
+                Header = "秘密标题",
+                Question = "绝密问题文本不应该进入时间线",
+                Options =
+                [
+                    new UserClarificationOptionInput { Label = "选项A", Recommended = true },
+                    new UserClarificationOptionInput { Label = "选项B" }
+                ]
+            }
+        };
+
+        // 非交互模式纵深防御
+        using (ToolApprovalContext.EnterScheduled("nightly job", null))
+        {
+            var rejected = await fn.AskUserAsync(input);
+            AssertFalse(rejected.Success, "Scheduled 模式下 ClarificationFunctions 本身也应直接拒绝");
+            AssertEqual("clarification_unavailable", rejected.ErrorCode, "应返回明确的 clarification_unavailable 错误码");
+        }
+
+        // 等待期间释放模型槽位，允许第二会话并发取得槽位
+        var collector = new Athena.UI.Services.ExecutionTimeline.ExecutionTimelineCollector("msg-clarify", System.Diagnostics.Stopwatch.GetTimestamp(), DateTimeOffset.UtcNow);
+        using var leaseA = await coordinator.AcquireAsync("conv-a", CancellationToken.None);
+        Task<FunctionResult> askTask;
+        using (sessions.Enter("conv-a"))
+        using (ToolApprovalContext.EnterInteractive("模糊需求"))
+        using (Athena.UI.Services.SubAgents.ToolExecutionContext.Enter(CancellationToken.None))
+        using (Athena.UI.Services.ExecutionTimeline.ExecutionTimelineScope.Enter(collector, parentSpanId: 1))
+        {
+            askTask = fn.AskUserAsync(input, "测试澄清");
+        }
+
+        await promptStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        using (var leaseB = await coordinator.AcquireAsync("conv-b", CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2)))
+        {
+            AssertTrue(leaseB != null, "等待用户回答期间必须释放模型并发槽位给其他会话");
+        }
+
+        releasePrompt.TrySetResult(new UserClarificationResponse(
+            UserClarificationOutcome.Answered,
+            [new UserClarificationAnswer(0, "秘密标题", "绝密问题文本不应该进入时间线", ["选项A"], "绝密自定义输入")]));
+
+        var answered = await askTask.WaitAsync(TimeSpan.FromSeconds(5));
+        AssertTrue(answered.Success, "用户提交后应返回 Success=true");
+        AssertTrue(answered.Message.Contains("选项A", StringComparison.Ordinal) && answered.Message.Contains("绝密自定义输入", StringComparison.Ordinal),
+            "返回消息应携带用户选项与自定义文本");
+
+        var snapshot = collector.Snapshot();
+        var span = snapshot.Spans.SingleOrDefault(s => s.Kind == ExecutionTimelineKind.Clarification);
+        AssertTrue(span != null && span.State == ExecutionTimelineState.Succeeded && span.Name == "ask_user_wait",
+            "时间线应记录 Clarification span 且仅存固定元数据名称");
+        var serializedTimeline = JsonSerializer.Serialize(snapshot);
+        AssertFalse(serializedTimeline.Contains("绝密", StringComparison.Ordinal),
+            "时间线快照严禁包含任何问题、选项或用户输入内容");
+
+        // 跳过结果应返回 Success=true 且 status=skipped（不触发 RepeatedToolFailureGuard 熔断）
+        var skipFn = new ClarificationFunctions(
+            new ScriptedClarificationPrompter(_ => Task.FromResult(new UserClarificationResponse(UserClarificationOutcome.Skipped, []))),
+            sessions, coordinator, Log.Logger);
+        using (sessions.Enter("conv-a"))
+        using (ToolApprovalContext.EnterInteractive("模糊需求"))
+        using (Athena.UI.Services.SubAgents.ToolExecutionContext.Enter(CancellationToken.None))
+        {
+            var skipped = await skipFn.AskUserAsync(input);
+            AssertTrue(skipped.Success, "用户跳过应返回 Success=true 避免红叉和重复失败熔断");
+            AssertTrue(skipped.ToJson().Contains("\"status\":\"skipped\"", StringComparison.Ordinal),
+                $"跳过载荷应带 status=skipped：{skipped.ToJson()}");
+        }
+    }
 }
 
 sealed class FakeMcpHost : Athena.UI.Services.Mcp.IMcpToolHost
@@ -14390,4 +14637,11 @@ sealed class CronTaskTestScope : IDisposable
         Service.Dispose();
         _store.Dispose();
     }
+}
+
+sealed class ScriptedClarificationPrompter(Func<UserClarificationRequest, Task<UserClarificationResponse>> handler)
+    : IUserClarificationPrompter
+{
+    public Task<UserClarificationResponse> PromptAsync(UserClarificationRequest request, CancellationToken cancellationToken)
+        => handler(request);
 }

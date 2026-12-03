@@ -15,6 +15,12 @@ public class ConversationContext
     internal IReadOnlyList<string> ApprovalUserRequests => _approvalUserRequests;
     internal string? ScheduledInstruction { get; set; }
 
+    /// <summary>
+    /// 仅对本回合生效的附加系统指令（不落盘、Reset 时清空、Clone 时保留）。
+    /// 为未来斜杠命令（例如 /plan 引导先调研再经 ask_user 对齐需求）提供轻量对接点。
+    /// </summary>
+    internal string? ActiveTurnDirective { get; set; }
+
     internal void RecordApprovalUserRequest(string content)
     {
         if (string.IsNullOrWhiteSpace(content)) return;
@@ -161,6 +167,7 @@ public class ConversationContext
     {
         Clear();
         ScheduledInstruction = null;
+        ActiveTurnDirective = null;
         _summary = null;
         Anchors = new List<ContextAnchorRecord>();
         ClearedToolResultIds = new List<string>();
@@ -178,6 +185,7 @@ public class ConversationContext
             Revision = Revision,
             WorkspaceId = WorkspaceId,
             ScheduledInstruction = ScheduledInstruction,
+            ActiveTurnDirective = ActiveTurnDirective,
             WorkspaceDirectoryPath = WorkspaceDirectoryPath,
             WorkspaceKnowledgeFilePath = WorkspaceKnowledgeFilePath,
             Anchors = new List<ContextAnchorRecord>(Anchors),

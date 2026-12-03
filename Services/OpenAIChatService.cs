@@ -526,11 +526,13 @@ public class OpenAIChatService : IChatService
                 .Where(m => !string.Equals(m.Role, "tool", StringComparison.OrdinalIgnoreCase))
                 .Select(m => m.Content));
 
+        var allowInteractiveTools = context.ScheduledInstruction is null;
         var tools = (_functionRegistry?.HasFunctions == true
-                ? _functionRegistry.GetToolDefinitions(officeToolsRelevant).OfType<ChatTool>()
+                ? _functionRegistry.GetToolDefinitions(officeToolsRelevant, allowInteractiveTools).OfType<ChatTool>()
                 : Enumerable.Empty<ChatTool>())
             .ToArray();
         var functionCallingEnabled = tools.Length > 0;
+        var includeClarificationPolicy = tools.Any(tool => ToolRiskClassifier.IsUserInteractionChannel(tool.FunctionName));
         var toolFingerprint = ComputeToolFingerprint(tools);
         var useCustomSampling = SupportsCustomSampling(mainModel);
         var options = new ChatCompletionOptions
@@ -570,6 +572,7 @@ public class OpenAIChatService : IChatService
         var baseSystemPrompt = BuildBaseSystemPrompt(
             context,
             functionCallingEnabled,
+            includeClarificationPolicy,
             enableMcp,
             enableSkills,
             workspaceKnowledgeBudget);
@@ -1739,9 +1742,15 @@ public class OpenAIChatService : IChatService
         imageProjection ??= ImageRequestProjection.Full;
         var config = _configService?.Load() ?? _config;
         var functionCallingEnabled = IsFunctionCallingEnabled();
+        var allowInteractiveTools = context.ScheduledInstruction is null;
+        var includeClarificationPolicy = functionCallingEnabled
+            && _functionRegistry!.GetToolDefinitions(includeOfficeTools: false, allowInteractiveTools: allowInteractiveTools)
+                .OfType<ChatTool>()
+                .Any(tool => ToolRiskClassifier.IsUserInteractionChannel(tool.FunctionName));
         var baseSystemPrompt = BuildBaseSystemPrompt(
             context,
             functionCallingEnabled,
+            includeClarificationPolicy,
             config.EnableMcp,
             config.EnableSkills,
             config.WorkspaceKnowledgeCharBudget);
@@ -1762,6 +1771,7 @@ public class OpenAIChatService : IChatService
     private string BuildBaseSystemPrompt(
         ConversationContext context,
         bool functionCallingEnabled,
+        bool includeClarificationPolicy,
         bool enableMcp,
         bool enableSkills,
         int workspaceKnowledgeCharBudget)
@@ -1780,6 +1790,14 @@ public class OpenAIChatService : IChatService
         }
         baseSystemParts.Add(persona);
         baseSystemParts.Add(PromptTemplates.LocalFileLinkPolicy);
+        if (includeClarificationPolicy)
+        {
+            baseSystemParts.Add(PromptTemplates.ClarificationPolicy);
+        }
+        if (!string.IsNullOrWhiteSpace(context.ActiveTurnDirective))
+        {
+            baseSystemParts.Add(context.ActiveTurnDirective.Trim());
+        }
         baseSystemParts.Add(GetPlatformContextMessage(functionCallingEnabled));
         var mcpServerDiscoveryPrompt = BuildMcpServerDiscoveryPrompt(enableMcp);
         if (!string.IsNullOrEmpty(mcpServerDiscoveryPrompt))

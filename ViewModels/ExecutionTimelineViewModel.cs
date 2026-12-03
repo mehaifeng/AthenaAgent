@@ -124,6 +124,7 @@ public sealed partial class ExecutionTimelineViewModel : ObservableObject, IDisp
         ExecutionTimelineKind.RetryWait => "retry backoff",
         ExecutionTimelineKind.Compression => "context compression",
         ExecutionTimelineKind.Preparation => "request preparation",
+        ExecutionTimelineKind.Clarification => "clarification wait",
         _ => span.Name
     };
 
@@ -135,6 +136,7 @@ public sealed partial class ExecutionTimelineViewModel : ObservableObject, IDisp
         ExecutionTimelineKind.RetryWait => Get("Timeline.Kind.RetryWait", "retry backoff"),
         ExecutionTimelineKind.Compression => Get("Timeline.Kind.Compression", "context compression"),
         ExecutionTimelineKind.Preparation => Get("Timeline.Kind.Preparation", "request preparation"),
+        ExecutionTimelineKind.Clarification => Get("Timeline.Kind.Clarification", "clarification wait"),
         ExecutionTimelineKind.ToolCall when span.Name == "unavailable_tool" => Get("Timeline.UnavailableTool", "unavailable tool"),
         _ => DisplayName(span)
     };

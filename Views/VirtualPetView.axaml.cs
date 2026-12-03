@@ -198,12 +198,16 @@ public partial class VirtualPetView : UserControl
         if (targetPanel is MainConversationView chat)
         {
             var approval = chat.FindControl<ApprovalQueueView>("InlineApprovalQueue");
+            var clarification = chat.FindControl<ClarificationQueueView>("InlineClarificationQueue");
             Control? actionArea = approval is { IsEffectivelyVisible: true }
-                ? approval : chat.FindControl<Border>("ComposerHost");
+                ? approval
+                : clarification is { IsEffectivelyVisible: true }
+                    ? clarification
+                    : chat.FindControl<Border>("ComposerHost");
             if (actionArea is { IsEffectivelyVisible: true }
                 && actionArea.TranslatePoint(default, chat) is { Y: > 0 } actionTop)
             {
-                // Keep the composer and inline approval buttons outside the pet's hit area.
+                // Keep the composer and inline approval/clarification cards outside the pet's hit area.
                 _targetPanelHeight = Math.Clamp(actionTop.Y - pet.GroundOffset - 4, 0, _targetPanelHeight);
             }
         }

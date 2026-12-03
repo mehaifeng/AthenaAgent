@@ -67,6 +67,8 @@
                                            IsVisible="{Binding ShowQueuedIndicator}"/>
                                 <TextBlock Text="◆" FontSize="{DynamicResource App.FontSize.Micro}" Foreground="{DynamicResource SemiOrange5}"
                                            HorizontalAlignment="Center" VerticalAlignment="Center" IsVisible="{Binding ShowWaitingIndicator}"/>
+                                <TextBlock Text="?" FontWeight="Bold" FontSize="{DynamicResource App.FontSize.Caption}" Foreground="{DynamicResource App.EmphasisForeground}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" IsVisible="{Binding ShowClarificationIndicator}"/>
                                 <TextBlock Text="↻" FontWeight="Bold" FontSize="{DynamicResource App.FontSize.Caption}" Foreground="{DynamicResource SemiOrange5}"
                                            HorizontalAlignment="Center" VerticalAlignment="Center" IsVisible="{Binding ShowArchivePendingIndicator}"/>
                                 <TextBlock Text="!" FontWeight="Bold" FontSize="{DynamicResource App.FontSize.Caption}" Foreground="{DynamicResource SemiRed6}"
@@ -627,6 +629,7 @@
                 <views:MainConversationView x:Name="MainConversationView"
                                             Workbench="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).Workbench}"
                                             ApprovalQueue="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ApprovalQueue}"
+                                            ClarificationQueue="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ClarificationQueue}"
                                             ApprovalModePicker="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ApprovalModePicker}"
                                             IsSwitching="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).IsConversationSwitching}"
                                             RevealBrowserCommand="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).Browser.RevealCommand}"
@@ -839,25 +842,44 @@
                                            FontWeight="SemiBold"
                                            Text="{Binding ActivePageTitle}"
                                            TextTrimming="CharacterEllipsis"/>
-                                <Button x:Name="PageApprovalStatusButton"
-                                        Grid.Column="2"
-                                        Classes="modal-approval-pill"
-                                        Command="{Binding JumpToPendingApprovalCommand}"
-                                        IsVisible="{Binding ApprovalQueue.HasPending, FallbackValue=False}"
-                                        ToolTip.Tip="{loc:Loc MainWindow.Navigation.Conversation}"
-                                        AutomationProperties.Name="{loc:Loc Approval.Heading}">
-                                    <StackPanel x:Name="PageApprovalStatus"
-                                                Orientation="Horizontal"
-                                                VerticalAlignment="Center"
-                                                Spacing="6">
-                                        <PathIcon Data="{StaticResource AthenaIconToolApproval}" Width="14" Height="14"
-                                                  Foreground="{DynamicResource App.WarningForeground}"/>
-                                        <TextBlock Text="{loc:Loc Approval.Heading}"
-                                                   Foreground="{DynamicResource App.WarningForeground}"/>
-                                        <TextBlock Text="{Binding ApprovalQueue.Pending.Count}" FontWeight="SemiBold"
-                                                   Foreground="{DynamicResource App.WarningForeground}"/>
-                                    </StackPanel>
-                                </Button>
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Spacing="6">
+                                    <Button x:Name="PageApprovalStatusButton"
+                                            Classes="modal-approval-pill"
+                                            Command="{Binding JumpToPendingApprovalCommand}"
+                                            IsVisible="{Binding ApprovalQueue.HasPending, FallbackValue=False}"
+                                            ToolTip.Tip="{loc:Loc MainWindow.Navigation.Conversation}"
+                                            AutomationProperties.Name="{loc:Loc Approval.Heading}">
+                                        <StackPanel x:Name="PageApprovalStatus"
+                                                    Orientation="Horizontal"
+                                                    VerticalAlignment="Center"
+                                                    Spacing="6">
+                                            <PathIcon Data="{StaticResource AthenaIconToolApproval}" Width="14" Height="14"
+                                                      Foreground="{DynamicResource App.WarningForeground}"/>
+                                            <TextBlock Text="{loc:Loc Approval.Heading}"
+                                                       Foreground="{DynamicResource App.WarningForeground}"/>
+                                            <TextBlock Text="{Binding ApprovalQueue.Pending.Count}" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource App.WarningForeground}"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="PageClarificationStatusButton"
+                                            Classes="modal-approval-pill"
+                                            Command="{Binding JumpToPendingClarificationCommand}"
+                                            IsVisible="{Binding ClarificationQueue.HasPending, FallbackValue=False}"
+                                            ToolTip.Tip="{loc:Loc MainWindow.Navigation.Conversation}"
+                                            AutomationProperties.Name="{loc:Loc Clarification.Heading}">
+                                        <StackPanel x:Name="PageClarificationStatus"
+                                                    Orientation="Horizontal"
+                                                    VerticalAlignment="Center"
+                                                    Spacing="6">
+                                            <PathIcon Data="{StaticResource AthenaIconClarification}" Width="14" Height="14"
+                                                      Foreground="{DynamicResource App.EmphasisForeground}"/>
+                                            <TextBlock Text="{loc:Loc Clarification.Heading}"
+                                                       Foreground="{DynamicResource App.EmphasisForeground}"/>
+                                            <TextBlock Text="{Binding ClarificationQueue.Pending.Count}" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource App.EmphasisForeground}"/>
+                                        </StackPanel>
+                                    </Button>
+                                </StackPanel>
                                 <Button x:Name="MainPageCloseButton"
                                         Grid.Column="3"
                                         Classes="modal-close"
