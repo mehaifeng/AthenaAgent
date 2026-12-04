@@ -1,6 +1,8 @@
 using Athena.UI.Services;
+using Athena.UI.Services.Composer;
 using Athena.UI.Services.Interfaces;
 using Athena.UI.Services.ExecutionTimeline;
+using Athena.UI.Services.Mcp;
 
 namespace Athena.UI.ViewModels;
 
@@ -38,6 +40,11 @@ public sealed class ChatSessionFactory
     private readonly IAppForegroundProbe _foregroundProbe;
     private readonly ExecutionTimelineService _executionTimelines;
     private readonly EmbeddedBrowserViewModel _browser;
+    private readonly IComposerSuggestionService _composerSuggestionService;
+    private readonly IComposerTurnResolver _composerTurnResolver;
+    private readonly IMcpPromptHost _mcpPromptHost;
+    private readonly AppConfigurationSession _configurationSession;
+    private readonly ToolApprovalModePickerViewModel _approvalModePicker;
 
     public ChatSessionFactory(
         IChatService chatService,
@@ -64,7 +71,12 @@ public sealed class ChatSessionFactory
         ISystemNotificationService notifications,
         IAppForegroundProbe foregroundProbe,
         ExecutionTimelineService executionTimelines,
-        EmbeddedBrowserViewModel browser)
+        EmbeddedBrowserViewModel browser,
+        IComposerSuggestionService composerSuggestionService,
+        IComposerTurnResolver composerTurnResolver,
+        IMcpPromptHost mcpPromptHost,
+        AppConfigurationSession configurationSession,
+        ToolApprovalModePickerViewModel approvalModePicker)
     {
         _chatService = chatService;
         _configService = configService;
@@ -91,6 +103,11 @@ public sealed class ChatSessionFactory
         _foregroundProbe = foregroundProbe;
         _executionTimelines = executionTimelines ?? throw new System.ArgumentNullException(nameof(executionTimelines));
         _browser = browser;
+        _composerSuggestionService = composerSuggestionService ?? throw new System.ArgumentNullException(nameof(composerSuggestionService));
+        _composerTurnResolver = composerTurnResolver ?? throw new System.ArgumentNullException(nameof(composerTurnResolver));
+        _mcpPromptHost = mcpPromptHost ?? throw new System.ArgumentNullException(nameof(mcpPromptHost));
+        _configurationSession = configurationSession ?? throw new System.ArgumentNullException(nameof(configurationSession));
+        _approvalModePicker = approvalModePicker ?? throw new System.ArgumentNullException(nameof(approvalModePicker));
     }
 
     public MainConversationViewModel Create()
@@ -122,6 +139,11 @@ public sealed class ChatSessionFactory
             _notifications,
             _foregroundProbe,
             _executionTimelines,
-            _browser);
+            _browser,
+            _composerSuggestionService,
+            _composerTurnResolver,
+            _mcpPromptHost,
+            _configurationSession,
+            _approvalModePicker);
     }
 }

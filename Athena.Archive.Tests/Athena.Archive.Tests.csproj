@@ -7,6 +7,7 @@
 
   <ItemGroup>
     <Compile Remove="Stubs/AppConfig.cs" />
+    <Compile Remove="Stubs/PromptType.cs" />
     <PackageReference Include="Avalonia" Version="12.1.1" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <PackageReference Include="Cronos" Version="0.13.0" />
@@ -218,5 +219,16 @@
     <!-- 事件推导读的是气泡的渲染模型（Models 已链接），没有 Avalonia 依赖，在这里断言。 -->
     <Compile Include="../ViewModels/GameMode/PolisDeliveries.cs" Link="Source/ViewModels/GameMode/PolisDeliveries.cs" />
     <Compile Include="../ViewModels/GameMode/PolisLocale.cs" Link="Source/ViewModels/GameMode/PolisLocale.cs" />
+    <!-- Composer 输入指令与上下文引用纯服务层（零 Avalonia / ViewModel 依赖） -->
+    <Compile Include="../Models/Composer/*.cs" Link="Source/Models/Composer/%(Filename)%(Extension)" />
+    <Compile Include="../Models/PromptTemplates.cs" Link="Source/Models/PromptTemplates.cs" />
+    <Compile Include="../Models/Skills/*.cs" Link="Source/Models/Skills/%(Filename)%(Extension)" />
+    <Compile Include="../Models/Mcp/McpPromptAndResourceDescriptors.cs" Link="Source/Models/Mcp/McpPromptAndResourceDescriptors.cs" />
+    <Compile Include="../Services/Interfaces/ISkillCatalogService.cs" Link="Source/Services/Interfaces/ISkillCatalogService.cs" />
+    <Compile Include="../Services/Interfaces/IKnowledgeBaseService.cs" Link="Source/Services/Interfaces/IKnowledgeBaseService.cs" />
+    <Compile Include="../Services/Interfaces/IWorkspaceWatcherService.cs" Link="Source/Services/Interfaces/IWorkspaceWatcherService.cs" />
+    <Compile Include="../Services/Mcp/IMcpPromptAndResourceHost.cs" Link="Source/Services/Mcp/IMcpPromptAndResourceHost.cs" />
+    <Compile Include="../Services/Mcp/McpPromptResourceRegistry.cs" Link="Source/Services/Mcp/McpPromptResourceRegistry.cs" />
+    <Compile Include="../Services/Composer/*.cs" Link="Source/Services/Composer/%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

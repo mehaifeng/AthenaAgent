@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Athena.UI.Models.Composer;
 
 namespace Athena.UI.Models;
 
@@ -20,6 +21,26 @@ public class ConversationContext
     /// 为未来斜杠命令（例如 /plan 引导先调研再经 ask_user 对齐需求）提供轻量对接点。
     /// </summary>
     internal string? ActiveTurnDirective { get; set; }
+
+    /// <summary>
+    /// 本回合的工具权限策略（不落盘、Reset 时清空、Clone 时保留）。
+    /// /plan、/ask、/review 设为 <see cref="TurnToolPolicy.ReadOnlyWithClarification"/>，
+    /// 在工具声明层与 <c>ToolApprovalService</c> 审批闸门双层强制拦截写入与副作用调用。
+    /// </summary>
+    internal TurnToolPolicy TurnToolPolicy { get; set; } = TurnToolPolicy.Default;
+
+    /// <summary>
+    /// 本回合用户显式指定的 Agent Skills（通过 / 或 $ 选择；不落盘、Reset 时清空、Clone 时保留）。
+    /// 仅用于通过系统短句引导模型调用 <c>activate_skill</c> 与联动 Office 工具解锁，绝不把未受信任的 SKILL.md 正文提权进 System Prompt。
+    /// </summary>
+    internal IReadOnlyList<string> ExplicitSkillNames { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// 仅附加在本回合最后一条 user 消息请求投影尾部的只读上下文与不可信外部扩展块
+    /// （@file 清单、@diff、@kb、@mcp 资源、/mcp 提示词展开）。
+    /// 不落盘、不写入 SystemChatMessage、不进入 ApprovalUserRequests。
+    /// </summary>
+    internal string? ActiveTurnUserAppendix { get; set; }
 
     internal void RecordApprovalUserRequest(string content)
     {
@@ -168,6 +189,9 @@ public class ConversationContext
         Clear();
         ScheduledInstruction = null;
         ActiveTurnDirective = null;
+        TurnToolPolicy = TurnToolPolicy.Default;
+        ExplicitSkillNames = Array.Empty<string>();
+        ActiveTurnUserAppendix = null;
         _summary = null;
         Anchors = new List<ContextAnchorRecord>();
         ClearedToolResultIds = new List<string>();
@@ -186,6 +210,9 @@ public class ConversationContext
             WorkspaceId = WorkspaceId,
             ScheduledInstruction = ScheduledInstruction,
             ActiveTurnDirective = ActiveTurnDirective,
+            TurnToolPolicy = TurnToolPolicy,
+            ExplicitSkillNames = ExplicitSkillNames.Count == 0 ? Array.Empty<string>() : ExplicitSkillNames.ToArray(),
+            ActiveTurnUserAppendix = ActiveTurnUserAppendix,
             WorkspaceDirectoryPath = WorkspaceDirectoryPath,
             WorkspaceKnowledgeFilePath = WorkspaceKnowledgeFilePath,
             Anchors = new List<ContextAnchorRecord>(Anchors),

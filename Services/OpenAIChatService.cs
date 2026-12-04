@@ -1,4 +1,5 @@
 ﻿using Athena.UI.Models;
+using Athena.UI.Models.Composer;
 using Athena.UI.Services.Interfaces;
 using Athena.UI.Services.Context;
 using Athena.UI.Services.ModelMetadata;
@@ -524,11 +525,13 @@ public class OpenAIChatService : IChatService
         var officeToolsRelevant = OfficeToolRelevance.IsRelevant(
             context.Messages
                 .Where(m => !string.Equals(m.Role, "tool", StringComparison.OrdinalIgnoreCase))
-                .Select(m => m.Content));
+                .Select(m => m.Content)
+                .Concat(context.ExplicitSkillNames));
 
         var allowInteractiveTools = context.ScheduledInstruction is null;
+        var readOnlyTurnOnly = context.TurnToolPolicy == TurnToolPolicy.ReadOnlyWithClarification;
         var tools = (_functionRegistry?.HasFunctions == true
-                ? _functionRegistry.GetToolDefinitions(officeToolsRelevant, allowInteractiveTools).OfType<ChatTool>()
+                ? _functionRegistry.GetToolDefinitions(officeToolsRelevant, allowInteractiveTools, readOnlyTurnOnly).OfType<ChatTool>()
                 : Enumerable.Empty<ChatTool>())
             .ToArray();
         var functionCallingEnabled = tools.Length > 0;
@@ -1529,7 +1532,10 @@ public class OpenAIChatService : IChatService
                     // Enter at the actual tool call so the AsyncLocal crosses neither an iterator nor a yield.
                     using var toolApprovalScope = context.ScheduledInstruction is { } instruction
                         ? ToolApprovalContext.EnterScheduled(instruction, context.WorkspaceDirectoryPath)
-                        : ToolApprovalContext.EnterInteractive(delegatedTask, context.WorkspaceDirectoryPath);
+                        : ToolApprovalContext.EnterInteractive(
+                            delegatedTask,
+                            context.WorkspaceDirectoryPath,
+                            isReadOnlyTurn: context.TurnToolPolicy == TurnToolPolicy.ReadOnlyWithClarification);
                     void OnPtcEvent(PtcProgress item)
                     {
                         try { executionTimeline?.ObservePtc(item); }
@@ -1743,8 +1749,9 @@ public class OpenAIChatService : IChatService
         var config = _configService?.Load() ?? _config;
         var functionCallingEnabled = IsFunctionCallingEnabled();
         var allowInteractiveTools = context.ScheduledInstruction is null;
+        var readOnlyTurnOnly = context.TurnToolPolicy == TurnToolPolicy.ReadOnlyWithClarification;
         var includeClarificationPolicy = functionCallingEnabled
-            && _functionRegistry!.GetToolDefinitions(includeOfficeTools: false, allowInteractiveTools: allowInteractiveTools)
+            && _functionRegistry!.GetToolDefinitions(includeOfficeTools: false, allowInteractiveTools: allowInteractiveTools, readOnlyTurnOnly: readOnlyTurnOnly)
                 .OfType<ChatTool>()
                 .Any(tool => ToolRiskClassifier.IsUserInteractionChannel(tool.FunctionName));
         var baseSystemPrompt = BuildBaseSystemPrompt(
@@ -1797,6 +1804,14 @@ public class OpenAIChatService : IChatService
         if (!string.IsNullOrWhiteSpace(context.ActiveTurnDirective))
         {
             baseSystemParts.Add(context.ActiveTurnDirective.Trim());
+        }
+        if (enableSkills && context.ExplicitSkillNames.Count > 0)
+        {
+            var explicitSkillsDirective = PromptTemplates.BuildExplicitSkillsDirective(context.ExplicitSkillNames);
+            if (!string.IsNullOrWhiteSpace(explicitSkillsDirective))
+            {
+                baseSystemParts.Add(explicitSkillsDirective);
+            }
         }
         baseSystemParts.Add(GetPlatformContextMessage(functionCallingEnabled));
         var mcpServerDiscoveryPrompt = BuildMcpServerDiscoveryPrompt(enableMcp);
@@ -1891,8 +1906,19 @@ public class OpenAIChatService : IChatService
             : new HashSet<string>(context.ClearedToolResultIds, StringComparer.Ordinal);
         var clearedToolNames = clearedToolResults == null ? null : ToolResultClearing.BuildToolNameIndex(context.Messages);
 
-        foreach (var msg in context.Messages)
+        var lastUserMessageIndex = -1;
+        for (var i = context.Messages.Count - 1; i >= 0; i--)
         {
+            if (string.Equals(context.Messages[i].Role, "user", StringComparison.OrdinalIgnoreCase))
+            {
+                lastUserMessageIndex = i;
+                break;
+            }
+        }
+
+        for (var messageIndex = 0; messageIndex < context.Messages.Count; messageIndex++)
+        {
+            var msg = context.Messages[messageIndex];
             cancellationToken.ThrowIfCancellationRequested();
             switch (msg.Role)
             {
@@ -1901,7 +1927,11 @@ public class OpenAIChatService : IChatService
                         ? BuildTimestampPrefix(msg.Timestamp)
                         : string.Empty;
                     // 附件只注入系统元数据；内容由模型根据任务通过可用工具或 Skill 按需读取。
-                    var userText = timestamp + msg.Content + BuildAttachmentManifest(msg, imageProjection.IncludeImagePaths);
+                    var appendix = messageIndex == lastUserMessageIndex
+                                   && !string.IsNullOrWhiteSpace(context.ActiveTurnUserAppendix)
+                        ? "\n\n" + context.ActiveTurnUserAppendix.Trim()
+                        : string.Empty;
+                    var userText = timestamp + msg.Content + BuildAttachmentManifest(msg, imageProjection.IncludeImagePaths) + appendix;
                     if (imageProjection.IncludeImageBinary && HasImageAttachment(msg))
                     {
                         messages.Add(CreateUserMessageWithAttachments(userText, msg));

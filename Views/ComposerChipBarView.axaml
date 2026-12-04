@@ -1,0 +1,156 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Athena.UI.ViewModels"
+             xmlns:cm="using:Athena.UI.Models.Composer"
+             xmlns:loc="using:Athena.UI.Markup"
+             x:Class="Athena.UI.Views.ComposerChipBarView"
+             x:Name="ChipBarRoot"
+             x:DataType="vm:ComposerCommandViewModel">
+    <UserControl.Styles>
+        <Style Selector="Border.composer-mode-chip">
+            <Setter Property="Background" Value="{DynamicResource App.SelectedBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.EmphasisForeground}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="12"/>
+            <Setter Property="Padding" Value="8,3"/>
+            <Setter Property="Margin" Value="0,0,6,6"/>
+        </Style>
+        <Style Selector="Border.composer-ref-chip">
+            <Setter Property="Background" Value="{DynamicResource SemiGrey0}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource SemiGreyLowBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="12"/>
+            <Setter Property="Padding" Value="8,3"/>
+            <Setter Property="Margin" Value="0,0,6,6"/>
+        </Style>
+        <Style Selector="Button.chip-close">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="2"/>
+            <Setter Property="MinWidth" Value="0"/>
+            <Setter Property="MinHeight" Value="0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style Selector="Border.composer-feedback">
+            <Setter Property="Background" Value="{DynamicResource SemiGrey0}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource SemiGreyLowBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="5"/>
+            <Setter Property="Padding" Value="8,4"/>
+            <Setter Property="Margin" Value="0,0,0,6"/>
+        </Style>
+        <Style Selector="Border.composer-feedback.error">
+            <Setter Property="BorderBrush" Value="{DynamicResource SemiRed6}"/>
+        </Style>
+    </UserControl.Styles>
+
+    <StackPanel Spacing="0">
+        <!-- 待发送芯片条：激活模式徽章 + 技能/MCP/上下文引用芯片 -->
+        <WrapPanel x:Name="ComposerChipsWrapPanel"
+                   Orientation="Horizontal"
+                   IsVisible="{Binding HasAnyChips}">
+            <!-- 单一互斥的回合模式芯片（/plan、/ask、/review） -->
+            <Border x:Name="ActiveModeChipBorder"
+                    Classes="composer-mode-chip"
+                    IsVisible="{Binding HasActiveModeChip}"
+                    ToolTip.Tip="{Binding ActiveModeChip.Detail}">
+                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                    <PathIcon Width="12" Height="12"
+                              IsVisible="{Binding HasActiveModeChip}"
+                              Data="{Binding ActiveModeChip.IconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}, FallbackValue={StaticResource AthenaIconPlanMode}}"
+                              Foreground="{DynamicResource App.EmphasisForeground}"/>
+                    <TextBlock Text="{Binding ActiveModeChip.Label}"
+                               FontSize="{DynamicResource App.FontSize.Caption}"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource App.TextPrimary}"
+                               VerticalAlignment="Center"/>
+                    <TextBlock Text="{loc:Loc Composer.Chip.ReadOnlyBadge}"
+                               FontSize="{DynamicResource App.FontSize.Caption}"
+                               Foreground="{DynamicResource App.TextMuted}"
+                               VerticalAlignment="Center"/>
+                    <Button x:Name="ClearActiveModeButton"
+                            Classes="chip-close"
+                            Command="{Binding ClearActiveModeChipCommand}"
+                            ToolTip.Tip="{loc:Loc Composer.Chip.Remove}"
+                            AutomationProperties.Name="{loc:Loc Composer.Chip.Remove}">
+                        <PathIcon Data="{StaticResource AthenaIconClose}" Width="10" Height="10"
+                                  Foreground="{DynamicResource App.TextMuted}"/>
+                    </Button>
+                </StackPanel>
+            </Border>
+
+            <!-- 多枚挂起引用/技能/MCP Prompt 芯片 -->
+            <ItemsControl x:Name="PendingChipsItemsControl"
+                          ItemsSource="{Binding PendingChips}"
+                          IsVisible="{Binding HasPendingChips}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <WrapPanel Orientation="Horizontal"/>
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="cm:ComposerChipItem">
+                        <Border Classes="composer-ref-chip"
+                                ToolTip.Tip="{Binding Detail}">
+                            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                <PathIcon Width="12" Height="12"
+                                          Data="{Binding IconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"
+                                          Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                <TextBlock Text="{Binding Label}"
+                                           FontSize="{DynamicResource App.FontSize.Caption}"
+                                           Foreground="{DynamicResource App.TextPrimary}"
+                                           MaxWidth="220"
+                                           TextTrimming="CharacterEllipsis"
+                                           VerticalAlignment="Center"/>
+                                <Button Classes="chip-close"
+                                        Command="{Binding #ChipBarRoot.((vm:ComposerCommandViewModel)DataContext).RemovePendingChipCommand}"
+                                        CommandParameter="{Binding}"
+                                        ToolTip.Tip="{loc:Loc Composer.Chip.Remove}"
+                                        AutomationProperties.Name="{loc:Loc Composer.Chip.Remove}">
+                                    <PathIcon Data="{StaticResource AthenaIconClose}" Width="10" Height="10"
+                                              Foreground="{DynamicResource App.TextMuted}"/>
+                                </Button>
+                            </StackPanel>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </WrapPanel>
+
+        <!-- 命令执行/校验轻量内联反馈条 -->
+        <Border x:Name="CommandFeedbackBanner"
+                Classes="composer-feedback"
+                Classes.error="{Binding CommandFeedbackIsError}"
+                IsVisible="{Binding HasCommandFeedback}">
+            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
+                <PathIcon Grid.Column="0"
+                          Data="{StaticResource AthenaIconWarning}"
+                          IsVisible="{Binding CommandFeedbackIsError}"
+                          Width="12" Height="12"
+                          Foreground="{DynamicResource SemiRed6}"
+                          VerticalAlignment="Center"/>
+                <PathIcon Grid.Column="0"
+                          Data="{StaticResource AthenaIconInfo}"
+                          IsVisible="{Binding !CommandFeedbackIsError}"
+                          Width="12" Height="12"
+                          Foreground="{DynamicResource App.IconAccentForeground}"
+                          VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="1"
+                           x:Name="CommandFeedbackText"
+                           Text="{Binding CommandFeedbackMessage}"
+                           FontSize="{DynamicResource App.FontSize.Caption}"
+                           Foreground="{DynamicResource App.TextPrimary}"
+                           TextWrapping="Wrap"
+                           VerticalAlignment="Center"/>
+                <Button Grid.Column="2"
+                        Classes="chip-close"
+                        Command="{Binding ClearFeedbackCommand}"
+                        ToolTip.Tip="{loc:Loc Common.Close}"
+                        AutomationProperties.Name="{loc:Loc Common.Close}">
+                    <PathIcon Data="{StaticResource AthenaIconClose}" Width="10" Height="10"
+                              Foreground="{DynamicResource App.TextMuted}"/>
+                </Button>
+            </Grid>
+        </Border>
+    </StackPanel>
+</UserControl>

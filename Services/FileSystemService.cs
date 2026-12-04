@@ -1110,6 +1110,13 @@ public class FileSystemService : IFileSystemService
         return fullPath;
     }
 
+    public string GetAbsoluteSecureDirectoryPath(string path)
+    {
+        var fullPath = Path.GetFullPath(ExpandPath(path));
+        ValidatePathAndSecurity(fullPath, false, isDirectoryOperation: true, enforceSizeLimit: false);
+        return fullPath;
+    }
+
     public string GetAbsoluteSecureWritePath(string path, long estimatedSizeBytes = 0)
     {
         var fullPath = Path.GetFullPath(ExpandPath(path));

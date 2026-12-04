@@ -1,0 +1,121 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Athena.UI.ViewModels"
+             xmlns:cm="using:Athena.UI.Models.Composer"
+             xmlns:loc="using:Athena.UI.Markup"
+             x:Class="Athena.UI.Views.ComposerCommandOverlayView"
+             x:DataType="vm:ComposerCommandViewModel">
+    <UserControl.Styles>
+        <Style Selector="ListBox.composer-suggestions ListBoxItem">
+            <Setter Property="Padding" Value="10,7"/>
+            <Setter Property="Margin" Value="4,1"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Focusable" Value="False"/>
+        </Style>
+        <Style Selector="ListBox.composer-suggestions ListBoxItem:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource App.HoverOverlay}"/>
+        </Style>
+        <Style Selector="ListBox.composer-suggestions ListBoxItem:selected /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource App.SelectedBackground}"/>
+        </Style>
+    </UserControl.Styles>
+
+    <Border x:Name="ComposerCommandPopupBorder"
+            Background="{DynamicResource App.PanelVeilBrush}"
+            BorderBrush="{DynamicResource App.SurfaceBorder}"
+            BorderThickness="1"
+            CornerRadius="8"
+            BoxShadow="0 4 20 0 #33000000"
+            ClipToBounds="True"
+            MaxHeight="300">
+        <Grid RowDefinitions="Auto,*">
+            <!-- 顶栏：分组说明与键盘操作提示 -->
+            <Border Grid.Row="0"
+                    Background="{DynamicResource App.SectionBg}"
+                    BorderBrush="{DynamicResource App.SurfaceBorder}"
+                    BorderThickness="0,0,0,1"
+                    Padding="12,6">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <TextBlock Grid.Column="0"
+                               x:Name="PopupHeaderTextBlock"
+                               Text="{Binding PopupHeaderText}"
+                               FontSize="{DynamicResource App.FontSize.Caption}"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource App.TextSecondary}"
+                               VerticalAlignment="Center"/>
+                    <TextBlock Grid.Column="1"
+                               Text="{loc:Loc Composer.Popup.KeyHints}"
+                               FontSize="{DynamicResource App.FontSize.Caption}"
+                               Foreground="{DynamicResource App.TextMuted}"
+                               VerticalAlignment="Center"/>
+                </Grid>
+            </Border>
+
+            <!-- 建议列表 -->
+            <Grid Grid.Row="1">
+                <ListBox x:Name="SuggestionsListBox"
+                         Classes="composer-suggestions"
+                         ItemsSource="{Binding Suggestions}"
+                         SelectedIndex="{Binding SelectedIndex, Mode=TwoWay}"
+                         IsVisible="{Binding !HasEmptySuggestionsHint}"
+                         Focusable="False"
+                         Background="Transparent"
+                         BorderThickness="0"
+                         Padding="0,4"
+                         MaxHeight="260"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="cm:ComposerSuggestionItem">
+                            <Grid ColumnDefinitions="Auto,*,Auto"
+                                  ColumnSpacing="8"
+                                  Background="Transparent"
+                                  PointerPressed="OnSuggestionItemPointerPressed">
+                                <PathIcon Grid.Column="0"
+                                          Width="14" Height="14"
+                                          VerticalAlignment="Center"
+                                          Data="{Binding IconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"
+                                          Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <TextBlock Text="{Binding PrimaryText}"
+                                                   FontWeight="SemiBold"
+                                                   FontSize="{DynamicResource App.FontSize.Body}"
+                                                   Foreground="{DynamicResource App.TextPrimary}"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding SecondaryText}"
+                                                   IsVisible="{Binding SecondaryText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                                   FontSize="{DynamicResource App.FontSize.Caption}"
+                                                   Foreground="{DynamicResource App.TextMuted}"
+                                                   VerticalAlignment="Center"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding Description}"
+                                               IsVisible="{Binding Description, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                               FontSize="{DynamicResource App.FontSize.Caption}"
+                                               Foreground="{DynamicResource App.TextSecondary}"
+                                               TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                                <TextBlock Grid.Column="2"
+                                           IsVisible="{Binding IsDisabled}"
+                                           Text="{loc:Loc Composer.Popup.UnavailableBadge}"
+                                           FontSize="{DynamicResource App.FontSize.Caption}"
+                                           Foreground="{DynamicResource App.TextMuted}"
+                                           VerticalAlignment="Center"/>
+                            </Grid>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+
+                <!-- 空匹配提示 -->
+                <TextBlock x:Name="EmptySuggestionsText"
+                           IsVisible="{Binding HasEmptySuggestionsHint}"
+                           Text="{Binding EmptySuggestionsHint}"
+                           Foreground="{DynamicResource App.TextMuted}"
+                           FontSize="{DynamicResource App.FontSize.Caption}"
+                           Padding="14,12"
+                           TextWrapping="Wrap"/>
+            </Grid>
+        </Grid>
+    </Border>
+</UserControl>

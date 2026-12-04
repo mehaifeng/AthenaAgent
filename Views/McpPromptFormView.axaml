@@ -1,0 +1,108 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Athena.UI.ViewModels"
+             xmlns:loc="using:Athena.UI.Markup"
+             x:Class="Athena.UI.Views.McpPromptFormView"
+             x:DataType="vm:ComposerCommandViewModel">
+    <Border x:Name="McpPromptFormCard"
+            Background="{DynamicResource App.PanelVeilBrush}"
+            BorderBrush="{DynamicResource App.SurfaceBorder}"
+            BorderThickness="1"
+            CornerRadius="8"
+            ClipToBounds="True">
+        <Grid RowDefinitions="Auto,*,Auto">
+            <!-- 标题栏 -->
+            <Border Grid.Row="0"
+                    Background="{DynamicResource App.SectionBg}"
+                    BorderBrush="{DynamicResource App.SurfaceBorder}"
+                    BorderThickness="0,0,0,1"
+                    Padding="12,8">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                    <PathIcon Grid.Column="0"
+                              Data="{StaticResource AthenaIconMcpPrompt}"
+                              Width="14" Height="14"
+                              Foreground="{DynamicResource App.EmphasisForeground}"/>
+                    <StackPanel Grid.Column="1" Spacing="2">
+                        <TextBlock x:Name="McpPromptFormTitleText"
+                                   Text="{Binding PromptFormTitle}"
+                                   FontWeight="SemiBold"
+                                   FontSize="{DynamicResource App.FontSize.Body}"
+                                   Foreground="{DynamicResource App.TextPrimary}"/>
+                        <TextBlock Text="{Binding PromptFormDescription}"
+                                   IsVisible="{Binding PromptFormDescription, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                   FontSize="{DynamicResource App.FontSize.Caption}"
+                                   Foreground="{DynamicResource App.TextSecondary}"
+                                   TextWrapping="Wrap"/>
+                    </StackPanel>
+                    <Button Grid.Column="2"
+                            Command="{Binding CancelPromptFormCommand}"
+                            Padding="4"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            ToolTip.Tip="{loc:Loc Common.Cancel}"
+                            AutomationProperties.Name="{loc:Loc Common.Cancel}">
+                        <PathIcon Data="{StaticResource AthenaIconClose}" Width="12" Height="12"
+                                  Foreground="{DynamicResource App.TextMuted}"/>
+                    </Button>
+                </Grid>
+            </Border>
+
+            <!-- 参数输入列表 -->
+            <ScrollViewer Grid.Row="1" MaxHeight="220">
+                <StackPanel Margin="12,10" Spacing="8">
+                    <ItemsControl x:Name="McpPromptFieldsList" ItemsSource="{Binding PromptFormFields}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:McpPromptArgumentFieldViewModel">
+                                <StackPanel Spacing="3" Margin="0,0,0,8">
+                                    <StackPanel Orientation="Horizontal" Spacing="4">
+                                        <TextBlock Text="{Binding DisplayName}"
+                                                   FontWeight="SemiBold"
+                                                   FontSize="{DynamicResource App.FontSize.Caption}"
+                                                   Foreground="{DynamicResource App.TextPrimary}"/>
+                                        <TextBlock Text="*"
+                                                   IsVisible="{Binding IsRequired}"
+                                                   FontWeight="Bold"
+                                                   FontSize="{DynamicResource App.FontSize.Caption}"
+                                                   Foreground="{DynamicResource SemiRed6}"/>
+                                        <TextBlock Text="{Binding Description}"
+                                                   IsVisible="{Binding HasDescription}"
+                                                   FontSize="{DynamicResource App.FontSize.Caption}"
+                                                   Foreground="{DynamicResource App.TextMuted}"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                    <TextBox Text="{Binding Value}"
+                                             PlaceholderText="{Binding Name}"
+                                             FontSize="{DynamicResource App.FontSize.Body}"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <TextBlock x:Name="McpPromptFormErrorText"
+                               IsVisible="{Binding HasPromptFormError}"
+                               Text="{Binding PromptFormError}"
+                               Foreground="{DynamicResource SemiRed6}"
+                               FontSize="{DynamicResource App.FontSize.Caption}"
+                               TextWrapping="Wrap"/>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- 底部操作栏 -->
+            <Border Grid.Row="2"
+                    Background="{DynamicResource App.SectionBg}"
+                    BorderBrush="{DynamicResource App.SurfaceBorder}"
+                    BorderThickness="0,1,0,0"
+                    Padding="12,8">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                    <Button x:Name="McpPromptCancelButton"
+                            Content="{loc:Loc Common.Cancel}"
+                            Command="{Binding CancelPromptFormCommand}"/>
+                    <Button x:Name="McpPromptConfirmButton"
+                            Content="{loc:Loc Composer.McpForm.Confirm}"
+                            Theme="{StaticResource AccentButtonTheme}"
+                            Command="{Binding ConfirmPromptFormCommand}"/>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Border>
+</UserControl>

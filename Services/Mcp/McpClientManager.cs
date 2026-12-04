@@ -17,17 +17,29 @@ namespace Athena.UI.Services.Mcp;
 /// 管理所有 MCP 服务器（stdio）的生命周期，并实现 <see cref="IMcpToolHost"/>。
 /// 单实例、线程安全：外部调用 StartAsync/StopAsync 触发进程连接与释放；主模型经 DiscoveryFunctions 访问只读快照。
 /// </summary>
-public sealed class McpClientManager : IMcpToolHost, IMcpServerController, IAsyncDisposable
+public sealed class McpClientManager : IMcpToolHost, IMcpPromptHost, IMcpResourceHost, IMcpServerController, IAsyncDisposable
 {
+    public const int MaxPromptExpandedChars = 40_000;
+    public const int MaxResourceReadChars = 24_000;
+    private static readonly TimeSpan PromptAndResourceTimeout = TimeSpan.FromSeconds(15);
+
     private readonly McpToolRegistry _registry;
+    private readonly McpPromptResourceRegistry _promptResourceRegistry;
     private readonly ILogger _logger;
     private readonly Dictionary<string, McpClient> _clients = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _mutex = new(1, 1);
 
-    public McpClientManager(McpToolRegistry registry, ILogger logger)
+    public McpClientManager(McpToolRegistry registry, ILogger logger, McpPromptResourceRegistry? promptResourceRegistry = null)
     {
         _registry = registry;
+        _promptResourceRegistry = promptResourceRegistry ?? new McpPromptResourceRegistry();
         _logger = logger.ForContext<McpClientManager>();
+    }
+
+    public event EventHandler? CatalogChanged
+    {
+        add => _promptResourceRegistry.CatalogChanged += value;
+        remove => _promptResourceRegistry.CatalogChanged -= value;
     }
 
     public IReadOnlyList<McpToolDescriptor> ListTools(string? serverFilter = null)
@@ -35,6 +47,92 @@ public sealed class McpClientManager : IMcpToolHost, IMcpServerController, IAsyn
 
     public McpToolDescriptor? Find(string fullyQualifiedName)
         => _registry.Find(fullyQualifiedName);
+
+    public IReadOnlyList<McpPromptDescriptor> ListPrompts(string? serverFilter = null)
+        => _promptResourceRegistry.SnapshotPrompts(serverFilter);
+
+    public McpPromptDescriptor? FindPrompt(string server, string promptName)
+        => _promptResourceRegistry.FindPrompt(server, promptName);
+
+    public IReadOnlyList<McpResourceDescriptor> ListResources(string? serverFilter = null)
+        => _promptResourceRegistry.SnapshotResources(serverFilter);
+
+    public McpResourceDescriptor? FindResource(string server, string uri)
+        => _promptResourceRegistry.FindResource(server, uri);
+
+    public async Task<McpPromptExecutionResult> GetPromptAsync(
+        string server,
+        string promptName,
+        IReadOnlyDictionary<string, string>? arguments,
+        CancellationToken cancellationToken)
+    {
+        McpClient? client;
+        await _mutex.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try { _clients.TryGetValue(server, out client); }
+        finally { _mutex.Release(); }
+
+        if (client is null)
+        {
+            _logger.Warning("MCP prompt get failed: server not connected, Server={Server}, Prompt={Prompt}", server, promptName);
+            return new McpPromptExecutionResult(true, null, $"Server `{server}` is not connected.", false);
+        }
+
+        IReadOnlyDictionary<string, object?>? boxedArgs = arguments is { Count: > 0 }
+            ? arguments.ToDictionary(pair => pair.Key, pair => (object?)pair.Value, StringComparer.Ordinal)
+            : null;
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(PromptAndResourceTimeout);
+            var result = await client.GetPromptAsync(promptName, boxedArgs, cancellationToken: timeoutCts.Token).ConfigureAwait(false);
+            var (text, truncated) = RenderPromptMessages(result, MaxPromptExpandedChars);
+            return new McpPromptExecutionResult(false, result.Description, text, truncated);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(ex, "MCP prompt get failed: Server={Server}, Prompt={Prompt}", server, promptName);
+            return new McpPromptExecutionResult(true, null, $"Prompt execution failed: {SummarizeError(ex)}", false);
+        }
+    }
+
+    public async Task<McpResourceReadResult> ReadResourceAsync(
+        string server,
+        string uri,
+        CancellationToken cancellationToken)
+    {
+        McpClient? client;
+        await _mutex.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try { _clients.TryGetValue(server, out client); }
+        finally { _mutex.Release(); }
+
+        if (client is null)
+        {
+            _logger.Warning("MCP resource read failed: server not connected, Server={Server}, Uri={Uri}", server, uri);
+            return new McpResourceReadResult(true, uri, null, $"Server `{server}` is not connected.", false);
+        }
+
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(PromptAndResourceTimeout);
+            var result = await client.ReadResourceAsync(uri, cancellationToken: timeoutCts.Token).ConfigureAwait(false);
+            var (content, mimeType, truncated) = RenderResourceContents(result, MaxResourceReadChars);
+            return new McpResourceReadResult(false, uri, mimeType, content, truncated);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(ex, "MCP resource read failed: Server={Server}, Uri={Uri}", server, uri);
+            return new McpResourceReadResult(true, uri, null, $"Resource read failed: {SummarizeError(ex)}", false);
+        }
+    }
 
     public async Task<McpCallResult> CallToolAsync(string fullyQualifiedName, JsonElement arguments, CancellationToken cancellationToken)
     {
@@ -101,6 +199,11 @@ public sealed class McpClientManager : IMcpToolHost, IMcpServerController, IAsyn
 
             _registry.ReplaceServerTools(config.Name, descriptors);
 
+            var promptDescriptors = await DiscoverPromptsSafelyAsync(client, config.Name, connectCts.Token).ConfigureAwait(false);
+            var resourceDescriptors = await DiscoverResourcesSafelyAsync(client, config.Name, connectCts.Token).ConfigureAwait(false);
+            _promptResourceRegistry.ReplaceServerPrompts(config.Name, promptDescriptors);
+            _promptResourceRegistry.ReplaceServerResources(config.Name, resourceDescriptors);
+
             await _mutex.WaitAsync(cancellationToken).ConfigureAwait(false);
             try { _clients[config.Name] = client; }
             finally { _mutex.Release(); }
@@ -108,13 +211,16 @@ public sealed class McpClientManager : IMcpToolHost, IMcpServerController, IAsyn
             SetStatus(config, McpConnectionStatus.Connected,
                 string.Format(Loc("Config.Mcp.Status.Connected", "已发现 {0} 个工具"), descriptors.Count),
                 descriptors.Count);
-            _logger.Information("MCP server {Server} connected; discovered {Count} tool(s)", config.Name, descriptors.Count);
+            _logger.Information(
+                "MCP server {Server} connected; discovered {ToolCount} tool(s), {PromptCount} prompt(s), {ResourceCount} resource(s)",
+                config.Name, descriptors.Count, promptDescriptors.Count, resourceDescriptors.Count);
             return true;
         }
         catch (Exception ex)
         {
             _logger.Error(ex, "MCP server {Server} connection failed", config.Name);
             _registry.RemoveServer(config.Name);
+            _promptResourceRegistry.RemoveServer(config.Name);
             SetStatus(config, McpConnectionStatus.Failed, SummarizeError(ex), 0);
             return false;
         }
@@ -132,6 +238,7 @@ public sealed class McpClientManager : IMcpToolHost, IMcpServerController, IAsyn
         finally { _mutex.Release(); }
 
         _registry.RemoveServer(serverName);
+        _promptResourceRegistry.RemoveServer(serverName);
 
         if (client is not null)
         {
@@ -246,5 +353,136 @@ public sealed class McpClientManager : IMcpToolHost, IMcpServerController, IAsyn
             else sb.AppendLine($"[{block.Type}]");
         }
         return sb.ToString().TrimEnd();
+    }
+
+    private async Task<List<McpPromptDescriptor>> DiscoverPromptsSafelyAsync(
+        McpClient client, string serverName, CancellationToken cancellationToken)
+    {
+        if (client.ServerCapabilities?.Prompts is null) return [];
+        try
+        {
+            var prompts = await client.ListPromptsAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+            return prompts.Select(p => new McpPromptDescriptor(
+                Server: serverName,
+                Name: p.Name,
+                Title: p.Title,
+                Description: p.Description ?? string.Empty,
+                Arguments: (p.ProtocolPrompt.Arguments ?? [])
+                    .Select(a => new McpPromptArgumentDescriptor(
+                        Name: a.Name,
+                        Title: a.Title,
+                        Description: a.Description,
+                        Required: a.Required == true))
+                    .ToArray())).ToList();
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(ex, "MCP server {Server} prompt discovery failed; continuing with tools only", serverName);
+            return [];
+        }
+    }
+
+    private async Task<List<McpResourceDescriptor>> DiscoverResourcesSafelyAsync(
+        McpClient client, string serverName, CancellationToken cancellationToken)
+    {
+        if (client.ServerCapabilities?.Resources is null) return [];
+        try
+        {
+            var resources = await client.ListResourcesAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+            return resources.Select(r => new McpResourceDescriptor(
+                Server: serverName,
+                Uri: r.Uri,
+                Name: string.IsNullOrWhiteSpace(r.Name) ? r.Uri : r.Name,
+                Title: r.Title,
+                Description: r.Description ?? string.Empty,
+                MimeType: r.MimeType)).ToList();
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(ex, "MCP server {Server} resource discovery failed; continuing without resources", serverName);
+            return [];
+        }
+    }
+
+    internal static (string Text, bool Truncated) RenderPromptMessages(GetPromptResult result, int maxChars)
+    {
+        var sb = new StringBuilder();
+        if (!string.IsNullOrWhiteSpace(result.Description))
+        {
+            sb.AppendLine($"Description: {result.Description.Trim()}");
+        }
+
+        if (result.Messages is not null)
+        {
+            foreach (var msg in result.Messages)
+            {
+                sb.Append('[').Append(msg.Role.ToString().ToLowerInvariant()).AppendLine("]");
+                AppendContentBlock(sb, msg.Content);
+                sb.AppendLine();
+            }
+        }
+
+        return TruncateBounded(sb.ToString().TrimEnd(), maxChars);
+    }
+
+    internal static (string Content, string? MimeType, bool Truncated) RenderResourceContents(ReadResourceResult result, int maxChars)
+    {
+        var sb = new StringBuilder();
+        string? firstMime = null;
+        if (result.Contents is not null)
+        {
+            foreach (var item in result.Contents)
+            {
+                firstMime ??= item.MimeType;
+                if (item is TextResourceContents text && !string.IsNullOrEmpty(text.Text))
+                {
+                    sb.AppendLine(text.Text);
+                }
+                else if (item is BlobResourceContents blob)
+                {
+                    var byteLen = blob.Blob.Length;
+                    sb.AppendLine($"[binary resource omitted: mime={blob.MimeType ?? "application/octet-stream"}, base64_chars={byteLen}]");
+                }
+                else
+                {
+                    sb.AppendLine($"[resource content omitted: uri={item.Uri}]");
+                }
+            }
+        }
+
+        var (bounded, truncated) = TruncateBounded(sb.ToString().TrimEnd(), maxChars);
+        return (bounded, firstMime, truncated);
+    }
+
+    private static void AppendContentBlock(StringBuilder sb, ContentBlock? block)
+    {
+        switch (block)
+        {
+            case null:
+                break;
+            case TextContentBlock text:
+                sb.AppendLine(text.Text);
+                break;
+            case EmbeddedResourceBlock embedded when embedded.Resource is TextResourceContents textRes:
+                sb.AppendLine($"[embedded resource: {textRes.Uri}]");
+                sb.AppendLine(textRes.Text);
+                break;
+            case EmbeddedResourceBlock embedded:
+                sb.AppendLine($"[embedded binary resource omitted: uri={embedded.Resource?.Uri}, mime={embedded.Resource?.MimeType}]");
+                break;
+            case ResourceLinkBlock link:
+                sb.AppendLine($"[resource link: {link.Name} ({link.Uri})]");
+                break;
+            default:
+                sb.AppendLine($"[{block.Type} content omitted]");
+                break;
+        }
+    }
+
+    private static (string Text, bool Truncated) TruncateBounded(string text, int maxChars)
+    {
+        if (text.Length <= maxChars) return (text, false);
+        var cut = char.IsHighSurrogate(text[maxChars - 1]) ? maxChars - 1 : maxChars;
+        return (text[..cut] + $"\n…[truncated from {text.Length:N0} chars to {maxChars:N0} chars]", true);
     }
 }

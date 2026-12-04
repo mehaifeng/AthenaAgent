@@ -1032,7 +1032,10 @@ public class FunctionRegistry : IFunctionRegistry
         => GetToolDefinitions(includeOfficeTools, allowInteractiveTools: true);
 
     public IEnumerable<object> GetToolDefinitions(bool includeOfficeTools, bool allowInteractiveTools)
-        => FilterTools(_tools, includeOfficeTools, allowInteractiveTools);
+        => FilterTools(_tools, includeOfficeTools, allowInteractiveTools, readOnlyTurnOnly: false);
+
+    public IEnumerable<object> GetToolDefinitions(bool includeOfficeTools, bool allowInteractiveTools, bool readOnlyTurnOnly)
+        => FilterTools(_tools, includeOfficeTools, allowInteractiveTools, readOnlyTurnOnly);
 
     /// <summary>
     /// 按名单取工具（子代理预设、知识库维护）。名单是调用方明确挑好的，
@@ -1170,7 +1173,7 @@ public class FunctionRegistry : IFunctionRegistry
         return result;
     }
 
-    private IEnumerable<object> FilterTools(IEnumerable<object> tools, bool includeOfficeTools, bool allowInteractiveTools = true)
+    private IEnumerable<object> FilterTools(IEnumerable<object> tools, bool includeOfficeTools, bool allowInteractiveTools = true, bool readOnlyTurnOnly = false)
     {
         var config = _configService?.Load();
 
@@ -1188,6 +1191,9 @@ public class FunctionRegistry : IFunctionRegistry
                 yield return tool;
                 continue;
             }
+
+            if (readOnlyTurnOnly && !ToolRiskClassifier.IsAllowedInReadOnlyTurn(chatTool.FunctionName))
+                continue;
 
             if (!allowInteractiveTools && ToolRiskClassifier.IsUserInteractionChannel(chatTool.FunctionName))
                 continue;

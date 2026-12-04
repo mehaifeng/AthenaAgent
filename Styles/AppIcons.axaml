@@ -115,6 +115,15 @@
     <StaticResource x:Key="AthenaIconSubAgents" ResourceKey="CoreIconGroup"/>
     <StaticResource x:Key="AthenaIconClarification" ResourceKey="CoreIconCommentSquare"/>
 
+    <!-- Composer slash commands and context references -->
+    <StaticResource x:Key="AthenaIconCommandSlash" ResourceKey="CoreIconCode"/>
+    <StaticResource x:Key="AthenaIconPlanMode" ResourceKey="CoreIconListRich"/>
+    <StaticResource x:Key="AthenaIconAskMode" ResourceKey="CoreIconCommentSquare"/>
+    <StaticResource x:Key="AthenaIconReviewMode" ResourceKey="CoreIconFindInPage"/>
+    <StaticResource x:Key="AthenaIconMcpPrompt" ResourceKey="CoreIconPuzzle"/>
+    <StaticResource x:Key="AthenaIconMcpResource" ResourceKey="CoreIconLinkAlt"/>
+    <StaticResource x:Key="AthenaIconGitDiff" ResourceKey="CoreIconFork"/>
+
     <!-- cron scheduling: the clock marks both the task itself and the sessions it opens -->
     <StaticResource x:Key="AthenaIconScheduledRun" ResourceKey="CoreIconAlarm"/>
     <StaticResource x:Key="AthenaIconTaskRunNow" ResourceKey="CoreIconMediaPlay"/>

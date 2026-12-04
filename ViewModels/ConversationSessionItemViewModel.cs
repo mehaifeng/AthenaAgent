@@ -38,6 +38,7 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
     public event EventHandler? ExportRequested;
     public event EventHandler? PinChanged;
     public event EventHandler<MessageForkRequestedEventArgs>? MessageForkRequested;
+    public event EventHandler? NewConversationRequested;
 
     public ConversationSessionItemViewModel(
         MainConversationViewModel chat,
@@ -105,6 +106,8 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
         chat.Messages.CollectionChanged += OnMessagesChanged;
         chat.PersistenceStateChanged += OnPersistenceStateChanged;
         chat.MessageForkRequested += OnChatMessageForkRequested;
+        chat.NewConversationRequested += OnChatNewConversationRequested;
+        chat.SessionForkRequested += OnChatSessionForkRequested;
         chat.AttachCompressionCommitter(this);
     }
 
@@ -523,6 +526,12 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
     private void OnChatMessageForkRequested(object? sender, MessageForkRequestedEventArgs e) =>
         MessageForkRequested?.Invoke(this, e);
 
+    private void OnChatNewConversationRequested(object? sender, EventArgs e) =>
+        NewConversationRequested?.Invoke(this, EventArgs.Empty);
+
+    private void OnChatSessionForkRequested(object? sender, EventArgs e) =>
+        ForkRequested?.Invoke(this, EventArgs.Empty);
+
     private async Task PersistObservedAsync()
     {
         try
@@ -772,6 +781,8 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
             _chat.Messages.CollectionChanged -= OnMessagesChanged;
             _chat.PersistenceStateChanged -= OnPersistenceStateChanged;
             _chat.MessageForkRequested -= OnChatMessageForkRequested;
+            _chat.NewConversationRequested -= OnChatNewConversationRequested;
+            _chat.SessionForkRequested -= OnChatSessionForkRequested;
             _chat.Dispose();
         }
         _saveDebounce?.Cancel();

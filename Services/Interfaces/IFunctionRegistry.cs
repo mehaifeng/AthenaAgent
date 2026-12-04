@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Athena.UI.Models;
@@ -86,6 +87,17 @@ public interface IFunctionRegistry
     /// </summary>
     IEnumerable<object> GetToolDefinitions(bool includeOfficeTools, bool allowInteractiveTools)
         => GetToolDefinitions(includeOfficeTools);
+
+    /// <summary>
+    /// 在交互可见性基础上，按只读回合约束过滤掉全部非只读/副作用工具（/plan、/ask、/review）。
+    /// 默认回退双参版本并按 <see cref="ToolRiskClassifier.IsAllowedInReadOnlyTurn"/> 过滤，以保持测试替身兼容。
+    /// </summary>
+    IEnumerable<object> GetToolDefinitions(bool includeOfficeTools, bool allowInteractiveTools, bool readOnlyTurnOnly)
+        => readOnlyTurnOnly
+            ? GetToolDefinitions(includeOfficeTools, allowInteractiveTools)
+                .Where(tool => tool is OpenAI.Chat.ChatTool chatTool
+                    && ToolRiskClassifier.IsAllowedInReadOnlyTurn(chatTool.FunctionName))
+            : GetToolDefinitions(includeOfficeTools, allowInteractiveTools);
 
     /// <summary>
     /// 根据名称列表获取工具定义
