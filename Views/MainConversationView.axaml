@@ -172,9 +172,8 @@
         </DataTemplate>
     </UserControl.Resources>
 
-    <UserControl.KeyBindings>
-        <KeyBinding Gesture="Escape" Command="{Binding CloseContextInspectorCommand}"/>
-    </UserControl.KeyBindings>
+    <!-- Escape 的优先级（补全浮层 → MCP 参数表单 → 上下文检查器）统一由代码后台 OnContextInspectorKeyDown 隧道处理器裁决，
+         避免 UserControl.KeyBindings 在隧道前无条件吞掉 Escape。 -->
 
     <UserControl.Styles>
         <Style Selector="Border.assistant-bubble.streaming lmd|MarkdownRenderer">
@@ -869,7 +868,22 @@
                                           Margin="0,0,0,8"
                                           DataContext="{Binding #ConversationRoot.ClarificationQueue}"
                                           IsVisible="{Binding #ConversationRoot.ClarificationQueue.HasVisiblePending, FallbackValue=False}"/>
+            <views:McpPromptFormView x:Name="InlineMcpPromptForm"
+                                     Margin="0,0,0,8"
+                                     DataContext="{Binding ComposerCommands}"
+                                     IsVisible="{Binding IsPromptFormOpen}"/>
         </StackPanel>
+
+        <!-- 输入指令/提及补全浮层：锚定在消息区底部边缘、不推挤输入框行，避免弹出时消息区滚动跳动。 -->
+        <views:ComposerCommandOverlayView x:Name="ComposerCommandOverlay"
+                                          Grid.Row="1"
+                                          ZIndex="105"
+                                          VerticalAlignment="Bottom"
+                                          HorizontalAlignment="Stretch"
+                                          Margin="12,0,12,6"
+                                          MaxWidth="{DynamicResource App.ContentMaxWidth}"
+                                          DataContext="{Binding ComposerCommands}"
+                                          IsVisible="{Binding IsPopupOpen}"/>
 
         <!-- 输入区域：整体为一个大输入框，文本框在上、功能按钮工具栏在底部。
              左右 12px 与上面消息列表的 Margin="12" 同一条边：宽时两者都被 ContentMaxWidth 封顶、居中对齐；
@@ -888,7 +902,7 @@
                     Background="{DynamicResource App.SectionBg}"
                     BoxShadow="0 2 6 0 #26000000"
                     Padding="8">
-            <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto">
+            <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto">
                 <!-- 仓库分支入口：名称打开工作区差异审查，菜单打开仓库级分支操作。 -->
                 <Border Grid.Row="0"
                         HorizontalAlignment="Left"
@@ -1028,9 +1042,14 @@
                     </Border>
                 </StackPanel>
 
+                <!-- 已挂载的模式/技能/上下文引用芯片条与命令反馈 -->
+                <views:ComposerChipBarView x:Name="ComposerChipBar"
+                                           Grid.Row="3"
+                                           DataContext="{Binding ComposerCommands}"/>
+
                 <!-- 文本输入：无边框，融入外层卡片 -->
                 <TextBox x:Name="MessageInputTextBox"
-                         Grid.Row="3"
+                         Grid.Row="4"
                          Text="{Binding InputText}"
                          PlaceholderText="{Binding InputPlaceholder, Converter={StaticResource LocConverter}}"
                          AcceptsReturn="True"
@@ -1049,13 +1068,10 @@
                         <SolidColorBrush x:Key="TextBoxPressedBackground" Color="Transparent"/>
                         <Thickness x:Key="TextBoxBorderThickness">0</Thickness>
                     </TextBox.Resources>
-                    <TextBox.KeyBindings>
-                        <KeyBinding Command="{Binding SendMessageCommand}" Gesture="Enter"/>
-                    </TextBox.KeyBindings>
                 </TextBox>
 
-                <!-- 底部功能工具栏：左侧附件、截图和审批模式，右侧模型与发送/停止。 -->
-                <Grid Grid.Row="4" ColumnDefinitions="Auto,*,Auto,50" ColumnSpacing="8" Margin="0,6,0,0">
+                <!-- 底部功能工具栏：左侧附件、快捷命令、截图和审批模式，右侧模型与发送/停止。 -->
+                <Grid Grid.Row="5" ColumnDefinitions="Auto,*,Auto,50" ColumnSpacing="8" Margin="0,6,0,0">
                     <StackPanel Grid.Column="0"
                                 Orientation="Horizontal"
                                 Spacing="2"
@@ -1067,6 +1083,14 @@
                                 ToolTip.Tip="{loc:Loc Chat.Attach.Add}"
                                 AutomationProperties.Name="{loc:Loc Chat.Attach.Add}">
                             <PathIcon Data="{StaticResource AthenaIconAdd}" Width="18" Height="18"/>
+                        </Button>
+                        <Button x:Name="SlashCommandButton"
+                                Command="{Binding ComposerCommands.OpenSlashMenuCommand}"
+                                BorderThickness="0"
+                                Padding="6"
+                                ToolTip.Tip="{loc:Loc Composer.Button.SlashMenu}"
+                                AutomationProperties.Name="{loc:Loc Composer.Button.SlashMenu}">
+                            <PathIcon Data="{StaticResource AthenaIconCommandSlash}" Width="16" Height="16"/>
                         </Button>
                         <u:IconSplitButton x:Name="ScreenshotButton" IsEnabled="{Binding !IsSending}"
                                            Command="{Binding CaptureScreenshotCommand}"

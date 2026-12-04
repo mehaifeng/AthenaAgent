@@ -212,7 +212,9 @@ public partial class MainConversationView : UserControl
         base.OnPropertyChanged(change);
         if (change.Property == IsGameModeActiveProperty)
         {
-            OnGameModeActiveChanged(change.GetNewValue<bool>());
+            var active = change.GetNewValue<bool>();
+            if (_viewModel is not null) _viewModel.IsGameModeActive = active;
+            OnGameModeActiveChanged(active);
             UpdateVeil();
             return;
         }
@@ -369,6 +371,8 @@ public partial class MainConversationView : UserControl
     private bool _scrollToBottomQueued;
     private bool _isUserScrolling;
     private double _lastScrollOffset;
+    private bool _isImeComposing;
+    private bool _suppressComposerRequery;
 
     // ===== 子代理派生动效 =====
     private INotifyCollectionChanged? _subAgentsCollection;
@@ -389,8 +393,32 @@ public partial class MainConversationView : UserControl
         AddHandler(KeyDownEvent, OnContextInspectorKeyDown, RoutingStrategies.Tunnel);
         AddHandler(LiveMarkdown.Avalonia.MarkdownTextBlock.LinkPointerOverChangedEvent, OnMarkdownLinkHoverChanged);
         AddHandler(PointerMovedEvent, TrackLinkPointer, RoutingStrategies.Tunnel);
-        AddHandler(PointerPressedEvent, (_, _) => CloseLinkPreview(), RoutingStrategies.Tunnel);
+        AddHandler(PointerPressedEvent, OnViewPointerPressedTunnel, RoutingStrategies.Tunnel);
         DataContextChanged += OnDataContextChanged;
+    }
+
+    private void OnViewPointerPressedTunnel(object? sender, PointerPressedEventArgs e)
+    {
+        CloseLinkPreview();
+        if (_viewModel?.ComposerCommands.IsPopupOpen != true) return;
+        var sourceVisual = e.Source as Visual;
+        var overlay = this.FindControl<Control>("ComposerCommandOverlay");
+        var composerHost = this.FindControl<Control>("ComposerHost");
+        var insideOverlay = overlay is not null && sourceVisual is not null && IsVisualDescendantOrSelf(sourceVisual, overlay);
+        var insideComposer = composerHost is not null && sourceVisual is not null && IsVisualDescendantOrSelf(sourceVisual, composerHost);
+        if (!insideOverlay && !insideComposer)
+        {
+            _viewModel.ComposerCommands.DismissPopup();
+        }
+    }
+
+    private static bool IsVisualDescendantOrSelf(Visual visual, Visual ancestor)
+    {
+        for (Visual? current = visual; current is not null; current = current.GetVisualParent())
+        {
+            if (ReferenceEquals(current, ancestor)) return true;
+        }
+        return false;
     }
 
     private void AcquirePreviews(Control container, object? item)
@@ -402,7 +430,21 @@ public partial class MainConversationView : UserControl
 
     private void OnContextInspectorKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Escape || _viewModel?.IsContextInspectorOpen != true) return;
+        if (HandleMessageInputKeyDownTunnel(e)) return;
+        if (e.Key != Key.Escape || _viewModel is null) return;
+        if (_viewModel.ComposerCommands.IsPopupOpen)
+        {
+            _viewModel.ComposerCommands.DismissPopup();
+            e.Handled = true;
+            return;
+        }
+        if (_viewModel.ComposerCommands.IsPromptFormOpen)
+        {
+            _viewModel.ComposerCommands.CancelPromptFormCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+        if (!_viewModel.IsContextInspectorOpen) return;
         _viewModel.CloseContextInspectorCommand.Execute(null);
         e.Handled = true;
     }
@@ -415,6 +457,7 @@ public partial class MainConversationView : UserControl
             _viewModel.Messages.CollectionChanged -= OnMessagesCollectionChanged;
             _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
             _viewModel.InputFocusRequested -= OnInputFocusRequested;
+            _viewModel.InputEditRequested -= OnInputEditRequested;
         }
         if (_subAgentsCollection != null)
         {
@@ -425,9 +468,11 @@ public partial class MainConversationView : UserControl
         if (DataContext is MainConversationViewModel viewModel)
         {
             _viewModel = viewModel;
+            _viewModel.IsGameModeActive = IsGameModeActive;
             viewModel.Messages.CollectionChanged += OnMessagesCollectionChanged;
             viewModel.PropertyChanged += OnViewModelPropertyChanged;
             viewModel.InputFocusRequested += OnInputFocusRequested;
+            viewModel.InputEditRequested += OnInputEditRequested;
 
             _subAgentsCollection = viewModel.Orchestrator?.ActiveAgents;
             if (_subAgentsCollection != null)
@@ -458,6 +503,22 @@ public partial class MainConversationView : UserControl
         if (_messageInputTextBox == null || IsGameModeActive) return;
         _messageInputTextBox.Focus();
         _messageInputTextBox.CaretIndex = _messageInputTextBox.Text?.Length ?? 0;
+    }
+
+    private void OnInputEditRequested(object? sender, ComposerTextEditRequestedEventArgs e)
+    {
+        if (_messageInputTextBox == null || IsGameModeActive) return;
+        _suppressComposerRequery = true;
+        try
+        {
+            _messageInputTextBox.Focus();
+            var len = _messageInputTextBox.Text?.Length ?? 0;
+            _messageInputTextBox.CaretIndex = Math.Clamp(e.CaretIndex, 0, len);
+        }
+        finally
+        {
+            _suppressComposerRequery = false;
+        }
     }
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -550,6 +611,9 @@ public partial class MainConversationView : UserControl
         if (_messageInputTextBox != null)
         {
             _messageInputTextBox.PastingFromClipboard += OnMessageInputPastingFromClipboard;
+            _messageInputTextBox.AddHandler(TextInputEvent, OnMessageInputTextInput, RoutingStrategies.Tunnel);
+            _messageInputTextBox.TextChanged += OnMessageInputTextChanged;
+            _messageInputTextBox.PropertyChanged += OnMessageInputPropertyChanged;
         }
 
         ScrollToBottomIfHasMessages();
@@ -571,9 +635,108 @@ public partial class MainConversationView : UserControl
         if (_messageInputTextBox != null)
         {
             _messageInputTextBox.PastingFromClipboard -= OnMessageInputPastingFromClipboard;
+            _messageInputTextBox.RemoveHandler(TextInputEvent, OnMessageInputTextInput);
+            _messageInputTextBox.TextChanged -= OnMessageInputTextChanged;
+            _messageInputTextBox.PropertyChanged -= OnMessageInputPropertyChanged;
         }
         _messageInputTextBox = null;
         base.OnDetachedFromVisualTree(e);
+    }
+
+    private void OnMessageInputTextInput(object? sender, TextInputEventArgs e)
+    {
+        // 真实字符提交落地，清除 IME 组合中标记。
+        _isImeComposing = false;
+    }
+
+    private bool HandleMessageInputKeyDownTunnel(KeyEventArgs e)
+    {
+        if (_viewModel is null || _messageInputTextBox is null) return false;
+        if (!_messageInputTextBox.IsFocused
+            && (e.Source is not Visual sourceVisual || !IsVisualDescendantOrSelf(sourceVisual, _messageInputTextBox)))
+        {
+            return false;
+        }
+
+        // 跳过 IME 拼音/日文组合输入态：防止选词回车误吞或误触发命令补全。
+        if (e.Key is Key.ImeProcessed or Key.DeadCharProcessed)
+        {
+            _isImeComposing = true;
+            return false;
+        }
+        _isImeComposing = false;
+
+        var commands = _viewModel.ComposerCommands;
+        if (commands.IsPopupOpen)
+        {
+            if (e.Key == Key.Up)
+            {
+                commands.MoveSelection(-1);
+                e.Handled = true;
+                return true;
+            }
+            if (e.Key == Key.Down)
+            {
+                commands.MoveSelection(1);
+                e.Handled = true;
+                return true;
+            }
+            if ((e.Key == Key.Tab || (e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.None))
+                && commands.Suggestions.Count > 0)
+            {
+                e.Handled = true;
+                AsyncEventGuard.Run(commands.AcceptSelectedSuggestionAsync, nameof(HandleMessageInputKeyDownTunnel));
+                return true;
+            }
+            if (e.Key == Key.Escape)
+            {
+                commands.DismissPopup();
+                e.Handled = true;
+                return true;
+            }
+        }
+
+        // 浮层未打开时，纯 Enter 触发发送（Shift+Enter 交给 AcceptsReturn="True" 换行）。
+        // 收口到隧道处理器而非 TextBox.KeyBindings，确保浮层打开时 Enter 优先选中补全、绝不误发。
+        if (e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.None)
+        {
+            e.Handled = true;
+            if (_viewModel.SendMessageCommand.CanExecute(null))
+            {
+                _viewModel.SendMessageCommand.Execute(null);
+            }
+            return true;
+        }
+
+        // 光标在最开头且无选区时按退格，快捷移除最后一枚已挂芯片。
+        if (e.Key == Key.Back
+            && e.KeyModifiers == KeyModifiers.None
+            && _messageInputTextBox.CaretIndex == 0
+            && _messageInputTextBox.SelectionStart == _messageInputTextBox.SelectionEnd
+            && commands.TryRemoveLastChipOnBackspace())
+        {
+            e.Handled = true;
+            return true;
+        }
+
+        return false;
+    }
+
+    private void OnMessageInputTextChanged(object? sender, TextChangedEventArgs e)
+    {
+        if (_suppressComposerRequery || _isImeComposing || _viewModel is null || _messageInputTextBox is null) return;
+        if (_viewModel.ComposerCommands.CommandFeedbackIsError)
+        {
+            _viewModel.ComposerCommands.ClearFeedback();
+        }
+        _viewModel.ComposerCommands.UpdateFromInput(_messageInputTextBox.Text, _messageInputTextBox.CaretIndex);
+    }
+
+    private void OnMessageInputPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property != TextBox.CaretIndexProperty) return;
+        if (_suppressComposerRequery || _isImeComposing || _viewModel is null || _messageInputTextBox is null) return;
+        _viewModel.ComposerCommands.UpdateFromInput(_messageInputTextBox.Text, _messageInputTextBox.CaretIndex);
     }
 
     private void OnMessageInputPastingFromClipboard(object? sender, RoutedEventArgs e)

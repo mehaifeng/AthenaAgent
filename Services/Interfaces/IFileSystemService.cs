@@ -24,6 +24,7 @@ public interface IFileSystemService
     Task<DirectorySearchResult> SearchInDirectoryAsync(string absolutePath, string pattern, DirectorySearchOptions options, CancellationToken cancellationToken = default);
     Task<DocumentOutline> GetDocumentOutlineAsync(string absolutePath);
     string GetAbsoluteSecurePath(string path, bool enforceReadSizeLimit = true);
+    string GetAbsoluteSecureDirectoryPath(string path) => GetAbsoluteSecurePath(path, enforceReadSizeLimit: false);
     string GetAbsoluteSecureWritePath(string path, long estimatedSizeBytes = 0);
 }
 

@@ -73,6 +73,19 @@ public class ToolApprovalService : IToolApprovalService
             return interactionDecision;
         }
 
+        // 只读回合硬闸门（/plan、/ask、/review）：优先级高于 Automatic 与 Off（Allow all）。
+        // 即使全局允许或自动审批，只读回合内也结构性禁止一切写入、删除、终端命令、外部写 MCP 与子代理派发。
+        if (ToolApprovalContext.CurrentIsReadOnlyTurn
+            && !ToolRiskClassifier.IsAllowedInReadOnlyTurn(functionName, argumentsJson))
+        {
+            var (blockedRisk, _) = ToolRiskClassifier.Classify(
+                functionName, argumentsJson, SensitiveLocations.From(config.FileSystemPolicy, _configService.ConfigFilePath));
+            var readOnlyDenial = ToolApprovalDecision.Deny(
+                $"当前回合处于只读模式（/plan、/ask 或 /review），已结构性禁止调用非只读工具 '{functionName}'。请仅使用只读工具完成分析或通过 ask_user 确认方案。");
+            Audit(functionName, blockedRisk, execMode, readOnlyDenial);
+            return readOnlyDenial;
+        }
+
         if (mode == ToolApprovalMode.Automatic && execMode != ToolApprovalContext.ExecutionMode.Trusted)
             return await EvaluateAutomaticallyAsync(functionName, argumentsJson, toolDescription, execMode, cancellationToken);
 

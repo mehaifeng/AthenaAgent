@@ -232,6 +232,11 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "clarification
     ClarificationHeadlessTests.Run();
     Environment.Exit(0);
 }
+if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "composer-commands")
+{
+    ComposerCommandHeadlessTests.Run();
+    Environment.Exit(0);
+}
 if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "computer-use")
 {
     TestComputerUseToolPolicy();
@@ -288,6 +293,7 @@ Task.Run(PtcTests.RunAsync).GetAwaiter().GetResult();
 PtcTests.VerifyUiProjection();
 ExecutionTimelineHeadlessTests.Run();
 ClarificationHeadlessTests.Run();
+ComposerCommandHeadlessTests.Run();
 Task.Run(TestResponsesTruncatedToolCallRetryAsync).GetAwaiter().GetResult();
 Task.Run(TestResponsesReasoningTextAsync).GetAwaiter().GetResult();
 Task.Run(TestResponsesThirdPartyNoIncludeAsync).GetAwaiter().GetResult();

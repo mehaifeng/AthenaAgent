@@ -72,6 +72,22 @@ public static class ToolRiskClassifier
     public static bool IsUserInteractionChannel(string functionName) =>
         string.Equals(functionName, "ask_user", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// 判定工具是否属于只读回合（/plan、/ask、/review）允许声明与执行的严格只读集合。
+    /// 刻意排除 execute_terminal_command 以及一切写入、删除、外部写 MCP、子代理、定时任务写和电脑操作工具；
+    /// get_document_outline 在参数需要远端上传时同样拒绝。
+    /// </summary>
+    public static bool IsAllowedInReadOnlyTurn(string functionName, string? argumentsJson = null)
+    {
+        if (string.IsNullOrEmpty(functionName)) return false;
+        if (IsUserInteractionChannel(functionName)) return true;
+        if (string.Equals(functionName, "execute_program", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (string.Equals(functionName, "get_document_outline", StringComparison.OrdinalIgnoreCase))
+            return argumentsJson is null || !OutlineRequiresRemoteUpload(argumentsJson);
+        return ReadOnlyTools.Contains(functionName);
+    }
+
     // 写本地状态 / 外部副作用 / 花钱：默认每次询问。
     private static readonly HashSet<string> SensitiveTools = new(StringComparer.OrdinalIgnoreCase)
     {

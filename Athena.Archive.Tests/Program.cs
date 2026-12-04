@@ -258,7 +258,10 @@ var tests = new (string Name, Func<Task> Run)[]
     ("polis intents (M2): placements, suggestions, islands and residents are checked against what C# published", TestPolisAccumulationIntentsAsync),
     ("clarification: normalization, recommended markers, bounds, duplicates and history formatting", TestClarificationNormalizationAndFormattingAsync),
     ("clarification: ask_user bypasses approval only in interactive mode, denies unattended paths, and stays serial", TestClarificationApprovalAndParallelismBoundariesAsync),
-    ("clarification: ask_user skips Layer-1 clearing, releases model slots, records private timeline span, and keeps skip non-failing", TestClarificationClearingAndSlotReleaseAsync)
+    ("clarification: ask_user skips Layer-1 clearing, releases model slots, records private timeline span, and keeps skip non-failing", TestClarificationClearingAndSlotReleaseAsync),
+    ("composer: trigger scanner and fuzzy matcher", TestComposerTriggerScannerAndFuzzyMatcherAsync),
+    ("composer: read-only turn hard gate overrides Off and Automatic modes", TestReadOnlyTurnHardGateAsync),
+    ("composer: turn resolver handles built-in commands, explicit skills, @refs, MCP trust isolation, and path security", TestComposerTurnResolverSecurityAndRoutingAsync)
 };
 
 var failures = new List<string>();

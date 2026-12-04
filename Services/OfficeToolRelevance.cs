@@ -31,7 +31,7 @@ public static class OfficeToolRelevance
         "ppt", "powerpoint", "presentation", "slide", "deck", "keynote",
         "幻灯", "演示文稿", "演示稿", "投影片",
         // 表格
-        "excel", "spreadsheet", "workbook", "worksheet", "csv",
+        "excel", "xlsx", "spreadsheet", "workbook", "worksheet", "csv",
         "表格", "工作簿", "工作表", "报表",
         // 文档
         "word", "docx", "文档", "文稿", "报告", "简历", "公文",
@@ -74,7 +74,8 @@ public static class OfficeToolRelevance
         if (context is null) return false;
         return IsRelevant(context.Messages
             .Where(message => !string.Equals(message.Role, "tool", StringComparison.OrdinalIgnoreCase))
-            .Select(message => message.Content));
+            .Select(message => message.Content)
+            .Concat(context.ExplicitSkillNames));
     }
 }
 

@@ -40,7 +40,7 @@ public static class ToolApprovalContext
     }
 
     private sealed record State(ExecutionMode Mode, string? UserTask, string? WorkspaceDirectory,
-        string? AgentInstruction = null, TrustedRoutineGrant? Grant = null);
+        string? AgentInstruction = null, TrustedRoutineGrant? Grant = null, bool IsReadOnlyTurn = false);
     private static readonly AsyncLocal<State?> Current = new();
 
     public static ExecutionMode CurrentMode => Current.Value?.Mode ?? ExecutionMode.Unset;
@@ -48,6 +48,7 @@ public static class ToolApprovalContext
     public static string? CurrentDelegatedTask => Current.Value?.UserTask;
     public static string? CurrentWorkspaceDirectory => Current.Value?.WorkspaceDirectory;
     public static string? CurrentAgentInstruction => Current.Value?.AgentInstruction;
+    public static bool CurrentIsReadOnlyTurn => Current.Value?.IsReadOnlyTurn ?? false;
 
     // 用户常整段粘贴日志或代码，审批只需要知道「要做什么」，所以两条各自截断。
     private const int LatestTaskMaxChars = 1000;
@@ -86,12 +87,12 @@ public static class ToolApprovalContext
     }
 
     /// <summary>进入交互式作用域（主对话循环）。Dispose 时恢复先前值。</summary>
-    public static IDisposable EnterInteractive(string? delegatedTask = null, string? workspaceDirectory = null) =>
-        Enter(new(ExecutionMode.Interactive, delegatedTask, workspaceDirectory));
+    public static IDisposable EnterInteractive(string? delegatedTask = null, string? workspaceDirectory = null, bool isReadOnlyTurn = false) =>
+        Enter(new(ExecutionMode.Interactive, delegatedTask, workspaceDirectory, IsReadOnlyTurn: isReadOnlyTurn));
 
     /// <summary>子任务继承用户授权的来源，派发模型编写的指令独立传递。</summary>
     public static IDisposable EnterNonInteractive(string? instruction = null) =>
-        Enter(new(ExecutionMode.NonInteractive, CurrentDelegatedTask, CurrentWorkspaceDirectory, instruction));
+        Enter(new(ExecutionMode.NonInteractive, CurrentDelegatedTask, CurrentWorkspaceDirectory, instruction, IsReadOnlyTurn: CurrentIsReadOnlyTurn));
 
     public static IDisposable EnterScheduled(string instruction, string? workspaceDirectory) =>
         Enter(new(ExecutionMode.Scheduled, null, workspaceDirectory, instruction));

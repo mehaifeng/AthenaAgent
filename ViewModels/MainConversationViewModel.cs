@@ -10,9 +10,12 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Athena.UI.Models;
+using Athena.UI.Models.Composer;
+using Athena.UI.Services.Composer;
 using Athena.UI.Services.Context;
 using Athena.UI.Services.ExecutionTimeline;
 using Athena.UI.Services.Interfaces;
+using Athena.UI.Services.Mcp;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Serilog;
@@ -48,6 +51,15 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     private readonly IAppForegroundProbe? _foregroundProbe;
     private readonly ExecutionTimelineService? _executionTimelines;
     private readonly EmbeddedBrowserViewModel? _browser;
+    private readonly IComposerTurnResolver? _composerTurnResolver;
+    private readonly AppConfigurationSession? _configurationSession;
+    private readonly ToolApprovalModePickerViewModel? _approvalModePicker;
+
+    /// <summary>输入框快捷命令（/、$、@）与芯片条编排器。</summary>
+    public ComposerCommandViewModel ComposerCommands { get; }
+
+    /// <summary>当前会话是否处于城邦游戏模式展示（由视图同步，用于命令边界判断）。</summary>
+    public bool IsGameModeActive { get; set; }
 
     /// <summary>Used only by the view's non-modal timeline window; the service contains no UI types.</summary>
     public ExecutionTimelineService? ExecutionTimelines => _executionTimelines;
@@ -98,6 +110,15 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     /// 窗口 ViewModel 执行（持久化父会话、创建新分支会话并插入会话树）。
     /// </summary>
     public event EventHandler<MessageForkRequestedEventArgs>? MessageForkRequested;
+
+    /// <summary>斜杠命令 /new 请求外壳在当前工作区组新建空白会话。</summary>
+    public event EventHandler? NewConversationRequested;
+
+    /// <summary>斜杠命令 /fork 请求外壳分支当前完整会话。</summary>
+    public event EventHandler? SessionForkRequested;
+
+    /// <summary>补全选中后通知视图更新文本框光标位置并保持焦点。</summary>
+    public event EventHandler<ComposerTextEditRequestedEventArgs>? InputEditRequested;
 
     // 工具轮封口后置位，使下一段阶段性正文另起一个 Markdown 段（工具组置顶后不再天然分隔相邻文本）。
     private bool _forceNewAssistantTextSegment;
@@ -719,12 +740,20 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         ISystemNotificationService? notifications = null,
         IAppForegroundProbe? foregroundProbe = null,
         ExecutionTimelineService? executionTimelines = null,
-        EmbeddedBrowserViewModel? browser = null)
+        EmbeddedBrowserViewModel? browser = null,
+        IComposerSuggestionService? composerSuggestionService = null,
+        IComposerTurnResolver? composerTurnResolver = null,
+        IMcpPromptHost? mcpPromptHost = null,
+        AppConfigurationSession? configurationSession = null,
+        ToolApprovalModePickerViewModel? approvalModePicker = null)
     {
         _notifications = notifications;
         _foregroundProbe = foregroundProbe;
         _executionTimelines = executionTimelines;
         _browser = browser;
+        _composerTurnResolver = composerTurnResolver;
+        _configurationSession = configurationSession;
+        _approvalModePicker = approvalModePicker;
         if (_executionTimelines != null) _executionTimelines.EnabledChanged += OnExecutionTimelineEnabledChanged;
         // 宠物是装饰件，缺了它不该拖垮会话装配——但"缺"必须是显式选择的另一条路径，
         // 而不是一堆 null 条件调用（见 CLAUDE.md「Review Rules」第 1 条）。
@@ -743,6 +772,14 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         _chatService = chatService;
         _configService = configService;
         ReasoningEffortPicker = new ReasoningEffortPickerViewModel(configService, GetString);
+        ComposerCommands = new ComposerCommandViewModel(
+            composerSuggestionService,
+            mcpPromptHost,
+            GetString,
+            BuildComposerQueryContext,
+            ExecuteImmediateComposerActionAsync,
+            ApplyComposerTextEdit);
+        ComposerCommands.ChipsChanged += OnComposerChipsChanged;
         _promptService = promptService;
         _functionRegistry = functionRegistry;
         _tokenService = tokenService;
@@ -924,25 +961,89 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     [RelayCommand(CanExecute = nameof(CanSendMessage))]
     private async Task SendMessageAsync()
     {
-        if (string.IsNullOrWhiteSpace(InputText) && PendingAttachments.Count == 0) return;
-        // Local commands must be consumed before touching messages, attachments, pet hints or model context.
-        if (await TryHandleGameModeCommandAsync()) return;
+        if (string.IsNullOrWhiteSpace(InputText)
+            && PendingAttachments.Count == 0
+            && !ComposerCommands.HasAnyChips)
+        {
+            return;
+        }
 
-        var userContent = InputText;
+        // 1) 通过统一解析管线处理隐藏本地指令（#GAMEMODE#）、10 个内置命令、$ Skills、@ 引用与 MCP Prompt/Resource。
+        //    隔离单测未注入解析器时仍保留隐藏游戏模式命令兼容。
+        if (_composerTurnResolver is null)
+        {
+            if (ComposerBuiltInCommands.TryMatchHiddenGameModeCommand(InputText, out var legacyEnabled))
+            {
+                await ExecuteGameModeToggleAsync(legacyEnabled);
+                return;
+            }
+            await SendResolvedTurnAsync(InputText, InputText, null, TurnToolPolicy.Default, Array.Empty<string>(), null);
+            return;
+        }
+
+        ComposerTurnPlan plan;
+        try
+        {
+            plan = await _composerTurnResolver.ResolveAsync(BuildComposerSubmissionRequest(InputText), CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(ex, "Composer turn resolution failed");
+            ComposerCommands.ShowFeedback(
+                string.Format(GetString("Composer.Error.ResolveFailed", "解析输入指令或引用失败：{0}"), ex.Message),
+                isError: true);
+            return;
+        }
+
+        if (plan.IsLocalAction)
+        {
+            await ExecuteLocalComposerActionAsync(plan.LocalAction!, clearInputOnSuccess: true);
+            return;
+        }
+
+        if (plan.IsError)
+        {
+            ComposerCommands.ShowFeedback(plan.ValidationError!, isError: true);
+            return;
+        }
+
+        await SendResolvedTurnAsync(
+            plan.CleanUserMessage,
+            plan.DisplayUserMessage,
+            plan.ActiveTurnDirective,
+            plan.TurnToolPolicy,
+            plan.ExplicitSkillNames ?? Array.Empty<string>(),
+            plan.ActiveTurnUserAppendix);
+    }
+
+    private async Task SendResolvedTurnAsync(
+        string cleanUserMessage,
+        string displayUserMessage,
+        string? activeTurnDirective,
+        TurnToolPolicy turnToolPolicy,
+        IReadOnlyList<string> explicitSkillNames,
+        string? activeTurnUserAppendix)
+    {
         // 只是给宠物台词一个"现在在聊什么"的线索；仅在模型台词开启时才会随请求发出。
-        Pet.SetTopicHint(userContent);
+        Pet.SetTopicHint(cleanUserMessage);
         var attachments = PendingAttachments.Select(CloneAttachmentForMessage).ToList();
         InputText = string.Empty;
         PendingAttachments.Clear();
         AttachmentStatusMessage = string.Empty;
+        ComposerCommands.ClearPendingTurnState();
 
         Messages.Add(new ChatMessage
         {
             Role = "user",
-            Content = userContent,
+            Content = displayUserMessage,
             Attachments = new ObservableCollection<ChatAttachment>(attachments),
             Timestamp = DateTime.Now
         });
+
+        _currentContext.ActiveTurnDirective = activeTurnDirective;
+        _currentContext.TurnToolPolicy = turnToolPolicy;
+        _currentContext.ExplicitSkillNames = explicitSkillNames.Count == 0 ? Array.Empty<string>() : explicitSkillNames.ToArray();
+        _currentContext.ActiveTurnUserAppendix = activeTurnUserAppendix;
 
         UpdateConversationContext();
         // 新用户消息只往上下文末尾追加：上一次实测值仍是这次请求的精确下界，回复期间继续显示它，
@@ -952,21 +1053,142 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         // （例如构建请求和读取配置），避免准备请求时挡住气泡渲染。
         await Task.Yield();
 
-        await GetAiResponseAsync(userContent, addToContext: false);
+        await GetAiResponseAsync(cleanUserMessage, addToContext: false);
     }
 
-    private async Task<bool> TryHandleGameModeCommandAsync()
+    private ComposerQueryContext BuildComposerQueryContext(string text, int caretIndex)
     {
-        bool enabled;
-        switch (InputText.Trim())
-        {
-            case "#GAMEMODE ON#": enabled = true; break;
-            case "#GAMEMDOE OFF#": enabled = false; break; // User-facing command spelling is intentional.
-            default: return false;
-        }
+        var effortOptions = ReasoningEffortPicker.Choices
+            .Select(c => new ComposerEffortOption(c.Value, c.Label, c.IsSelected))
+            .ToArray();
+        var approvalOptions = _approvalModePicker?.Modes
+            .Select(m => new ComposerApprovalOption(m.Mode, m.Mode.ToString().ToLowerInvariant(), m.Title, m.Description, m.IsSelected))
+            .ToArray() ?? Array.Empty<ComposerApprovalOption>();
 
+        return new ComposerQueryContext(
+            Text: text,
+            CaretIndex: caretIndex,
+            WorkspaceDirectoryPath: CurrentWorkspace?.DirectoryPath,
+            IsSending: IsSending,
+            IsGameModeActive: IsGameModeActive,
+            IsEffortAvailable: ReasoningEffortPicker.IsAvailable,
+            EffortOptions: effortOptions,
+            ApprovalOptions: approvalOptions);
+    }
+
+    private ComposerSubmissionRequest BuildComposerSubmissionRequest(string rawInput)
+    {
+        var effortOptions = ReasoningEffortPicker.Choices
+            .Select(c => new ComposerEffortOption(c.Value, c.Label, c.IsSelected))
+            .ToArray();
+        return new ComposerSubmissionRequest(
+            RawInputText: rawInput,
+            ActiveModeChip: ComposerCommands.ActiveModeChip,
+            PendingChips: ComposerCommands.PendingChips.ToArray(),
+            HasPendingAttachments: PendingAttachments.Count > 0,
+            WorkspaceId: CurrentWorkspace?.Id,
+            WorkspaceDirectoryPath: CurrentWorkspace?.DirectoryPath,
+            IsSending: IsSending,
+            IsCompressing: IsCompressing,
+            IsGameModeActive: IsGameModeActive,
+            IsEffortAvailable: ReasoningEffortPicker.IsAvailable,
+            EffortOptions: effortOptions);
+    }
+
+    private void ApplyComposerTextEdit(string newText, int newCaretIndex, bool requeryAfterApply)
+    {
+        InputText = newText;
+        InputEditRequested?.Invoke(this, new ComposerTextEditRequestedEventArgs(newCaretIndex, requeryAfterApply));
+        if (requeryAfterApply)
+        {
+            ComposerCommands.UpdateFromInput(newText, newCaretIndex);
+        }
+    }
+
+    private void OnComposerChipsChanged(object? sender, EventArgs e)
+    {
+        SendMessageCommand.NotifyCanExecuteChanged();
+    }
+
+    private Task ExecuteImmediateComposerActionAsync(ComposerLocalAction action)
+        => ExecuteLocalComposerActionAsync(action, clearInputOnSuccess: false);
+
+    private async Task ExecuteLocalComposerActionAsync(ComposerLocalAction action, bool clearInputOnSuccess)
+    {
+        switch (action.Kind)
+        {
+            case ComposerLocalActionKind.GameModeToggle:
+                await ExecuteGameModeToggleAsync(action.Flag == true);
+                return;
+
+            case ComposerLocalActionKind.CompactNow:
+                if (!CanCompactNow())
+                {
+                    ComposerCommands.ShowFeedback(GetString("Composer.Disabled.WhileSending", "当前忙碌中，暂无法执行压缩。"), isError: true);
+                    return;
+                }
+                if (clearInputOnSuccess) InputText = string.Empty;
+                ComposerCommands.DismissPopup();
+                await CompactNowWithFocusAsync(action.Argument);
+                return;
+
+            case ComposerLocalActionKind.NewConversation:
+                if (clearInputOnSuccess) InputText = string.Empty;
+                ComposerCommands.ClearPendingTurnState();
+                NewConversationRequested?.Invoke(this, EventArgs.Empty);
+                return;
+
+            case ComposerLocalActionKind.ForkConversation:
+                if (IsSending || IsCompressing)
+                {
+                    ComposerCommands.ShowFeedback(GetString("Composer.Error.CannotForkWhileBusy", "发送或压缩进行中暂不可分支会话。"), isError: true);
+                    return;
+                }
+                if (clearInputOnSuccess) InputText = string.Empty;
+                ComposerCommands.DismissPopup();
+                SessionForkRequested?.Invoke(this, EventArgs.Empty);
+                return;
+
+            case ComposerLocalActionKind.SwitchModel:
+                if (IsSending)
+                {
+                    ComposerCommands.ShowFeedback(GetString("Composer.Disabled.WhileSending", "回复进行中不可切换模型。"), isError: true);
+                    return;
+                }
+                await ExecuteSwitchModelAsync(action.Argument ?? string.Empty, action.SecondaryArgument ?? string.Empty, clearInputOnSuccess);
+                return;
+
+            case ComposerLocalActionKind.SetReasoningEffort:
+                await ExecuteSetReasoningEffortAsync(action.Argument ?? string.Empty, clearInputOnSuccess);
+                return;
+
+            case ComposerLocalActionKind.SetApprovalMode:
+                await ExecuteSetApprovalModeAsync(action.Argument ?? string.Empty, clearInputOnSuccess);
+                return;
+
+            case ComposerLocalActionKind.OpenInspector:
+                if (IsGameModeActive)
+                {
+                    ComposerCommands.ShowFeedback(GetString("Composer.Disabled.InGameMode", "城邦模式下不打开上下文检查器。"), isError: true);
+                    return;
+                }
+                if (clearInputOnSuccess) InputText = string.Empty;
+                ComposerCommands.DismissPopup();
+                if (int.TryParse(action.Argument, NumberStyles.Integer, CultureInfo.InvariantCulture, out var tabIndex)
+                    && tabIndex is >= 0 and <= 3)
+                {
+                    SelectedContextInspectorTab = tabIndex;
+                }
+                IsContextInspectorOpen = true;
+                return;
+        }
+    }
+
+    private async Task ExecuteGameModeToggleAsync(bool enabled)
+    {
         var commandText = InputText;
         InputText = string.Empty;
+        ComposerCommands.DismissPopup();
         try
         {
             if (_configService == null)
@@ -983,10 +1205,96 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             if (InputText.Length == 0) InputText = commandText;
             AttachmentStatusMessage = GetString("GameMode.Failure.SaveSetting", "游戏模式设置未能保存，请重试。");
         }
-        return true;
     }
 
-    private bool CanSendMessage() => CanAcceptAttachments && (!string.IsNullOrWhiteSpace(InputText) || PendingAttachments.Count > 0);
+    private async Task ExecuteSwitchModelAsync(string providerId, string modelId, bool clearInputOnSuccess)
+    {
+        if (string.IsNullOrWhiteSpace(providerId) || string.IsNullOrWhiteSpace(modelId))
+            return;
+
+        try
+        {
+            if (_configurationSession is not null)
+            {
+                _configurationSession.Current.AiModels.MainConversation.ProviderId = providerId;
+                _configurationSession.Current.AiModels.MainConversation.Model = modelId;
+                await _configurationSession.SaveNowAsync();
+            }
+            else if (_configService is not null)
+            {
+                var config = _configService.Load();
+                config.AiModels.MainConversation.ProviderId = providerId;
+                config.AiModels.MainConversation.Model = modelId;
+                await _configService.SaveAsync(config);
+            }
+            else
+            {
+                ComposerCommands.ShowFeedback(GetString("Composer.Error.ConfigUnavailable", "配置服务不可用，无法切换模型。"), isError: true);
+                return;
+            }
+
+            if (clearInputOnSuccess) InputText = string.Empty;
+            ComposerCommands.DismissPopup();
+            ComposerCommands.ShowFeedback(
+                string.Format(GetString("Composer.Feedback.ModelSwitched", "已切换主对话模型：{0}"), modelId),
+                isError: false);
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(ex, "Switching main model via /model failed");
+            ComposerCommands.ShowFeedback(
+                string.Format(GetString("Composer.Error.ModelSwitchFailed", "切换模型失败：{0}"), ex.Message),
+                isError: true);
+        }
+    }
+
+    private async Task ExecuteSetReasoningEffortAsync(string effortName, bool clearInputOnSuccess)
+    {
+        if (!Enum.TryParse<ReasoningEffort>(effortName, ignoreCase: true, out var effort)
+            || !ReasoningEffortPicker.IsAvailable
+            || ReasoningEffortPicker.Choices.All(c => c.Value != effort))
+        {
+            ComposerCommands.ShowFeedback(GetString("Composer.Disabled.EffortUnavailable", "当前模型不支持该推理强度档位。"), isError: true);
+            return;
+        }
+
+        if (clearInputOnSuccess) InputText = string.Empty;
+        ComposerCommands.DismissPopup();
+        await ReasoningEffortPicker.SelectCommand.ExecuteAsync(effort);
+        ComposerCommands.ShowFeedback(
+            string.Format(GetString("Composer.Feedback.EffortSwitched", "已切换推理强度：{0}"), ReasoningEffortPicker.Label),
+            isError: false);
+    }
+
+    private async Task ExecuteSetApprovalModeAsync(string modeName, bool clearInputOnSuccess)
+    {
+        if (_approvalModePicker is null)
+        {
+            ComposerCommands.ShowFeedback(GetString("Composer.Error.ApprovalUnavailable", "审批模式选择器不可用。"), isError: true);
+            return;
+        }
+
+        if (!Enum.TryParse<ToolApprovalMode>(modeName, ignoreCase: true, out var mode))
+        {
+            ComposerCommands.ShowFeedback(GetString("Composer.Error.ApprovalInvalid", "无效的审批模式。"), isError: true);
+            return;
+        }
+
+        var option = _approvalModePicker.Modes.FirstOrDefault(m => m.Mode == mode);
+        if (option is null) return;
+
+        if (clearInputOnSuccess) InputText = string.Empty;
+        ComposerCommands.DismissPopup();
+        await _approvalModePicker.SelectCommand.ExecuteAsync(option);
+        if (_approvalModePicker.SelectedMode.Mode == mode)
+        {
+            ComposerCommands.ShowFeedback(
+                string.Format(GetString("Composer.Feedback.ApprovalSwitched", "工具审批模式已切换为：{0}"), _approvalModePicker.SelectedMode.Title),
+                isError: false);
+        }
+    }
+
+    private bool CanSendMessage() => CanAcceptAttachments && (!string.IsNullOrWhiteSpace(InputText) || PendingAttachments.Count > 0 || ComposerCommands.HasPendingMcpPrompt || ComposerCommands.IsReviewModeActive);
 
     private bool CanStopResponse() => IsSending;
 
@@ -2050,6 +2358,12 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         // 上一轮遗留的压缩提示不该冒充本轮的结论。
         CompressionStatusMessage = string.Empty;
         var requestContext = _currentContext.Clone();
+        // 瞬态回合指令/只读策略/显式技能/用户附录仅作用于本次 requestContext，克隆后立即从持久会话上下文清除，
+        // 保证无论成功、失败还是取消，都绝不会泄漏到下一回合。
+        _currentContext.ActiveTurnDirective = null;
+        _currentContext.TurnToolPolicy = TurnToolPolicy.Default;
+        _currentContext.ExplicitSkillNames = Array.Empty<string>();
+        _currentContext.ActiveTurnUserAppendix = null;
         requestContext.ScheduledInstruction = scheduledInstruction;
         requestContext.ConversationId = _conversationId;
         requestContext.Revision = _revision;
@@ -3058,14 +3372,16 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     /// 取消时对话原样不动；结果与失败原因写进 <see cref="CompressionStatusMessage"/>。
     /// </summary>
     [RelayCommand(CanExecute = nameof(CanCompactNow))]
-    private async Task CompactNowAsync()
+    private Task CompactNowAsync() => CompactNowWithFocusAsync(CompactFocusText);
+
+    private async Task CompactNowWithFocusAsync(string? focusText)
     {
         var cts = new CancellationTokenSource();
         Interlocked.Exchange(ref _compactNowCts, cts)?.Cancel();
         OnPropertyChanged(nameof(IsCompactionRunning));
         try
         {
-            await InternalCompressContextAsync(CompactFocusText, cts.Token);
+            await InternalCompressContextAsync(focusText ?? string.Empty, cts.Token);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
@@ -4654,6 +4970,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         Pet.FilesDropped -= OnPetFilesDropped;
         Pet.HideRequested -= OnPetHideRequested;
         Pet.Dispose();
+        ComposerCommands.ChipsChanged -= OnComposerChipsChanged;
+        ComposerCommands.Dispose();
 
         _responseCts?.Cancel();
         _responseCts?.Dispose();

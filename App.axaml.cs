@@ -1256,11 +1256,17 @@ public partial class App : Application, IAsyncDisposable
         // Registry 是工具索引；ClientManager 兼任 IMcpToolHost（拉起 stdio 子进程 + 提供只读快照）；
         // DiscoveryFunctions 是暴露给主模型的三枚 meta-tool 的实现。
         services.AddSingleton<Athena.UI.Services.Mcp.McpToolRegistry>();
+        services.AddSingleton<Athena.UI.Services.Mcp.McpPromptResourceRegistry>();
         services.AddSingleton<Athena.UI.Services.Mcp.McpClientManager>(sp =>
             new Athena.UI.Services.Mcp.McpClientManager(
                 sp.GetRequiredService<Athena.UI.Services.Mcp.McpToolRegistry>(),
-                Log.ForContext<Athena.UI.Services.Mcp.McpClientManager>()));
+                Log.ForContext<Athena.UI.Services.Mcp.McpClientManager>(),
+                sp.GetRequiredService<Athena.UI.Services.Mcp.McpPromptResourceRegistry>()));
         services.AddSingleton<Athena.UI.Services.Mcp.IMcpToolHost>(sp =>
+            sp.GetRequiredService<Athena.UI.Services.Mcp.McpClientManager>());
+        services.AddSingleton<Athena.UI.Services.Mcp.IMcpPromptHost>(sp =>
+            sp.GetRequiredService<Athena.UI.Services.Mcp.McpClientManager>());
+        services.AddSingleton<Athena.UI.Services.Mcp.IMcpResourceHost>(sp =>
             sp.GetRequiredService<Athena.UI.Services.Mcp.McpClientManager>());
         services.AddSingleton<Athena.UI.Services.Mcp.IMcpServerController>(sp =>
             sp.GetRequiredService<Athena.UI.Services.Mcp.McpClientManager>());
@@ -1292,6 +1298,33 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetRequiredService<ISkillCatalogService>(),
                 Log.ForContext<SkillFunctions>(),
                 sp.GetService<IConversationSessionAccessor>()));
+
+        // --- Composer 指令与上下文引用服务（/、$、@）---
+        services.AddSingleton<Athena.UI.Services.Composer.WorkspaceMentionIndexService>(sp =>
+            new Athena.UI.Services.Composer.WorkspaceMentionIndexService(
+                Log.ForContext<Athena.UI.Services.Composer.WorkspaceMentionIndexService>(),
+                sp.GetService<IWorkspaceWatcherService>()));
+        services.AddSingleton<Athena.UI.Services.Composer.IComposerSuggestionService>(sp =>
+            new Athena.UI.Services.Composer.ComposerSuggestionService(
+                sp.GetRequiredService<IConfigService>(),
+                sp.GetRequiredService<ISkillCatalogService>(),
+                sp.GetRequiredService<Athena.UI.Services.Mcp.IMcpPromptHost>(),
+                sp.GetRequiredService<Athena.UI.Services.Mcp.IMcpResourceHost>(),
+                sp.GetRequiredService<Athena.UI.Services.Composer.WorkspaceMentionIndexService>(),
+                sp.GetRequiredService<IKnowledgeBaseService>(),
+                sp.GetRequiredService<ILocalizationService>(),
+                Log.ForContext<Athena.UI.Services.Composer.ComposerSuggestionService>()));
+        services.AddSingleton<Athena.UI.Services.Composer.IComposerTurnResolver>(sp =>
+            new Athena.UI.Services.Composer.ComposerTurnResolver(
+                sp.GetRequiredService<IConfigService>(),
+                sp.GetRequiredService<ISkillCatalogService>(),
+                sp.GetRequiredService<Athena.UI.Services.Mcp.IMcpPromptHost>(),
+                sp.GetRequiredService<Athena.UI.Services.Mcp.IMcpResourceHost>(),
+                sp.GetRequiredService<Athena.UI.Services.Composer.WorkspaceMentionIndexService>(),
+                sp.GetRequiredService<IFileSystemService>(),
+                sp.GetRequiredService<IKnowledgeBaseService>(),
+                sp.GetRequiredService<ILocalizationService>(),
+                Log.ForContext<Athena.UI.Services.Composer.ComposerTurnResolver>()));
 
         services.AddSingleton<IFunctionRegistry>(sp =>
         {

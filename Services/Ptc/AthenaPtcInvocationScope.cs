@@ -32,6 +32,7 @@ public sealed class AthenaPtcInvocation
     public string? WorkspaceId { get; }
     public string? DelegatedTask { get; }
     internal string? WorkspaceDirectory { get; init; }
+    internal bool IsReadOnlyTurn { get; init; }
     public ToolApprovalContext.ExecutionMode Mode { get; }
     public Action<PtcProgress>? Progress { get; }
     internal ExecutionTimelineScope.Context? Timeline { get; init; }
@@ -57,7 +58,12 @@ public static class AthenaPtcInvocationScope
             .Select(tool => new PtcToolDefinition(tool.FunctionName, tool.FunctionDescription,
                 PtcJson.Parse(tool.FunctionParameters.ToString()))).ToArray();
         return Enter(new AthenaPtcInvocation(parentToolCallId, definitions, conversationId, workspaceId,
-            delegatedTask, ToolApprovalContext.CurrentMode, progress) { Timeline = ExecutionTimelineScope.Current, WorkspaceDirectory = ToolApprovalContext.CurrentWorkspaceDirectory });
+            delegatedTask, ToolApprovalContext.CurrentMode, progress)
+        {
+            Timeline = ExecutionTimelineScope.Current,
+            WorkspaceDirectory = ToolApprovalContext.CurrentWorkspaceDirectory,
+            IsReadOnlyTurn = ToolApprovalContext.CurrentIsReadOnlyTurn
+        });
     }
 
     public static IDisposable Enter(AthenaPtcInvocation invocation)

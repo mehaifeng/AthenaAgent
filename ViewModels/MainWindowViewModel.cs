@@ -1538,6 +1538,13 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         session.DeleteRequested += (_, _) => RunSessionCommand(DeleteConversationAsync(session), nameof(DeleteConversationAsync), session);
         session.ForkRequested += (_, _) => RunSessionCommand(ForkConversationAsync(session), nameof(ForkConversationAsync), session);
         session.MessageForkRequested += (_, e) => RunSessionCommand(ForkFromMessageAsync(session, e.Message), nameof(ForkFromMessageAsync), session);
+        session.NewConversationRequested += (_, _) =>
+        {
+            var group = ConversationGroups.FirstOrDefault(candidate => candidate.Conversations.Contains(session))
+                ?? GlobalConversationGroup
+                ?? ConversationGroups.FirstOrDefault();
+            CreateConversation(group);
+        };
         session.ExportRequested += (_, _) => RunSessionCommand(ExportConversationAsync(session), nameof(ExportConversationAsync), session);
         session.PinChanged += (_, _) => RefreshPinnedConversations();
         RefreshApprovalStates();
