@@ -18,6 +18,8 @@ triggers:
   - 汇报材料
 ---
 
+> **Tool catalog note:** Built-in Office tools live in the unified deferred tool catalog. Before your first call, fetch their schemas in one batch via `get_tool_schema(names=[...])` (e.g. from the tool table below) and execute each call via `invoke_tool(name="...", arguments={...})`.
+
 # PPTX
 
 Complete the presentation task and write the requested file. Athena's native tools run entirely in

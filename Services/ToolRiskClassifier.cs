@@ -4,6 +4,7 @@ using System.IO;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Athena.UI.Models;
+using Athena.UI.Services.Functions;
 
 namespace Athena.UI.Services;
 
@@ -22,10 +23,8 @@ public static class ToolRiskClassifier
         // 表格/文档/演示只读：解析本地 OOXML 包，不落盘、不外发。
         "inspect_spreadsheet", "validate_spreadsheet", "inspect_document", "validate_document",
         "inspect_presentation", "validate_presentation",
-        // MCP 元工具：仅返回快照/schema，无副作用。真正的调用 mcp_call_tool 仍走 fail-safe Sensitive。
-        "mcp_list_tools", "mcp_get_tool_schema", "activate_skill", "read_skill_resource",
-        // Office 工具集解锁：只是把工具声明与格式规范放进本次对话，本身不碰任何文件。
-        "enable_office_tools",
+        // 统一工具目录只读发现元工具 + 技能读取：仅返回快照/schema/文档，无副作用。
+        "search_tools", "get_tool_schema", "activate_skill", "read_skill_resource",
         // 纯人机澄清通道：无本地或外部副作用，仅在交互式对话弹出卡片向用户提问。
         "ask_user"
     };
@@ -83,6 +82,17 @@ public static class ToolRiskClassifier
         if (IsUserInteractionChannel(functionName)) return true;
         if (string.Equals(functionName, "execute_program", StringComparison.OrdinalIgnoreCase))
             return true;
+        if (string.Equals(functionName, ToolCatalogFunctions.InvokeToolName, StringComparison.OrdinalIgnoreCase))
+        {
+            // 声明期（argumentsJson == null）保留 invoke_tool，使 inspect_spreadsheet 等只读延迟工具可达；
+            // 执行期必须成功解包、非递归、非外部 MCP，且内部目标工具本身满足只读回合约束。
+            if (argumentsJson is null) return true;
+            if (!ToolCatalogFunctions.TryUnwrapInvokeTool(argumentsJson, out var targetName, out var innerArgs, out _, out _))
+                return false;
+            if (ToolCatalogFunctions.IsForbiddenInvokeTarget(targetName) || ToolCatalogFunctions.IsMcpToolName(targetName))
+                return false;
+            return IsAllowedInReadOnlyTurn(targetName, innerArgs);
+        }
         if (string.Equals(functionName, "get_document_outline", StringComparison.OrdinalIgnoreCase))
             return argumentsJson is null || !OutlineRequiresRemoteUpload(argumentsJson);
         return ReadOnlyTools.Contains(functionName);
@@ -101,12 +111,13 @@ public static class ToolRiskClassifier
         // 保持敏感档——外网内容进入工作区是真实的信任边界；但审批键按 host 聚合，
         // 放行一次 example.com 即覆盖同批次的其余下载，不会一张图一次弹窗。
         "fetch_url_to_file",
-        // MCP：调用外部工具、增删外部服务器均需人工确认（新增=授权拉起外部子进程）。
-        "mcp_call_tool", "mcp_add_server", "mcp_remove_server", "mcp_import_json"
+        // 统一目录调用（外部 MCP 或无法解包时默认 fail-safe 敏感）与 MCP 服务器增删。
+        "invoke_tool", "mcp_add_server", "mcp_remove_server", "mcp_import_json"
     };
 
     /// <summary>
-    /// 判定某次工具调用的风险档位。终端命令会解析 command/arguments 做命令级评估。
+    /// 判定某次工具调用的风险档位。终端命令会解析 command/arguments 做命令级评估；
+    /// <c>invoke_tool</c> 若指向内置工具则递归按真实目标分级，外部 MCP 一律 fail-safe 归为 Sensitive。
     /// </summary>
     /// <param name="sensitiveLocations">
     /// 只读终端命令不经审批就不能碰的位置，由调用方从当前配置构造。审批闸门与并发编排必须传同一份（见 <see cref="SensitiveLocations"/>）。
@@ -117,6 +128,17 @@ public static class ToolRiskClassifier
         if (string.IsNullOrEmpty(functionName))
         {
             return (ToolRisk.Sensitive, null);
+        }
+
+        if (string.Equals(functionName, ToolCatalogFunctions.InvokeToolName, StringComparison.OrdinalIgnoreCase))
+        {
+            if (ToolCatalogFunctions.TryUnwrapInvokeTool(argumentsJson, out var targetName, out var innerArgs, out _, out _)
+                && !ToolCatalogFunctions.IsForbiddenInvokeTarget(targetName)
+                && !ToolCatalogFunctions.IsMcpToolName(targetName))
+            {
+                return Classify(targetName, innerArgs, sensitiveLocations);
+            }
+            return (ToolRisk.Sensitive, "调用外部 MCP 或未解析目录工具");
         }
 
         if (string.Equals(functionName, "execute_terminal_command", StringComparison.OrdinalIgnoreCase))

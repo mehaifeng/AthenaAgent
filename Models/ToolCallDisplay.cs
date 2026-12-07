@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Athena.UI.Services.Interfaces;
@@ -52,8 +53,8 @@ public static class ToolCallDisplay
         "run_computer_task" => "AthenaIconComputerUse",
         "dispatch_subagents" => "AthenaIconSubAgents",
         "activate_skill" or "read_skill_resource" => "AthenaIconSkills",
-        "mcp_add_server" or "mcp_remove_server" or "mcp_list_tools"
-            or "mcp_get_tool_schema" or "mcp_call_tool" or "mcp_import_json" => "AthenaIconConnectors",
+        "search_tools" or "get_tool_schema" => "AthenaIconSearch",
+        "invoke_tool" or "mcp_add_server" or "mcp_remove_server" or "mcp_import_json" => "AthenaIconConnectors",
 
         // 计划任务与自我配置
         "create_task" => "AthenaIconTaskCreate",
@@ -86,8 +87,27 @@ public static class ToolCallDisplay
             // 参数非法 JSON 时退化为仅显示函数名
         }
 
+        // 统一目录调用卡片直接展示真实内部目标工具名与摘要，避免只显示模糊的 invoke_tool。
+        if (string.Equals(functionName, "invoke_tool", System.StringComparison.OrdinalIgnoreCase) && args is not null)
+        {
+            var innerName = Str(args, "name");
+            if (!string.IsNullOrWhiteSpace(innerName)
+                && !string.Equals(innerName, "invoke_tool", System.StringComparison.OrdinalIgnoreCase))
+            {
+                var innerArgsNode = args["arguments"];
+                var innerArgsJson = innerArgsNode is JsonValue jv && jv.TryGetValue<string>(out var rawStr)
+                    ? rawStr
+                    : innerArgsNode?.ToJsonString();
+                return Summarize(innerName, innerArgsJson, localizationService);
+            }
+        }
+
         string? key = functionName switch
         {
+            "search_tools" => Str(args, "query") ?? Str(args, "category") ?? Str(args, "server"),
+            "get_tool_schema" => args?["names"] is JsonArray arr
+                ? string.Join(", ", arr.Select(item => item?.ToString()).Where(s => !string.IsNullOrWhiteSpace(s)))
+                : Str(args, "names") ?? Str(args, "name"),
             "web_search" or "recall_from_memory" => Str(args, "query"),
             "read_system_file" or "get_file_info" or "write_system_file"
                 or "modify_system_file" or "delete_system_file" or "list_system_directory"
@@ -240,6 +260,9 @@ public static class ToolCallDisplay
             "run_task_now" => ("Tool.Name.RunTaskNow", "Run task now"),
             "view_self_configuration" => ("Tool.Name.ViewConfiguration", "View configuration"),
             "modify_self_configuration" => ("Tool.Name.ModifyConfiguration", "Modify configuration"),
+            "search_tools" => ("Tool.Name.SearchTools", "Search tools"),
+            "get_tool_schema" => ("Tool.Name.GetToolSchema", "Inspect tool schema"),
+            "invoke_tool" => ("Tool.Name.InvokeTool", "Invoke tool"),
             "ask_user" => ("Tool.Name.AskUser", "Clarify with you"),
             _ => (string.Empty, functionName)
         };

@@ -254,6 +254,12 @@ public sealed class ResponsesTransport : ICompletionTransport
             runtime.ToolDefinitions);
         options.TopP = runtime.ChatOptions.TopP;
         options.StreamingEnabled = true;
+        if (!string.IsNullOrEmpty(runtime.PromptCacheKey))
+        {
+#pragma warning disable SCME0001
+            options.Patch.Set("$.prompt_cache_key"u8, runtime.PromptCacheKey);
+#pragma warning restore SCME0001
+        }
 
         ResponsesCallHelpers.AddInputItems(options, messages);
 

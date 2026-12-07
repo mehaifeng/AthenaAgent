@@ -197,7 +197,7 @@ internal static class ToolRoundTests
             BinaryData.FromString("{\"type\":\"object\",\"properties\":{}}"));
         public int Calls { get; private set; }
         public bool HasFunctions => true;
-        public IEnumerable<object> GetToolDefinitions(bool includeOfficeTools = false) => [_tool];
+        public IEnumerable<object> GetToolDefinitions() => [_tool];
         public IEnumerable<object> GetToolDefinitions(IEnumerable<string> names) => names.Contains(_tool.FunctionName) ? [_tool] : [];
         public Task<FunctionResult> ExecuteAsync(string functionName, string argumentsJson)
         {

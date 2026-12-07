@@ -1270,10 +1270,6 @@ public partial class App : Application, IAsyncDisposable
             sp.GetRequiredService<Athena.UI.Services.Mcp.McpClientManager>());
         services.AddSingleton<Athena.UI.Services.Mcp.IMcpServerController>(sp =>
             sp.GetRequiredService<Athena.UI.Services.Mcp.McpClientManager>());
-        services.AddSingleton<Athena.UI.Services.Mcp.McpDiscoveryFunctions>(sp =>
-            new Athena.UI.Services.Mcp.McpDiscoveryFunctions(
-                sp.GetRequiredService<Athena.UI.Services.Mcp.IMcpToolHost>(),
-                Log.ForContext<Athena.UI.Services.Mcp.McpDiscoveryFunctions>()));
         // 服务器管理工具：经审批弹窗新增/移除 MCP 服务器；保存配置即触发热重启。
         services.AddSingleton<Athena.UI.Services.Mcp.McpManagementFunctions>(sp =>
             new Athena.UI.Services.Mcp.McpManagementFunctions(
@@ -1344,12 +1340,12 @@ public partial class App : Application, IAsyncDisposable
             var presentationFunctions = sp.GetRequiredService<PresentationFunctions>();
             var configService = sp.GetService<IConfigService>();
             var approvalService = sp.GetService<IToolApprovalService>();
-            var mcpDiscoveryFunctions = sp.GetService<Athena.UI.Services.Mcp.McpDiscoveryFunctions>();
+            var mcpToolHost = sp.GetService<Athena.UI.Services.Mcp.IMcpToolHost>();
             var mcpManagementFunctions = sp.GetService<Athena.UI.Services.Mcp.McpManagementFunctions>();
             var skillFunctions = sp.GetService<SkillFunctions>();
             var logger = Log.ForContext<FunctionRegistry>();
 
-            return new FunctionRegistry(cronTaskFunctions, knowledgeFunctions, configFunctions, fileSystemFunctions, cliFunctions, webSearchFunctions, webFetchFunctions, imageGenerationFunctions, computerUseFunctions, subAgentFunctions, documentParserFunctions, spreadsheetFunctions, documentFunctions, presentationFunctions, sp.GetRequiredService<PtcFunctions>(), sp.GetRequiredService<ClarificationFunctions>(), configService, logger, approvalService, mcpDiscoveryFunctions, mcpManagementFunctions, skillFunctions);
+            return new FunctionRegistry(cronTaskFunctions, knowledgeFunctions, configFunctions, fileSystemFunctions, cliFunctions, webSearchFunctions, webFetchFunctions, imageGenerationFunctions, computerUseFunctions, subAgentFunctions, documentParserFunctions, spreadsheetFunctions, documentFunctions, presentationFunctions, sp.GetRequiredService<PtcFunctions>(), sp.GetRequiredService<ClarificationFunctions>(), configService, logger, approvalService, mcpToolHost, mcpManagementFunctions, skillFunctions);
         });
 
         // 统一 Agent Loop 编排引擎（主对话、子代理、知识库维护共用；无 UI 类型依赖）。

@@ -520,23 +520,19 @@ public class OpenAIChatService : IChatService
             RequestFormatVersion,
             resolvedProtocol);
 
-        // Office 工具是否随本次请求下发，必须在这里决定：工具列表随请求快照一次性绑定，
-        // 整个用户回合内不再重建。判据看整段对话，因此一旦出现过 Office 意图就会一直带上。
-        var officeToolsRelevant = OfficeToolRelevance.IsRelevant(
-            context.Messages
-                .Where(m => !string.Equals(m.Role, "tool", StringComparison.OrdinalIgnoreCase))
-                .Select(m => m.Content)
-                .Concat(context.ExplicitSkillNames));
-
+        // 主对话静态前缀只声明核心直调工具 + 统一目录元工具（search_tools / get_tool_schema / invoke_tool），
+        // 按函数名稳定排序，跨轮零启发式抖动以最大化 Prompt Cache 命中率。
         var allowInteractiveTools = context.ScheduledInstruction is null;
         var readOnlyTurnOnly = context.TurnToolPolicy == TurnToolPolicy.ReadOnlyWithClarification;
         var tools = (_functionRegistry?.HasFunctions == true
-                ? _functionRegistry.GetToolDefinitions(officeToolsRelevant, allowInteractiveTools, readOnlyTurnOnly).OfType<ChatTool>()
+                ? _functionRegistry.GetToolDefinitions(allowInteractiveTools, readOnlyTurnOnly).OfType<ChatTool>()
                 : Enumerable.Empty<ChatTool>())
+            .OrderBy(tool => tool.FunctionName, StringComparer.Ordinal)
             .ToArray();
         var functionCallingEnabled = tools.Length > 0;
         var includeClarificationPolicy = tools.Any(tool => ToolRiskClassifier.IsUserInteractionChannel(tool.FunctionName));
         var toolFingerprint = AgentLoopEngine.ComputeToolFingerprint(tools);
+        var promptCacheKey = ComputeOfficialPromptCacheKey(mainModel, context.ConversationId, externalModelId, toolFingerprint);
         var useCustomSampling = SupportsCustomSampling(mainModel);
         var options = new ChatCompletionOptions
         {
@@ -597,12 +593,31 @@ public class OpenAIChatService : IChatService
             DateTimeOffset.UtcNow,
             compressionPolicySnapshot,
             _responsesClient,
-            transport);
+            transport,
+            promptCacheKey);
         Log.Information(
             "ContextPolicyResolved RequestId={RequestId} Provider={ProviderId} Model={Model} CatalogRevision={CatalogRevision} W={Window} B={Budget} T={Threshold}",
             snapshot.RequestId, providerId, externalModelId, catalogSnapshot.CatalogRevision,
             policy.ContextWindowTokens, policy.AvailableInputBudgetTokens, policy.CompressionThresholdTokens);
         return snapshot;
+    }
+
+    // 仅对已验证支持的官方 OpenAI 端点注入 prompt_cache_key，避免第三方严格校验端点报 400。
+    internal static string? ComputeOfficialPromptCacheKey(
+        EffectiveOpenAiModel model,
+        string? conversationId,
+        string externalModelId,
+        string toolFingerprint)
+    {
+        if (string.IsNullOrWhiteSpace(conversationId)
+            || !ResponsesProtocolResolver.IsOfficialOpenAi(model.ProviderPreset, model.BaseUrl))
+        {
+            return null;
+        }
+
+        var material = $"{conversationId}|{externalModelId}|{toolFingerprint}";
+        var hash = System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(material));
+        return Convert.ToHexString(hash).ToLowerInvariant()[..32];
     }
 
     // 官方 GPT-6.2 在两种协议下都要求使用服务端默认的采样值。
@@ -883,7 +898,7 @@ public class OpenAIChatService : IChatService
         var allowInteractiveTools = context.ScheduledInstruction is null;
         var readOnlyTurnOnly = context.TurnToolPolicy == TurnToolPolicy.ReadOnlyWithClarification;
         var includeClarificationPolicy = functionCallingEnabled
-            && _functionRegistry!.GetToolDefinitions(includeOfficeTools: false, allowInteractiveTools: allowInteractiveTools, readOnlyTurnOnly: readOnlyTurnOnly)
+            && _functionRegistry!.GetToolDefinitions(allowInteractiveTools, readOnlyTurnOnly)
                 .OfType<ChatTool>()
                 .Any(tool => ToolRiskClassifier.IsUserInteractionChannel(tool.FunctionName));
         var baseSystemPrompt = BuildBaseSystemPrompt(
@@ -917,7 +932,9 @@ public class OpenAIChatService : IChatService
     {
         var persona = _promptService.GetPrompt(PromptType.MainPersona);
 
-        // 将所有 system prompt 合并为一条，避免部分 API（如 MiniMax）对多 system 消息的限制
+        // 将所有 system prompt 合并为一条，避免部分 API（如 MiniMax）对多 system 消息的限制。
+        // 前缀缓存布局纪律：越静态越靠前，单回合易变指令（ActiveTurnDirective / ExplicitSkillsDirective）
+        // 严格置于最尾部，切换 /plan /ask /review 或 $skill 时绝不击穿前半段静态缓存。
         var baseSystemParts = new List<string>();
         if (functionCallingEnabled)
         {
@@ -925,6 +942,7 @@ public class OpenAIChatService : IChatService
                 # Tool Calling Policy
 
                 Use the registered tools directly when they are needed. Do not invent tool results and do not render tool calls as text.
+                For specialized capabilities outside the core tool list (Office documents/spreadsheets/presentations, scheduled tasks, image generation, computer use, config, and external MCP servers), discover them via `search_tools`, fetch up to 8 schemas at once via `get_tool_schema`, and execute them via `invoke_tool`.
                 """);
         }
         baseSystemParts.Add(persona);
@@ -933,23 +951,11 @@ public class OpenAIChatService : IChatService
         {
             baseSystemParts.Add(PromptTemplates.ClarificationPolicy);
         }
-        if (!string.IsNullOrWhiteSpace(context.ActiveTurnDirective))
-        {
-            baseSystemParts.Add(context.ActiveTurnDirective.Trim());
-        }
-        if (enableSkills && context.ExplicitSkillNames.Count > 0)
-        {
-            var explicitSkillsDirective = PromptTemplates.BuildExplicitSkillsDirective(context.ExplicitSkillNames);
-            if (!string.IsNullOrWhiteSpace(explicitSkillsDirective))
-            {
-                baseSystemParts.Add(explicitSkillsDirective);
-            }
-        }
         baseSystemParts.Add(GetPlatformContextMessage(functionCallingEnabled));
-        var mcpServerDiscoveryPrompt = BuildMcpServerDiscoveryPrompt(enableMcp);
-        if (!string.IsNullOrEmpty(mcpServerDiscoveryPrompt))
+        var toolCatalogPrompt = BuildToolCatalogSummaryPrompt(functionCallingEnabled, enableMcp);
+        if (!string.IsNullOrEmpty(toolCatalogPrompt))
         {
-            baseSystemParts.Add(mcpServerDiscoveryPrompt);
+            baseSystemParts.Add(toolCatalogPrompt);
         }
         var skillDiscoveryPrompt = BuildSkillDiscoveryPrompt(context.WorkspaceDirectoryPath, enableSkills);
         if (!string.IsNullOrEmpty(skillDiscoveryPrompt))
@@ -957,7 +963,7 @@ public class OpenAIChatService : IChatService
             baseSystemParts.Add(skillDiscoveryPrompt);
         }
 
-        // 工作区上下文注入
+        // 工作区上下文注入（工作区级稳定）
         if (!string.IsNullOrEmpty(context.WorkspaceDirectoryPath))
         {
             var workspacePrompt = $"## Current Workspace\nProject Directory: {context.WorkspaceDirectoryPath}";
@@ -978,6 +984,20 @@ public class OpenAIChatService : IChatService
                 {
                     baseSystemParts.Add($"## Workspace Knowledge\n{knowledge}");
                 }
+            }
+        }
+
+        // —— 易变尾部（仅单回合生效，绝不插在静态段落之前） ——
+        if (!string.IsNullOrWhiteSpace(context.ActiveTurnDirective))
+        {
+            baseSystemParts.Add(context.ActiveTurnDirective.Trim());
+        }
+        if (enableSkills && context.ExplicitSkillNames.Count > 0)
+        {
+            var explicitSkillsDirective = PromptTemplates.BuildExplicitSkillsDirective(context.ExplicitSkillNames);
+            if (!string.IsNullOrWhiteSpace(explicitSkillsDirective))
+            {
+                baseSystemParts.Add(explicitSkillsDirective);
             }
         }
 
@@ -1205,45 +1225,54 @@ public class OpenAIChatService : IChatService
     }
 
     /// <summary>
-    /// Builds a lightweight MCP server directory for the current request. Tool schemas remain
-    /// deferred: the model discovers the relevant server's tools only when it needs them.
-    /// The runtime host is the source of truth, so changes take effect on the next turn.
+    /// Builds a compact, deterministically sorted directory summary of deferred built-in tool
+    /// categories and connected MCP servers so the model knows what can be discovered via
+    /// <c>search_tools</c> without carrying dozens of full JSON schemas in the static prefix.
     /// </summary>
-    private string? BuildMcpServerDiscoveryPrompt(bool enabled)
+    private string? BuildToolCatalogSummaryPrompt(bool functionCallingEnabled, bool enableMcp)
     {
-        if (!enabled || _mcpToolHost is null)
+        if (!functionCallingEnabled)
         {
             return null;
         }
 
-        var servers = _mcpToolHost.ListTools()
-            .Select(tool => SanitizeMcpServerName(tool.Server))
+        var summary = _functionRegistry?.GetCatalogSummary();
+        var categories = summary?.BuiltInCategories ?? [];
+        var servers = (enableMcp ? summary?.McpServers : null)
+            ?? (enableMcp && _mcpToolHost != null
+                ? _mcpToolHost.ListTools()
+                    .Select(tool => SanitizeMcpServerName(tool.Server))
+                    .Where(name => !string.IsNullOrEmpty(name))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+                    .ToArray()
+                : Array.Empty<string>());
+
+        var sanitizedServers = servers
+            .Select(SanitizeMcpServerName)
             .Where(name => !string.IsNullOrEmpty(name))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+            .ToArray();
 
-        if (servers.Count == 0)
+        if (categories.Count == 0 && sanitizedServers.Length == 0)
         {
             return null;
         }
 
         var builder = new StringBuilder();
-        builder.AppendLine("# MCP Server Discovery");
+        builder.AppendLine("# Deferred Tool Catalog");
         builder.AppendLine();
-        builder.AppendLine("MCP servers currently available for on-demand tool discovery:");
-        foreach (var server in servers)
+        if (categories.Count > 0)
         {
-            builder.Append("- ").AppendLine(server);
+            var catText = string.Join(", ", categories.Select(c => $"{c.Category} ({c.Count})"));
+            builder.AppendLine($"Built-in catalog categories: {catText}.");
         }
-
-        builder.AppendLine();
-        builder.AppendLine("When the user's request may be handled by an MCP server listed above:");
-        builder.AppendLine("1. Call `mcp_list_tools` with the relevant `server` name.");
-        builder.AppendLine("2. Select the appropriate tool from the returned list.");
-        builder.AppendLine("3. Call `mcp_get_tool_schema` with that tool's exact name.");
-        builder.AppendLine("4. Call `mcp_call_tool` using arguments that match the returned schema.");
-        builder.AppendLine("Use `mcp_list_tools` only for a relevant server whenever possible, rather than listing tools from all MCP servers.");
+        if (sanitizedServers.Length > 0)
+        {
+            builder.AppendLine($"Connected MCP servers: {string.Join(", ", sanitizedServers)}.");
+        }
+        builder.AppendLine("Workflow: call `search_tools` (filter by `category`, `query`, `source`, or `server`) → call `get_tool_schema` (1–8 names per batch) → call `invoke_tool(name, arguments)`.");
         return builder.ToString().TrimEnd();
     }
 

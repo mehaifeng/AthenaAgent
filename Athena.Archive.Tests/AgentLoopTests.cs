@@ -501,7 +501,7 @@ partial class Program
     private sealed class DelegateRegistry(Func<string, string, CancellationToken, Task<FunctionResult>> execute) : IFunctionRegistry
     {
         public bool HasFunctions => true;
-        public IEnumerable<object> GetToolDefinitions(bool includeOfficeTools = false) => [];
+        public IEnumerable<object> GetToolDefinitions() => [];
         public IEnumerable<object> GetToolDefinitions(IEnumerable<string> toolNames) => [];
         public Task<FunctionResult> ExecuteAsync(string functionName, string argumentsJson)
             => execute(functionName, argumentsJson, ToolExecutionContext.CurrentCancellationToken);

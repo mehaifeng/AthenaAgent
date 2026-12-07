@@ -128,7 +128,7 @@ internal static class PtcTests
         Check(result.Success, "business denial can be handled explicitly by script");
         Check(Output(result)[0].GetProperty("errorCode").GetString() == "tool_not_available", "A03 global Registry name is not in the run snapshot grant");
         Check(fixture.Files.Observations.IsEmpty, "snapshot denial causes no real read");
-        foreach (var name in new[] { "execute_terminal_command", "modify_self_configuration", "dispatch_subagents", "run_computer_task", "mcp_call_tool", "create_task", "execute_program" })
+        foreach (var name in new[] { "execute_terminal_command", "modify_self_configuration", "dispatch_subagents", "run_computer_task", "invoke_tool", "create_task", "execute_program" })
         {
             result = await fixture.ProgramAsync("text(await tools.call(inputs.name,{}));", inputs: new { name });
             Check(Output(result)[0].GetProperty("errorCode").GetString() == "tool_not_available", "A03 V0 denies " + name);
@@ -768,7 +768,7 @@ internal static class PtcTests
     {
         public int Calls;
         public bool HasFunctions => true;
-        public IEnumerable<object> GetToolDefinitions(bool includeOfficeTools = false) => [];
+        public IEnumerable<object> GetToolDefinitions() => [];
         public IEnumerable<object> GetToolDefinitions(IEnumerable<string> toolNames) => [];
         public Task<FunctionResult> ExecuteAsync(string functionName, string argumentsJson)
         { Interlocked.Increment(ref Calls); return Task.FromResult(FunctionResult.SuccessResult("artifact", new { ok = true }, [attachment])); }

@@ -1016,8 +1016,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         => string.Join('|',
             config.EnableMcp,
             config.EnableSkills,
-            _functionRegistry?.GetToolDefinitions(
-                Athena.UI.Services.OfficeToolRelevance.IsRelevant(_currentContext)).Count() ?? 0,
+            config.OfficeToolsMode,
+            _functionRegistry?.GetToolDefinitions().Count() ?? 0,
             _promptService?.GetPrompt(PromptType.MainPersona).GetHashCode(StringComparison.Ordinal) ?? 0);
 
     private void OnPendingAttachmentsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)

@@ -50,7 +50,9 @@ internal sealed class ApprovalReviewEvidence
             "execute_program" => "Starts a bounded in-process JavaScript interpreter with a grant for read-only filesystem tools. Each child call is reviewed before execution.",
             "run_computer_task" => "A computer-use agent can see the current desktop and send foreground keyboard and pointer input across applications, or navigate and interact with HTTP(S) pages in an isolated browser session.",
             "dispatch_subagents" => "Delegates these instructions to agents with their own tools.",
-            "mcp_call_tool" => "Invokes the named tool on an external MCP server.",
+            "invoke_tool" => "Invokes the named tool through the unified catalog (external MCP server when prefixed with mcp__).",
+            "search_tools" => "Lists available deferred built-in and MCP tool names and short summaries without side effects.",
+            "get_tool_schema" => "Reads JSON input schemas for the requested catalog tools without side effects.",
             "generate_image" => "Sends a generation request to the configured image service.",
             "create_new_memory" => "Creates a persistent entry in the local knowledge base.",
             "create_document" or "edit_document" or "convert_document" or "create_spreadsheet" or "edit_spreadsheet"

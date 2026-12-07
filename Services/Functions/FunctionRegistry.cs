@@ -27,6 +27,8 @@ public class FunctionRegistry : IFunctionRegistry
     private readonly IToolApprovalService? _approvalService;
     private readonly PtcFunctions _ptcFunctions;
     private readonly ComputerUseFunctions _computerUseFunctions;
+    private readonly IMcpToolHost? _mcpToolHost;
+    private readonly ToolCatalogFunctions _catalogFunctions;
 
     public bool HasFunctions => _tools.Count > 0;
 
@@ -50,7 +52,7 @@ public class FunctionRegistry : IFunctionRegistry
         IConfigService? configService,
         ILogger logger,
         IToolApprovalService? approvalService = null,
-        McpDiscoveryFunctions? mcpDiscoveryFunctions = null,
+        IMcpToolHost? mcpToolHost = null,
         McpManagementFunctions? mcpManagementFunctions = null,
         SkillFunctions? skillFunctions = null)
     {
@@ -60,6 +62,12 @@ public class FunctionRegistry : IFunctionRegistry
         _logger = logger.ForContext<FunctionRegistry>();
         _ptcFunctions = ptcFunctions ?? throw new ArgumentNullException(nameof(ptcFunctions));
         ArgumentNullException.ThrowIfNull(clarificationFunctions);
+        _mcpToolHost = mcpToolHost;
+        _catalogFunctions = new ToolCatalogFunctions(
+            GetDeferredBuiltInCatalogEntries,
+            mcpToolHost,
+            () => _configService?.Load().EnableMcp == true,
+            _logger);
 
         RegisterFunction("ask_user", clarificationFunctions.AskUserAsync, ClarificationFunctions.Description,
             new
@@ -800,56 +808,60 @@ public class FunctionRegistry : IFunctionRegistry
                 required = new[] { "sourcePath", "destinationPath" }
             });
 
-        // --- MCP 扩展 meta-tools ---
-        // 只暴露 3 个入口降低初始 token；具体工具的 schema 与调用按需拉取。
-        // 未启用（AppConfig.EnableMcp=false）时被 FilterTools 隐藏，不参与工具列表。
-        if (mcpDiscoveryFunctions is not null)
-        {
-            RegisterFunction("mcp_list_tools", mcpDiscoveryFunctions.ListToolsAsync,
-                "Lists tools discovered from configured MCP (Model Context Protocol) servers. Returns names and one-line summaries only — no schemas — to conserve context. Filter by `server` or `keyword`. Follow up with `mcp_get_tool_schema` to fetch a specific tool's JSON schema before calling `mcp_call_tool`.",
-                new
+        // --- 统一工具目录元工具（完整替代旧 mcp_list_tools / mcp_get_tool_schema / mcp_call_tool 与 OfficeToolRelevance）---
+        RegisterFunction("search_tools", _catalogFunctions.SearchToolsAsync,
+            "Searches deferred built-in tools (Office documents/spreadsheets/presentations, document outline/parsing, cron tasks, file move/copy, memory write, web fetch, image generation, computer use, config, MCP server admin, skill resources) and connected external MCP tools. Returns names, categories, read-only flags, and one-line summaries only — no full schemas.",
+            new
+            {
+                type = "object",
+                properties = new
                 {
-                    type = "object",
-                    properties = new
-                    {
-                        server = new { type = "string", minLength = 1, maxLength = 200, description = "Optional exact MCP server name." },
-                        keyword = new { type = "string", minLength = 1, maxLength = 500, description = "Optional case-insensitive keyword matched against name, description, or server." },
-                        limit = new { type = "integer", minimum = 1, maximum = 200, description = "Maximum entries.", @default = 50 }
-                    }
-                });
+                    query = new { type = "string", minLength = 1, maxLength = 500, description = "Optional whitespace-separated case-insensitive keywords matched against tool name, category, server, description, and tags." },
+                    category = new { type = "string", minLength = 1, maxLength = 100, description = "Optional category filter (e.g. office, document, filesystem, cron, memory, web, media, desktop, config, mcp-admin, skills, mcp)." },
+                    source = new { type = "string", @enum = new[] { "all", "builtin", "mcp" }, @default = "all", description = "Filter by tool source." },
+                    server = new { type = "string", minLength = 1, maxLength = 200, description = "Optional exact MCP server name (when searching MCP tools)." },
+                    limit = new { type = "integer", minimum = 1, maximum = ToolCatalogFunctions.MaxSearchLimit, @default = ToolCatalogFunctions.DefaultSearchLimit, description = "Maximum entries to return." }
+                }
+            });
 
-            RegisterFunction("mcp_get_tool_schema", mcpDiscoveryFunctions.GetToolSchemaAsync,
-                "Fetches the full JSON input schema and long description of a specific MCP tool. Call this after identifying a tool name (normally via `mcp_list_tools`) and before `mcp_call_tool` so you construct valid arguments.",
-                new
+        RegisterFunction("get_tool_schema", _catalogFunctions.GetToolSchemaAsync,
+            "Fetches full JSON input schemas and descriptions for 1 to 8 deferred built-in or external MCP tools in a single batch call. Use before calling `invoke_tool` so your arguments match the schema.",
+            new
+            {
+                type = "object",
+                properties = new
                 {
-                    type = "object",
-                    properties = new
+                    names = new
                     {
-                        name = new { type = "string", minLength = 1, maxLength = 500, description = "Fully qualified tool name returned by mcp_list_tools." }
-                    },
-                    required = new[] { "name" }
-                });
-
-        RegisterFunction("mcp_call_tool", mcpDiscoveryFunctions.CallToolAsync,
-                "Invokes a discovered MCP tool after its schema has been inspected. Pass {} for a no-argument tool. Every call is approval-gated because downstream effects are defined by the MCP server.",
-                new
-                {
-                    type = "object",
-                    properties = new
-                    {
-                        name = new { type = "string", minLength = 1, maxLength = 500, description = "Fully qualified MCP tool name." },
-                        // 同时允许对象与字符串：弱模型对无 properties 的 object 常填空串，
-                        // 允许其改用 JSON 字符串（服务端会解析），大幅提升传参成功率。
-                        arguments = new
+                        anyOf = new object[]
                         {
-                            type = new[] { "object", "string" },
-                            minLength = 2,
-                            description = "Arguments matching the discovered input schema. Prefer a JSON object; a JSON-encoded object string is accepted for weak-model compatibility. Use {} for no-argument tools."
-                        }
+                            new { type = "string", minLength = 1, maxLength = 500 },
+                            new { type = "array", minItems = 1, maxItems = ToolCatalogFunctions.MaxBatchSchemaNames, items = new { type = "string", minLength = 1, maxLength = 500 } }
+                        },
+                        description = "A single catalog tool name or an array of 1–8 catalog tool names."
                     },
-                    required = new[] { "name", "arguments" }
-                });
-        }
+                    name = new { type = "string", minLength = 1, maxLength = 500, description = "Optional single tool name alias when `names` is omitted." }
+                }
+            });
+
+        RegisterFunction("invoke_tool", (Func<string?, JsonElement, Task<FunctionResult>>)((string? name, JsonElement arguments) =>
+                Task.FromResult(FunctionResult.FailureResult($"invoke_tool('{name}') must execute through FunctionRegistry.ExecuteAsync unwrapping."))),
+            "Invokes a deferred built-in tool or discovered external MCP tool (`mcp__<server>__<tool>`) after inspecting its schema via `get_tool_schema`. Built-in tools are transparently unwrapped before schema validation and approval; external MCP calls are approval-gated.",
+            new
+            {
+                type = "object",
+                properties = new
+                {
+                    name = new { type = "string", minLength = 1, maxLength = 500, description = "Exact built-in or MCP tool name returned by search_tools." },
+                    arguments = new
+                    {
+                        type = new[] { "object", "string" },
+                        minLength = 2,
+                        description = "Arguments matching the tool's input schema. Prefer a JSON object; a JSON-encoded object string is accepted. Pass {} for no-argument tools."
+                    }
+                },
+                required = new[] { "name", "arguments" }
+            });
 
         // --- MCP 服务器管理（敏感操作，走审批弹窗）---
         if (mcpManagementFunctions is not null)
@@ -1028,34 +1040,105 @@ public class FunctionRegistry : IFunctionRegistry
             ? " Your arguments may be truncated. Try mcp_import_json instead — pass the entire MCP config as a single JSON string to avoid nested object issues."
             : string.Empty;
 
-    public IEnumerable<object> GetToolDefinitions(bool includeOfficeTools = false)
-        => GetToolDefinitions(includeOfficeTools, allowInteractiveTools: true);
+    public IEnumerable<object> GetToolDefinitions()
+        => GetToolDefinitions(allowInteractiveTools: true, readOnlyTurnOnly: false);
 
-    public IEnumerable<object> GetToolDefinitions(bool includeOfficeTools, bool allowInteractiveTools)
-        => FilterTools(_tools, includeOfficeTools, allowInteractiveTools, readOnlyTurnOnly: false);
+    public IEnumerable<object> GetToolDefinitions(bool allowInteractiveTools, bool readOnlyTurnOnly = false)
+        => FilterTools(_tools, coreOnly: true, allowInteractiveTools, readOnlyTurnOnly)
+            .OrderBy(t => t.FunctionName, StringComparer.Ordinal);
 
-    public IEnumerable<object> GetToolDefinitions(bool includeOfficeTools, bool allowInteractiveTools, bool readOnlyTurnOnly)
-        => FilterTools(_tools, includeOfficeTools, allowInteractiveTools, readOnlyTurnOnly);
+    public IEnumerable<object> GetAllAvailableToolDefinitions(bool allowInteractiveTools = true, bool readOnlyTurnOnly = false)
+        => FilterTools(_tools, coreOnly: false, allowInteractiveTools, readOnlyTurnOnly)
+            .OrderBy(t => t.FunctionName, StringComparer.Ordinal);
 
     /// <summary>
-    /// 按名单取工具（子代理预设、知识库维护）。名单是调用方明确挑好的，
-    /// 不再过 Office 闸门——闸门的目的是压缩主对话的初始工具面，不是限制能力。
+    /// 按显式白名单取直调工具（子代理预设、知识库维护、PTC 授权交集）。
+    /// 不受 coreOnly 限制，以便子代理直接拿到其极窄名单内的工具。
     /// </summary>
     public IEnumerable<object> GetToolDefinitions(IEnumerable<string> toolNames)
     {
         var nameSet = new HashSet<string>(toolNames, StringComparer.OrdinalIgnoreCase);
         return FilterTools(
-            _tools.Where(t => t is ChatTool chatTool
-                && chatTool.FunctionName != "execute_program"
+            _tools.Where(chatTool =>
+                chatTool.FunctionName != "execute_program"
                 && !ToolRiskClassifier.IsUserInteractionChannel(chatTool.FunctionName)
                 && nameSet.Contains(chatTool.FunctionName)),
-            includeOfficeTools: true,
-            allowInteractiveTools: false);
+            coreOnly: false,
+            allowInteractiveTools: false,
+            readOnlyTurnOnly: false)
+            .OrderBy(t => t.FunctionName, StringComparer.Ordinal);
+    }
+
+    public IReadOnlyList<ToolCatalogEntry> GetCatalogEntries(bool readOnlyOnly = false)
+        => _catalogFunctions.ListAllEntries(readOnlyOnly);
+
+    public ToolCatalogSummary GetCatalogSummary(bool readOnlyOnly = false)
+        => _catalogFunctions.BuildSummary(readOnlyOnly);
+
+    private IReadOnlyList<ToolCatalogEntry> GetDeferredBuiltInCatalogEntries(bool readOnlyOnly)
+    {
+        var config = _configService?.Load();
+        var list = new List<ToolCatalogEntry>();
+        foreach (var tool in _tools)
+        {
+            var name = tool.FunctionName;
+            if (ToolCatalogFunctions.IsCoreTool(name)) continue;
+            if (!IsToolEnabledByConfig(name, config)) continue;
+            if (readOnlyOnly && !ToolRiskClassifier.IsAllowedInReadOnlyTurn(name)) continue;
+
+            var (category, tags) = ToolCatalogFunctions.DeferredBuiltInMetadata.TryGetValue(name, out var meta)
+                ? meta
+                : ("general", Array.Empty<string>());
+            var schema = _schemas.TryGetValue(name, out var storedSchema) ? storedSchema : default;
+            list.Add(new ToolCatalogEntry(
+                Name: name,
+                Source: "builtin",
+                Category: category,
+                Summary: ToolCatalogFunctions.Summarize(tool.FunctionDescription),
+                Description: tool.FunctionDescription ?? string.Empty,
+                InputSchema: schema,
+                OutputSchema: null,
+                ReadOnly: ToolRiskClassifier.IsAllowedInReadOnlyTurn(name),
+                Server: null,
+                Tags: tags));
+        }
+        return list;
     }
 
     public async Task<FunctionResult> ExecuteAsync(string functionName, string argumentsJson)
     {
         _logger.Information("Executing function: {FunctionName}", functionName);
+
+        var config = _configService?.Load();
+
+        // —— 统一目录解包（单一权威 chokepoint）——
+        // 内置延迟工具在 schema 校验与审批闸门前透明解包为真实工具名与参数：
+        // - 零二次套娃审批；
+        // - IsAllowedInReadOnlyTurn / TrustedRoutineGrant / IsNeverUnattended / ToolRisk / ToolApprovalKey / ApprovalReviewEvidence
+        //   全部按真实目标工具生效；
+        // - 外部 MCP 工具（mcp__*）校验 EnableMcp 与存在性后经 invoke_tool 审批（按 target tool 作用域）执行。
+        if (string.Equals(functionName, ToolCatalogFunctions.InvokeToolName, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!ToolCatalogFunctions.TryUnwrapInvokeTool(argumentsJson, out var targetName, out var normalizedArgsJson, out var normalizedArgs, out var unwrapError))
+            {
+                return FunctionResult.FailureResult(unwrapError!);
+            }
+
+            if (ToolCatalogFunctions.IsForbiddenInvokeTarget(targetName))
+            {
+                return FunctionResult.FailureResult(
+                    $"'{targetName}' cannot be invoked through invoke_tool. Call '{targetName}' directly when available.");
+            }
+
+            if (ToolCatalogFunctions.IsMcpToolName(targetName))
+            {
+                return await ExecuteMcpViaCatalogAsync(targetName, normalizedArgs, normalizedArgsJson, config);
+            }
+
+            // 透明解包为真实内置工具继续走统一校验 + 审批 + 执行 + 预算截断路径。
+            functionName = targetName;
+            argumentsJson = normalizedArgsJson;
+        }
 
         if (!_executors.TryGetValue(functionName, out var executor))
         {
@@ -1064,6 +1147,11 @@ public class FunctionRegistry : IFunctionRegistry
 
         if (functionName == "execute_program" && _ptcFunctions.RejectUnavailable() is { } unavailable)
             return unavailable;
+
+        if (!IsToolEnabledByConfig(functionName, config))
+        {
+            return FunctionResult.FailureResult($"Tool '{functionName}' is currently disabled in application settings.");
+        }
 
         JsonElement arguments;
         try
@@ -1093,45 +1181,9 @@ public class FunctionRegistry : IFunctionRegistry
         }
 
         // —— 审批闸门（唯一 chokepoint）——
-        // 主对话 / 并发子代理 / 知识库维护三条路径都经此执行，无法绕过。
-        // 被拒时返回失败 FunctionResult，天然会被各调用方转成 tool 结果消息，满足工具协议。
-        if (_approvalService != null)
-        {
-            var approvalCt = Athena.UI.Services.SubAgents.ToolExecutionContext.CurrentCancellationToken;
-            ToolApprovalDecision decision;
-            var timeline = ExecutionTimelineScope.Current;
-            var approvalSpan = timeline?.Recorder.Begin(ExecutionTimelineLane.System, ExecutionTimelineKind.Approval,
-                "approval", timeline.ParentSpanId) ?? 0;
-            try
-            {
-                var description = _tools.Find(tool => tool.FunctionName == functionName)?.FunctionDescription;
-                using (await AthenaPtcInvocationScope.AcquireChildApprovalAsync(approvalCt))
-                    decision = await _approvalService.EvaluateAsync(functionName, argumentsJson, approvalCt, description);
-                timeline?.Recorder.End(approvalSpan, approvalCt.IsCancellationRequested ? ExecutionTimelineState.Cancelled
-                    : decision.Approved ? ExecutionTimelineState.Succeeded : ExecutionTimelineState.Denied);
-            }
-            catch (ApprovalSkippedBySteerException)
-            {
-                timeline?.Recorder.End(approvalSpan, ExecutionTimelineState.NotStarted);
-                throw;
-            }
-            catch (OperationCanceledException) when (approvalCt.IsCancellationRequested)
-            {
-                timeline?.Recorder.End(approvalSpan, ExecutionTimelineState.Cancelled);
-                throw;
-            }
-            catch
-            {
-                timeline?.Recorder.End(approvalSpan, ExecutionTimelineState.Failed);
-                throw;
-            }
-            if (!decision.Approved)
-            {
-                _logger.Warning("Function {FunctionName} blocked by approval gate: {Reason}", functionName, decision.Reason);
-                // 说法按裁决来源分开：只有用户真的拒绝时才说「用户拒绝了」，见 ToolApprovalDenialMessage。
-                return new FunctionResult { Success = false, Message = ToolApprovalDenialMessage.Build(functionName, decision), ErrorCode = "tool_denied" };
-            }
-        }
+        var description = _tools.Find(tool => string.Equals(tool.FunctionName, functionName, StringComparison.OrdinalIgnoreCase))?.FunctionDescription;
+        var denial = await EvaluateApprovalGateAsync(functionName, argumentsJson, description);
+        if (denial != null) return denial;
 
         var execCt = Athena.UI.Services.SubAgents.ToolExecutionContext.CurrentCancellationToken;
         execCt.ThrowIfCancellationRequested();
@@ -1156,10 +1208,109 @@ public class FunctionRegistry : IFunctionRegistry
         }
     }
 
+    private async Task<FunctionResult> ExecuteMcpViaCatalogAsync(
+        string targetName,
+        JsonElement normalizedArgs,
+        string normalizedArgsJson,
+        AppConfig? config)
+    {
+        if (config?.EnableMcp != true || _mcpToolHost == null)
+        {
+            return FunctionResult.FailureResult("MCP 扩展当前未启用。");
+        }
+
+        var desc = _mcpToolHost.Find(targetName);
+        if (desc == null)
+        {
+            return FunctionResult.FailureResult($"未找到 MCP 工具 `{targetName}`。请先调用 search_tools(source=\"mcp\") 确认名称。");
+        }
+
+        if (ToolApprovalContext.CurrentIsReadOnlyTurn)
+        {
+            return new FunctionResult
+            {
+                Success = false,
+                Message = $"当前回合处于只读模式（/plan、/ask 或 /review），已结构性禁止调用外部 MCP 工具 '{targetName}'。",
+                ErrorCode = "tool_denied"
+            };
+        }
+
+        var canonicalOuterJson = JsonSerializer.Serialize(new
+        {
+            name = targetName,
+            server = desc.Server,
+            originalName = desc.OriginalName,
+            arguments = normalizedArgs
+        });
+        var description = $"[MCP {desc.Server}/{desc.OriginalName}] {desc.Description}";
+        var denial = await EvaluateApprovalGateAsync(ToolCatalogFunctions.InvokeToolName, canonicalOuterJson, description);
+        if (denial != null) return denial;
+
+        var execCt = Athena.UI.Services.SubAgents.ToolExecutionContext.CurrentCancellationToken;
+        execCt.ThrowIfCancellationRequested();
+        var execBarrier = ToolApprovalContext.CurrentPromptBarrier;
+        using var execSlot = execBarrier != null
+            ? await execBarrier.AcquireExecutionSlotAsync(execCt)
+            : null;
+        var result = await _catalogFunctions.InvokeMcpToolAsync(targetName, normalizedArgs);
+        return ApplyResultBudget(targetName, result);
+    }
+
+    private async Task<FunctionResult?> EvaluateApprovalGateAsync(
+        string functionName,
+        string argumentsJson,
+        string? description)
+    {
+        if (_approvalService == null)
+        {
+            ToolApprovalContext.CurrentPromptBarrier?.MarkNoPromptNeeded();
+            return null;
+        }
+
+        var approvalCt = Athena.UI.Services.SubAgents.ToolExecutionContext.CurrentCancellationToken;
+        ToolApprovalDecision decision;
+        var timeline = ExecutionTimelineScope.Current;
+        var approvalSpan = timeline?.Recorder.Begin(ExecutionTimelineLane.System, ExecutionTimelineKind.Approval,
+            "approval", timeline.ParentSpanId) ?? 0;
+        try
+        {
+            using (await AthenaPtcInvocationScope.AcquireChildApprovalAsync(approvalCt))
+                decision = await _approvalService.EvaluateAsync(functionName, argumentsJson, approvalCt, description);
+            timeline?.Recorder.End(approvalSpan, approvalCt.IsCancellationRequested ? ExecutionTimelineState.Cancelled
+                : decision.Approved ? ExecutionTimelineState.Succeeded : ExecutionTimelineState.Denied);
+        }
+        catch (ApprovalSkippedBySteerException)
+        {
+            timeline?.Recorder.End(approvalSpan, ExecutionTimelineState.NotStarted);
+            throw;
+        }
+        catch (OperationCanceledException) when (approvalCt.IsCancellationRequested)
+        {
+            timeline?.Recorder.End(approvalSpan, ExecutionTimelineState.Cancelled);
+            throw;
+        }
+        catch
+        {
+            timeline?.Recorder.End(approvalSpan, ExecutionTimelineState.Failed);
+            throw;
+        }
+
+        if (!decision.Approved)
+        {
+            _logger.Warning("Function {FunctionName} blocked by approval gate: {Reason}", functionName, decision.Reason);
+            return new FunctionResult
+            {
+                Success = false,
+                Message = ToolApprovalDenialMessage.Build(functionName, decision),
+                ErrorCode = "tool_denied"
+            };
+        }
+
+        return null;
+    }
+
     /// <summary>
     /// —— 结果体量闸门（唯一 chokepoint）——
-    /// 与审批闸门同处一点：主对话 / 子代理 / 知识库维护三条路径都经 ExecuteAsync 拿结果，
-    /// 因此没有工具能绕过预算。截断只在超预算时发生，常规调用零开销。
     /// </summary>
     private FunctionResult ApplyResultBudget(string functionName, FunctionResult result)
     {
@@ -1169,8 +1320,6 @@ public class FunctionRegistry : IFunctionRegistry
         var raw = result.SerializeRaw();
         if (functionName == "execute_program" && raw.Length > budget)
         {
-            // The PTC projection is a protocol, not prose that can be water-filled or sliced.
-            // Re-read the live budget here as it can change while a program is running.
             result.Success = false;
             result.ErrorCode = "model_output_limit_exceeded";
             result.BudgetedJson = "{\"success\":false,\"message\":\"model_output_limit_exceeded\"}";
@@ -1187,91 +1336,68 @@ public class FunctionRegistry : IFunctionRegistry
         return result;
     }
 
-    private IEnumerable<object> FilterTools(IEnumerable<object> tools, bool includeOfficeTools, bool allowInteractiveTools = true, bool readOnlyTurnOnly = false)
+    private bool IsToolEnabledByConfig(string toolName, AppConfig? config)
+    {
+        if (string.Equals(toolName, "execute_program", StringComparison.OrdinalIgnoreCase) && config?.PtcEnabled != true)
+            return false;
+
+        if (ToolCatalogFunctions.OfficeToolNames.Contains(toolName)
+            && (config?.OfficeToolsMode ?? OfficeToolsMode.Auto) == OfficeToolsMode.Off)
+            return false;
+
+        if (string.Equals(toolName, "generate_image", StringComparison.OrdinalIgnoreCase)
+            && config?.ImageGenerationEnabled != true)
+            return false;
+
+        if (string.Equals(toolName, "web_search", StringComparison.OrdinalIgnoreCase)
+            && config?.WebSearchEnabled != true)
+            return false;
+
+        if (string.Equals(toolName, "run_computer_task", StringComparison.OrdinalIgnoreCase)
+            && !_computerUseFunctions.IsAvailable)
+            return false;
+
+        if (string.Equals(toolName, "dispatch_subagents", StringComparison.OrdinalIgnoreCase)
+            && config?.EnableSubAgents != true)
+            return false;
+
+        if (string.Equals(toolName, "parse_office_document", StringComparison.OrdinalIgnoreCase)
+            && config?.DocumentParserEnabled != true)
+            return false;
+
+        if ((string.Equals(toolName, "mcp_add_server", StringComparison.OrdinalIgnoreCase)
+             || string.Equals(toolName, "mcp_remove_server", StringComparison.OrdinalIgnoreCase)
+             || string.Equals(toolName, "mcp_import_json", StringComparison.OrdinalIgnoreCase))
+            && config?.EnableMcp != true)
+            return false;
+
+        if ((string.Equals(toolName, "activate_skill", StringComparison.OrdinalIgnoreCase)
+             || string.Equals(toolName, "read_skill_resource", StringComparison.OrdinalIgnoreCase))
+            && config?.EnableSkills != true)
+            return false;
+
+        return true;
+    }
+
+    private IEnumerable<ChatTool> FilterTools(IEnumerable<ChatTool> tools, bool coreOnly, bool allowInteractiveTools, bool readOnlyTurnOnly)
     {
         var config = _configService?.Load();
-
-        // Office 工具集按需披露：15 个工具的声明约占工具列表 35% 的体量，而多数会话
-        // 从不碰 Office 文件。是否携带由调用方在构建请求快照时判定（OfficeToolRelevance），
-        // 而不是由模型在回合中途"解锁"——工具列表随快照一次性绑定，回合内不再重建。
-        var officeMode = config?.OfficeToolsMode ?? OfficeToolsMode.Auto;
-        var officeVisible = officeMode != OfficeToolsMode.Off
-            && (officeMode == OfficeToolsMode.Always || includeOfficeTools);
-
-        foreach (var tool in tools)
+        foreach (var chatTool in tools)
         {
-            if (tool is not ChatTool chatTool)
-            {
-                yield return tool;
-                continue;
-            }
-
-            if (readOnlyTurnOnly && !ToolRiskClassifier.IsAllowedInReadOnlyTurn(chatTool.FunctionName))
+            var name = chatTool.FunctionName;
+            if (coreOnly && !ToolCatalogFunctions.IsCoreTool(name))
                 continue;
 
-            if (!allowInteractiveTools && ToolRiskClassifier.IsUserInteractionChannel(chatTool.FunctionName))
+            if (readOnlyTurnOnly && !ToolRiskClassifier.IsAllowedInReadOnlyTurn(name))
                 continue;
 
-            if (chatTool.FunctionName == "execute_program" && config?.PtcEnabled != true)
+            if (!allowInteractiveTools && ToolRiskClassifier.IsUserInteractionChannel(name))
                 continue;
 
-            if (!officeVisible && OfficeToolNames.All.Contains(chatTool.FunctionName))
-            {
+            if (!IsToolEnabledByConfig(name, config))
                 continue;
-            }
 
-            if (string.Equals(chatTool.FunctionName, "generate_image", StringComparison.OrdinalIgnoreCase)
-                && config?.ImageGenerationEnabled != true)
-            {
-                continue;
-            }
-
-            if (string.Equals(chatTool.FunctionName, "web_search", StringComparison.OrdinalIgnoreCase)
-                && config?.WebSearchEnabled != true)
-            {
-                continue;
-            }
-
-            if (string.Equals(chatTool.FunctionName, "run_computer_task", StringComparison.OrdinalIgnoreCase)
-                && !_computerUseFunctions.IsAvailable)
-            {
-                continue;
-            }
-
-            // 子代理派发仅在开启时对模型可见，避免默认状态下污染工具列表。
-            if (string.Equals(chatTool.FunctionName, "dispatch_subagents", StringComparison.OrdinalIgnoreCase)
-                && config?.EnableSubAgents != true)
-            {
-                continue;
-            }
-
-            // Office/PDF 文档解析仅在开启文档解析时对模型可见。
-            if (string.Equals(chatTool.FunctionName, "parse_office_document", StringComparison.OrdinalIgnoreCase)
-                && config?.DocumentParserEnabled != true)
-            {
-                continue;
-            }
-
-            // MCP 相关工具（发现 meta-tool + 管理工具）仅在开启 MCP 扩展时对模型可见。
-            if ((string.Equals(chatTool.FunctionName, "mcp_list_tools", StringComparison.OrdinalIgnoreCase)
-                 || string.Equals(chatTool.FunctionName, "mcp_get_tool_schema", StringComparison.OrdinalIgnoreCase)
-                 || string.Equals(chatTool.FunctionName, "mcp_call_tool", StringComparison.OrdinalIgnoreCase)
-                 || string.Equals(chatTool.FunctionName, "mcp_add_server", StringComparison.OrdinalIgnoreCase)
-                 || string.Equals(chatTool.FunctionName, "mcp_remove_server", StringComparison.OrdinalIgnoreCase)
-                 || string.Equals(chatTool.FunctionName, "mcp_import_json", StringComparison.OrdinalIgnoreCase))
-                && config?.EnableMcp != true)
-            {
-                continue;
-            }
-
-            if ((string.Equals(chatTool.FunctionName, "activate_skill", StringComparison.OrdinalIgnoreCase)
-                 || string.Equals(chatTool.FunctionName, "read_skill_resource", StringComparison.OrdinalIgnoreCase))
-                && config?.EnableSkills != true)
-            {
-                continue;
-            }
-
-            yield return tool;
+            yield return chatTool;
         }
     }
 }

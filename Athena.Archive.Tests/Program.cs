@@ -187,9 +187,9 @@ var tests = new (string Name, Func<Task> Run)[]
     ("tool schema validator enforces closed objects, bounds and composition", TestToolSchemaValidatorAsync),
     ("mcp: name encoder produces safe short names and hashes long ones", TestMcpNameEncoderAsync),
     ("mcp: registry replace/remove is atomic and snapshot is ordered", TestMcpRegistryAsync),
-    ("mcp: list_tools filters by server and keyword and enforces limit", TestMcpListToolsAsync),
-    ("mcp: get_tool_schema returns descriptor for known name and error for unknown", TestMcpGetSchemaAsync),
-    ("mcp: call_tool delegates to host and surfaces IsError as failure", TestMcpCallToolAsync),
+    ("catalog: search_tools filters built-in and MCP tools by source, category, server, query, limit and read-only turn", TestMcpListToolsAsync),
+    ("catalog: get_tool_schema supports single and batch (1–8) fetches and rejects unknown/oversized requests", TestMcpGetSchemaAsync),
+    ("catalog: invoke_tool delegates MCP calls to host and surfaces IsError/exceptions as failure", TestMcpCallToolAsync),
     ("mcp: importer parses Claude Desktop format and wrapped/bare maps", TestMcpImporterAsync),
     ("mcp: importer rejects malformed input", TestMcpImporterErrorsAsync),
     ("mcp: config diff detects add/remove/restart and honors EnableMcp gate", TestMcpConfigDiffAsync),
@@ -197,7 +197,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("mcp: remove_server deletes by name and rejects unknown", TestMcpRemoveServerAsync),
     ("mcp: failed start is not recorded and retries on next apply", TestMcpLifecycleRetryAsync),
     ("mcp: arg list JSON round-trips as flat string array", TestMcpArgJsonRoundTripAsync),
-    ("mcp: call_tool normalizes object/json-string and rejects empty arguments", TestMcpArgNormalizationAsync),
+    ("catalog: invoke_tool normalizes object/json-string arguments and rejects empty/scalar/array payloads", TestMcpArgNormalizationAsync),
     ("mcp: importer detects http url + headers", TestMcpImporterHttpAsync),
     ("mcp: diff honors http url/headers and validity", TestMcpHttpDiffAsync),
     ("mcp: import_json adds servers from pasted blob and enables MCP", TestMcpImportJsonToolAsync),
@@ -207,7 +207,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("office preview: session store enforces token and releases sessions", TestOfficeSessionStoreAsync),
     ("tool result budget compresses arrays and long text but keeps metadata", TestToolResultBudgetAsync),
     ("filesystem: directory search groups by file, prunes build output and honors caps", TestSearchInDirectoryAsync),
-    ("office tool relevance is decided from the conversation when the snapshot is built", TestOfficeToolRelevanceAsync),
+    ("catalog: every FunctionRegistry tool is cleanly partitioned into Core or DeferredBuiltInMetadata with unwrapping & display", TestUnifiedToolCatalogPartitionAndUnwrappingAsync),
     ("responses transport reports usage and finish reason for every terminal status", TestResponsesTerminalStatusAsync),
     ("a failed response carries the provider's own reason, and never triggers the chat fallback", TestResponsesFailureDetailAsync),
     ("chat transport sends the per-request output cap without mutating the snapshot", TestChatTransportPerRequestOutputCapAsync),
@@ -8012,25 +8012,29 @@ partial class Program
         var host = new FakeMcpHost();
         host.Seed("fs", ("read_file", "Read a text file."), ("write_file", "Write a text file."));
         host.Seed("github", ("create_issue", "Create a GitHub issue."));
-        var fn = new Athena.UI.Services.Mcp.McpDiscoveryFunctions(host, Log.Logger);
+        var emptySchema = JsonDocument.Parse("""{"type":"object"}""").RootElement.Clone();
+        var builtIns = new[]
+        {
+            new ToolCatalogEntry("inspect_spreadsheet", "builtin", "office", "Inspect xlsx", "Inspect Excel workbook", emptySchema, null, ReadOnly: true, Tags: ["excel", "表格"]),
+            new ToolCatalogEntry("create_spreadsheet", "builtin", "office", "Create xlsx", "Create Excel workbook", emptySchema, null, ReadOnly: false, Tags: ["excel", "表格"])
+        };
+        var fn = new ToolCatalogFunctions(ro => ro ? builtIns.Where(b => b.ReadOnly).ToArray() : builtIns, host, () => true, Log.Logger);
 
-        var all = await fn.ListToolsAsync(null, null, null);
-        AssertTrue(all.Success, "list returns success");
+        var all = await fn.SearchToolsAsync();
+        AssertTrue(all.Success, "search returns success");
         using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(all.Data)))
         {
-            AssertEqual(3, doc.RootElement.GetProperty("total").GetInt32(), "total across servers");
-            AssertEqual(3, doc.RootElement.GetProperty("returned").GetInt32(), "returned matches count");
-            var tools = doc.RootElement.GetProperty("tools");
-            AssertEqual(3, tools.GetArrayLength(), "tools array length");
+            AssertEqual(5, doc.RootElement.GetProperty("total").GetInt32(), "total across built-in and MCP");
+            AssertEqual(5, doc.RootElement.GetProperty("returned").GetInt32(), "returned matches count");
         }
 
-        var onlyFs = await fn.ListToolsAsync("fs", null, null);
-        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(onlyFs.Data)))
+        var onlyMcp = await fn.SearchToolsAsync(source: "mcp", server: "fs");
+        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(onlyMcp.Data)))
         {
             AssertEqual(2, doc.RootElement.GetProperty("returned").GetInt32(), "server filter narrows to 2");
         }
 
-        var kw = await fn.ListToolsAsync(null, "issue", null);
+        var kw = await fn.SearchToolsAsync(query: "issue");
         using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(kw.Data)))
         {
             AssertEqual(1, doc.RootElement.GetProperty("returned").GetInt32(), "keyword filter matches description");
@@ -8038,10 +8042,25 @@ partial class Program
             AssertTrue(name!.EndsWith("__create_issue"), "keyword matched create_issue");
         }
 
-        var limited = await fn.ListToolsAsync(null, null, 1);
+        var zhTag = await fn.SearchToolsAsync(query: "表格", category: "office");
+        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(zhTag.Data)))
+        {
+            AssertEqual(2, doc.RootElement.GetProperty("returned").GetInt32(), "Chinese tag matches both office tools");
+        }
+
+        // 只读回合自动隐藏非只读内置工具与外部 MCP 工具。
+        using (ToolApprovalContext.EnterInteractive("plan", null, isReadOnlyTurn: true))
+        {
+            var roRes = await fn.SearchToolsAsync();
+            using var doc = JsonDocument.Parse(JsonSerializer.Serialize(roRes.Data));
+            AssertEqual(1, doc.RootElement.GetProperty("returned").GetInt32(), "read-only turn returns only read-only built-in");
+            AssertEqual("inspect_spreadsheet", doc.RootElement.GetProperty("tools")[0].GetProperty("name").GetString()!, "only inspect_spreadsheet remains");
+        }
+
+        var limited = await fn.SearchToolsAsync(limit: 1);
         using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(limited.Data)))
         {
-            AssertEqual(3, doc.RootElement.GetProperty("total").GetInt32(), "total unchanged by limit");
+            AssertEqual(5, doc.RootElement.GetProperty("total").GetInt32(), "total unchanged by limit");
             AssertEqual(1, doc.RootElement.GetProperty("returned").GetInt32(), "limit truncates page");
         }
     }
@@ -8049,23 +8068,41 @@ partial class Program
     static async Task TestMcpGetSchemaAsync()
     {
         var host = new FakeMcpHost();
-        host.Seed("fs", ("read_file", "Read a text file."));
-        var fn = new Athena.UI.Services.Mcp.McpDiscoveryFunctions(host, Log.Logger);
+        host.Seed("fs", ("read_file", "Read a text file."), ("write_file", "Write a text file."));
+        var fn = new ToolCatalogFunctions(null, host, () => true, Log.Logger);
 
-        var fq = Athena.UI.Services.Mcp.McpToolNameEncoder.Encode("fs", "read_file");
-        var ok = await fn.GetToolSchemaAsync(fq);
+        var fq1 = Athena.UI.Services.Mcp.McpToolNameEncoder.Encode("fs", "read_file");
+        var fq2 = Athena.UI.Services.Mcp.McpToolNameEncoder.Encode("fs", "write_file");
+
+        // 单个字符串
+        var ok = await fn.GetToolSchemaAsync(JsonDocument.Parse(JsonSerializer.Serialize(fq1)).RootElement);
         AssertTrue(ok.Success, "known name returns success");
         using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(ok.Data)))
         {
-            AssertEqual(fq, doc.RootElement.GetProperty("name").GetString()!, "name echoed");
-            AssertEqual("fs", doc.RootElement.GetProperty("server").GetString()!, "server field");
-            AssertEqual("object", doc.RootElement.GetProperty("inputSchema").GetProperty("type").GetString()!, "input schema surfaced");
+            var first = doc.RootElement.GetProperty("schemas")[0];
+            AssertEqual(fq1, first.GetProperty("name").GetString()!, "name echoed");
+            AssertEqual("fs", first.GetProperty("server").GetString()!, "server field");
+            AssertEqual("object", first.GetProperty("inputSchema").GetProperty("type").GetString()!, "input schema surfaced");
         }
 
-        var bad = await fn.GetToolSchemaAsync("mcp__unknown__nope");
+        // 批量数组（含一个不存在项）
+        var batch = await fn.GetToolSchemaAsync(JsonDocument.Parse(JsonSerializer.Serialize(new[] { fq1, fq2, "mcp__unknown__nope" })).RootElement);
+        AssertTrue(batch.Success, "partial batch returns found schemas plus notFound");
+        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(batch.Data)))
+        {
+            AssertEqual(2, doc.RootElement.GetProperty("schemas").GetArrayLength(), "2 schemas returned");
+            AssertEqual(1, doc.RootElement.GetProperty("notFound").GetArrayLength(), "1 missing echoed");
+        }
+
+        // 超过上限（>8）被拒
+        var tooMany = Enumerable.Range(0, 9).Select(i => $"t{i}").ToArray();
+        var over = await fn.GetToolSchemaAsync(JsonDocument.Parse(JsonSerializer.Serialize(tooMany)).RootElement);
+        AssertFalse(over.Success, "more than 8 names rejected");
+
+        var bad = await fn.GetToolSchemaAsync(JsonDocument.Parse("\"mcp__unknown__nope\"").RootElement);
         AssertFalse(bad.Success, "unknown name returns failure");
 
-        var empty = await fn.GetToolSchemaAsync("");
+        var empty = await fn.GetToolSchemaAsync(JsonDocument.Parse("\"\"").RootElement);
         AssertFalse(empty.Success, "empty name returns failure");
     }
 
@@ -8074,24 +8111,24 @@ partial class Program
         var host = new FakeMcpHost();
         host.Seed("fs", ("read_file", "Read a text file."));
         var fq = Athena.UI.Services.Mcp.McpToolNameEncoder.Encode("fs", "read_file");
-        var fn = new Athena.UI.Services.Mcp.McpDiscoveryFunctions(host, Log.Logger);
+        var fn = new ToolCatalogFunctions(null, host, () => true, Log.Logger);
 
         var args = JsonDocument.Parse("{\"path\":\"/tmp/x\"}").RootElement;
-        var ok = await fn.CallToolAsync(fq, args);
+        var ok = await fn.InvokeMcpToolAsync(fq, args);
         AssertTrue(ok.Success, "call succeeds when host returns non-error");
         AssertEqual(fq, host.LastCalled, "host received fully qualified name");
         AssertTrue(host.LastArgsJson.Contains("/tmp/x"), "args passed through");
 
         host.ReturnError = true;
-        var err = await fn.CallToolAsync(fq, args);
+        var err = await fn.InvokeMcpToolAsync(fq, args);
         AssertFalse(err.Success, "IsError from host surfaces as FunctionResult failure");
 
         host.ReturnError = false;
         host.ThrowOnCall = true;
-        var thrown = await fn.CallToolAsync(fq, args);
+        var thrown = await fn.InvokeMcpToolAsync(fq, args);
         AssertFalse(thrown.Success, "exceptions caught and surfaced as failure");
 
-        var unknown = await fn.CallToolAsync("mcp__nope__x", args);
+        var unknown = await fn.InvokeMcpToolAsync("mcp__nope__x", args);
         AssertFalse(unknown.Success, "unknown tool rejected before host call");
     }
 
@@ -8314,40 +8351,40 @@ partial class Program
         return Task.CompletedTask;
     }
 
-    static async Task TestMcpArgNormalizationAsync()
+    static Task TestMcpArgNormalizationAsync()
     {
-        var host = new FakeMcpHost();
-        host.Seed("net", ("ip_location", "Locate an IP."));
         var fq = Athena.UI.Services.Mcp.McpToolNameEncoder.Encode("net", "ip_location");
-        var fn = new Athena.UI.Services.Mcp.McpDiscoveryFunctions(host, Log.Logger);
 
         // 1) 正常对象 → 透传
-        var obj = JsonDocument.Parse("""{"ip":"5.34.216.211"}""").RootElement;
-        var r1 = await fn.CallToolAsync(fq, obj);
-        AssertTrue(r1.Success, "object args pass through");
-        AssertTrue(host.LastArgsJson.Contains("5.34.216.211"), "object args reached host");
+        var ok1 = ToolCatalogFunctions.TryUnwrapInvokeTool(
+            JsonSerializer.Serialize(new { name = fq, arguments = new { ip = "5.34.216.211" } }),
+            out var t1, out var j1, out _, out _);
+        AssertTrue(ok1 && t1 == fq && j1.Contains("5.34.216.211"), "object args pass through");
 
         // 2) JSON 字符串（弱模型常见）→ 解析成对象
-        var strArg = JsonDocument.Parse("\"{\\\"ip\\\":\\\"1.2.3.4\\\"}\"").RootElement;
-        var r2 = await fn.CallToolAsync(fq, strArg);
-        AssertTrue(r2.Success, "json-string args accepted");
-        AssertTrue(host.LastArgsJson.Contains("1.2.3.4"), "json-string parsed to object for host");
+        var ok2 = ToolCatalogFunctions.TryUnwrapInvokeTool(
+            JsonSerializer.Serialize(new { name = fq, arguments = "{\"ip\":\"1.2.3.4\"}" }),
+            out var t2, out var j2, out _, out _);
+        AssertTrue(ok2 && t2 == fq && j2.Contains("1.2.3.4"), "json-string args accepted and parsed");
 
         // 3) 空字符串 → 明确拒绝；无参工具必须显式传 {}
-        var empty = JsonDocument.Parse("\"\"").RootElement;
-        var r3 = await fn.CallToolAsync(fq, empty);
-        AssertFalse(r3.Success, "empty string rejected; no-argument calls must be explicit");
+        var ok3 = ToolCatalogFunctions.TryUnwrapInvokeTool(
+            JsonSerializer.Serialize(new { name = fq, arguments = "" }),
+            out _, out _, out _, out _);
+        AssertFalse(ok3, "empty string rejected; no-argument calls must be explicit");
 
         // 4) 非法 JSON 字符串 → 明确报错，不吞
-        var bad = JsonDocument.Parse("\"not json\"").RootElement;
-        var r4 = await fn.CallToolAsync(fq, bad);
-        AssertFalse(r4.Success, "invalid json string rejected with guidance");
+        var ok4 = ToolCatalogFunctions.TryUnwrapInvokeTool(
+            JsonSerializer.Serialize(new { name = fq, arguments = "not json" }),
+            out _, out _, out _, out _);
+        AssertFalse(ok4, "invalid json string rejected with guidance");
 
         // 5) 直接单测归一化函数：数组标量被拒
         var arr = JsonDocument.Parse("[1,2]").RootElement;
-        var okArr = Athena.UI.Services.Mcp.McpDiscoveryFunctions.TryNormalizeArguments(arr, out _, out var err);
+        var okArr = ToolCatalogFunctions.TryNormalizeArguments(arr, out _, out var err);
         AssertFalse(okArr, "array arguments rejected");
         AssertTrue(!string.IsNullOrEmpty(err), "rejection carries guidance");
+        return Task.CompletedTask;
     }
 
     static Task TestMcpImporterHttpAsync()
@@ -8871,27 +8908,45 @@ partial class Program
         return Task.CompletedTask;
     }
 
-    static Task TestOfficeToolRelevanceAsync()
+    static Task TestUnifiedToolCatalogPartitionAndUnwrappingAsync()
     {
-        // 工具列表随请求快照一次性绑定、整个用户回合内不再重建，所以「带不带 Office 工具」
-        // 只能在构建快照的那一刻由对话内容判定。曾经交给模型在回合中途调 enable_office_tools
-        // 解锁——标志位改了却没人再读，模型被告知工具已可用、却永远看不到它，于是一遍遍去调
-        // 一个不存在的名字，最终退化成最接近的合法工具名，把整轮烧光。
-        AssertTrue(OfficeToolRelevance.IsRelevant(new[] { "帮我做一个主题是\u201C证实商朝存在的考古证据\u201D的ppt" }),
-            "触发本次事故的原句必须被识别");
-        AssertTrue(OfficeToolRelevance.IsRelevant(new[] { "Turn this into a deck" }), "英文 deck 应被识别");
-        AssertTrue(OfficeToolRelevance.IsRelevant(new[] { "读一下 /tmp/report.XLSX" }), "扩展名大小写不敏感");
-        AssertTrue(OfficeToolRelevance.IsRelevant(new[] { "先随便聊聊", "再帮我导出成 Excel" }),
-            "判据看整段对话：意图出现在后续消息里同样算数");
-        AssertTrue(OfficeToolRelevance.IsRelevant(new[] { "写份季度报告" }), "中文\u201C报告\u201D属于文档意图");
+        var registrySource = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "Services", "Functions", "FunctionRegistry.cs"));
+        var registered = Regex.Matches(registrySource, "RegisterFunction\\(\\s*\"([a-z_]+)\"")
+            .Select(m => m.Groups[1].Value)
+            .ToHashSet(StringComparer.Ordinal);
 
-        AssertFalse(OfficeToolRelevance.IsRelevant(new[] { "帮我把这段 C# 重构一下" }), "纯编码任务不该拖上 Office 声明");
-        AssertFalse(OfficeToolRelevance.IsRelevant(new string?[] { null, "", "   " }), "空内容不得误判");
-        AssertFalse(OfficeToolRelevance.IsRelevant(Array.Empty<string?>()), "空对话不得误判");
+        // 旧 mcp_list_tools / mcp_get_tool_schema / mcp_call_tool 已完整移除，不留别名。
+        foreach (var legacy in new[] { "mcp_list_tools", "mcp_get_tool_schema", "mcp_call_tool" })
+            AssertFalse(registered.Contains(legacy), $"legacy MCP meta-tool {legacy} must be removed");
 
-        AssertEqual(15, OfficeToolNames.All.Count, "受按需披露管辖的 Office 工具应为 15 个");
-        AssertFalse(OfficeToolNames.All.Contains("create_directory"),
-            "create_directory 不属于 Office 工具集——本次事故正是模型在 Office 工具缺席时退化到了它");
+        // 每个注册工具都必须明确归入 CoreBuiltInTools 或 DeferredBuiltInMetadata（互斥且全覆盖）。
+        var uncategorized = registered.Where(n => !ToolCatalogFunctions.CoreBuiltInTools.Contains(n) && !ToolCatalogFunctions.DeferredBuiltInMetadata.ContainsKey(n)).ToList();
+        AssertEqual(0, uncategorized.Count, $"uncategorized tools: {string.Join(", ", uncategorized)}");
+        var overlap = ToolCatalogFunctions.CoreBuiltInTools.Where(ToolCatalogFunctions.DeferredBuiltInMetadata.ContainsKey).ToList();
+        AssertEqual(0, overlap.Count, $"tools in both core and deferred: {string.Join(", ", overlap)}");
+        AssertEqual(15, ToolCatalogFunctions.OfficeToolNames.Count, "Office tool set must cover all 15 OOXML tools");
+        AssertTrue(ToolCatalogFunctions.OfficeToolNames.All(ToolCatalogFunctions.DeferredBuiltInMetadata.ContainsKey),
+            "all 15 Office tools must reside in the deferred catalog");
+
+        // 风险分类、并发调度、审批作用域键与卡片摘要全部透明解包 invoke_tool。
+        var locations = SensitiveLocations.From(new FileSystemPolicyConfig(), configFilePath: null);
+        AssertEqual(ToolRisk.ReadOnly,
+            ToolRiskClassifier.Classify("invoke_tool", """{"name":"inspect_spreadsheet","arguments":{"path":"a.xlsx"}}""", locations).Risk,
+            "deferred read-only built-in unwraps to ReadOnly");
+        AssertTrue(ToolCallParallelism.IsParallelSafe("invoke_tool", """{"name":"inspect_spreadsheet","arguments":{"path":"a.xlsx"}}""", ToolApprovalMode.Balanced, locations),
+            "read-only deferred built-in is parallel-safe via invoke_tool");
+        AssertFalse(ToolCallParallelism.IsParallelSafe("invoke_tool", """{"name":"create_spreadsheet","arguments":{"outputPath":"a.xlsx"}}""", ToolApprovalMode.Balanced, locations),
+            "write deferred built-in stays serial via invoke_tool");
+        AssertFalse(ToolCallParallelism.IsParallelSafe("invoke_tool", """{"name":"mcp__gh__list","arguments":{}}""", ToolApprovalMode.Balanced, locations),
+            "external MCP tool stays fail-safe serial via invoke_tool");
+        AssertEqual("invoke_tool@mcp__gh__create_issue",
+            ToolApprovalKey.Build("invoke_tool", """{"name":"mcp__gh__create_issue","arguments":{}}""").Key,
+            "MCP invoke_tool approval key must be scoped to exact tool name");
+
+        var summary = ToolCallDisplay.Summarize("invoke_tool", """{"name":"create_task","arguments":{"name":"Daily brief"}}""");
+        AssertTrue(summary.Contains("Daily brief", StringComparison.Ordinal) && !summary.Contains("invoke_tool", StringComparison.Ordinal),
+            $"invoke_tool card summary should show real target tool, got: {summary}");
+
         return Task.CompletedTask;
     }
 
@@ -13647,7 +13702,7 @@ sealed class GatedFileToolRegistry(IToolApprovalService approval, IFileSystemSer
 
     public bool HasFunctions => true;
 
-    public IEnumerable<object> GetToolDefinitions(bool includeOfficeTools = false) =>
+    public IEnumerable<object> GetToolDefinitions() =>
         throw new NotSupportedException("The maintenance runner asks for its tools by name.");
 
     public IEnumerable<object> GetToolDefinitions(IEnumerable<string> toolNames) =>

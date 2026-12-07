@@ -14856,7 +14856,7 @@ sealed class ImmediateUsageFunctionRegistry(List<string> events, int resultSize 
         BinaryData.FromString("{\"type\":\"object\",\"properties\":{}}"));
 
     public bool HasFunctions => true;
-    public IEnumerable<object> GetToolDefinitions(bool includeOfficeTools = false) => [_tool];
+    public IEnumerable<object> GetToolDefinitions() => [_tool];
     public IEnumerable<object> GetToolDefinitions(IEnumerable<string> toolNames)
         => toolNames.Contains("probe", StringComparer.Ordinal) ? [_tool] : [];
     public Task<FunctionResult> ExecuteAsync(string functionName, string argumentsJson)
@@ -14880,7 +14880,7 @@ sealed class SizedResultFunctionRegistry(List<string> events, int[] sizes) : IFu
     private int _calls;
 
     public bool HasFunctions => true;
-    public IEnumerable<object> GetToolDefinitions(bool includeOfficeTools = false) => [_tool];
+    public IEnumerable<object> GetToolDefinitions() => [_tool];
     public IEnumerable<object> GetToolDefinitions(IEnumerable<string> toolNames)
         => toolNames.Contains("probe", StringComparer.Ordinal) ? [_tool] : [];
     public Task<FunctionResult> ExecuteAsync(string functionName, string argumentsJson)
@@ -14907,7 +14907,7 @@ sealed class ApprovalContextProbeRegistry : IFunctionRegistry
     public string? DelegatedTask { get; private set; }
 
     public bool HasFunctions => true;
-    public IEnumerable<object> GetToolDefinitions(bool includeOfficeTools = false) => [_tool];
+    public IEnumerable<object> GetToolDefinitions() => [_tool];
     public IEnumerable<object> GetToolDefinitions(IEnumerable<string> toolNames)
         => toolNames.Contains("probe", StringComparer.Ordinal) ? [_tool] : [];
     public Task<FunctionResult> ExecuteAsync(string functionName, string argumentsJson)
@@ -15839,7 +15839,7 @@ sealed class RecordingTerminalFunctionRegistry : IFunctionRegistry
     public List<(string Name, string Arguments)> Calls { get; } = [];
 
     public bool HasFunctions => true;
-    public IEnumerable<object> GetToolDefinitions(bool includeOfficeTools = false) => [_tool];
+    public IEnumerable<object> GetToolDefinitions() => [_tool];
     public IEnumerable<object> GetToolDefinitions(IEnumerable<string> toolNames)
         => toolNames.Contains("execute_terminal_command", StringComparer.Ordinal) ? [_tool] : [];
     public Task<FunctionResult> ExecuteAsync(string functionName, string argumentsJson)

@@ -43,8 +43,8 @@ internal static class ClarificationHeadlessTests
         {
             var registry = provider.GetRequiredService<IFunctionRegistry>();
 
-            var interactive = registry.GetToolDefinitions(includeOfficeTools: false, allowInteractiveTools: true).Cast<ChatTool>().ToArray();
-            var scheduled = registry.GetToolDefinitions(includeOfficeTools: false, allowInteractiveTools: false).Cast<ChatTool>().ToArray();
+            var interactive = registry.GetToolDefinitions(allowInteractiveTools: true).Cast<ChatTool>().ToArray();
+            var scheduled = registry.GetToolDefinitions(allowInteractiveTools: false).Cast<ChatTool>().ToArray();
             var explicitList = registry.GetToolDefinitions(["ask_user", "read_system_file"]).Cast<ChatTool>().ToArray();
 
             Check(interactive.Any(t => t.FunctionName == ClarificationFunctions.ToolName),
