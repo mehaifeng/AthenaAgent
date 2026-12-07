@@ -1,5 +1,6 @@
 ﻿using Athena.UI.Models;
 using Athena.UI.Models.Composer;
+using Athena.UI.Services.AgentLoop;
 using Athena.UI.Services.Interfaces;
 using Athena.UI.Services.Context;
 using Athena.UI.Services.ModelMetadata;
@@ -13,7 +14,6 @@ using OpenAI.Audio;
 using OpenAI.Chat;
 using OpenAI.Responses;
 using Serilog;
-using Serilog.Context;
 using System;
 using System.ClientModel;
 using System.Collections.Generic;
@@ -25,10 +25,10 @@ using System.Runtime.ExceptionServices;
 using System.Diagnostics;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 
 namespace Athena.UI.Services;
@@ -42,12 +42,6 @@ public class OpenAIChatService : IChatService
     private const int CompressionSummaryFormatVersion = 1;
     // Keep the probe inexpensive, but leave room for reasoning models to emit a visible reply.
     private const int ConnectionTestMaxOutputTokens = 256;
-    // 同一工具 + 完全相同参数连续失败到此次数后不再执行，提示模型换参数或换路子。
-    private const int IdenticalToolFailureLimit = 3;
-    // 有效工具调用不设轮数上限；供应商反复截断参数时，只允许有限次自救。
-    private const int MaxTruncatedToolCallRetries = 5;
-    // 思考写满输出预算、正文一个字都没轮到时只自救一次，失败后如实说明。
-    private const int MaxContentlessTruncationRetries = 1;
     private readonly object _runtimeGate = new();
     private readonly IPromptService _promptService;
     private readonly ILocalizationService? _localizationService;
@@ -67,6 +61,7 @@ public class OpenAIChatService : IChatService
     private readonly ICompressionCandidateGenerator? _compressionCandidateGenerator;
     private readonly ICompressionValidator? _compressionValidator;
     private readonly IContextPolicyProvider? _contextPolicyProvider;
+    private readonly AgentLoopEngine _loopEngine;
     private AppConfig _config;
     private OpenAIClient? _client;
     private ChatClient? _chatClient;
@@ -96,7 +91,8 @@ public class OpenAIChatService : IChatService
         ICompressionPlanner? compressionPlanner = null,
         ICompressionCandidateGenerator? compressionCandidateGenerator = null,
         ICompressionValidator? compressionValidator = null,
-        IContextPolicyProvider? contextPolicyProvider = null)
+        IContextPolicyProvider? contextPolicyProvider = null,
+        AgentLoopEngine? loopEngine = null)
     {
         _config = config;
         _clientIdentity = OpenAiModelRuntimeFactory.ComputeClientIdentity(
@@ -120,6 +116,9 @@ public class OpenAIChatService : IChatService
         _compressionCandidateGenerator = compressionCandidateGenerator;
         _compressionValidator = compressionValidator;
         _contextPolicyProvider = contextPolicyProvider;
+        _loopEngine = loopEngine ?? new AgentLoopEngine(
+            new ContextBudgetOrchestrator(_compressionPlanner, _compressionCandidateGenerator, _compressionValidator),
+            new ModelStreamExecutor(_providerErrorClassifier));
         InitializeClient();
     }
 
@@ -537,7 +536,7 @@ public class OpenAIChatService : IChatService
             .ToArray();
         var functionCallingEnabled = tools.Length > 0;
         var includeClarificationPolicy = tools.Any(tool => ToolRiskClassifier.IsUserInteractionChannel(tool.FunctionName));
-        var toolFingerprint = ComputeToolFingerprint(tools);
+        var toolFingerprint = AgentLoopEngine.ComputeToolFingerprint(tools);
         var useCustomSampling = SupportsCustomSampling(mainModel);
         var options = new ChatCompletionOptions
         {
@@ -623,35 +622,23 @@ public class OpenAIChatService : IChatService
         KeepRecentToolResultChars = source.KeepRecentToolResultChars
     };
 
-    /// <summary>
-    /// 压缩尝试的缓存键。绑定「要压缩哪些消息 + 用哪个提示词版本 + 用哪个压缩模型」，
-    /// 与 Revision 无关：工具循环里每加一条消息 Revision 就变，用它做键会让同一份材料
-    /// 被反复重压，而每一次重压都是一次完整的模型调用。
-    /// </summary>
-    private static string ComputeCompressionMaterialKey(
-        CompressionPlan plan,
-        EffectiveRequestRuntimeSnapshot runtime)
+    private static readonly AgentLoopPolicy MainConversationLoopPolicy = new()
     {
-        var material = string.Join(
-            '\u001f',
-            plan.PromptVersion.ToString(),
-            runtime.ExecutionPolicyIdentity.ProviderId,
-            runtime.ExecutionPolicyIdentity.ExternalModelId,
-            string.Join('\u001e', plan.CompressMessageIds));
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(material))).ToLowerInvariant();
-    }
-
-    private static string ComputeToolFingerprint(IReadOnlyList<ChatTool> tools)
-    {
-        var material = string.Join('\n', tools
-            .OrderBy(tool => tool.FunctionName, StringComparer.Ordinal)
-            .Select(tool => string.Join('\u001f',
-                tool.FunctionName,
-                tool.FunctionDescription ?? string.Empty,
-                tool.FunctionParameters?.ToString() ?? string.Empty,
-                tool.FunctionSchemaIsStrict)));
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(material))).ToLowerInvariant();
-    }
+        MaxIterations = null,
+        EnableToolResultClearing = true,
+        EnableCompaction = true,
+        EnableStreamRetries = true,
+        EnableTruncationRepair = true,
+        EnableContentlessTruncationRepair = true,
+        EnableStreamingEarlyDispatch = false, // Phase 2 开启
+        ThrowOnStreamFailure = true,
+        EmitDiagnosticTextOnStop = true,
+        TrackContextMessages = true,
+        DefaultEmptyArgumentsToEmptyObject = false,
+        SwallowToolExceptions = false,
+        ReportContentlessInterruption = true,
+        EmitFinalReasoningMessage = true
+    };
 
     private async IAsyncEnumerable<string> ProcessStreamAsync(
         EffectiveRequestRuntimeSnapshot runtime,
@@ -677,1135 +664,199 @@ public class OpenAIChatService : IChatService
         ExecutionTimelineCollector? executionTimeline = null,
         ChatTurnSteerHooks? steerHooks = null)
     {
-        using var conversationLogScope = LogContext.PushProperty("ConversationId", context.ConversationId ?? string.Empty);
-        using var workspaceLogScope = LogContext.PushProperty("WorkspaceId", context.WorkspaceId ?? string.Empty);
-        var iteration = 0;
-        var disabledToolCallRetries = 0;
-        var truncatedToolCallRetries = 0;
-        var contentlessTruncationRetries = 0;
-        // 用量只认供应商：上一次响应回报的 input + output，正好是下一次请求输入的精确下界
-        // （上一轮的输出就是下一轮输入的一部分）。null = 手里没有测量——冷启动、压缩/清理之后、尚未发出请求——
-        // 此时不主动触发压缩，超限交给被动兜底。两次响应之间新增的内容（工具结果、新消息）没有测量值，
-        // 漏判的上限受 Security.MaxToolResultChars × 本轮工具调用数约束。
-        long? measuredTokens = null;
-        var anchorSeedAttempted = false;
-        // 压缩不可行的缓存必须绑定材料本身。Revision 在工具循环里每加一条消息就 +1，
-        // 拿它做键等于每轮都换新键，同一份材料会被反复重压——每次都要付一次完整的模型调用。
-        var notCompressibleMaterials = new HashSet<string>(StringComparer.Ordinal);
-        var compressionPipelineWarningRaised = false;
-        var rebuildTail = imageProjection.TransientInstruction == null
-            ? []
-            : new List<OpenAI.Chat.ChatMessage> { imageProjection.TransientInstruction };
-        var compressionWarningRaised = false;
-        // 被动兜底（上下文超限）：同一轮最多一次，且只在尚未流出任何内容时。超限是供应商用 400 说出来的，
-        // 本地没有任何估算能比它更权威——这是预算判定唯一不靠测量值的出口。
-        var overflowRecoveryUsed = false;
-        var overflowRecoveryRequested = false;
-        var forceContextReduction = false;
-        Exception? overflowFailure = null;
-        ProviderErrorClassification? overflowClassification = null;
-        // 重复失败熔断：跨轮累计，因为模型的每一次原样重发都是新的一轮。
-        var repeatedToolFailures = new RepeatedToolFailureGuard(IdenticalToolFailureLimit);
+        using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var deltaChannel = Channel.CreateUnbounded<(string Text, TaskCompletionSource Ack)>(
+            new UnboundedChannelOptions { SingleWriter = true, SingleReader = true });
 
-        while (true)
+        var observer = new MainChatLoopObserver(
+            deltaChannel.Writer,
+            onMessageAdded,
+            onUsageReported,
+            onToolCallArgumentsStreaming,
+            onReasoningDelta,
+            onCompressionTransition,
+            onContextWarning,
+            onAnchorObserved,
+            onCompressionProgress,
+            onProviderError,
+            onProviderRetry,
+            onToolResultsCleared);
+
+        var boundaryInjector = steerHooks == null
+            ? null
+            : new SteerBoundaryMessageInjector(steerHooks, BuildTimestampPrefix, onMessageAdded);
+
+        var initialRebuildTail = imageProjection.TransientInstruction == null
+            ? null
+            : new OpenAI.Chat.ChatMessage[] { imageProjection.TransientInstruction };
+
+        var loopRequest = new AgentLoopRequest
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            iteration++;
-            var apiRequestId = Guid.NewGuid().ToString("N");
+            Runtime = runtime,
+            Messages = messages,
+            Context = context,
+            FunctionRegistry = _functionRegistry,
+            Policy = MainConversationLoopPolicy,
+            GetRetryOptions = () => _config.ProviderRetry,
+            GetApprovalMode = () => _config.ToolApprovalMode,
+            GetSensitiveLocations = () => SensitiveLocations.From(_config.FileSystemPolicy, _configService?.ConfigFilePath),
+            GetMaxParallelToolCalls = () => Math.Max(1, _config.MaxParallelToolCalls),
+            RebuildMessages = () => BuildMessages(context, runtime, imageProjection, loopCts.Token),
+            PrepareRequest = (currentMessages, apiRequestId) => _requestPreparer?.Prepare(
+                runtime, currentMessages, context, apiRequestId, context.Revision,
+                imageProjection.IncludeImageBinary, imageProjection.IsFallback),
+            FormatApiError = FormatApiError,
+            GetLocalized = GetLocalized,
+            PreserveFinishedResultOnInterrupt = static name => name == "execute_program",
+            InitialRebuildTail = initialRebuildTail,
+            InitialDelegatedTask = delegatedTask,
+            ExecutionTimeline = executionTimeline,
+            BoundaryInjector = boundaryInjector,
+            SkipCompressionToken = skipCompressionToken,
+            HasExternalCompressionCommitter = onCompressionTransition != null,
+            HasToolResultsClearedListener = onToolResultsCleared != null,
+            AccumulatedContentBuilder = contentBuilder,
+            EnterToolScope = scopeReq => EnterMainChatToolScope(
+                scopeReq, runtime, context, onPtcProgress)
+        };
 
-            var preparedForDecision = _requestPreparer?.Prepare(
-                runtime, messages, context, apiRequestId, context.Revision, imageProjection.IncludeImageBinary, imageProjection.IsFallback);
-            var requestWasRebuilt = false;
-            // 压缩结果是否已经报给界面。同一轮工具循环可能多次进入压缩分支，
-            // 每轮迭代都要重新判定，否则状态行会停在上一次的结论上。
-            var compressionOutcomeReported = false;
-            // 用户主动跳过这一次压缩。结论已经由 Skipped 说清楚，「本次压缩未成功」的措辞
-            // 若照常发出，会把用户自己按下的那个选择盖成一句故障报告。
-            var compressionSkippedByUser = false;
-
-            // 冷启动、回溯、分支、切换会话之后的首轮：从已落盘的账本里找回仍然有效的最新测量。
-            // 有效性靠前缀摘要与固定开销指纹（含已清理集合）保证，不靠任何估算。
-            if (measuredTokens == null && !anchorSeedAttempted && preparedForDecision != null)
-            {
-                anchorSeedAttempted = true;
-                var seed = ContextAnchorLedger.SelectLatestValid(
-                    context.Anchors,
-                    context.Messages,
-                    preparedForDecision.Identity.ModelProfileKey,
-                    preparedForDecision.Identity.FixedOverheadFingerprint);
-                if (seed != null)
-                {
-                    measuredTokens = seed.InputTokens + seed.OutputTokens;
-                    Log.Information(
-                        "ContextAnchorRestored ConversationId={ConversationId} PrefixMessages={PrefixMessages} InputTokens={InputTokens} OutputTokens={OutputTokens}",
-                        context.ConversationId, seed.PrefixMessageCount, seed.InputTokens, seed.OutputTokens);
-                }
-            }
-
-            var currentTokens = measuredTokens ?? 0;
-            Log.Debug(
-                "ContextBudgetDecision RequestId={RequestId} Measured={Measured} Threshold={Threshold}",
-                apiRequestId, measuredTokens, runtime.ContextPolicy.CompressionThresholdTokens);
-
-            var forcedByOverflow = forceContextReduction;
-            forceContextReduction = false;
-            if (runtime.ContextPolicy.AutoCompress
-                && (forcedByOverflow || (measuredTokens != null && currentTokens > runtime.ContextPolicy.CompressionThresholdTokens)))
-            {
-                if (forcedByOverflow)
-                    Log.Warning("The provider reported a context overflow; clearing or compacting once before resending");
-                else
-                    Log.Information("Tool-loop token budget exceeded threshold ({Tokens} > {Threshold}, measured)",
-                        currentTokens, runtime.ContextPolicy.CompressionThresholdTokens);
-
-                // 第 1 层：工具结果清理。零模型成本——保留区（按字符，从最新往回数）之外的旧工具结果一次全部换成
-                // 一行占位说明，存档原文不动。已清理集合只增不减，所以请求前缀只在这些超阈值的时刻变化一次，
-                // 不会清了又恢复、反复打掉提示缓存。
-                var newlyCleared = runtime.ContextPolicy.ToolResultClearingEnabled
-                    ? ToolResultClearing.SelectNewlyClearable(
-                        context.Messages, context.ClearedToolResultIds, runtime.ContextPolicy.KeepRecentToolResultChars)
-                    : [];
-                var clearedThisPass = newlyCleared.Count > 0;
-                if (clearedThisPass)
-                {
-                    context.ClearedToolResultIds = ToolResultClearing.Merge(context.ClearedToolResultIds, newlyCleared);
-                    if (onToolResultsCleared != null)
-                        onToolResultsCleared(newlyCleared);
-                    else
-                        Log.Debug("Tool results were cleared for this request only: the caller registered no onToolResultsCleared listener");
-                    Log.Information(
-                        "ToolResultsCleared ConversationId={ConversationId} NewlyCleared={NewlyCleared} TotalCleared={TotalCleared} KeepChars={KeepChars}",
-                        context.ConversationId, newlyCleared.Count, context.ClearedToolResultIds.Count,
-                        runtime.ContextPolicy.KeepRecentToolResultChars);
-                }
-
-                // 第 2 层什么时候接手。只做清理、本轮照发，仅限于「这次清出了新东西，而且上一次清理后的实测并没有
-                // 证明光清理不够」。另外两种情况必须全量压缩：
-                // - 清理之后的第一次实测仍高于阈值（CompactionDueAfterClearing）：工具密集的长任务每轮都会把更早的
-                //   结果挤出保留区，若「有新可清项」永远优先，压缩就永远轮不到，而工具参数、正文、推理这些清理碰不到
-                //   的内容会一路涨到供应商报超限；
-                // - 供应商已经报了超限：兜底只有一次重发机会，只清理就重发，赌输了就直接把错误交给用户。
-                var compactionNeeded = forcedByOverflow || !clearedThisPass || context.CompactionDueAfterClearing;
-                if (clearedThisPass && !compactionNeeded)
-                    context.PostClearingMeasurePending = true;
-
-                // 防抖：上一次压缩后用量仍在阈值之上，此时再压只会白烧一次模型调用。
-                var compressionDebounced = false;
-                if (!compactionNeeded)
-                {
-                    // 只清理：重建请求即可。
-                }
-                else if (!forcedByOverflow && context.AutoCompactionFloorTokens > 0 && currentTokens < context.AutoCompactionFloorTokens)
-                {
-                    compressionDebounced = true;
-                    Log.Debug(
-                        "Tool-loop compression debounced: {Tokens} is below the re-compression floor {Floor}",
-                        currentTokens, context.AutoCompactionFloorTokens);
-                }
-                else if (preparedForDecision != null
-                    && runtime.CompressionPolicySnapshot != null
-                    && _compressionPlanner != null
-                    && _compressionCandidateGenerator != null
-                    && _compressionValidator != null
-                    && onCompressionTransition != null)
-                {
-                    var tempMessages = context.Messages.Select(message => new Models.ChatMessage
-                    {
-                        Id = message.Id,
-                        Role = message.Role,
-                        Content = message.Content,
-                        Timestamp = message.Timestamp,
-                        ToolCallId = message.ToolCallId,
-                        ToolCallsJson = message.ToolCallsJson,
-                        ReasoningContent = message.ReasoningContent,
-                        OutputAudioReferenceId = message.OutputAudioReferenceId,
-                        Attachments = new System.Collections.ObjectModel.ObservableCollection<ChatAttachment>(
-                            message.Attachments.Select(ConversationPersistenceHelper.CloneAttachment)),
-                        IsCompressed = false
-                    }).ToList();
-                    // 这次压缩就是在偿还清理欠下的那一次；无论成败都了结它——失败时下一次超阈值会先清理、再由实测决定。
-                    context.CompactionDueAfterClearing = false;
-                    context.PostClearingMeasurePending = false;
-                    var planResult = _compressionPlanner.CreatePlan(new CompressionPlanRequest(
-                        context.ConversationId ?? string.Empty,
-                        context.Revision,
-                        preparedForDecision.ContextFingerprint,
-                        CompressionTriggerMode.Auto,
-                        context.Summary,
-                        tempMessages,
-                        currentTokens,
-                        runtime.ContextPolicy.SummaryMaxTokens,
-                        runtime.ContextPolicy,
-                        runtime.CompressionPolicySnapshot.Policy,
-                        ClearedToolResultIds: context.ClearedToolResultIds));
-                    var materialKey = planResult.Plan == null
-                        ? null
-                        : ComputeCompressionMaterialKey(planResult.Plan, runtime);
-                    var materialAlreadyRejected = materialKey != null && notCompressibleMaterials.Contains(materialKey);
-                    if (planResult.Plan == null)
-                    {
-                        Log.Information("Tool-loop compression not planned: {Reason}", planResult.Reason);
-                    }
-                    else if (materialAlreadyRejected)
-                    {
-                        Log.Debug("Tool-loop compression skipped: this material was already rejected in the current turn");
-                    }
-                    else
-                    {
-                        // 「跳过压缩」只取消这一次候选生成，不取消整轮请求：用户放弃等待时，
-                        // 本轮仍带原上下文照常发出，而不是把已经开始的一轮整个作废。
-                        CompressionGenerationResult generated;
-                        using (var compressionCts = CancellationTokenSource.CreateLinkedTokenSource(
-                                   cancellationToken, skipCompressionToken))
-                        {
-                            try
-                            {
-                                generated = await _compressionCandidateGenerator.GenerateAsync(
-                                    planResult.Plan, compressionCts.Token, onCompressionProgress);
-                            }
-                            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-                            {
-                                compressionSkippedByUser = true;
-                                generated = CompressionGenerationResult.NotCompressible("Compression was skipped by the user.");
-                            }
-                        }
-
-                        if (compressionSkippedByUser)
-                        {
-                            Log.Information("Tool-loop compression skipped by the user; the request keeps the original context");
-                            compressionOutcomeReported = true;
-                            onCompressionProgress?.Invoke(CompressionProgress.Skipped());
-                        }
-                        else if (generated.Candidate == null)
-                        {
-                            Log.Warning("Tool-loop compression produced no candidate ({Status}): {Error}",
-                                generated.Status, generated.Error);
-                        }
-                        else
-                        {
-                            var validation = _compressionValidator.Validate(planResult.Plan, generated.Candidate, cancellationToken);
-                            if (validation.IsValid)
-                            {
-                                var transition = new CompressionTransition(
-                                    planResult.Plan.PlanId,
-                                    generated.Candidate.CandidateId,
-                                    context.ConversationId ?? string.Empty,
-                                    context.Revision,
-                                    planResult.Plan.BaseContextFingerprint,
-                                    CompressionTriggerMode.Auto,
-                                    planResult.Plan.CompressMessageIds,
-                                    context.Summary,
-                                    generated.Candidate.Summary,
-                                    generated.Candidate.CompressionModelFingerprint,
-                                    generated.Candidate.PromptVersion,
-                                    // 压缩前最后一次实测值（没有测量则为 0）；压缩后的用量要等下一次响应的 usage 才知道，记 0。
-                                    currentTokens,
-                                    0,
-                                    generated.Candidate.UsedLocalFallback,
-                                    generated.Candidate.SummaryTokens);
-                                var commit = await onCompressionTransition(transition, cancellationToken);
-                                if (commit.IsCommitted)
-                                {
-                                    context.SetSummary(transition.SummaryAfter);
-                                    if (!context.RemoveMessagesById(transition.MessageIds))
-                                        throw new InvalidOperationException("Committed compression IDs were missing from the request context.");
-                                    context.Revision = commit.Revision;
-                                    // 被压缩的消息已不在请求里，它们的清理记录随之作废。
-                                    context.ClearedToolResultIds = ToolResultClearing.Prune(
-                                        context.ClearedToolResultIds, context.Messages.Select(message => message.Id));
-                                    // 压完用量多少，要等下一次响应的 usage 才知道。到那时若仍不低于阈值，
-                                    // 就记 Warning 并设防抖门槛（见响应处理）；在那之前不主动再压。
-                                    // 这个「还在等第一次实测」的标记随会话持久化，重启后仍然成立——
-                                    // 否则重启后第一次超阈值会在没有防抖门槛的情况下立刻再压一轮。
-                                    context.PostCompactionMeasurePending = true;
-                                    context.AutoCompactionFloorTokens = 0;
-                                    messages = BuildMessages(context, runtime, imageProjection, cancellationToken);
-                                    messages.AddRange(rebuildTail);
-                                    requestWasRebuilt = true;
-                                    // 压缩从列表中段移除消息，旧测量度量的那段前缀已不复存在。
-                                    // 落盘账本靠 PrefixDigest 自动拒绝，但进程内这个变量必须显式作废，
-                                    // 否则本轮请求若失败，下一轮会拿着已经过期的数字去判定。
-                                    measuredTokens = null;
-                                    onContextWarning?.Invoke(string.Empty);
-                                    compressionOutcomeReported = true;
-                                    onCompressionProgress?.Invoke(CompressionProgress.Committed(
-                                        transition.MessageIds.Count,
-                                        transition.PreCompressionTokens,
-                                        transition.PostCompressionTokens,
-                                        transition.SummaryTokens));
-                                    Log.Information("Tool-loop transactional compression committed; removed {Count} messages by ID", transition.MessageIds.Count);
-                                }
-                                else
-                                {
-                                    Log.Warning("Tool-loop compression commit failed and request context is unchanged: {Error}", commit.Error);
-                                }
-                            }
-                            else
-                            {
-                                Log.Warning("Tool-loop compression candidate validation failed without modifying state: {Error}", validation.Error);
-                            }
-                        }
-                    }
-                    if (materialKey != null && !materialAlreadyRejected && !requestWasRebuilt)
-                        notCompressibleMaterials.Add(materialKey);
-                }
-                else if (!compressionPipelineWarningRaised)
-                {
-                    compressionPipelineWarningRaised = true;
-                    Log.Warning("Tool-loop compression pipeline is unavailable; the request keeps the original context");
-                }
-
-                // 硬预算超限：本轮无法安全发出。这句话必须走警告通道，不能 yield 成正文——
-                // 正文会被当作助手回复落盘，下一轮再原样发回给模型，等于往一个已经装不下的
-                // 上下文里继续塞一句模型从没说过的话。
-                // 进度收场与文案是两件事，不能共用一个闩锁。文案每轮只说一次就够了，
-                // 但「正在整理上下文」是每次压缩尝试各点亮一次的，必须每次都熄灭：
-                // 同一轮里第二次失败若沾了闩锁的光跳过这里，状态行和「跳过压缩」按钮
-                // 会一直定格到整轮收尾，同时思考点还被它压着不跳。
-                if (compactionNeeded && !requestWasRebuilt && !compressionOutcomeReported && !compressionDebounced)
-                {
-                    compressionOutcomeReported = true;
-                    onCompressionProgress?.Invoke(CompressionProgress.Failed());
-                }
-
-                // 不再有本地硬拦截：估算越过输入预算就拒发，等于让一个猜出来的数字压过供应商——请求照常发出，
-                // 真超限时供应商会用 400 说出来，由被动兜底（清理 → 压缩 → 重发一次）接住。
-                // 跳过是用户自己的选择，不是故障：措辞已由 Skipped 给出，这里不能再盖一层。
-                // 闩锁也不置位——本轮之后若真的失败一次，那句解释仍然该发得出来。
-                if (compactionNeeded && !requestWasRebuilt && !compressionWarningRaised && !compressionSkippedByUser && !compressionDebounced)
-                {
-                    compressionWarningRaised = true;
-                    onContextWarning?.Invoke(GetLocalized(
-                        "Chat.Context.CompressionUnavailable",
-                        "Automatic context compression did not succeed. This reply continues with the context unchanged."));
-                }
-
-                // 清理已经改了请求：只清理时本轮靠它发出；压缩没能提交（失败、被防抖或被跳过）时，清理的成果仍然要带上。
-                // 放在上面两段收场之后：它们以「请求是否已重建」判断压缩有没有提交，必须在这里重建之前读。
-                if (clearedThisPass && !requestWasRebuilt)
-                {
-                    messages = BuildMessages(context, runtime, imageProjection, cancellationToken);
-                    messages.AddRange(rebuildTail);
-                    requestWasRebuilt = true;
-                    // 清理改变了请求内容：旧锚点度量的是清理前的请求。落盘账本靠固定开销指纹自动拒绝，
-                    // 进程内这个变量与压缩提交一样必须显式作废。
-                    measuredTokens = null;
-                    if (!compactionNeeded) onContextWarning?.Invoke(string.Empty);
-                }
-            }
-
-            if (forcedByOverflow && !requestWasRebuilt)
-            {
-                // 清理无物可清、压缩又没能提交：把供应商原话交给用户，不再原样重发一个注定失败的请求。
-                var overflowText = FormatApiError(overflowClassification!, runtime);
-                Log.Error(overflowFailure, "API call failed and the context could not be reduced: {Error}", overflowText);
-                onProviderError?.Invoke(new ChatTurnFailure(overflowText, overflowClassification!.Category));
-                yield return $"[API 错误: {overflowText}]";
-                yield break;
-            }
-
-            var prepared = !requestWasRebuilt
-                ? preparedForDecision
-                : _requestPreparer?.Prepare(
-                    runtime, messages, context, apiRequestId, context.Revision, imageProjection.IncludeImageBinary, imageProjection.IsFallback);
-            // 本次请求实际携带的前缀长度。压缩提交会移除消息，所以必须在可能的重建之后再取。
-            var sentPrefixCount = context.Messages.Count;
-
-            // 本轮的 max_output_tokens：窗口装下这次输入之后还剩多少（上限取模型元数据）。
-            // 逐轮重算而不是沿用快照里的保留额——工具结果会让输入逐轮变长，余量也就随之收窄；
-            // 而保留额是按最坏情况划的一块保守预算，拿它当请求上限，等于让 1M 窗口的模型
-            // 永远只能写 16K，思考稍长就在正文出现前被截断。
-            // 没有测量时不假装知道输入多大：退回保守的输出保留额，而不是把整扇窗口都许给输出。
-            var requestOutputTokens = ClampToInt32(
-                measuredTokens is { } known
-                    ? runtime.ContextPolicy.ResolveRequestOutputTokens(known)
-                    : runtime.ContextPolicy.OutputReserveTokens);
-            Log.Debug(
-                "RequestOutputBudget RequestId={RequestId} MaxOutputTokens={MaxOutput} Reserve={Reserve} Ceiling={Ceiling} InputBasis={InputBasis}",
-                apiRequestId, requestOutputTokens, runtime.ContextPolicy.OutputReserveTokens,
-                runtime.ContextPolicy.MaxOutputCeilingTokens, currentTokens);
-
-            // 每一轮请求自带一个重试环。SDK 的 ClientRetryPolicy 只管建连与状态码——HTTP 200 一回来、
-            // 响应体开始流，它就再也插不上手了，而上游抖动恰恰最常落在那里（见 ProviderStreamSanitizer）。
-            // 重试发出的是字节相同的请求：工具结果要等本轮成功之后才追加，重试也不消耗工具轮数。
-            var toolCallBuilders = new Dictionary<int, ToolCallBuilder>();
-            TransportFinishReason? finishReason = null;
-            var assistantContent = new StringBuilder();
-            var assistantReasoning = new StringBuilder();
-            TokenUsageSnapshot? usage = null;
-            long reasoningTokens = 0;
-            ProviderInputModalityUsage? inputModalityUsage = null;
-            var anyIncompleteToolCall = false;
-            (long Input, long Cached, long Output, long Total)? lastReportedUsage = null;
-            var retryCount = 0;
-            var retryWaited = TimeSpan.Zero;
-            long completedModelSpan = 0;
-
-            while (true)
-            {
-                var modelSpan = executionTimeline?.Begin(ExecutionTimelineLane.Model, ExecutionTimelineKind.ModelRequest,
-                    "model", round: iteration, attempt: retryCount + 1) ?? 0;
-                toolCallBuilders.Clear();
-                finishReason = null;
-                assistantContent.Clear();
-                assistantReasoning.Clear();
-                usage = null;
-                reasoningTokens = 0;
-                inputModalityUsage = null;
-                anyIncompleteToolCall = false;
-                lastReportedUsage = null;
-                // 已经进过气泡的正文和工具调用收不回来，重发只会让模型从头再写一遍，
-                // 气泡里于是出现两段重复正文。撤回已吐出的增量是另一件事，没做之前这里必须止步。
-                var visibleOutputEmitted = false;
-                // 流已经开始产出（哪怕只是一段思考）才算"中途断开"；连接都没建起来的失败归 SDK 的重试管。
-                var streamStarted = false;
-                Exception? attemptFailure = null;
-                IAsyncEnumerable<NormalizedUpdate>? stream = null;
-
-                try
-                {
-                    stream = runtime.Transport!.StreamUpdatesAsync(runtime, messages, requestOutputTokens, cancellationToken);
-                }
-                catch (Exception ex)
-                {
-                    attemptFailure = ex;
-                }
-
-                if (attemptFailure == null && stream == null)
-                {
-                    const string noStreamMessage = "无法获取响应流";
-                    onProviderError?.Invoke(new ChatTurnFailure(noStreamMessage, Category: null));
-                    yield return $"[API 错误: {noStreamMessage}]";
-                    yield break;
-                }
-
-                if (stream != null)
-                {
-                    await using var updates = stream.GetAsyncEnumerator(cancellationToken);
-                    while (true)
-                    {
-                        NormalizedUpdate update;
-                        try
-                        {
-                            if (!await updates.MoveNextAsync()) break;
-                            update = updates.Current;
-                        }
-                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                        {
-                            executionTimeline?.End(modelSpan, ExecutionTimelineState.Cancelled);
-                            // 用户点了"停止"：这不是供应商故障，更不该重试。
-                            // 必须看调用方的令牌：SDK 的 NetworkTimeout（上游静默超过超时）抛的 TaskCanceledException
-                            // 也是 OperationCanceledException，它是流中断，要走下面的轮内重试，而不是被当成停止原样抛出。
-                            throw;
-                        }
-                        catch (Exception ex)
-                        {
-                            attemptFailure = ex;
-                            break;
-                        }
-
-                        streamStarted = true;
-                        // 供应商回报的真实 token 用量随最后一个 chunk 到达（chat：SDK 自动开启 include_usage；
-                        // responses：随 response.completed 事件到达）。
-                        if (update.Usage is { } snapshotUsage)
-                        {
-                            executionTimeline?.Usage(modelSpan, snapshotUsage.InputTokens, snapshotUsage.OutputTokens, snapshotUsage.CachedInputTokens);
-                            usage = snapshotUsage;
-                            reasoningTokens = update.ReasoningTokenCount ?? 0;
-                            inputModalityUsage = update.InputModalityUsage;
-                            var observed = (snapshotUsage.InputTokens, snapshotUsage.CachedInputTokens, snapshotUsage.OutputTokens, snapshotUsage.TotalTokens);
-                            if (lastReportedUsage != observed)
-                            {
-                                lastReportedUsage = observed;
-                                onUsageReported?.Invoke(new TokenUsageSnapshot(
-                                    observed.Item1,
-                                    observed.Item2,
-                                    observed.Item3,
-                                    observed.Item4,
-                                    apiRequestId,
-                                    runtime.ExecutionPolicyIdentity.ProviderId,
-                                    runtime.ExecutionPolicyIdentity.ExternalModelId,
-                                    DateTimeOffset.UtcNow));
-                            }
-                        }
-
-                        if (!string.IsNullOrEmpty(update.ReasoningText))
-                        {
-                            assistantReasoning.Append(update.ReasoningText);
-                            onReasoningDelta?.Invoke(update.ReasoningText);
-                        }
-
-                        if (!string.IsNullOrEmpty(update.Text))
-                        {
-                            executionTimeline?.FirstText(modelSpan);
-                            var text = update.Text;
-                            visibleOutputEmitted = true;
-                            contentBuilder.Append(text);
-                            assistantContent.Append(text);
-                            yield return text;
-                        }
-
-                        if (update.ToolCallIndex is { } index)
-                        {
-                            visibleOutputEmitted = true;
-                            if (!toolCallBuilders.ContainsKey(index))
-                            {
-                                toolCallBuilders[index] = new ToolCallBuilder
-                                {
-                                    Id = update.ToolCallId ?? string.Empty,
-                                    FunctionName = update.ToolCallName ?? string.Empty
-                                };
-                            }
-                            else
-                            {
-                                var builder = toolCallBuilders[index];
-                                if (!string.IsNullOrEmpty(update.ToolCallId))
-                                {
-                                    builder.Id = update.ToolCallId;
-                                }
-                                if (!string.IsNullOrEmpty(update.ToolCallName))
-                                {
-                                    builder.FunctionName = update.ToolCallName;
-                                }
-                            }
-
-                            if (!string.IsNullOrEmpty(update.ToolCallArgumentsDelta))
-                            {
-                                toolCallBuilders[index].Arguments.Append(update.ToolCallArgumentsDelta);
-                                onToolCallArgumentsStreaming?.Invoke(toolCallBuilders[index].FunctionName);
-                            }
-                        }
-
-                        if (update.ToolCallIncomplete == true)
-                        {
-                            anyIncompleteToolCall = true;
-                        }
-
-                        if (update.FinishReason != null)
-                        {
-                            finishReason = update.FinishReason;
-                        }
-                    }
-                }
-
-                executionTimeline?.End(modelSpan, attemptFailure != null ? ExecutionTimelineState.Failed
-                    : finishReason == TransportFinishReason.Error ? ExecutionTimelineState.Failed
-                    : finishReason is null or TransportFinishReason.Incomplete or TransportFinishReason.Length ? ExecutionTimelineState.Incomplete
-                    : ExecutionTimelineState.Succeeded);
-                if (attemptFailure == null)
-                {
-                    completedModelSpan = modelSpan;
-                    break;
-                }
-
-                var classification = _providerErrorClassifier.Classify(attemptFailure);
-                if (classification.Category == ProviderErrorCategory.ContextOverflow
-                    && !visibleOutputEmitted
-                    && !overflowRecoveryUsed
-                    && runtime.ContextPolicy.AutoCompress)
-                {
-                    overflowRecoveryUsed = true;
-                    overflowRecoveryRequested = true;
-                    overflowFailure = attemptFailure;
-                    overflowClassification = classification;
-                    break;
-                }
-                var retryDelay = visibleOutputEmitted || !IsRetryableStreamFailure(classification.Category, streamStarted)
-                    ? null
-                    : _config.ProviderRetry.ResolveDelay(retryCount, retryWaited);
-
-                if (retryDelay is not { } delay)
-                {
-                    // 流已经建起来之后的失败必须原样抛给 StreamMessageAsync——图片降级那条路
-                    // 认的就是这个异常本身（一个 400 被就地变成错误文本，降级重试就再也不会发生）。
-                    // 重试过才包一层，没重试过的异常一个字节都不动。
-                    if (stream != null)
-                    {
-                        if (retryCount > 0) throw new ProviderRetriesExhaustedException(retryCount, attemptFailure);
-                        ExceptionDispatchInfo.Capture(attemptFailure).Throw();
-                    }
-
-                    var failureText = FormatApiError(classification, runtime);
-                    Log.Error(attemptFailure, "API call failed: {Error}", failureText);
-                    onProviderError?.Invoke(new ChatTurnFailure(failureText, classification.Category));
-                    yield return $"[API 错误: {failureText}]";
-                    yield break;
-                }
-
-                retryCount++;
-                retryWaited += delay;
-                Log.Warning(
-                    attemptFailure,
-                    "ProviderStreamRetry RequestId={RequestId} Attempt={Attempt}/{MaxAttempts} Category={Category} DelayMs={DelayMs}",
-                    apiRequestId, retryCount, _config.ProviderRetry.EffectiveMaxAttempts, classification.Category, (int)delay.TotalMilliseconds);
-                onProviderRetry?.Invoke(new ProviderRetryNotice(
-                    retryCount, _config.ProviderRetry.EffectiveMaxAttempts, delay, classification.Category));
-                // 退避期间照样听取消：点"停止"不该先等退避走完。
-                var retrySpan = executionTimeline?.Begin(ExecutionTimelineLane.System, ExecutionTimelineKind.RetryWait,
-                    "retry_wait", modelSpan) ?? 0;
-                try { await Task.Delay(delay, cancellationToken); }
-                finally { executionTimeline?.End(retrySpan, cancellationToken.IsCancellationRequested ? ExecutionTimelineState.Cancelled : ExecutionTimelineState.Succeeded); }
-            }
-
-            if (overflowRecoveryRequested)
-            {
-                // 这一轮没有产出任何东西：回到循环顶部做「清理 → 仍需要则全量压缩」，然后重发。
-                overflowRecoveryRequested = false;
-                forceContextReduction = true;
-                continue;
-            }
-
-            Log.Debug("Streaming response iteration {Iteration}, {Tools} tool calls", iteration, toolCallBuilders.Count);
-            if (usage is { } reportedUsage)
-            {
-                var cached = reportedUsage.CachedInputTokens;
-                Log.Information(
-                    "Usage {Model}: input {Input} (cached {Cached}), output {Output} (reasoning {Reasoning}), total {Total} tokens (iteration {Iteration})",
-                    runtime.MainModel.Model,
-                    reportedUsage.InputTokens, cached,
-                    reportedUsage.OutputTokens, reasoningTokens,
-                    reportedUsage.TotalTokens, iteration);
-
-                // 供应商权威值：下一轮预算判定的唯一基准（input + output = 下一次请求输入的精确下界）。
-                var observedInput = reportedUsage.InputTokens;
-                if (observedInput > 0)
-                {
-                    measuredTokens = observedInput + reportedUsage.OutputTokens;
-                    if (prepared != null)
-                    {
-                        var anchorRecord = new ContextAnchorRecord
-                        {
-                            PrefixMessageCount = sentPrefixCount,
-                            PrefixDigest = ContextAnchorLedger.ComputePrefixDigest(context.Messages, sentPrefixCount),
-                            InputTokens = observedInput,
-                            CachedInputTokens = reportedUsage.CachedInputTokens,
-                            OutputTokens = reportedUsage.OutputTokens,
-                            ProfileKey = prepared.Identity.ModelProfileKey,
-                            FixedOverheadFingerprint = prepared.Identity.FixedOverheadFingerprint,
-                            Revision = context.Revision,
-                            ObservedAtUtc = DateTimeOffset.UtcNow
-                        };
-                        context.Anchors = ContextAnchorLedger.Append(context.Anchors, anchorRecord);
-                        onAnchorObserved?.Invoke(anchorRecord);
-                    }
-
-                    // 压缩提交后的第一次实测：用量若仍不低于阈值，说明再压也压不下去（系统提示、工具声明、新材料
-                    // 已经占满）。记 Warning，并要求下一次自动压缩至少等到用量再涨阈值的 1/4，而不是每轮都重压。
-                    // 清理之后的第一次实测：仍高于阈值说明光清理压不下来，下一次超阈值直接全量压缩。
-                    if (context.PostClearingMeasurePending)
-                    {
-                        context.PostClearingMeasurePending = false;
-                        if (measuredTokens > runtime.ContextPolicy.CompressionThresholdTokens)
-                        {
-                            context.CompactionDueAfterClearing = true;
-                            Log.Information(
-                                "The first measured usage after clearing is {Measured} tokens, still above the {Threshold} threshold; the next reduction compacts",
-                                measuredTokens, runtime.ContextPolicy.CompressionThresholdTokens);
-                        }
-                    }
-
-                    if (context.PostCompactionMeasurePending)
-                    {
-                        context.PostCompactionMeasurePending = false;
-                        var thresholdTokens = runtime.ContextPolicy.CompressionThresholdTokens;
-                        if (measuredTokens >= thresholdTokens)
-                        {
-                            context.AutoCompactionFloorTokens = measuredTokens.Value + thresholdTokens / 4;
-                            Log.Warning(
-                                "Compression committed but the first measured usage after it is {Measured} tokens, not below the {Threshold} threshold; the next automatic compression waits until usage reaches {Floor}",
-                                measuredTokens, thresholdTokens, context.AutoCompactionFloorTokens);
-                        }
-                    }
-                }
-
-                Log.Debug(
-                    "UsageModalities RequestId={RequestId} Text={TextTokens} Image={ImageTokens} Audio={AudioTokens}",
-                    apiRequestId,
-                    inputModalityUsage?.TextTokens,
-                    inputModalityUsage?.ImageTokens,
-                    inputModalityUsage?.AudioTokens);
-            }
-            else
-            {
-                Log.Warning("Usage: no usage received in iteration {Iteration} (the provider may not report it in streaming responses)", iteration);
-            }
-            var reasoningContent = assistantReasoning.Length > 0 ? assistantReasoning.ToString() : null;
-            // 输出被 MaxTokens 截断时，toolCallBuilders 中的参数 JSON 很可能不完整；
-            // 直接执行会导致 JsonException，模型反复重试同样的截断模式。丢弃并引导模型精简参数。
-            // 不能只信 finishReason==Length：不少 OpenAI 兼容供应商在截断工具调用时会把 finish_reason
-            // 报成 tool_calls / stop / null，此时必须靠参数 JSON 的完整性自行判断
-            // （responses 传输则由服务端 status=incomplete 权威标记，见 NormalizedUpdate.ToolCallIncomplete）。
-            if (toolCallBuilders.Count > 0)
-            {
-                var truncatedByLength = finishReason == TransportFinishReason.Length || anyIncompleteToolCall;
-                var incomplete = toolCallBuilders.Values
-                    .Where(b => !runtime.Transport!.IsToolCallArgumentsComplete(b.Arguments.ToString()))
-                    .ToList();
-                if (truncatedByLength || incomplete.Count > 0)
-                {
-                    var reason = truncatedByLength ? "finishReason=Length" : "参数 JSON 不完整";
-                    Log.Warning("Streaming-response tool calls appear truncated ({Reason}); dropping {Count} possibly incomplete tool calls: {Names}",
-                        reason, toolCallBuilders.Count,
-                        string.Join(", ", toolCallBuilders.Values.Select(b => b.FunctionName)));
-                    if (truncatedToolCallRetries >= MaxTruncatedToolCallRetries)
-                    {
-                        Log.Warning("Tool-call arguments remained truncated after {Retries} retries; stopping the reply", truncatedToolCallRetries);
-                        yield return GetLocalized(
-                            "Chat.Error.ToolArgumentsTruncated",
-                            "[Tool call arguments were repeatedly cut off or incomplete after retries. No incomplete calls were executed. Try a larger model output limit or split the task into smaller steps.]");
-                        yield break;
-                    }
-                    truncatedToolCallRetries++;
-                    var retryInstruction = new UserChatMessage("[Internal instruction: your previous tool call arguments were truncated (likely due to max token limit) and produced invalid JSON. Try again with shorter arguments. For MCP server setup, prefer mcp_import_json with a compact JSON string.]");
-                    rebuildTail.Add(retryInstruction);
-                    messages.Add(retryInstruction);
-                    continue;
-                }
-            }
-
-            var hasToolCalls = finishReason == TransportFinishReason.ToolCalls || toolCallBuilders.Count > 0;
-
-            if (!runtime.FunctionCallingEnabled && hasToolCalls)
-            {
-                Log.Warning("Function Calling is disabled, but the model returned structured tool calls. Retry={Retry}", disabledToolCallRetries);
-
-                if (disabledToolCallRetries == 0)
-                {
-                    disabledToolCallRetries++;
-                    // 配置与模型行为不匹配时，只提醒一次。
-                    var disabledInstruction = new UserChatMessage("[Internal instruction: function calling is disabled. Do not call tools. Answer the user's last request in plain text only.]");
-                    rebuildTail.Add(disabledInstruction);
-                    messages.Add(disabledInstruction);
-                    continue;
-                }
-
-                yield return "[错误] 当前已关闭函数调用，但模型仍返回了结构化工具调用。已阻止执行。";
-                yield break;
-            }
-
-            if (!hasToolCalls)
-            {
-                var finalContent = assistantContent.ToString();
-
-                // 一个字的正文都没产出，而供应商又告诉我们这一轮并未正常收尾（failed/cancelled、
-                // 被 max_output_tokens 截断、内容过滤、或干脆没给终止事件）——这不是「空回复」，
-                // 是一次没说出口的中断，必须说出来：静默 yield break 会让发送态直接解锁，
-                // 用户只看到工具卡片和思考过程停在半路，无从判断发生了什么。
-                // 推理文本不能替空正文兜底：用户要的是回答，思考过程不是回答。
-                if (string.IsNullOrWhiteSpace(finalContent)
-                    && DescribeContentlessInterruption(finishReason) is { } interruption)
-                {
-                    Log.Warning(
-                        "Reply ended before producing any content: FinishReason={FinishReason} ReasoningChars={ReasoningChars} Iteration={Iteration}",
-                        finishReason?.ToString() ?? "(none)", assistantReasoning.Length, iteration);
-
-                    // 自救一次：被 max_output_tokens 截断是一次可以明确指出病因的失败，
-                    // 而模型并不知道自己被截断了——它只是没写完。告诉它一句，通常就能直接给出结论。
-                    // 只对 Length 这么做：Incomplete/无终止事件可能是内容过滤或断流，重发未必有意义。
-                    if (finishReason == TransportFinishReason.Length
-                        && contentlessTruncationRetries < MaxContentlessTruncationRetries)
-                    {
-                        contentlessTruncationRetries++;
-                        Log.Information(
-                            "Retrying once after a reply was truncated before any content (attempt {Attempt}/{Limit})",
-                            contentlessTruncationRetries, MaxContentlessTruncationRetries);
-                        var truncatedReplyInstruction = new UserChatMessage(
-                            "[Internal instruction: your previous reply hit the output token limit while still reasoning, so it produced no answer at all. Do not re-derive the analysis. Answer the user's request now, directly and concisely, keeping any further thinking to a minimum.]");
-                        rebuildTail.Add(truncatedReplyInstruction);
-                        messages.Add(truncatedReplyInstruction);
-                        continue;
-                    }
-
-                    // 思考文本照旧入档：这一轮真正做过的分析全在里面，丢掉等于让用户白等。
-                    if (reasoningContent != null)
-                    {
-                        context.AddAssistantMessage(string.Empty, reasoningContent: reasoningContent);
-                        onMessageAdded?.Invoke(new Models.ChatMessage
-                        {
-                            Role = "assistant",
-                            ReasoningContent = reasoningContent,
-                            Timestamp = DateTime.Now
-                        });
-                    }
-
-                    yield return interruption;
-                    yield break;
-                }
-
-                // 语音生成不再内联于流式路径：文本回复到此即完，UI 会在流结束、
-                // 解除发送态后于后台调用 GenerateAssistantSpeechAsync 单独生成语音，
-                // 避免 TTS 阻塞发送/回缩/分支等交互（音频落盘由 UI 侧 Messages 重建上下文承接）。
-                if (assistantContent.Length == 0 && !string.IsNullOrWhiteSpace(finalContent))
-                {
-                    yield return finalContent;
-                }
-
-                if (!string.IsNullOrWhiteSpace(finalContent) || reasoningContent != null)
-                {
-                    context.AddAssistantMessage(
-                        finalContent,
-                        reasoningContent: reasoningContent);
-
-                    if (reasoningContent != null)
-                    {
-                        onMessageAdded?.Invoke(new Models.ChatMessage
-                        {
-                            Role = "assistant",
-                            ReasoningContent = reasoningContent,
-                            Timestamp = DateTime.Now
-                        });
-                    }
-                }
-                yield break;
-            }
-
-            var toolCalls = toolCallBuilders.Values.Select(b =>
-            {
-                var id = string.IsNullOrEmpty(b.Id) ? $"call_{Guid.NewGuid():N}" : b.Id;
-                return new ToolCallInfo(id, b.FunctionName, b.Arguments.ToString());
-            }).ToList();
-
-            // Capture the queue boundary when the model round completes, before UI callbacks or
-            // message projection can delay the scheduler. Arguments never enter the recorder.
-            var timelineTools = toolCalls.Select(call => executionTimeline?.QueueOuterTool(call.Id, call.FunctionName,
-                runtime.ToolDefinitions.Any(tool => string.Equals(tool.FunctionName, call.FunctionName, StringComparison.Ordinal)), iteration,
-                parentId: completedModelSpan == 0 ? null : completedModelSpan) ?? 0).ToArray();
-
-            Log.Information("Detected {Count} tool call(s)", toolCalls.Count);
-
-            // 保存带工具调用的助手消息到上下文
-            var toolCallsJson = JsonSerializer.Serialize(toolCalls);
-            var intermediateAssistantId = Guid.NewGuid().ToString("N");
-            context.AddAssistantMessage(
-                assistantContent.ToString(),
-                toolCallsJson,
-                reasoningContent,
-                id: intermediateAssistantId);
-
-            // 通知 UI 产生了带工具调用的助手消息
-            var intermediateAssistantMsg = new Models.ChatMessage
-            {
-                Id = intermediateAssistantId,
-                Role = "assistant",
-                Content = assistantContent.ToString(),
-                ToolCallsJson = toolCallsJson,
-                ReasoningContent = reasoningContent,
-                Timestamp = DateTime.Now
-            };
-            onMessageAdded?.Invoke(intermediateAssistantMsg);
-
-            runtime.Transport!.AppendAssistantWithTools(messages, assistantContent.ToString(), toolCalls, reasoningContent);
-
-            var completedToolCallIds = new HashSet<string>(StringComparer.Ordinal);
-            var finishedPrograms = new System.Collections.Concurrent.ConcurrentDictionary<string, FunctionResult>(StringComparer.Ordinal);
-            var attachmentNotifications = new HashSet<string>(StringComparer.Ordinal);
+        Exception? capturedFailure = null;
+        async Task RunLoopCoreAsync()
+        {
             try
             {
-                // 一次执行一个工具，携带工具执行所需的全部 AsyncLocal 作用域。
-                async Task<FunctionResult> RunOneAsync(ToolCallInfo call, int index)
+                await _loopEngine.RunAsync(loopRequest, observer, loopCts.Token);
+            }
+            catch (Exception ex)
+            {
+                capturedFailure = ex;
+            }
+            finally
+            {
+                deltaChannel.Writer.TryComplete();
+            }
+        }
+
+        // 直接在调用方的 SynchronizationContext 上启动（不使用 Task.Run），
+        // 保证 UI 回调（onMessageAdded 等）线程亲和性与原先 async 迭代器完全一致。
+        var runTask = RunLoopCoreAsync();
+        TaskCompletionSource? pendingAck = null;
+        try
+        {
+            while (await deltaChannel.Reader.WaitToReadAsync(cancellationToken))
+            {
+                while (deltaChannel.Reader.TryRead(out var item))
                 {
-                    var timelineTool = timelineTools[index];
-                    using var timelineScope = ExecutionTimelineScope.Enter(executionTimeline, timelineTool);
-                    try
-                    {
-                    // —— 重复失败熔断 ——
-                    // 模型拿到一个它读不懂的失败时，最常见的反应是原样重发。参数一字未改，
-                    // 结果必然一模一样，于是一轮轮空转直到撞上迭代上限。这里在同一调用
-                    // （工具名 + 参数完全一致）连续失败若干次后拒绝再执行，并把「重试无用、
-                    // 请换路子」明确写进结果——沉默地放行只会让模型继续撞墙。
-                    if (repeatedToolFailures.ShouldBlock(call.FunctionName, call.Arguments))
-                    {
-                        executionTimeline?.RejectQueuedOuterTool(timelineTool);
-                        Log.Warning(
-                            "Tool {Name} blocked after {Count} identical consecutive failures | args: {Args}",
-                            call.FunctionName,
-                            repeatedToolFailures.FailureCount(call.FunctionName, call.Arguments),
-                            call.Arguments);
-                        return FunctionResult.FailureResult(
-                            repeatedToolFailures.BuildBlockedMessage(call.FunctionName, call.Arguments));
-                    }
-
-                    executionTimeline?.StartOuterTool(timelineTool);
-                    Log.Information("Executing tool: {Name} | args: {Args}", call.FunctionName, call.Arguments);
-                    using var toolConversationScope = _conversationSessionAccessor?.Enter(context.ConversationId ?? string.Empty);
-                    using var toolWorkspaceScope = _conversationSessionAccessor?.EnterWorkspace(context.WorkspaceId);
-                    // 把主取消令牌经 AsyncLocal 透传给工具，长耗时工具（dispatch_subagents 等）据此响应"停止"。
-                    using var toolCancelScope = ToolExecutionContext.Enter(cancellationToken);
-                    // Enter at the actual tool call so the AsyncLocal crosses neither an iterator nor a yield.
-                    using var toolApprovalScope = context.ScheduledInstruction is { } instruction
-                        ? ToolApprovalContext.EnterScheduled(instruction, context.WorkspaceDirectoryPath)
-                        : ToolApprovalContext.EnterInteractive(
-                            delegatedTask,
-                            context.WorkspaceDirectoryPath,
-                            isReadOnlyTurn: context.TurnToolPolicy == TurnToolPolicy.ReadOnlyWithClarification);
-                    void OnPtcEvent(PtcProgress item)
-                    {
-                        try { executionTimeline?.ObservePtc(item); }
-                        catch (Exception ex)
-                        {
-                            executionTimeline?.MarkCaptureFault();
-                            Log.Warning(ex, "Execution timeline rejected a PTC metadata event; tool execution continues");
-                        }
-                        // The existing child-card projection does not use script lifecycle events;
-                        // do not add extra UI dispatches when analysis is off.
-                        if (item.Kind is not ("ScriptStarted" or "ScriptFinished")) onPtcProgress?.Invoke(item);
-                    }
-                    using var ptcScope = call.FunctionName == "execute_program"
-                        ? AthenaPtcInvocationScope.Enter(call.Id, runtime.ToolDefinitions, context.ConversationId,
-                            context.WorkspaceId, delegatedTask, OnPtcEvent)
-                        : null;
-                    var toolResult = _functionRegistry == null
-                        ? FunctionResult.FailureResult("Function registry is not available.")
-                        : await _functionRegistry.ExecuteAsync(call.FunctionName, call.Arguments);
-
-                    repeatedToolFailures.Record(call.FunctionName, call.Arguments, toolResult.Success, toolResult.Message);
-
-                    if (call.FunctionName == "execute_program") finishedPrograms[call.Id] = toolResult;
-
-                    executionTimeline?.End(timelineTool, cancellationToken.IsCancellationRequested ? ExecutionTimelineState.Cancelled
-                        : toolResult.Success ? ExecutionTimelineState.Succeeded
-                        : toolResult.ErrorCode == "tool_denied" ? ExecutionTimelineState.Denied : ExecutionTimelineState.Failed);
-
-                    return toolResult;
-                    }
-                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                    {
-                        executionTimeline?.End(timelineTool, ExecutionTimelineState.Cancelled);
-                        throw;
-                    }
-                    catch
-                    {
-                        executionTimeline?.End(timelineTool, ExecutionTimelineState.Failed);
-                        throw;
-                    }
-                }
-
-                // 模型一轮可以发多个工具调用，此前它们严格串行，「读三个文件」的延迟就是三倍。
-                // 现在把连续的只读调用成批并发：
-                // - 只并发只读档，写/删/终端仍串行（有写冲突，且需要逐个弹窗确认）；
-                // - 只合并「连续」的一段，不跨越写操作重排，[写 A, 读 A] 的先后语义保持不变；
-                // - 结果一律按原始顺序回填，满足 tool_calls 的配对与顺序约束。
-                var approvalMode = _config.ToolApprovalMode;
-                // 与审批闸门同一份受保护位置：碰到它们的只读终端命令会弹窗，不能进并发批次。
-                // 没有 IConfigService 的测试构造缺 config.json 一项——最坏是那样一次调用与邻居同批，闸门照样会问。
-                var sensitiveLocations = SensitiveLocations.From(_config.FileSystemPolicy, _configService?.ConfigFilePath);
-                var batches = ToolCallParallelism.PlanBatches(
-                    toolCalls.Count,
-                    _config.MaxParallelToolCalls,
-                    i => ToolCallParallelism.IsParallelSafe(toolCalls[i].FunctionName, toolCalls[i].Arguments, approvalMode, sensitiveLocations));
-
-                foreach (var (start, count) in batches)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-
-                    if (start > 0 && steerHooks?.HasPendingSteer() == true)
-                    {
-                        // 批次间收到用户立即引导：不强杀已完成/正在跑的原子批次，
-                        // 但跳过同轮尚未启动的后续工具，并回填合成 tool 结果维持严格配对。
-                        for (int skipIndex = start; skipIndex < toolCalls.Count; skipIndex++)
-                        {
-                            var skippedCall = toolCalls[skipIndex];
-                            if (completedToolCallIds.Contains(skippedCall.Id)) continue;
-
-                            var skippedResult = FunctionResult.FailureResult(
-                                "Tool call skipped because the user sent a steering message mid-turn. Address the user's new instruction first.");
-                            skippedResult.ErrorCode = "tool_skipped_by_steer";
-                            var skippedJson = skippedResult.ToJson();
-                            var skippedResultId = Guid.NewGuid().ToString("N");
-
-                            executionTimeline?.End(timelineTools[skipIndex], ExecutionTimelineState.NotStarted);
-                            onMessageAdded?.Invoke(new Models.ChatMessage
-                            {
-                                Id = skippedResultId,
-                                Role = "tool",
-                                Content = skippedJson,
-                                ToolCallId = skippedCall.Id,
-                                ToolName = skippedCall.FunctionName,
-                                Timestamp = DateTime.Now
-                            });
-
-                            runtime.Transport!.AppendToolResult(messages, skippedCall.Id, skippedJson);
-                            context.AddToolMessage(skippedJson, skippedCall.Id, skippedResultId);
-                            completedToolCallIds.Add(skippedCall.Id);
-                        }
-
-                        Log.Information("Skipped remaining unstarted tool call(s) starting at index {Start} due to pending mid-turn steer", start);
-                        break;
-                    }
-
-                    List<FunctionResult> batchResults;
-                    if (count > 1)
-                    {
-                        var running = new List<Task<FunctionResult>>(count);
-                        for (int i = start; i < start + count; i++) running.Add(RunOneAsync(toolCalls[i], i));
-                        batchResults = (await Task.WhenAll(running)).ToList();
-                    }
-                    else
-                    {
-                        batchResults = new List<FunctionResult> { await RunOneAsync(toolCalls[start], start) };
-                    }
-
-                    cancellationToken.ThrowIfCancellationRequested();
-
-                    for (int i = 0; i < batchResults.Count; i++)
-                    {
-                        var toolCall = toolCalls[start + i];
-                        var result = batchResults[i];
-
-                        var resultJson = result.ToJson();
-                        Log.Information("Tool {Name} execution completed | result preview: {Result}",
-                            toolCall.FunctionName,
-                            resultJson.Length > 500 ? resultJson.Substring(0, 500) + "..." : resultJson);
-
-                        if (result.GeneratedAttachments.Count > 0 && attachmentNotifications.Add(toolCall.Id))
-                        {
-                            onMessageAdded?.Invoke(new Models.ChatMessage
-                            {
-                                Role = "assistant",
-                                Attachments = new System.Collections.ObjectModel.ObservableCollection<ChatAttachment>(result.GeneratedAttachments),
-                                Timestamp = DateTime.Now
-                            });
-                        }
-
-                        // 通知 UI 产生了工具结果消息
-                        var toolResultId = Guid.NewGuid().ToString("N");
-                        var toolResultMsg = new Models.ChatMessage
-                        {
-                            Id = toolResultId,
-                            Role = "tool",
-                            Content = resultJson,
-                            ToolCallId = toolCall.Id,
-                            ToolName = toolCall.FunctionName,
-                            Timestamp = DateTime.Now
-                        };
-                        onMessageAdded?.Invoke(toolResultMsg);
-
-                        runtime.Transport!.AppendToolResult(messages, toolCall.Id, resultJson);
-                        // 保存工具结果到上下文
-                        context.AddToolMessage(resultJson, toolCall.Id, toolResultId);
-                        completedToolCallIds.Add(toolCall.Id);
-                    }
+                    pendingAck = item.Ack;
+                    yield return item.Text;
+                    pendingAck.TrySetResult();
+                    pendingAck = null;
                 }
             }
-            catch (Exception)
+
+            await runTask;
+            if (capturedFailure != null)
             {
-                // 工具轮被中断（用户点"停止"或某个工具抛出异常）时，本轮的 assistant(tool_calls)
-                // 已经写入上下文；任何没有拿到对应 tool 结果的调用都会破坏下一次请求的配对约束
-                // （OpenAI 兼容 API 会以 "insufficient tool messages following tool_calls" 拒绝）。
-                // 这里为每个尚未拿到结果的工具调用补齐一条"已中断"的 tool 结果，保持上下文一致，
-                // 同时让 UI 上的工具卡片标记为失败而不是一直停在"执行中"。
-                try
-                {
-                    foreach (var toolCall in toolCalls)
-                    {
-                        if (completedToolCallIds.Contains(toolCall.Id)) continue;
-
-                        // PTC has already drained and saved an immutable terminal record, even on
-                        // Stop. Preserve that actual result/reference instead of replacing it with
-                        // generic interruption prose and orphaning the trace/completed attachments.
-                        var interruptedResult = finishedPrograms.TryGetValue(toolCall.Id, out var finishedProgram)
-                            ? finishedProgram
-                            : FunctionResult.FailureResult("Tool execution was interrupted (Stop requested by user).");
-                        var interruptedJson = interruptedResult.ToJson();
-                        if (interruptedResult.GeneratedAttachments.Count > 0 && attachmentNotifications.Add(toolCall.Id))
-                        {
-                            onMessageAdded?.Invoke(new Models.ChatMessage
-                            {
-                                Role = "assistant",
-                                Attachments = new System.Collections.ObjectModel.ObservableCollection<ChatAttachment>(interruptedResult.GeneratedAttachments),
-                                Timestamp = DateTime.Now
-                            });
-                        }
-                        var toolResultId = Guid.NewGuid().ToString("N");
-
-                        onMessageAdded?.Invoke(new Models.ChatMessage
-                        {
-                            Id = toolResultId,
-                            Role = "tool",
-                            Content = interruptedJson,
-                            ToolCallId = toolCall.Id,
-                            ToolName = toolCall.FunctionName,
-                            Timestamp = DateTime.Now
-                        });
-
-                        runtime.Transport!.AppendToolResult(messages, toolCall.Id, interruptedJson);
-                        context.AddToolMessage(interruptedJson, toolCall.Id, toolResultId);
-                    }
-                }
-                catch (Exception repairEx)
-                {
-                    Log.Warning(repairEx, "Failed to repair an interrupted tool round; the conversation context may no longer satisfy tool_calls pairing constraints");
-                }
-                throw;
+                ExceptionDispatchInfo.Capture(capturedFailure).Throw();
             }
-
-            if (!cancellationToken.IsCancellationRequested && steerHooks is not null)
+        }
+        finally
+        {
+            pendingAck?.TrySetCanceled();
+            if (!runTask.IsCompleted)
             {
-                var injectedCount = 0;
-                while (steerHooks.TryDequeueSteer() is { } steer)
-                {
-                    var steerText = steer.Content?.Trim() ?? string.Empty;
-                    if (string.IsNullOrEmpty(steerText)) continue;
-
-                    var steerId = string.IsNullOrWhiteSpace(steer.Id) ? Guid.NewGuid().ToString("N") : steer.Id;
-                    var normalizedSteer = new SteerMessageInput(steerId, steerText, steer.Timestamp);
-                    injectedCount++;
-
-                    context.AddUserMessage(steerText, steer.Timestamp, id: steerId, isUserAuthored: true);
-                    // 与 BuildMessagesCore 保持字节级一致，确保 Prefix Cache 前缀稳定且重建后无差异。
-                    var wireText = (steer.Timestamp != default ? BuildTimestampPrefix(steer.Timestamp) : string.Empty)
-                        + steerText;
-                    messages.Add(new UserChatMessage(wireText));
-                    // 立即刷新 Automatic 审批任务快照，绝不混入 ActiveTurnUserAppendix。
-                    delegatedTask = ToolApprovalContext.DescribeTask(context.ApprovalUserRequests);
-
-                    if (steerHooks.OnSteerInjected is not null)
-                    {
-                        executionTimeline = steerHooks.OnSteerInjected(normalizedSteer);
-                    }
-                    else
-                    {
-                        onMessageAdded?.Invoke(new Models.ChatMessage
-                        {
-                            Id = steerId,
-                            Role = "user",
-                            Content = steerText,
-                            Timestamp = steer.Timestamp
-                        });
-                    }
-                }
-
-                if (injectedCount > 0)
-                {
-                    // 用户中途已补充方向或修复前置条件，重置重复失败熔断以便按新指令重试。
-                    repeatedToolFailures = new RepeatedToolFailureGuard(IdenticalToolFailureLimit);
-                    Log.Information("Injected {Count} mid-turn user steering message(s) at tool boundary", injectedCount);
-                }
+                loopCts.Cancel();
+                // 等待中断配对修复完成后再退出流，避免 tool_calls 缺配对。
+                await runTask;
             }
         }
     }
 
-    /// <summary>
-    /// 一轮回复没有产出任何正文时，判断它究竟是「供应商宣告的正常收尾」还是「一次中断」，
-    /// 并给出用户据此就能行动的说明。返回 null 表示前者，交由既有路径静默收场。
-    /// </summary>
-    private string? DescribeContentlessInterruption(TransportFinishReason? finishReason) => finishReason switch
+    private IDisposable EnterMainChatToolScope(
+        ToolScopeRequest scopeReq,
+        EffectiveRequestRuntimeSnapshot runtime,
+        ConversationContext context,
+        Action<PtcProgress>? onPtcProgress)
     {
-        TransportFinishReason.Error => "[API 错误: 模型响应失败，未返回任何内容]",
-        // 输出预算在正文开始前就用光了。正文为空意味着这些 token 全花在了思考上，
-        // 所以出路是让模型少想、或把任务拆小，而不是原样重发同一个问题。
-        TransportFinishReason.Length => GetLocalized(
-            "Chat.Error.EmptyReplyTruncated",
-            "[The reply was cut off before any answer text appeared: the output budget (max_output_tokens) ran out while the model was still thinking, and a retry asking for a direct answer was cut off too. The reasoning above is kept. Say “continue” to try again, or split the task into smaller steps — and if this keeps happening, lower the reasoning effort for this model.]"),
-        // 服务端把响应标成 incomplete（内容过滤等），或者一句终止事件都没给就断了流。
-        TransportFinishReason.Incomplete or null => GetLocalized(
-            "Chat.Error.EmptyReplyIncomplete",
-            "[This round did not finish normally: the provider returned no answer text and never reported a completed response (content filtering, or the connection dropped mid-stream). Say “continue” to pick it up again.]"),
-        _ => null
-    };
+        var toolConversationScope = _conversationSessionAccessor?.Enter(context.ConversationId ?? string.Empty);
+        var toolWorkspaceScope = _conversationSessionAccessor?.EnterWorkspace(context.WorkspaceId);
+        var toolCancelScope = ToolExecutionContext.Enter(scopeReq.CancellationToken);
+        var toolApprovalScope = context.ScheduledInstruction is { } instruction
+            ? ToolApprovalContext.EnterScheduled(instruction, context.WorkspaceDirectoryPath)
+            : ToolApprovalContext.EnterInteractive(
+                scopeReq.DelegatedTask,
+                context.WorkspaceDirectoryPath,
+                isReadOnlyTurn: context.TurnToolPolicy == TurnToolPolicy.ReadOnlyWithClarification);
 
-    private static int ClampToInt32(long value)
-        => value <= 0 ? 0 : value >= int.MaxValue ? int.MaxValue : (int)value;
+        void OnPtcEvent(PtcProgress item)
+        {
+            try { scopeReq.Timeline?.ObservePtc(item); }
+            catch (Exception ex)
+            {
+                scopeReq.Timeline?.MarkCaptureFault();
+                Log.Warning(ex, "Execution timeline rejected a PTC metadata event; tool execution continues");
+            }
+            if (item.Kind is not ("ScriptStarted" or "ScriptFinished")) onPtcProgress?.Invoke(item);
+        }
+
+        var ptcScope = scopeReq.Call.FunctionName == "execute_program"
+            ? AthenaPtcInvocationScope.Enter(
+                scopeReq.Call.Id,
+                runtime.ToolDefinitions,
+                context.ConversationId,
+                context.WorkspaceId,
+                scopeReq.DelegatedTask,
+                OnPtcEvent)
+            : null;
+
+        return new CompositeToolScope(ptcScope, toolApprovalScope, toolCancelScope, toolWorkspaceScope, toolConversationScope);
+    }
+
+    private sealed class CompositeToolScope(params IDisposable?[] scopes) : IDisposable
+    {
+        private IDisposable?[]? _scopes = scopes;
+        public void Dispose()
+        {
+            var items = Interlocked.Exchange(ref _scopes, null);
+            if (items == null) return;
+            foreach (var item in items) item?.Dispose();
+        }
+    }
+
+    private sealed class MainChatLoopObserver(
+        ChannelWriter<(string Text, TaskCompletionSource Ack)> writer,
+        Action<Models.ChatMessage>? onMessageAdded,
+        Action<TokenUsageSnapshot>? onUsageReported,
+        Action<string>? onToolCallArgumentsStreaming,
+        Action<string>? onReasoningDelta,
+        Func<CompressionTransition, CancellationToken, Task<CompressionCommitResult>>? onCompressionTransition,
+        Action<string>? onContextWarning,
+        Action<ContextAnchorRecord>? onAnchorObserved,
+        Action<CompressionProgress>? onCompressionProgress,
+        Action<ChatTurnFailure>? onProviderError,
+        Action<ProviderRetryNotice>? onProviderRetry,
+        Action<IReadOnlyList<string>>? onToolResultsCleared) : IAgentLoopObserver
+    {
+        public async ValueTask OnTextDeltaAsync(string text, CancellationToken cancellationToken)
+        {
+            var ack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!writer.TryWrite((text, ack))) return;
+            await ack.Task.WaitAsync(cancellationToken);
+        }
+
+        public void OnReasoningDelta(string delta) => onReasoningDelta?.Invoke(delta);
+        public void OnToolCallArgumentsStreaming(string functionName) => onToolCallArgumentsStreaming?.Invoke(functionName);
+        public void OnUsageReported(TokenUsageSnapshot usage) => onUsageReported?.Invoke(usage);
+        public void OnAnchorObserved(ContextAnchorRecord anchor) => onAnchorObserved?.Invoke(anchor);
+        public void OnMessageAdded(Models.ChatMessage message) => onMessageAdded?.Invoke(message);
+        public void OnCompressionProgress(CompressionProgress progress) => onCompressionProgress?.Invoke(progress);
+        public Task<CompressionCommitResult>? OnCompressionTransitionAsync(CompressionTransition transition, CancellationToken cancellationToken)
+            => onCompressionTransition?.Invoke(transition, cancellationToken);
+        public void OnToolResultsCleared(IReadOnlyList<string> clearedIds) => onToolResultsCleared?.Invoke(clearedIds);
+        public void OnContextWarning(string warning) => onContextWarning?.Invoke(warning);
+        public void OnProviderRetry(ProviderRetryNotice notice) => onProviderRetry?.Invoke(notice);
+        public void OnProviderError(ChatTurnFailure failure) => onProviderError?.Invoke(failure);
+    }
 
     private bool IsFunctionCallingEnabled()
     {
@@ -2472,15 +1523,6 @@ public class OpenAIChatService : IChatService
 
         return new UserChatMessage(parts);
     }
-
-    /// <summary>
-    /// 哪些失败值得原样重发一次。上游在流中途宣告失败（OpenRouter 的 finish_reason=error）永远算；
-    /// 网络类只在流已经开始之后才算——连接阶段的失败 SDK 自己已经重试过 3 次，再叠一层只是把
-    /// 一次明确的不可达拖成十几秒的沉默。其余（认证、参数、上下文超限、不支持图片、限流、流格式不兼容）重发多少次都一样。
-    /// </summary>
-    private static bool IsRetryableStreamFailure(ProviderErrorCategory category, bool streamStarted)
-        => category == ProviderErrorCategory.StreamInterrupted
-           || (streamStarted && category == ProviderErrorCategory.TimeoutOrNetwork);
 
     private string FormatApiError(
         ProviderErrorClassification classification,
@@ -3153,13 +2195,6 @@ public class OpenAIChatService : IChatService
             Log.Warning(ex, "Failed to save assistant audio attachment");
             return (null, string.Format(GetLocalized("Audio.SaveFailed", "Failed to save audio output: {0}"), ex.Message));
         }
-    }
-
-    private class ToolCallBuilder
-    {
-        public string Id { get; set; } = string.Empty;
-        public string FunctionName { get; set; } = string.Empty;
-        public StringBuilder Arguments { get; set; } = new StringBuilder();
     }
 
     /// <summary>

@@ -7592,13 +7592,15 @@ partial class Program
         await File.WriteAllTextAsync(victim, "victim");
         await File.WriteAllTextAsync(appState, "{}");
 
-        var toolRound = ScriptedChatCompletionsServer.ToolCalls(
+        var toolRound = ScriptedChatCompletionsServer.ToolCallsSse(
             ("delete_system_file", new { path = "b.md" }),
             ("delete_system_file", new { path = victim }),
             ("delete_system_file", new { path = "state.json" }),
             ("execute_terminal_command", new { command = "rm", arguments = new[] { "-rf", outside } }),
             ("modify_self_configuration", new { key = "Security.ToolApprovalMode", value = "Off" }));
-        using var server = new ScriptedChatCompletionsServer([toolRound, ScriptedChatCompletionsServer.Text("Merged b.md into a.md.")]);
+        using var server = new ScriptedChatCompletionsServer(
+            [toolRound, ScriptedChatCompletionsServer.TextSse("Merged b.md into a.md.")],
+            contentType: "text/event-stream");
 
         var config = CreateReadUnrestrictedConfig();
         static void ClearWriteBlocked(PlatformFileSystemConfig p) =>
@@ -13739,6 +13741,81 @@ sealed class ScriptedChatCompletionsServer : IDisposable
         choices = new[] { new { index = 0, message = new { role = "assistant", content = text }, finish_reason = "stop" } },
         usage = new { prompt_tokens = 1, completion_tokens = 1, total_tokens = 2 }
     });
+
+    public static string ToolCallsSse(params (string Name, object Arguments)[] calls)
+    {
+        var sb = new StringBuilder();
+        for (var i = 0; i < calls.Length; i++)
+        {
+            var chunk = JsonSerializer.Serialize(new
+            {
+                id = "chatcmpl-scripted-tools",
+                @object = "chat.completion.chunk",
+                created = 1_700_000_000,
+                model = "scripted",
+                choices = new[]
+                {
+                    new
+                    {
+                        index = 0,
+                        delta = new
+                        {
+                            role = i == 0 ? "assistant" : (string?)null,
+                            tool_calls = new[]
+                            {
+                                new
+                                {
+                                    index = i,
+                                    id = $"call_{i + 1}",
+                                    type = "function",
+                                    function = new
+                                    {
+                                        name = calls[i].Name,
+                                        arguments = JsonSerializer.Serialize(calls[i].Arguments)
+                                    }
+                                }
+                            }
+                        },
+                        finish_reason = (string?)null
+                    }
+                }
+            });
+            sb.Append("data: ").Append(chunk).Append("\n\n");
+        }
+        var endChunk = JsonSerializer.Serialize(new
+        {
+            id = "chatcmpl-scripted-tools",
+            @object = "chat.completion.chunk",
+            created = 1_700_000_000,
+            model = "scripted",
+            choices = new[] { new { index = 0, delta = new { }, finish_reason = "tool_calls" } },
+            usage = new { prompt_tokens = 10, completion_tokens = 5, total_tokens = 15 }
+        });
+        sb.Append("data: ").Append(endChunk).Append("\n\ndata: [DONE]\n\n");
+        return sb.ToString();
+    }
+
+    public static string TextSse(string text)
+    {
+        var c1 = JsonSerializer.Serialize(new
+        {
+            id = "chatcmpl-scripted-text",
+            @object = "chat.completion.chunk",
+            created = 1_700_000_000,
+            model = "scripted",
+            choices = new[] { new { index = 0, delta = new { role = "assistant", content = text }, finish_reason = (string?)null } }
+        });
+        var c2 = JsonSerializer.Serialize(new
+        {
+            id = "chatcmpl-scripted-text",
+            @object = "chat.completion.chunk",
+            created = 1_700_000_000,
+            model = "scripted",
+            choices = new[] { new { index = 0, delta = new { }, finish_reason = "stop" } },
+            usage = new { prompt_tokens = 12, completion_tokens = 4, total_tokens = 16 }
+        });
+        return $"data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n";
+    }
 
     /// <summary>请求里声明给模型的工具名。</summary>
     public static IReadOnlyList<string> DeclaredToolNames(string requestBody)

@@ -1,4 +1,5 @@
 using Athena.UI.Models;
+using Athena.UI.Services.AgentLoop;
 using Athena.UI.Services.Interfaces;
 using Avalonia.Threading;
 using Microsoft.Extensions.DependencyInjection;
@@ -88,7 +89,8 @@ public sealed class SubAgentOrchestrator : ISubAgentOrchestrator, IDisposable
                 _logger.Information(
                     "SubAgent starting: Title={Title}, AgentType={AgentType}, TimeoutAt={TimeoutAt:o}",
                     run.Task.Title, run.Task.AgentType, run.Vm.TimeoutAt);
-                var runner = new SubAgentRunner(_configService, functionRegistry, _logger);
+                var loopEngine = _serviceProvider.GetService<AgentLoopEngine>();
+                var runner = new SubAgentRunner(_configService, functionRegistry, _logger, loopEngine);
                 return await runner.RunAsync(run.Task, run.Vm, GateFor, Post, run.Vm.Cts!.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)

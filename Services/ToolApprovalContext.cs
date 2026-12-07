@@ -94,6 +94,14 @@ public static class ToolApprovalContext
     public static IDisposable EnterNonInteractive(string? instruction = null) =>
         Enter(new(ExecutionMode.NonInteractive, CurrentDelegatedTask, CurrentWorkspaceDirectory, instruction, IsReadOnlyTurn: CurrentIsReadOnlyTurn));
 
+    /// <summary>子任务在显式捕获的父上下文快照上进入非交互作用域（供跨异步任务/后台子代理恢复来源）。</summary>
+    internal static IDisposable EnterNonInteractive(
+        string? instruction,
+        string? inheritedUserTask,
+        string? inheritedWorkspaceDirectory,
+        bool inheritedReadOnlyTurn) =>
+        Enter(new(ExecutionMode.NonInteractive, inheritedUserTask, inheritedWorkspaceDirectory, instruction, IsReadOnlyTurn: inheritedReadOnlyTurn));
+
     public static IDisposable EnterScheduled(string instruction, string? workspaceDirectory) =>
         Enter(new(ExecutionMode.Scheduled, null, workspaceDirectory, instruction));
 

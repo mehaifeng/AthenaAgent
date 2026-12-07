@@ -1352,6 +1352,21 @@ public partial class App : Application, IAsyncDisposable
             return new FunctionRegistry(cronTaskFunctions, knowledgeFunctions, configFunctions, fileSystemFunctions, cliFunctions, webSearchFunctions, webFetchFunctions, imageGenerationFunctions, computerUseFunctions, subAgentFunctions, documentParserFunctions, spreadsheetFunctions, documentFunctions, presentationFunctions, sp.GetRequiredService<PtcFunctions>(), sp.GetRequiredService<ClarificationFunctions>(), configService, logger, approvalService, mcpDiscoveryFunctions, mcpManagementFunctions, skillFunctions);
         });
 
+        // 统一 Agent Loop 编排引擎（主对话、子代理、知识库维护共用；无 UI 类型依赖）。
+        services.AddSingleton<Athena.UI.Services.AgentLoop.ModelStreamExecutor>(sp =>
+            new Athena.UI.Services.AgentLoop.ModelStreamExecutor(sp.GetService<IProviderErrorClassifier>()));
+        services.AddSingleton<Athena.UI.Services.AgentLoop.ToolRoundExecutor>();
+        services.AddSingleton<Athena.UI.Services.AgentLoop.ContextBudgetOrchestrator>(sp =>
+            new Athena.UI.Services.AgentLoop.ContextBudgetOrchestrator(
+                sp.GetService<ICompressionPlanner>(),
+                sp.GetService<ICompressionCandidateGenerator>(),
+                sp.GetService<ICompressionValidator>()));
+        services.AddSingleton<Athena.UI.Services.AgentLoop.AgentLoopEngine>(sp =>
+            new Athena.UI.Services.AgentLoop.AgentLoopEngine(
+                sp.GetRequiredService<Athena.UI.Services.AgentLoop.ContextBudgetOrchestrator>(),
+                sp.GetRequiredService<Athena.UI.Services.AgentLoop.ModelStreamExecutor>(),
+                sp.GetRequiredService<Athena.UI.Services.AgentLoop.ToolRoundExecutor>()));
+
         // 知识库整理 headless Agent 运行器（惰性解析 IFunctionRegistry 以断开构造环）
         services.AddSingleton<KnowledgeBaseMaintenanceRunner>(sp =>
         {
@@ -1360,7 +1375,8 @@ public partial class App : Application, IAsyncDisposable
             var pathService = sp.GetRequiredService<IPlatformPathService>();
             var logger = Log.ForContext<KnowledgeBaseMaintenanceRunner>();
             var localizationService = sp.GetService<ILocalizationService>();
-            return new KnowledgeBaseMaintenanceRunner(configService, functionRegistry, pathService, logger, localizationService);
+            var loopEngine = sp.GetRequiredService<Athena.UI.Services.AgentLoop.AgentLoopEngine>();
+            return new KnowledgeBaseMaintenanceRunner(configService, functionRegistry, pathService, logger, localizationService, loopEngine);
         });
 
         // 知识库定期整理服务（单例，后台计时器）
@@ -1472,7 +1488,8 @@ public partial class App : Application, IAsyncDisposable
                 compressionPlanner,
                 compressionCandidateGenerator,
                 compressionValidator,
-                contextPolicyProvider);
+                contextPolicyProvider,
+                sp.GetRequiredService<Athena.UI.Services.AgentLoop.AgentLoopEngine>());
             return service;
         });
 

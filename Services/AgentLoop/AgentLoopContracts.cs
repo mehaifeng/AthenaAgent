@@ -1,0 +1,227 @@
+#pragma warning disable OPENAI001
+using Athena.UI.Models;
+using Athena.UI.Models.Composer;
+using Athena.UI.Services.Context;
+using Athena.UI.Services.ExecutionTimeline;
+using Athena.UI.Services.Interfaces;
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Athena.UI.Services.AgentLoop;
+
+/// <summary>
+/// 统一 Agent Loop 的行为策略（主对话、子代理、知识库维护共用同一引擎，通过策略声明差异）。
+/// </summary>
+public sealed record AgentLoopPolicy
+{
+    public const int DefaultIdenticalToolFailureLimit = 3;
+    public const int DefaultMaxTruncatedToolCallRetries = 5;
+    public const int DefaultMaxContentlessTruncationRetries = 1;
+
+    /// <summary>工具轮数上限；null 表示不设上限（主对话与子代理的既定契约）。</summary>
+    public int? MaxIterations { get; init; }
+
+    /// <summary>是否允许 Layer-1 旧工具结果清理（microcompact）。</summary>
+    public bool EnableToolResultClearing { get; init; }
+
+    /// <summary>是否允许 Layer-2 全量事务压缩（需要压缩管线与提交回调）。</summary>
+    public bool EnableCompaction { get; init; }
+
+    /// <summary>是否对可见输出前的瞬时流中断执行轮内重试。</summary>
+    public bool EnableStreamRetries { get; init; } = true;
+
+    /// <summary>是否对参数 JSON 截断/不完整进行有界自救重试。</summary>
+    public bool EnableTruncationRepair { get; init; } = true;
+
+    /// <summary>是否在正文为空且被 max_output_tokens 截断时自救重试一次。</summary>
+    public bool EnableContentlessTruncationRepair { get; init; }
+
+    /// <summary>是否启用流式工具抢跑（Phase 2 接入）。</summary>
+    public bool EnableStreamingEarlyDispatch { get; init; }
+
+    /// <summary>同工具同参数或同根因错误连续失败熔断阈值。</summary>
+    public int IdenticalToolFailureLimit { get; init; } = DefaultIdenticalToolFailureLimit;
+
+    /// <summary>参数截断最大自救次数。</summary>
+    public int MaxTruncatedToolCallRetries { get; init; } = DefaultMaxTruncatedToolCallRetries;
+
+    /// <summary>无正文截断最大自救次数。</summary>
+    public int MaxContentlessTruncationRetries { get; init; } = DefaultMaxContentlessTruncationRetries;
+
+    /// <summary>流建连后失败是否向上抛出原始异常（主对话图片降级依赖原始异常类型）。</summary>
+    public bool ThrowOnStreamFailure { get; init; } = true;
+
+    /// <summary>出错/截断终止时是否向文本流输出面向用户的诊断文本。</summary>
+    public bool EmitDiagnosticTextOnStop { get; init; } = true;
+
+    /// <summary>是否将助手消息、工具结果与最终回复同步写入 <see cref="ConversationContext"/>。</summary>
+    public bool TrackContextMessages { get; init; } = true;
+
+    /// <summary>空参数字符串是否归一化为 "{}" 后再交给 Registry（供子代理/后台例程使用）。</summary>
+    public bool DefaultEmptyArgumentsToEmptyObject { get; init; }
+
+    /// <summary>工具执行体抛出未捕获异常时是否转为失败 FunctionResult 而非中断整轮。</summary>
+    public bool SwallowToolExceptions { get; init; }
+
+    /// <summary>无正文且无 tool call 时，若流异常结束（Incomplete/Length/Error/null），是否按中断回报。</summary>
+    public bool ReportContentlessInterruption { get; init; } = true;
+
+    /// <summary>是否把空工具参数的截断恢复视为单轮迭代计入 MaxIterations。</summary>
+    public bool EmitFinalReasoningMessage { get; init; } = true;
+}
+
+/// <summary>步边界注入消息（用户中途 Steer 或后台任务完成通知）。</summary>
+public sealed record AgentLoopBoundaryMessage(
+    string Id,
+    string Content,
+    DateTime Timestamp,
+    bool IsUserAuthored,
+    string? WireText = null,
+    bool ResetFailureGuard = true);
+
+/// <summary>
+/// 回合内步边界消息注入抽象（无 UI / ViewModel 类型依赖）。
+/// </summary>
+public interface IBoundaryMessageInjector
+{
+    /// <summary>工具批次间无副作用探测：是否应跳过同轮尚未启动的后续工具调用。</summary>
+    bool HasPendingSkipSignal();
+
+    /// <summary>在当前工具轮全部配对完成后原子取出待注入的边界消息。</summary>
+    IReadOnlyList<AgentLoopBoundaryMessage> DequeueBoundaryMessages();
+
+    /// <summary>
+    /// 通知宿主一条边界消息已写入上下文。若宿主切换了助手气泡（如 Steer 分段），
+    /// 返回新气泡对应的 <see cref="ExecutionTimelineCollector"/>；返回 <paramref name="currentTimeline"/> 表示沿用。
+    /// </summary>
+    ExecutionTimelineCollector? OnBoundaryMessageInjected(
+        AgentLoopBoundaryMessage message,
+        ExecutionTimelineCollector? currentTimeline);
+}
+
+/// <summary>将既有 <see cref="ChatTurnSteerHooks"/> 适配为 <see cref="IBoundaryMessageInjector"/>。</summary>
+public sealed class SteerBoundaryMessageInjector(
+    ChatTurnSteerHooks hooks,
+    Func<DateTime, string> timestampPrefixBuilder,
+    Action<Models.ChatMessage>? fallbackOnMessageAdded = null) : IBoundaryMessageInjector
+{
+    public bool HasPendingSkipSignal() => hooks.HasPendingSteer();
+
+    public IReadOnlyList<AgentLoopBoundaryMessage> DequeueBoundaryMessages()
+    {
+        List<AgentLoopBoundaryMessage>? list = null;
+        while (hooks.TryDequeueSteer() is { } steer)
+        {
+            var text = steer.Content?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(text)) continue;
+
+            var id = string.IsNullOrWhiteSpace(steer.Id) ? Guid.NewGuid().ToString("N") : steer.Id;
+            var wire = (steer.Timestamp != default ? timestampPrefixBuilder(steer.Timestamp) : string.Empty) + text;
+            list ??= [];
+            list.Add(new AgentLoopBoundaryMessage(
+                Id: id,
+                Content: text,
+                Timestamp: steer.Timestamp,
+                IsUserAuthored: true,
+                WireText: wire,
+                ResetFailureGuard: true));
+        }
+        return (IReadOnlyList<AgentLoopBoundaryMessage>?)list ?? Array.Empty<AgentLoopBoundaryMessage>();
+    }
+
+    public ExecutionTimelineCollector? OnBoundaryMessageInjected(
+        AgentLoopBoundaryMessage message,
+        ExecutionTimelineCollector? currentTimeline)
+    {
+        if (hooks.OnSteerInjected is not null)
+        {
+            return hooks.OnSteerInjected(new SteerMessageInput(message.Id, message.Content, message.Timestamp));
+        }
+
+        fallbackOnMessageAdded?.Invoke(new Models.ChatMessage
+        {
+            Id = message.Id,
+            Role = "user",
+            Content = message.Content,
+            Timestamp = message.Timestamp
+        });
+        return currentTimeline;
+    }
+}
+
+/// <summary>
+/// 统一 Agent Loop 的只读事件观察者接口（取代 14 个零散委托参数，且不含任何 ViewModel/Avalonia 类型）。
+/// </summary>
+public interface IAgentLoopObserver
+{
+    void OnRoundStarting(int iteration) { }
+    ValueTask OnTextDeltaAsync(string text, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    void OnReasoningDelta(string delta) { }
+    void OnToolCallArgumentsStreaming(string functionName) { }
+    void OnUsageReported(TokenUsageSnapshot usage) { }
+    void OnAnchorObserved(ContextAnchorRecord anchor) { }
+    void OnMessageAdded(Models.ChatMessage message) { }
+    void OnToolStarting(ToolCallInfo call, int index) { }
+    void OnToolCompleted(ToolCallInfo call, int index, FunctionResult result, string resultJson) { }
+    void OnCompressionProgress(CompressionProgress progress) { }
+    Task<CompressionCommitResult>? OnCompressionTransitionAsync(CompressionTransition transition, CancellationToken cancellationToken) => null;
+    void OnToolResultsCleared(IReadOnlyList<string> clearedIds) { }
+    void OnContextWarning(string warning) { }
+    void OnProviderRetry(ProviderRetryNotice notice) { }
+    void OnProviderError(ChatTurnFailure failure) { }
+}
+
+/// <summary>空观察者。</summary>
+public sealed class NullAgentLoopObserver : IAgentLoopObserver
+{
+    public static NullAgentLoopObserver Instance { get; } = new();
+}
+
+/// <summary>进入单次工具执行所需的全部调用方作用域信息。</summary>
+public readonly record struct ToolScopeRequest(
+    ToolCallInfo Call,
+    int Index,
+    string? DelegatedTask,
+    ExecutionTimelineCollector? Timeline,
+    long TimelineSpanId,
+    CancellationToken CancellationToken);
+
+/// <summary>一次 <see cref="AgentLoopEngine.RunAsync"/> 的完整输入。</summary>
+public sealed class AgentLoopRequest
+{
+    public required EffectiveRequestRuntimeSnapshot Runtime { get; init; }
+    public required List<OpenAI.Chat.ChatMessage> Messages { get; init; }
+    public required ConversationContext Context { get; init; }
+    public IFunctionRegistry? FunctionRegistry { get; init; }
+    public required AgentLoopPolicy Policy { get; init; }
+    public required Func<ProviderRetryOptions> GetRetryOptions { get; init; }
+    public required Func<ToolApprovalMode> GetApprovalMode { get; init; }
+    public required Func<SensitiveLocations> GetSensitiveLocations { get; init; }
+    public required Func<int> GetMaxParallelToolCalls { get; init; }
+    public required Func<List<OpenAI.Chat.ChatMessage>> RebuildMessages { get; init; }
+    public required Func<ToolScopeRequest, IDisposable> EnterToolScope { get; init; }
+    public Func<string, SemaphoreSlim?>? GetToolGate { get; init; }
+    public Func<ProviderErrorClassification, EffectiveRequestRuntimeSnapshot, string>? FormatApiError { get; init; }
+    public Func<string, string, string>? GetLocalized { get; init; }
+    public Func<IReadOnlyList<OpenAI.Chat.ChatMessage>, string, PreparedChatRequest?>? PrepareRequest { get; init; }
+    public Func<string, bool>? PreserveFinishedResultOnInterrupt { get; init; }
+    public IReadOnlyList<OpenAI.Chat.ChatMessage>? InitialRebuildTail { get; init; }
+    public string? InitialDelegatedTask { get; init; }
+    public ExecutionTimelineCollector? ExecutionTimeline { get; init; }
+    public IBoundaryMessageInjector? BoundaryInjector { get; init; }
+    public CancellationToken SkipCompressionToken { get; init; }
+    public bool HasExternalCompressionCommitter { get; init; }
+    public bool HasToolResultsClearedListener { get; init; }
+    public System.Text.StringBuilder? AccumulatedContentBuilder { get; init; }
+}
+
+/// <summary>一次 <see cref="AgentLoopEngine.RunAsync"/> 的结构化终态。</summary>
+public sealed record AgentLoopOutcome(
+    bool Succeeded,
+    string FinalText,
+    string? FinalReasoning,
+    int IterationsExecuted,
+    bool MaxIterationsReached = false,
+    ChatTurnFailure? Failure = null);

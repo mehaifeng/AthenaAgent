@@ -95,6 +95,9 @@
     <Compile Include="../Services/Interfaces/IToolApprovalService.cs" Link="Source/Services/Interfaces/IToolApprovalService.cs" />
     <Compile Include="../Models/SubAgentModels.cs" Link="Source/Models/SubAgentModels.cs" />
     <Compile Include="../Models/KnowledgeMaintenanceModels.cs" Link="Source/Models/KnowledgeMaintenanceModels.cs" />
+    <Compile Include="../Models/RawContextEntry.cs" Link="Source/Models/RawContextEntry.cs" />
+    <Compile Include="../Services/Interfaces/IChatService.cs" Link="Source/Services/Interfaces/IChatService.cs" />
+    <Compile Include="../Services/AgentLoop/*.cs" Link="Source/Services/AgentLoop/%(Filename)%(Extension)" />
     <Compile Include="../Services/KnowledgeBaseMaintenanceRunner.cs" Link="Source/Services/KnowledgeBaseMaintenanceRunner.cs" />
     <Compile Include="../Models/VectorIndexRebuildResult.cs" Link="Source/Models/VectorIndexRebuildResult.cs" />
     <Compile Include="../Models/ChatAttachment.cs" Link="Source/Models/ChatAttachment.cs" />

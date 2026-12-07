@@ -1,0 +1,435 @@
+#pragma warning disable OPENAI001
+using Athena.UI.Models;
+using Athena.UI.Services.Context;
+using Athena.UI.Services.Interfaces;
+using Serilog;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Athena.UI.Services.AgentLoop;
+
+/// <summary>
+/// 回合前上下文预算治理器：统一负责锚点恢复、Layer-1 单调旧工具结果清理（microcompact）、
+/// Layer-2 事务性全量压缩、请求重建与逐轮 <c>max_output_tokens</c> 计算。
+/// 主对话使用完整两层；子代理等无压缩管线调用方可仅启用 Layer-1 零成本清理。
+/// </summary>
+public sealed class ContextBudgetOrchestrator
+{
+    private readonly ICompressionPlanner? _compressionPlanner;
+    private readonly ICompressionCandidateGenerator? _compressionCandidateGenerator;
+    private readonly ICompressionValidator? _compressionValidator;
+
+    public ContextBudgetOrchestrator(
+        ICompressionPlanner? compressionPlanner = null,
+        ICompressionCandidateGenerator? compressionCandidateGenerator = null,
+        ICompressionValidator? compressionValidator = null)
+    {
+        _compressionPlanner = compressionPlanner;
+        _compressionCandidateGenerator = compressionCandidateGenerator;
+        _compressionValidator = compressionValidator;
+    }
+
+    public sealed class SessionState
+    {
+        public long? MeasuredTokens { get; set; }
+        public bool AnchorSeedAttempted { get; set; }
+        public HashSet<string> NotCompressibleMaterials { get; } = new(StringComparer.Ordinal);
+        public bool CompressionPipelineWarningRaised { get; set; }
+        public bool CompressionWarningRaised { get; set; }
+    }
+
+    public readonly record struct RoundBudgetResult(
+        List<OpenAI.Chat.ChatMessage> Messages,
+        PreparedChatRequest? Prepared,
+        int SentPrefixCount,
+        int RequestOutputTokens,
+        bool RequestWasRebuilt,
+        bool UnresolvedOverflow);
+
+    public async Task<RoundBudgetResult> PrepareRoundAsync(
+        AgentLoopRequest request,
+        SessionState state,
+        List<OpenAI.Chat.ChatMessage> messages,
+        IReadOnlyList<OpenAI.Chat.ChatMessage> rebuildTail,
+        string apiRequestId,
+        bool forcedByOverflow,
+        IAgentLoopObserver observer,
+        CancellationToken cancellationToken)
+    {
+        var runtime = request.Runtime;
+        var context = request.Context;
+        var policy = request.Policy;
+
+        var preparedForDecision = request.PrepareRequest?.Invoke(messages, apiRequestId);
+        var requestWasRebuilt = false;
+        var compressionOutcomeReported = false;
+        var compressionSkippedByUser = false;
+
+        // 冷启动、回溯、分支、切换会话之后的首轮：从已落盘账本恢复仍然有效的最新测量。
+        if (state.MeasuredTokens == null && !state.AnchorSeedAttempted && preparedForDecision != null)
+        {
+            state.AnchorSeedAttempted = true;
+            var seed = ContextAnchorLedger.SelectLatestValid(
+                context.Anchors,
+                context.Messages,
+                preparedForDecision.Identity.ModelProfileKey,
+                preparedForDecision.Identity.FixedOverheadFingerprint);
+            if (seed != null)
+            {
+                state.MeasuredTokens = seed.InputTokens + seed.OutputTokens;
+                Log.Information(
+                    "ContextAnchorRestored ConversationId={ConversationId} PrefixMessages={PrefixMessages} InputTokens={InputTokens} OutputTokens={OutputTokens}",
+                    context.ConversationId, seed.PrefixMessageCount, seed.InputTokens, seed.OutputTokens);
+            }
+        }
+
+        var currentTokens = state.MeasuredTokens ?? 0;
+        Log.Debug(
+            "ContextBudgetDecision RequestId={RequestId} Measured={Measured} Threshold={Threshold}",
+            apiRequestId, state.MeasuredTokens, runtime.ContextPolicy.CompressionThresholdTokens);
+
+        var canReduce = (policy.EnableCompaction && runtime.ContextPolicy.AutoCompress)
+                        || (policy.EnableToolResultClearing && runtime.ContextPolicy.ToolResultClearingEnabled);
+
+        if (canReduce
+            && (forcedByOverflow
+                || (state.MeasuredTokens != null && currentTokens > runtime.ContextPolicy.CompressionThresholdTokens)))
+        {
+            if (forcedByOverflow)
+                Log.Warning("The provider reported a context overflow; clearing or compacting once before resending");
+            else
+                Log.Information("Tool-loop token budget exceeded threshold ({Tokens} > {Threshold}, measured)",
+                    currentTokens, runtime.ContextPolicy.CompressionThresholdTokens);
+
+            // 第 1 层：工具结果清理（零模型成本，只增不减保护前缀缓存）。
+            var clearingEnabled = policy.EnableToolResultClearing && runtime.ContextPolicy.ToolResultClearingEnabled;
+            var newlyCleared = clearingEnabled
+                ? ToolResultClearing.SelectNewlyClearable(
+                    context.Messages, context.ClearedToolResultIds, runtime.ContextPolicy.KeepRecentToolResultChars)
+                : [];
+            var clearedThisPass = newlyCleared.Count > 0;
+            if (clearedThisPass)
+            {
+                context.ClearedToolResultIds = ToolResultClearing.Merge(context.ClearedToolResultIds, newlyCleared);
+                if (request.HasToolResultsClearedListener)
+                    observer.OnToolResultsCleared(newlyCleared);
+                else
+                    Log.Debug("Tool results were cleared for this request only: the caller registered no onToolResultsCleared listener");
+                Log.Information(
+                    "ToolResultsCleared ConversationId={ConversationId} NewlyCleared={NewlyCleared} TotalCleared={TotalCleared} KeepChars={KeepChars}",
+                    context.ConversationId, newlyCleared.Count, context.ClearedToolResultIds.Count,
+                    runtime.ContextPolicy.KeepRecentToolResultChars);
+            }
+
+            var compactionNeeded = policy.EnableCompaction
+                                   && runtime.ContextPolicy.AutoCompress
+                                   && (forcedByOverflow || !clearedThisPass || context.CompactionDueAfterClearing);
+            if (clearedThisPass && !compactionNeeded)
+                context.PostClearingMeasurePending = true;
+
+            var compressionDebounced = false;
+            if (!compactionNeeded)
+            {
+                // 仅清理：在下方重建请求。
+            }
+            else if (!forcedByOverflow && context.AutoCompactionFloorTokens > 0 && currentTokens < context.AutoCompactionFloorTokens)
+            {
+                compressionDebounced = true;
+                Log.Debug(
+                    "Tool-loop compression debounced: {Tokens} is below the re-compression floor {Floor}",
+                    currentTokens, context.AutoCompactionFloorTokens);
+            }
+            else if (preparedForDecision != null
+                     && runtime.CompressionPolicySnapshot != null
+                     && _compressionPlanner != null
+                     && _compressionCandidateGenerator != null
+                     && _compressionValidator != null
+                     && request.HasExternalCompressionCommitter)
+            {
+                var tempMessages = context.Messages.Select(message => new Models.ChatMessage
+                {
+                    Id = message.Id,
+                    Role = message.Role,
+                    Content = message.Content,
+                    Timestamp = message.Timestamp,
+                    ToolCallId = message.ToolCallId,
+                    ToolCallsJson = message.ToolCallsJson,
+                    ReasoningContent = message.ReasoningContent,
+                    OutputAudioReferenceId = message.OutputAudioReferenceId,
+                    Attachments = new System.Collections.ObjectModel.ObservableCollection<ChatAttachment>(
+                        message.Attachments.Select(ConversationPersistenceHelper.CloneAttachment)),
+                    IsCompressed = false
+                }).ToList();
+
+                context.CompactionDueAfterClearing = false;
+                context.PostClearingMeasurePending = false;
+                var planResult = _compressionPlanner.CreatePlan(new CompressionPlanRequest(
+                    context.ConversationId ?? string.Empty,
+                    context.Revision,
+                    preparedForDecision.ContextFingerprint,
+                    CompressionTriggerMode.Auto,
+                    context.Summary,
+                    tempMessages,
+                    currentTokens,
+                    runtime.ContextPolicy.SummaryMaxTokens,
+                    runtime.ContextPolicy,
+                    runtime.CompressionPolicySnapshot.Policy,
+                    ClearedToolResultIds: context.ClearedToolResultIds));
+                var materialKey = planResult.Plan == null
+                    ? null
+                    : ComputeCompressionMaterialKey(planResult.Plan, runtime);
+                var materialAlreadyRejected = materialKey != null && state.NotCompressibleMaterials.Contains(materialKey);
+
+                if (planResult.Plan == null)
+                {
+                    Log.Information("Tool-loop compression not planned: {Reason}", planResult.Reason);
+                }
+                else if (materialAlreadyRejected)
+                {
+                    Log.Debug("Tool-loop compression skipped: this material was already rejected in the current turn");
+                }
+                else
+                {
+                    CompressionGenerationResult generated;
+                    using (var compressionCts = CancellationTokenSource.CreateLinkedTokenSource(
+                               cancellationToken, request.SkipCompressionToken))
+                    {
+                        try
+                        {
+                            generated = await _compressionCandidateGenerator.GenerateAsync(
+                                planResult.Plan, compressionCts.Token, observer.OnCompressionProgress);
+                        }
+                        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                        {
+                            compressionSkippedByUser = true;
+                            generated = CompressionGenerationResult.NotCompressible("Compression was skipped by the user.");
+                        }
+                    }
+
+                    if (compressionSkippedByUser)
+                    {
+                        Log.Information("Tool-loop compression skipped by the user; the request keeps the original context");
+                        compressionOutcomeReported = true;
+                        observer.OnCompressionProgress(CompressionProgress.Skipped());
+                    }
+                    else if (generated.Candidate == null)
+                    {
+                        Log.Warning("Tool-loop compression produced no candidate ({Status}): {Error}",
+                            generated.Status, generated.Error);
+                    }
+                    else
+                    {
+                        var validation = _compressionValidator.Validate(planResult.Plan, generated.Candidate, cancellationToken);
+                        if (validation.IsValid)
+                        {
+                            var transition = new CompressionTransition(
+                                planResult.Plan.PlanId,
+                                generated.Candidate.CandidateId,
+                                context.ConversationId ?? string.Empty,
+                                context.Revision,
+                                planResult.Plan.BaseContextFingerprint,
+                                CompressionTriggerMode.Auto,
+                                planResult.Plan.CompressMessageIds,
+                                context.Summary,
+                                generated.Candidate.Summary,
+                                generated.Candidate.CompressionModelFingerprint,
+                                generated.Candidate.PromptVersion,
+                                currentTokens,
+                                0,
+                                generated.Candidate.UsedLocalFallback,
+                                generated.Candidate.SummaryTokens);
+                            var commitTask = observer.OnCompressionTransitionAsync(transition, cancellationToken);
+                            var commit = commitTask == null ? null : await commitTask;
+                            if (commit is { IsCommitted: true })
+                            {
+                                context.SetSummary(transition.SummaryAfter);
+                                if (!context.RemoveMessagesById(transition.MessageIds))
+                                    throw new InvalidOperationException("Committed compression IDs were missing from the request context.");
+                                context.Revision = commit.Revision;
+                                context.ClearedToolResultIds = ToolResultClearing.Prune(
+                                    context.ClearedToolResultIds, context.Messages.Select(message => message.Id));
+                                context.PostCompactionMeasurePending = true;
+                                context.AutoCompactionFloorTokens = 0;
+                                messages = request.RebuildMessages();
+                                messages.AddRange(rebuildTail);
+                                requestWasRebuilt = true;
+                                state.MeasuredTokens = null;
+                                observer.OnContextWarning(string.Empty);
+                                compressionOutcomeReported = true;
+                                observer.OnCompressionProgress(CompressionProgress.Committed(
+                                    transition.MessageIds.Count,
+                                    transition.PreCompressionTokens,
+                                    transition.PostCompressionTokens,
+                                    transition.SummaryTokens));
+                                Log.Information("Tool-loop transactional compression committed; removed {Count} messages by ID", transition.MessageIds.Count);
+                            }
+                            else
+                            {
+                                Log.Warning("Tool-loop compression commit failed and request context is unchanged: {Error}", commit?.Error ?? "Compression committer is unavailable.");
+                            }
+                        }
+                        else
+                        {
+                            Log.Warning("Tool-loop compression candidate validation failed without modifying state: {Error}", validation.Error);
+                        }
+                    }
+                }
+
+                if (materialKey != null && !materialAlreadyRejected && !requestWasRebuilt)
+                    state.NotCompressibleMaterials.Add(materialKey);
+            }
+            else if (!state.CompressionPipelineWarningRaised)
+            {
+                state.CompressionPipelineWarningRaised = true;
+                Log.Warning("Tool-loop compression pipeline is unavailable; the request keeps the original context");
+            }
+
+            if (compactionNeeded && !requestWasRebuilt && !compressionOutcomeReported && !compressionDebounced)
+            {
+                compressionOutcomeReported = true;
+                observer.OnCompressionProgress(CompressionProgress.Failed());
+            }
+
+            if (compactionNeeded && !requestWasRebuilt && !state.CompressionWarningRaised && !compressionSkippedByUser && !compressionDebounced)
+            {
+                state.CompressionWarningRaised = true;
+                var warning = Localize(
+                    request,
+                    "Chat.Context.CompressionUnavailable",
+                    "Automatic context compression did not succeed. This reply continues with the context unchanged.");
+                observer.OnContextWarning(warning);
+            }
+
+            if (clearedThisPass && !requestWasRebuilt)
+            {
+                messages = request.RebuildMessages();
+                messages.AddRange(rebuildTail);
+                requestWasRebuilt = true;
+                state.MeasuredTokens = null;
+                if (!compactionNeeded) observer.OnContextWarning(string.Empty);
+            }
+        }
+
+        if (forcedByOverflow && !requestWasRebuilt)
+        {
+            return new RoundBudgetResult(messages, preparedForDecision, context.Messages.Count, 0, false, UnresolvedOverflow: true);
+        }
+
+        var prepared = !requestWasRebuilt
+            ? preparedForDecision
+            : request.PrepareRequest?.Invoke(messages, apiRequestId);
+        var sentPrefixCount = context.Messages.Count;
+
+        var requestOutputTokens = ClampToInt32(
+            state.MeasuredTokens is { } known
+                ? runtime.ContextPolicy.ResolveRequestOutputTokens(known)
+                : runtime.ContextPolicy.OutputReserveTokens);
+        Log.Debug(
+            "RequestOutputBudget RequestId={RequestId} MaxOutputTokens={MaxOutput} Reserve={Reserve} Ceiling={Ceiling} InputBasis={InputBasis}",
+            apiRequestId, requestOutputTokens, runtime.ContextPolicy.OutputReserveTokens,
+            runtime.ContextPolicy.MaxOutputCeilingTokens, currentTokens);
+
+        return new RoundBudgetResult(messages, prepared, sentPrefixCount, requestOutputTokens, requestWasRebuilt, UnresolvedOverflow: false);
+    }
+
+    public static void ObserveUsage(
+        EffectiveRequestRuntimeSnapshot runtime,
+        ConversationContext context,
+        SessionState state,
+        PreparedChatRequest? prepared,
+        int sentPrefixCount,
+        TokenUsageSnapshot reportedUsage,
+        long reasoningTokens,
+        ProviderInputModalityUsage? inputModalityUsage,
+        string apiRequestId,
+        int iteration,
+        IAgentLoopObserver observer)
+    {
+        var cached = reportedUsage.CachedInputTokens;
+        Log.Information(
+            "Usage {Model}: input {Input} (cached {Cached}), output {Output} (reasoning {Reasoning}), total {Total} tokens (iteration {Iteration})",
+            runtime.MainModel.Model,
+            reportedUsage.InputTokens, cached,
+            reportedUsage.OutputTokens, reasoningTokens,
+            reportedUsage.TotalTokens, iteration);
+
+        var observedInput = reportedUsage.InputTokens;
+        if (observedInput > 0)
+        {
+            state.MeasuredTokens = observedInput + reportedUsage.OutputTokens;
+            if (prepared != null)
+            {
+                var anchorRecord = new ContextAnchorRecord
+                {
+                    PrefixMessageCount = sentPrefixCount,
+                    PrefixDigest = ContextAnchorLedger.ComputePrefixDigest(context.Messages, sentPrefixCount),
+                    InputTokens = observedInput,
+                    CachedInputTokens = reportedUsage.CachedInputTokens,
+                    OutputTokens = reportedUsage.OutputTokens,
+                    ProfileKey = prepared.Identity.ModelProfileKey,
+                    FixedOverheadFingerprint = prepared.Identity.FixedOverheadFingerprint,
+                    Revision = context.Revision,
+                    ObservedAtUtc = DateTimeOffset.UtcNow
+                };
+                context.Anchors = ContextAnchorLedger.Append(context.Anchors, anchorRecord);
+                observer.OnAnchorObserved(anchorRecord);
+            }
+
+            if (context.PostClearingMeasurePending)
+            {
+                context.PostClearingMeasurePending = false;
+                if (state.MeasuredTokens > runtime.ContextPolicy.CompressionThresholdTokens)
+                {
+                    context.CompactionDueAfterClearing = true;
+                    Log.Information(
+                        "The first measured usage after clearing is {Measured} tokens, still above the {Threshold} threshold; the next reduction compacts",
+                        state.MeasuredTokens, runtime.ContextPolicy.CompressionThresholdTokens);
+                }
+            }
+
+            if (context.PostCompactionMeasurePending)
+            {
+                context.PostCompactionMeasurePending = false;
+                var thresholdTokens = runtime.ContextPolicy.CompressionThresholdTokens;
+                if (state.MeasuredTokens >= thresholdTokens)
+                {
+                    context.AutoCompactionFloorTokens = state.MeasuredTokens.Value + thresholdTokens / 4;
+                    Log.Warning(
+                        "Compression committed but the first measured usage after it is {Measured} tokens, not below the {Threshold} threshold; the next automatic compression waits until usage reaches {Floor}",
+                        state.MeasuredTokens, thresholdTokens, context.AutoCompactionFloorTokens);
+                }
+            }
+        }
+
+        Log.Debug(
+            "UsageModalities RequestId={RequestId} Text={TextTokens} Image={ImageTokens} Audio={AudioTokens}",
+            apiRequestId,
+            inputModalityUsage?.TextTokens,
+            inputModalityUsage?.ImageTokens,
+            inputModalityUsage?.AudioTokens);
+    }
+
+    internal static string ComputeCompressionMaterialKey(
+        CompressionPlan plan,
+        EffectiveRequestRuntimeSnapshot runtime)
+    {
+        var material = string.Join(
+            '\u001f',
+            plan.PromptVersion.ToString(),
+            runtime.ExecutionPolicyIdentity.ProviderId,
+            runtime.ExecutionPolicyIdentity.ExternalModelId,
+            string.Join('\u001e', plan.CompressMessageIds));
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(material))).ToLowerInvariant();
+    }
+
+    private static int ClampToInt32(long value)
+        => value <= 0 ? 0 : value >= int.MaxValue ? int.MaxValue : (int)value;
+
+    private static string Localize(AgentLoopRequest request, string key, string fallback)
+        => request.GetLocalized?.Invoke(key, fallback) ?? fallback;
+}
