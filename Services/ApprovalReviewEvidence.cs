@@ -71,6 +71,11 @@ internal sealed class ApprovalReviewEvidence
             ["tool"] = evidence.Text(request.FunctionName),
             ["effect"] = evidence.Text(effect)
         };
+        if (string.Equals(request.FunctionName, "execute_terminal_command", StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(ToolApprovalContext.CurrentShellWorkingDirectory))
+        {
+            input["shell_working_directory"] = evidence.Text(ToolApprovalContext.CurrentShellWorkingDirectory);
+        }
         var resolvedPaths = new JsonObject();
         input["arguments"] = evidence.ProjectArguments(request, resolvedPaths);
         input["resolved_paths"] = resolvedPaths;

@@ -41,7 +41,7 @@ public static class ToolApprovalContext
 
     private sealed record State(ExecutionMode Mode, string? UserTask, string? WorkspaceDirectory,
         string? AgentInstruction = null, TrustedRoutineGrant? Grant = null, bool IsReadOnlyTurn = false,
-        IApprovalPromptBarrier? PromptBarrier = null);
+        IApprovalPromptBarrier? PromptBarrier = null, string? ShellWorkingDirectory = null);
     private static readonly AsyncLocal<State?> Current = new();
 
     public static ExecutionMode CurrentMode => Current.Value?.Mode ?? ExecutionMode.Unset;
@@ -51,6 +51,7 @@ public static class ToolApprovalContext
     public static string? CurrentAgentInstruction => Current.Value?.AgentInstruction;
     public static bool CurrentIsReadOnlyTurn => Current.Value?.IsReadOnlyTurn ?? false;
     public static IApprovalPromptBarrier? CurrentPromptBarrier => Current.Value?.PromptBarrier;
+    public static string? CurrentShellWorkingDirectory => Current.Value?.ShellWorkingDirectory;
 
     // 用户常整段粘贴日志或代码，审批只需要知道「要做什么」，所以两条各自截断。
     private const int LatestTaskMaxChars = 1000;
@@ -119,6 +120,14 @@ public static class ToolApprovalContext
         if (barrier == null) return new Scope(Current.Value);
         var current = Current.Value ?? new State(ExecutionMode.Unset, null, null);
         return Enter(current with { PromptBarrier = barrier });
+    }
+
+    /// <summary>在现有审批作用域上挂载持久 PTY Shell 最近回报的真实工作目录（供风险分级与 Automatic 评审证据使用）。</summary>
+    public static IDisposable EnterShellWorkingDirectory(string? shellWorkingDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(shellWorkingDirectory)) return new Scope(Current.Value);
+        var current = Current.Value ?? new State(ExecutionMode.Unset, null, null);
+        return Enter(current with { ShellWorkingDirectory = shellWorkingDirectory });
     }
 
     private static IDisposable Enter(State state)

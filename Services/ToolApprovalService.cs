@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Athena.UI.Models;
 using Athena.UI.Services.Interfaces;
+using Athena.UI.Services.SubAgents;
 using Serilog;
 
 namespace Athena.UI.Services;
@@ -23,6 +24,7 @@ public class ToolApprovalService : IToolApprovalService
     private readonly ILogger _logger;
     private readonly ConversationExecutionCoordinator? _executionCoordinator;
     private readonly IPlatformPathService? _paths;
+    private readonly IAgentShellSessionService? _shellSessionService;
 
     // 会话内「始终允许」的去重键（AllowForSession）。键含当前对话 ID，做到每个对话独立——
     // 新开对话不会继承上一对话的会话放行。终端命令按命令名聚合。
@@ -37,7 +39,8 @@ public class ToolApprovalService : IToolApprovalService
         IAiToolApprovalEvaluator? aiEvaluator = null,
         ILocalizationService? localizationService = null,
         ConversationExecutionCoordinator? executionCoordinator = null,
-        IPlatformPathService? paths = null)
+        IPlatformPathService? paths = null,
+        IAgentShellSessionService? shellSessionService = null)
     {
         _configService = configService;
         _prompter = prompter;
@@ -47,10 +50,33 @@ public class ToolApprovalService : IToolApprovalService
         _logger = logger.ForContext<ToolApprovalService>();
         _executionCoordinator = executionCoordinator;
         _paths = paths;
+        _shellSessionService = shellSessionService;
     }
 
-    public async Task<ToolApprovalDecision> EvaluateAsync(
+    public Task<ToolApprovalDecision> EvaluateAsync(
         string functionName, string argumentsJson, CancellationToken cancellationToken, string? toolDescription = null)
+    {
+        if (_shellSessionService != null && string.Equals(functionName, "execute_terminal_command", StringComparison.OrdinalIgnoreCase))
+        {
+            var convId = _sessionAccessor?.CurrentConversationId;
+            var scopeKey = ToolExecutionContext.CurrentShellScopeKey
+                ?? (string.IsNullOrWhiteSpace(convId) ? "conv:default" : $"conv:{convId.Trim()}");
+            var liveShellCwd = _shellSessionService.GetCurrentWorkingDirectory(scopeKey);
+            if (!string.IsNullOrWhiteSpace(liveShellCwd))
+                return EvaluateWithShellCwdAsync(functionName, argumentsJson, liveShellCwd, cancellationToken, toolDescription);
+        }
+        return EvaluateCoreAsync(functionName, argumentsJson, cancellationToken, toolDescription);
+    }
+
+    private async Task<ToolApprovalDecision> EvaluateWithShellCwdAsync(
+        string functionName, string argumentsJson, string liveShellCwd, CancellationToken cancellationToken, string? toolDescription)
+    {
+        using var shellCwdScope = ToolApprovalContext.EnterShellWorkingDirectory(liveShellCwd);
+        return await EvaluateCoreAsync(functionName, argumentsJson, cancellationToken, toolDescription);
+    }
+
+    private async Task<ToolApprovalDecision> EvaluateCoreAsync(
+        string functionName, string argumentsJson, CancellationToken cancellationToken, string? toolDescription)
     {
         var config = _configService.Load();
         var mode = config.ToolApprovalMode;

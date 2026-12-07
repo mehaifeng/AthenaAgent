@@ -605,6 +605,16 @@ public partial class App : Application, IAsyncDisposable
 
         try
         {
+            if (Services?.GetService(typeof(IAgentShellSessionService)) is IAgentShellSessionService shellSessions)
+                await shellSessions.DisposeAsync();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Failed to dispose agent shell sessions");
+        }
+
+        try
+        {
             if (Services?.GetService(typeof(IBackgroundJobService)) is IBackgroundJobService backgroundJobs)
                 await backgroundJobs.DisposeAsync();
         }
@@ -1042,12 +1052,18 @@ public partial class App : Application, IAsyncDisposable
             return new FileSystemFunctions(fileSystemService, knowledgeBaseService, logger, workspaceService, documentParserService);
         });
 
+        services.AddSingleton<IAgentShellSessionService>(sp =>
+            new Athena.UI.Services.Shell.AgentShellSessionService(
+                Log.ForContext<Athena.UI.Services.Shell.AgentShellSessionService>(),
+                sp.GetRequiredService<IBackgroundJobService>()));
+
         services.AddSingleton<CliFunctions>(sp =>
         {
-            var cliService = sp.GetRequiredService<ICliService>();
+            var shellSessions = sp.GetRequiredService<IAgentShellSessionService>();
             var configService = sp.GetRequiredService<IConfigService>();
+            var sessionAccessor = sp.GetRequiredService<IConversationSessionAccessor>();
             var logger = Log.ForContext<CliFunctions>();
-            return new CliFunctions(cliService, configService, logger);
+            return new CliFunctions(shellSessions, configService, logger, sessionAccessor);
         });
 
         // Web Search 服务
@@ -1270,7 +1286,8 @@ public partial class App : Application, IAsyncDisposable
             var aiEvaluator = sp.GetService<IAiToolApprovalEvaluator>();
             var localizationService = sp.GetService<ILocalizationService>();
             return new ToolApprovalService(configService, prompter, Log.ForContext<ToolApprovalService>(), sessionAccessor, aiEvaluator, localizationService,
-                sp.GetRequiredService<ConversationExecutionCoordinator>(), sp.GetRequiredService<IPlatformPathService>());
+                sp.GetRequiredService<ConversationExecutionCoordinator>(), sp.GetRequiredService<IPlatformPathService>(),
+                sp.GetService<IAgentShellSessionService>());
         });
 
         // --- MCP 扩展（Model Context Protocol）---

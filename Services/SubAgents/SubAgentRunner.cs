@@ -43,17 +43,20 @@ public sealed class SubAgentRunner
     private readonly IFunctionRegistry _functionRegistry;
     private readonly ILogger _logger;
     private readonly AgentLoopEngine _loopEngine;
+    private readonly IAgentShellSessionService? _shellSessions;
 
     public SubAgentRunner(
         IConfigService configService,
         IFunctionRegistry functionRegistry,
         ILogger logger,
-        AgentLoopEngine? loopEngine = null)
+        AgentLoopEngine? loopEngine = null,
+        IAgentShellSessionService? shellSessions = null)
     {
         _configService = configService;
         _functionRegistry = functionRegistry;
         _logger = logger.ForContext<SubAgentRunner>();
         _loopEngine = loopEngine ?? new AgentLoopEngine();
+        _shellSessions = shellSessions;
     }
 
     public async Task<SubAgentResult> RunAsync(
@@ -124,6 +127,7 @@ public sealed class SubAgentRunner
         var parentDelegatedTask = ToolApprovalContext.CurrentDelegatedTask;
         var parentWorkspaceDir = ToolApprovalContext.CurrentWorkspaceDirectory;
         var parentReadOnlyTurn = ToolApprovalContext.CurrentIsReadOnlyTurn;
+        var ephemeralShellScope = $"subagent:{Guid.NewGuid():N}";
 
         var observer = new SubAgentLoopObserver(task.Title, vm, uiPost, _logger);
         var loopRequest = new AgentLoopRequest
@@ -142,6 +146,7 @@ public sealed class SubAgentRunner
             EnterToolScope = scopeReq =>
             {
                 var cancelScope = ToolExecutionContext.Enter(scopeReq.CancellationToken);
+                var shellScope = ToolExecutionContext.EnterShellScope(ephemeralShellScope);
                 var approvalScope = ToolApprovalContext.EnterNonInteractive(
                     task.Instruction,
                     parentDelegatedTask,
@@ -150,6 +155,7 @@ public sealed class SubAgentRunner
                 return new ActionScope(() =>
                 {
                     approvalScope.Dispose();
+                    shellScope.Dispose();
                     cancelScope.Dispose();
                 });
             },
@@ -201,6 +207,20 @@ public sealed class SubAgentRunner
         {
             _logger.Error(ex, "SubAgentRunner exception: Title={Title}", task.Title);
             return Fail(vm, uiPost, task, ex.Message);
+        }
+        finally
+        {
+            if (_shellSessions != null)
+            {
+                try
+                {
+                    await _shellSessions.DisposeScopeAsync(ephemeralShellScope).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    _logger.Warning(ex, "Failed to dispose ephemeral sub-agent PTY scope {Scope}", ephemeralShellScope);
+                }
+            }
         }
     }
 

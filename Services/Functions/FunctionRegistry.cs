@@ -343,22 +343,25 @@ public class FunctionRegistry : IFunctionRegistry
 
         // --- CLI Control ---
         RegisterFunction("execute_terminal_command", cliFunctions.ExecuteTerminalCommandAsync,
-            $"Executes one process or shell on the current OS ({(OperatingSystem.IsWindows() ? "Windows — use powershell/pwsh for shell built-ins" : "POSIX — use zsh/bash")}). " +
-            "Pass only the executable name or path in 'command'; put every flag, path, URL, or shell expression in 'arguments'. " +
+            $"Executes a command inside the conversation's persistent PTY shell ({(OperatingSystem.IsWindows() ? "Windows PowerShell / pwsh" : "POSIX bash/zsh")}). " +
+            "Working directory (cwd) and exported environment variables persist across turns in the same conversation (sub-agents run in isolated ephemeral shells). " +
+            "Pass only the executable or shell built-in name in 'command'; put every flag, path, URL, or shell expression in 'arguments'. " +
             "Commands that duplicate a dedicated tool are refused with the tool to use instead: ls/dir, cat/type/less/more, " +
             "grep/findstr/rg, cp/mv, mkdir and rm/del all have first-class equivalents that page their output and stay inside " +
-            "the context budget. Composite work (pipes, redirection, several commands) still belongs here — run it through a shell. " +
-            "AVOID commands that require interactive input (password prompts, y/N confirmations, sudo) — they will hang until the timeout is reached since this tool cannot supply terminal input.",
+            "the context budget. Composite work (pipes, redirection, several commands) belongs here via a shell (e.g. bash -c). " +
+            "Pass waitForExit=false or backgroundOnTimeout=true to detach long-running/interactive processes into manage_background_jobs (supports status, wait, send_input, and stop).",
             new
             {
                 type = "object",
                 properties = new
                 {
-                    command = new { type = "string", minLength = 1, maxLength = 1024, pattern = "^[^\\r\\n]+$", description = "Executable name or executable path only; do not append inline arguments or command separators." },
+                    command = new { type = "string", minLength = 1, maxLength = 1024, pattern = "^[^\\r\\n]+$", description = "Executable name, path, or shell built-in (e.g. cd, export) only; do not append inline arguments or command separators." },
                     arguments = new { type = "array", maxItems = 256, items = new { type = "string", maxLength = 32768 }, description = "Ordered process arguments. Each flag or value is a separate array item." },
-                    workingDirectory = new { type = "string", minLength = 1, maxLength = 4096, description = "Existing directory in which to start the process." },
-                    waitForExit = new { type = "boolean", description = "If true (default), waits for completion. Set to false for GUI apps or background tasks.", @default = true },
-                    timeoutSeconds = new { type = "integer", minimum = 1, maximum = 1800, description = "Timeout in seconds when waitForExit=true.", @default = 300 }
+                    workingDirectory = new { type = "string", minLength = 1, maxLength = 4096, description = "Optional existing directory to cd into before running the command (persists for subsequent commands in this conversation)." },
+                    waitForExit = new { type = "boolean", description = "If true (default), waits for completion. Set to false to detach immediately as a background job (returns jobId for manage_background_jobs).", @default = true },
+                    timeoutSeconds = new { type = "integer", minimum = 1, maximum = 1800, description = "Timeout in seconds when waitForExit=true.", @default = 300 },
+                    resetSession = new { type = "boolean", description = "When true, terminates and recreates the conversation's persistent shell session before executing.", @default = false },
+                    backgroundOnTimeout = new { type = "boolean", description = "When true and waitForExit=true hits timeoutSeconds, detaches the running command into manage_background_jobs instead of terminating it.", @default = false }
                 },
                 required = new[] { "command" }
             });

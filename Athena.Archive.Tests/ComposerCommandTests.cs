@@ -129,7 +129,9 @@ partial class Program
             // 退出只读作用域后，Off 模式应恢复正常放行
             if (mode == ToolApprovalMode.Off)
             {
+#pragma warning disable CA2000 // 已由 using 语句确定性释放；Roslyn 循环内 await 跨方法预算误报。
                 using (ToolApprovalContext.EnterInteractive("正常写盘", "/tmp", isReadOnlyTurn: false))
+#pragma warning restore CA2000
                 {
                     var writeAfter = await approval.EvaluateAsync("write_system_file", "{\"path\":\"/tmp/a.txt\",\"content\":\"x\"}", CancellationToken.None);
                     AssertTrue(writeAfter.Approved, "退出只读回合后 Off 模式应恢复写工具放行");

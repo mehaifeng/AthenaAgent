@@ -145,7 +145,10 @@ public static class ToolRiskClassifier
 
         if (string.Equals(functionName, "execute_terminal_command", StringComparison.OrdinalIgnoreCase))
         {
-            return TerminalCommandRisk.Evaluate(argumentsJson, sensitiveLocations);
+            return TerminalCommandRisk.Evaluate(
+                argumentsJson,
+                sensitiveLocations,
+                ToolApprovalContext.CurrentShellWorkingDirectory);
         }
 
         if (string.Equals(functionName, "manage_background_jobs", StringComparison.OrdinalIgnoreCase))
@@ -351,11 +354,37 @@ public static class TerminalCommandRisk
         return string.Empty;
     }
 
-    public static (ToolRisk Risk, string? Reason) Evaluate(string? argumentsJson, SensitiveLocations sensitiveLocations)
+    // 持久 PTY 会话状态改写命令：即使带 -v / -h 也绝不降为只读，防止静默污染后续命令的 cwd、别名或动态链接/解释器环境。
+    private static readonly HashSet<string> ShellStateMutationCommands = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "alias", "unalias", "function", "eval", "source", ".",
+        "export", "unset", "set", "shopt", "setopt", "unsetopt",
+        "cd", "pushd", "popd",
+        "set-location", "sl", "chdir", "set-alias", "sal", "set-item", "invoke-expression", "iex"
+    };
+
+    private static readonly string[] HighImpactEnvPrefixes =
+    [
+        "PATH=", "LD_PRELOAD=", "LD_LIBRARY_PATH=", "DYLD_", "NODE_OPTIONS=",
+        "PYTHONPATH=", "PYTHONSTARTUP=", "RUBYOPT=", "PERL5OPT=", "BASH_ENV=", "ENV="
+    ];
+
+    public static (ToolRisk Risk, string? Reason) Evaluate(
+        string? argumentsJson,
+        SensitiveLocations sensitiveLocations,
+        string? currentShellWorkingDirectory = null)
     {
         ArgumentNullException.ThrowIfNull(sensitiveLocations);
         var invocation = Parse(argumentsJson);
-        return EvaluateInvocation(invocation.Command, invocation.Arguments, invocation.WorkingDirectory, sensitiveLocations, depth: 0);
+        var effectiveCwd = invocation.WorkingDirectory
+            ?? (string.IsNullOrWhiteSpace(currentShellWorkingDirectory) ? null : currentShellWorkingDirectory);
+        var inner = EvaluateInvocation(invocation.Command, invocation.Arguments, effectiveCwd, sensitiveLocations, depth: 0);
+        if (inner.Risk == ToolRisk.Destructive) return inner;
+        if (invocation.ResetSession)
+            return (ToolRisk.Sensitive, "resetSession 会销毁并重建持久终端会话");
+        if (!invocation.WaitForExit)
+            return (ToolRisk.Sensitive, "waitForExit=false 会分离持久终端会话到后台运行");
+        return inner;
     }
 
     /// <summary>
@@ -406,6 +435,10 @@ public static class TerminalCommandRisk
                 return string.Equals(bare, "env", StringComparison.OrdinalIgnoreCase)
                     ? EvaluateEnvironmentCommand(secretReason, arguments, workingDirectory, sensitiveLocations, depth)
                     : (ToolRisk.Sensitive, secretReason);
+            }
+            if (ShellStateMutationCommands.Contains(bare))
+            {
+                return EvaluateShellStateMutation(bare, arguments, workingDirectory, sensitiveLocations);
             }
             if (string.Equals(bare, "find", StringComparison.OrdinalIgnoreCase)
                 && EvaluateFindActions(arguments, workingDirectory, sensitiveLocations, depth) is { } findActions)
@@ -585,13 +618,51 @@ public static class TerminalCommandRisk
         return StripPath(Parse(argumentsJson).Command);
     }
 
-    private readonly record struct Invocation(string Command, List<string> Arguments, string? WorkingDirectory);
+    private static (ToolRisk Risk, string? Reason) EvaluateShellStateMutation(
+        string bare, IReadOnlyList<string> arguments, string? workingDirectory, SensitiveLocations sensitiveLocations)
+    {
+        if (bare.Equals("cd", StringComparison.OrdinalIgnoreCase)
+            || bare.Equals("pushd", StringComparison.OrdinalIgnoreCase)
+            || bare.Equals("chdir", StringComparison.OrdinalIgnoreCase)
+            || bare.Equals("set-location", StringComparison.OrdinalIgnoreCase)
+            || bare.Equals("sl", StringComparison.OrdinalIgnoreCase))
+        {
+            var location = FindSensitiveLocation(arguments, workingDirectory, sensitiveLocations);
+            if (location is not null)
+                return (ToolRisk.Sensitive, $"会切换持久终端工作目录到受保护位置：{location}");
+            return (ToolRisk.Sensitive, $"命令 '{bare}' 会改变持久终端会话的工作目录");
+        }
+
+        if (bare.Equals("export", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var arg in arguments)
+            {
+                foreach (var prefix in HighImpactEnvPrefixes)
+                {
+                    if (arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                        return (ToolRisk.Sensitive, $"会修改影响后续命令解析或加载的环境变量：{prefix.TrimEnd('=')}");
+                }
+            }
+            return (ToolRisk.Sensitive, "会修改持久终端会话的环境变量");
+        }
+
+        return (ToolRisk.Sensitive, $"命令 '{bare}' 会改写持久终端会话状态（别名/函数/脚本求值）");
+    }
+
+    private readonly record struct Invocation(
+        string Command,
+        List<string> Arguments,
+        string? WorkingDirectory,
+        bool ResetSession = false,
+        bool WaitForExit = true);
 
     private static Invocation Parse(string? argumentsJson)
     {
         string command = string.Empty;
         string? workingDirectory = null;
         var arguments = new List<string>();
+        var resetSession = false;
+        var waitForExit = true;
         try
         {
             if (!string.IsNullOrWhiteSpace(argumentsJson)
@@ -599,6 +670,10 @@ public static class TerminalCommandRisk
             {
                 command = obj["command"]?.ToString()?.Trim() ?? string.Empty;
                 workingDirectory = obj["workingDirectory"]?.ToString();
+                if (obj["resetSession"] is JsonValue resetVal && resetVal.TryGetValue<bool>(out var resetFlag))
+                    resetSession = resetFlag;
+                if (obj["waitForExit"] is JsonValue waitVal && waitVal.TryGetValue<bool>(out var waitFlag))
+                    waitForExit = waitFlag;
 
                 if (obj["arguments"] is JsonArray arr)
                 {
@@ -618,7 +693,12 @@ public static class TerminalCommandRisk
             // 参数非法 JSON：按空处理，最终落到「敏感」默认档。
         }
 
-        return new Invocation(command, arguments, string.IsNullOrWhiteSpace(workingDirectory) ? null : workingDirectory);
+        return new Invocation(
+            command,
+            arguments,
+            string.IsNullOrWhiteSpace(workingDirectory) ? null : workingDirectory,
+            resetSession,
+            waitForExit);
     }
 
     private static string JoinCommandLine(string command, IReadOnlyList<string> arguments)

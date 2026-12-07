@@ -15,6 +15,7 @@
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0-preview.6.26359.118" />
     <PackageReference Include="OpenAI" Version="2.12.0" />
     <PackageReference Include="PdfPig" Version="0.1.15" />
+    <PackageReference Include="Porta.Pty" Version="1.0.7" />
     <PackageReference Include="Serilog" Version="4.4.0" />
     <PackageReference Include="System.Numerics.Tensors" Version="11.0.0-preview.6.26359.118" />
   </ItemGroup>
@@ -98,6 +99,10 @@
     <Compile Include="../Services/Interfaces/IBackgroundJobService.cs" Link="Source/Services/Interfaces/IBackgroundJobService.cs" />
     <Compile Include="../Services/BackgroundJobs/BackgroundJobService.cs" Link="Source/Services/BackgroundJobs/BackgroundJobService.cs" />
     <Compile Include="../Services/Functions/BackgroundJobFunctions.cs" Link="Source/Services/Functions/BackgroundJobFunctions.cs" />
+    <Compile Include="../Services/Interfaces/IAgentShellSessionService.cs" Link="Source/Services/Interfaces/IAgentShellSessionService.cs" />
+    <Compile Include="../Services/TerminalSession.cs" Link="Source/Services/TerminalSession.cs" />
+    <Compile Include="../Services/Shell/*.cs" Link="Source/Services/Shell/%(Filename)%(Extension)" />
+    <Compile Include="../Services/Functions/CliFunctions.cs" Link="Source/Services/Functions/CliFunctions.cs" />
     <Compile Include="../Services/Interfaces/ISubAgentProgress.cs" Link="Source/Services/Interfaces/ISubAgentProgress.cs" />
     <Compile Include="../Services/Interfaces/ISubAgentOrchestrator.cs" Link="Source/Services/Interfaces/ISubAgentOrchestrator.cs" />
     <Compile Include="../Services/Functions/SubAgentFunctions.cs" Link="Source/Services/Functions/SubAgentFunctions.cs" />

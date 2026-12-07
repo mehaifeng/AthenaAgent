@@ -275,7 +275,10 @@ var tests = new (string Name, Func<Task> Run)[]
     ("agent-loop: mid-turn steer skips pre-adjudicated calls waiting on approval prompt gate", TestAgentLoopSteerSkipsPendingPreAdjudicatedPromptAsync),
     ("agent-loop: BackgroundJobService enforces per-conversation caps, FIFO pruning, one-shot dequeue, and isolation", TestBackgroundJobServiceLifecycleCapsAndIsolationAsync),
     ("agent-loop: dispatch_subagents(background=true) detaches from turnCt and manage_background_jobs enforces read-only classification", TestBackgroundSubAgentDispatchAndRiskClassificationAsync),
-    ("agent-loop: BackgroundJobBoundaryInjector never contaminates ApprovalUserRequests or delegatedTask", TestBackgroundJobBoundaryNotificationNeverEntersApprovalUserRequestsAsync)
+    ("agent-loop: BackgroundJobBoundaryInjector never contaminates ApprovalUserRequests or delegatedTask", TestBackgroundJobBoundaryNotificationNeverEntersApprovalUserRequestsAsync),
+    ("agent-shell: ShellCommandFraming POSIX/PowerShell split sentinels, heredoc wrap, 1-byte streaming parse, and spoof immunity", TestShellCommandFramingAndStreamingParserAsync),
+    ("agent-shell: persistent shell live cwd sensitive detection, shell_working_directory evidence, and state-mutation classification", TestPersistentShellRiskClassificationAndEvidenceAsync),
+    ("agent-shell: real Linux bash PTY persistence, resetSession, long payload, Ctrl+C, background detach + send_input + stop, and sub-agent cleanup", TestPersistentPtyShellRealLinuxIntegrationAsync)
 };
 
 var failures = new List<string>();
@@ -6817,7 +6820,9 @@ partial class Program
                 var answer = await gate.EvaluateAsync("write_system_file", """{"path":"a.md"}""", default);
                 AssertTrue(!answer.Approved && answer.Source == decision.Source && prompt.CallCount == 1, "unattended handoff does not prompt or inherit permission");
             }
+#pragma warning disable CA2000 // 已由 using 语句确定性释放；Roslyn 循环内 await 跨方法预算误报。
             using (ToolApprovalContext.EnterScheduled("model-authored schedule text", "/local/project"))
+#pragma warning restore CA2000
             {
                 var answer = await gate.EvaluateAsync("write_system_file", """{"path":"a.md"}""", default);
                 AssertTrue(!answer.Approved && answer.Source == decision.Source && prompt.CallCount == 1, "scheduled handoff stays unattended");
@@ -12885,7 +12890,9 @@ partial class Program
             var evaluator = new CapturingApprovalEvaluator();
             var prompter = new FakeApprovalPrompter(ToolApprovalScope.AllowOnce);
             var service = new ToolApprovalService(new TestConfigService(new AppConfig { ToolApprovalMode = mode }), prompter, Log.Logger, aiEvaluator: evaluator);
+#pragma warning disable CA2000 // 已由 using 声明确定性释放；Roslyn 循环内 await 跨方法预算误报。
             using var scope = ToolApprovalContext.EnterInteractive("请在这个工作区设立「每日神谕」");
+#pragma warning restore CA2000
             var decision = await service.EvaluateAsync("create_task", args, CancellationToken.None);
             AssertTrue(prompter.CallCount == 1 && evaluator.Request == null && decision.Approved,
                 $"{mode}：神谕的 create_task 由你在原生审批窗口里批准（prompted {prompter.CallCount}, model asked {evaluator.Request != null}）");
