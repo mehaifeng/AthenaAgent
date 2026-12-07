@@ -2094,4 +2094,32 @@
     <system:String x:Key="Composer.Error.ConfigUnavailable">Configuration service is unavailable.</system:String>
     <system:String x:Key="Composer.Error.ModelSwitchFailed">Failed to switch model: {0}</system:String>
     <system:String x:Key="Composer.Error.ApprovalUnavailable">Approval mode picker is unavailable.</system:String>
+
+    <!-- Prompt Queue / Steer / Double-Esc Stop -->
+    <system:String x:Key="Chat.BtnStopWithEsc">Stop reply (press Esc twice)</system:String>
+    <system:String x:Key="Chat.Stop.EscAgainHint">Press Esc again to stop the current reply</system:String>
+    <system:String x:Key="Chat.Queue.AddTooltip">Add to queue (Enter) — sends automatically after the current reply</system:String>
+    <system:String x:Key="Chat.Queue.SteerTooltip">Steer now ({0}) — delivers after the current step to adjust direction</system:String>
+    <system:String x:Key="Chat.Queue.HeaderActive">Queued messages ({0})</system:String>
+    <system:String x:Key="Chat.Queue.HeaderPausedInterrupted">Queue paused · Previous reply stopped ({0})</system:String>
+    <system:String x:Key="Chat.Queue.HeaderPausedFailed">Queue paused · Previous reply failed ({0})</system:String>
+    <system:String x:Key="Chat.Queue.HeaderPausedError">Queue paused · Next message could not be sent ({0})</system:String>
+    <system:String x:Key="Chat.Queue.HeaderPausedManual">Queue paused ({0})</system:String>
+    <system:String x:Key="Chat.Queue.SteerBadge">Steering</system:String>
+    <system:String x:Key="Chat.Queue.SteerBadgeTooltip">Click to move back to normal queue</system:String>
+    <system:String x:Key="Chat.Queue.Resume">Resume</system:String>
+    <system:String x:Key="Chat.Queue.Pause">Pause</system:String>
+    <system:String x:Key="Chat.Queue.Clear">Clear</system:String>
+    <system:String x:Key="Chat.Queue.Action.Steer">Steer now</system:String>
+    <system:String x:Key="Chat.Queue.Action.Edit">Edit in input box</system:String>
+    <system:String x:Key="Chat.Queue.Action.Remove">Remove message</system:String>
+    <system:String x:Key="Chat.Queue.LimitReached">You can queue up to {0} messages at a time. Please send or remove some first.</system:String>
+    <system:String x:Key="Chat.Queue.RecallRequiresEmptyInput">Clear your current draft before pulling a queued message back to edit.</system:String>
+    <system:String x:Key="Chat.Queue.DegradedToQueue">Messages with modes, skills, or references were added to the queue and will send after the current reply.</system:String>
+    <system:String x:Key="Chat.Queue.SteerWaitingInteraction">Marked to steer — it will be sent right after you finish the current prompt.</system:String>
+    <system:String x:Key="Chat.Queue.SteerBlocked.Mode">Contains a turn mode (e.g. /plan) and must run as a new turn after this reply.</system:String>
+    <system:String x:Key="Chat.Queue.SteerBlocked.Chips">Contains skills, files, or context references and must run as a new turn.</system:String>
+    <system:String x:Key="Chat.Queue.SteerBlocked.Command">Contains a slash command or skill tag and must run as a new turn.</system:String>
+    <system:String x:Key="Chat.Queue.SteerBlocked.Attachments">Contains attachments and must run as a new turn.</system:String>
+    <system:String x:Key="Chat.Queue.ModeHintWhileSending">(will be queued)</system:String>
 </ResourceDictionary>

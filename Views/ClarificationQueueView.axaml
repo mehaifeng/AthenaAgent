@@ -74,9 +74,11 @@
                         BorderThickness="1"
                         CornerRadius="8"
                         ClipToBounds="True">
+                    <Border CornerRadius="7" ClipToBounds="True">
                     <Grid RowDefinitions="Auto,Auto,*,Auto">
                         <!-- 顶栏：图标、标题与 1/N 进度 -->
                         <Border Grid.Row="0"
+                                CornerRadius="7,7,0,0"
                                 Background="{DynamicResource App.SectionBg}"
                                 BorderBrush="{DynamicResource App.SurfaceBorder}"
                                 BorderThickness="0,0,0,1"
@@ -290,6 +292,7 @@
 
                         <!-- 底栏：步进导航、跳过与提交 -->
                         <Border Grid.Row="3"
+                                CornerRadius="0,0,7,7"
                                 Background="{DynamicResource App.SectionBg}"
                                 BorderBrush="{DynamicResource App.SurfaceBorder}"
                                 BorderThickness="0,1,0,0"
@@ -318,6 +321,7 @@
                             </Grid>
                         </Border>
                     </Grid>
+                    </Border>
                 </Border>
             </DataTemplate>
         </ContentControl.ContentTemplate>

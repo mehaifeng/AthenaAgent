@@ -16,8 +16,10 @@
     <Border Background="{DynamicResource App.PanelVeilBrush}"
             BorderBrush="{DynamicResource App.SurfaceBorder}"
             BorderThickness="1" CornerRadius="8" ClipToBounds="True">
+        <Border CornerRadius="7" ClipToBounds="True">
         <Grid RowDefinitions="Auto,*">
-            <Border Background="{DynamicResource App.SectionBg}"
+            <Border CornerRadius="7,7,0,0"
+                    Background="{DynamicResource App.SectionBg}"
                     BorderBrush="{DynamicResource App.SurfaceBorder}"
                     BorderThickness="0,0,0,1" Padding="12,8">
                 <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
@@ -86,5 +88,6 @@
                 </ItemsControl>
             </ScrollViewer>
         </Grid>
+        </Border>
     </Border>
 </UserControl>

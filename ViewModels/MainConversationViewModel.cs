@@ -58,8 +58,18 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     /// <summary>输入框快捷命令（/、$、@）与芯片条编排器。</summary>
     public ComposerCommandViewModel ComposerCommands { get; }
 
+    /// <summary>单会话纯内存待发提示词队列（Queue 默认排队 / Steer 步边界引导）。</summary>
+    public PendingPromptQueueViewModel PromptQueue { get; }
+
     /// <summary>当前会话是否处于城邦游戏模式展示（由视图同步，用于命令边界判断）。</summary>
     public bool IsGameModeActive { get; set; }
+
+    /// <summary>当前会话是否正挂起等待工具审批或结构化澄清（由窗口 ViewModel 同步，用于 Steer 提示）。</summary>
+    public bool IsWaitingForUserInteraction { get; set; }
+
+    private readonly DoubleEscapeStopStateMachine _stopEscapeState = new();
+    private DispatcherTimer? _stopEscapeTimer;
+    private bool _isDrainingPromptQueue;
 
     /// <summary>Used only by the view's non-modal timeline window; the service contains no UI types.</summary>
     public ExecutionTimelineService? ExecutionTimelines => _executionTimelines;
@@ -133,19 +143,30 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(SendMessageCommand))]
+    [NotifyCanExecuteChangedFor(nameof(QueueCurrentInputCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SteerCurrentInputCommand))]
+    [NotifyPropertyChangedFor(nameof(ShowBusySendButtons))]
+    [NotifyPropertyChangedFor(nameof(CanSteerCurrentDraft))]
     private string _inputText = string.Empty;
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(SendMessageCommand))]
+    [NotifyCanExecuteChangedFor(nameof(QueueCurrentInputCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SteerCurrentInputCommand))]
     [NotifyCanExecuteChangedFor(nameof(RewindToMessageCommand))]
     [NotifyCanExecuteChangedFor(nameof(ForkFromMessageCommand))]
     [NotifyCanExecuteChangedFor(nameof(StopResponseCommand))]
     [NotifyCanExecuteChangedFor(nameof(UndoCompressionCommand))]
     [NotifyPropertyChangedFor(nameof(CanToggleRawContext))]
     [NotifyPropertyChangedFor(nameof(CanAcceptAttachments))]
+    [NotifyPropertyChangedFor(nameof(ShowBusySendButtons))]
+    [NotifyPropertyChangedFor(nameof(CanSteerCurrentDraft))]
     [NotifyPropertyChangedFor(nameof(ActivityStatusText))]
     [NotifyCanExecuteChangedFor(nameof(CompactNowCommand))]
     private bool _isSending;
+
+    [ObservableProperty]
+    private bool _isStopEscapeArmed;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ActivityStatusText))]
@@ -155,18 +176,33 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     {
         Pet.SetConversationActivity(value, IsQueued);
         SyncPetFileAcceptance();
+        PromptQueue.SetHostSending(value);
         // 新一轮开始时清零本轮工具计数；收尾时一次性汇总给养成服务。
         if (value) _turnToolCallCount = 0;
         // 流式期间压缩页的影响说明被清空过（见 InvalidateCompressionPreview），一轮结束时补算。
-        else InvalidateCompressionPreview();
+        else
+        {
+            DisarmStopEscape();
+            InvalidateCompressionPreview();
+        }
     }
 
     partial void OnIsQueuedChanged(bool value)
         => Pet.SetConversationActivity(IsSending, value);
 
-    partial void OnIsCompressingChanged(bool value) => SyncPetFileAcceptance();
+    partial void OnIsCompressingChanged(bool value)
+    {
+        SyncPetFileAcceptance();
+        QueueCurrentInputCommand.NotifyCanExecuteChanged();
+        SteerCurrentInputCommand.NotifyCanExecuteChanged();
+    }
 
-    partial void OnIsResettingChanged(bool value) => SyncPetFileAcceptance();
+    partial void OnIsResettingChanged(bool value)
+    {
+        SyncPetFileAcceptance();
+        QueueCurrentInputCommand.NotifyCanExecuteChanged();
+        SteerCurrentInputCommand.NotifyCanExecuteChanged();
+    }
 
     /// <summary>
     /// 宠物只在会话真的能收附件时才接住拖进来的文件；否则拖放效果就该是"不接受"，
@@ -324,6 +360,31 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
 
     /// <summary>仅在聊天处于可发送状态时接受选择、粘贴或拖放附件。</summary>
     public bool CanAcceptAttachments => !IsSending && !IsCompressing && !IsResetting;
+
+    private bool HasComposerSubmittableContent =>
+        !string.IsNullOrWhiteSpace(InputText)
+        || PendingAttachments.Count > 0
+        || ComposerCommands.HasPendingMcpPrompt
+        || ComposerCommands.IsReviewModeActive;
+
+    /// <summary>回复进行中且输入区有可提交内容时，并排显示排队与立即引导按钮；输入为空时只保留停止按钮。</summary>
+    public bool ShowBusySendButtons => IsSending && HasComposerSubmittableContent;
+
+    /// <summary>当前草稿是否满足立即引导资格（不满足时按 Steer 会自动降级到队列并提示）。</summary>
+    public bool CanSteerCurrentDraft => IsSending
+        && PromptSteerEligibility.Evaluate(
+            InputText,
+            ComposerCommands.ActiveModeChip,
+            ComposerCommands.PendingChips,
+            PendingAttachments.Count > 0).CanSteer;
+
+    public string StopButtonTooltip =>
+        GetString("Chat.BtnStopWithEsc", "停止回复（连按两次 Esc）");
+
+    public string SteerButtonTooltip =>
+        string.Format(
+            GetString("Chat.Queue.SteerTooltip", "立即引导（{0}），当前步骤完成后发给助手调整方向"),
+            OperatingSystem.IsMacOS() ? "⌘+Enter" : "Ctrl+Enter");
 
     public BulkObservableCollection<ChatMessage> Messages { get; } = new();
 
@@ -780,6 +841,11 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             ExecuteImmediateComposerActionAsync,
             ApplyComposerTextEdit);
         ComposerCommands.ChipsChanged += OnComposerChipsChanged;
+        PromptQueue = new PendingPromptQueueViewModel(
+            GetString,
+            onEditRequested: item => TryRecallQueuedPromptToComposer(item.Id),
+            onResumeRequested: () => SchedulePromptQueueDrain(Volatile.Read(ref _conversationEpoch)),
+            onSteerPromoted: _ => NotifySteerWaitingIfNeeded());
         _promptService = promptService;
         _functionRegistry = functionRegistry;
         _tokenService = tokenService;
@@ -836,8 +902,11 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     private void OnLanguageChanged(object? sender, EventArgs e)
     {
         Pet.RefreshLocalization();
+        PromptQueue.RefreshLocalizedText();
         RefreshToolCallSummaries();
         ReasoningEffortPicker.Refresh(_effectiveContextPolicy?.Metadata);
+        OnPropertyChanged(nameof(StopButtonTooltip));
+        OnPropertyChanged(nameof(SteerButtonTooltip));
         OnPropertyChanged(nameof(ContextTokensInfo));
         RefreshContextInspectorProperties();
     }
@@ -955,7 +1024,11 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     {
         if (_disposed) return;
         OnPropertyChanged(nameof(HasPendingAttachments));
+        OnPropertyChanged(nameof(ShowBusySendButtons));
+        OnPropertyChanged(nameof(CanSteerCurrentDraft));
         SendMessageCommand.NotifyCanExecuteChanged();
+        QueueCurrentInputCommand.NotifyCanExecuteChanged();
+        SteerCurrentInputCommand.NotifyCanExecuteChanged();
     }
 
     [RelayCommand(CanExecute = nameof(CanSendMessage))]
@@ -1022,28 +1095,42 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         string? activeTurnDirective,
         TurnToolPolicy turnToolPolicy,
         IReadOnlyList<string> explicitSkillNames,
-        string? activeTurnUserAppendix)
+        string? activeTurnUserAppendix,
+        bool clearComposerInput = true)
     {
         // 只是给宠物台词一个"现在在聊什么"的线索；仅在模型台词开启时才会随请求发出。
         Pet.SetTopicHint(cleanUserMessage);
-        var attachments = PendingAttachments.Select(CloneAttachmentForMessage).ToList();
-        InputText = string.Empty;
-        PendingAttachments.Clear();
-        AttachmentStatusMessage = string.Empty;
-        ComposerCommands.ClearPendingTurnState();
+        List<ChatAttachment> attachments;
+        if (clearComposerInput)
+        {
+            attachments = PendingAttachments.Select(CloneAttachmentForMessage).ToList();
+            InputText = string.Empty;
+            PendingAttachments.Clear();
+            AttachmentStatusMessage = string.Empty;
+            ComposerCommands.ClearPendingTurnState();
+        }
+        else
+        {
+            // 自动出队发送时绝不清空用户此刻正在输入框里继续起草的新草稿与芯片。
+            attachments = new List<ChatAttachment>();
+        }
 
-        Messages.Add(new ChatMessage
+        var userMessage = new ChatMessage
         {
             Role = "user",
             Content = displayUserMessage,
             Attachments = new ObservableCollection<ChatAttachment>(attachments),
             Timestamp = DateTime.Now
-        });
+        };
+        Messages.Add(userMessage);
 
         _currentContext.ActiveTurnDirective = activeTurnDirective;
         _currentContext.TurnToolPolicy = turnToolPolicy;
         _currentContext.ExplicitSkillNames = explicitSkillNames.Count == 0 ? Array.Empty<string>() : explicitSkillNames.ToArray();
         _currentContext.ActiveTurnUserAppendix = activeTurnUserAppendix;
+        _currentContext.ActiveTurnUserAppendixMessageId = string.IsNullOrWhiteSpace(activeTurnUserAppendix)
+            ? null
+            : userMessage.Id;
 
         UpdateConversationContext();
         // 新用户消息只往上下文末尾追加：上一次实测值仍是这次请求的精确下界，回复期间继续显示它，
@@ -1095,6 +1182,25 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             EffortOptions: effortOptions);
     }
 
+    private ComposerSubmissionRequest BuildComposerSubmissionRequest(QueuedPromptSnapshot snapshot)
+    {
+        var effortOptions = ReasoningEffortPicker.Choices
+            .Select(c => new ComposerEffortOption(c.Value, c.Label, c.IsSelected))
+            .ToArray();
+        return new ComposerSubmissionRequest(
+            RawInputText: snapshot.RawInputText,
+            ActiveModeChip: snapshot.ActiveModeChip,
+            PendingChips: snapshot.PendingChips,
+            HasPendingAttachments: false,
+            WorkspaceId: CurrentWorkspace?.Id,
+            WorkspaceDirectoryPath: CurrentWorkspace?.DirectoryPath,
+            IsSending: false,
+            IsCompressing: IsCompressing,
+            IsGameModeActive: IsGameModeActive,
+            IsEffortAvailable: ReasoningEffortPicker.IsAvailable,
+            EffortOptions: effortOptions);
+    }
+
     private void ApplyComposerTextEdit(string newText, int newCaretIndex, bool requeryAfterApply)
     {
         InputText = newText;
@@ -1107,7 +1213,11 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
 
     private void OnComposerChipsChanged(object? sender, EventArgs e)
     {
+        OnPropertyChanged(nameof(ShowBusySendButtons));
+        OnPropertyChanged(nameof(CanSteerCurrentDraft));
         SendMessageCommand.NotifyCanExecuteChanged();
+        QueueCurrentInputCommand.NotifyCanExecuteChanged();
+        SteerCurrentInputCommand.NotifyCanExecuteChanged();
     }
 
     private Task ExecuteImmediateComposerActionAsync(ComposerLocalAction action)
@@ -1294,16 +1404,311 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private bool CanSendMessage() => CanAcceptAttachments && (!string.IsNullOrWhiteSpace(InputText) || PendingAttachments.Count > 0 || ComposerCommands.HasPendingMcpPrompt || ComposerCommands.IsReviewModeActive);
+    private bool CanSendMessage() => CanAcceptAttachments && !_isDrainingPromptQueue && HasComposerSubmittableContent;
+
+    private bool CanEnqueuePrompt() =>
+        IsSending
+        && !IsCompressing
+        && !IsResetting
+        && PendingAttachments.Count == 0
+        && HasComposerSubmittableContent;
 
     private bool CanStopResponse() => IsSending;
 
     private bool CanModifyMessages() => !IsSending && !IsCompressing;
 
+    [RelayCommand(CanExecute = nameof(CanEnqueuePrompt))]
+    private Task QueueCurrentInputAsync() => SubmitWhileSendingAsync(requestSteer: false);
+
+    [RelayCommand(CanExecute = nameof(CanEnqueuePrompt))]
+    private Task SteerCurrentInputAsync() => SubmitWhileSendingAsync(requestSteer: true);
+
+    private async Task SubmitWhileSendingAsync(bool requestSteer)
+    {
+        if (!CanEnqueuePrompt()) return;
+
+        var rawInput = InputText ?? string.Empty;
+        if (ComposerBuiltInCommands.TryMatchHiddenGameModeCommand(rawInput, out var legacyEnabled))
+        {
+            InputText = string.Empty;
+            ComposerCommands.DismissPopup();
+            await ExecuteGameModeToggleAsync(legacyEnabled);
+            return;
+        }
+
+        if (ComposerTurnResolver.TryExtractLeadingSlashCommand(rawInput.Trim(), out var cmdToken, out _)
+            && ComposerBuiltInCommands.FindByToken(cmdToken) is { IsTurnMode: false } builtIn)
+        {
+            if (!builtIn.AllowWhileSending)
+            {
+                ComposerCommands.ShowFeedback(
+                    GetString("Composer.Disabled.WhileSending", "回复进行中不可执行该命令。"),
+                    isError: true);
+                return;
+            }
+
+            if (_composerTurnResolver is not null)
+            {
+                ComposerTurnPlan plan;
+                try
+                {
+                    plan = await _composerTurnResolver.ResolveAsync(BuildComposerSubmissionRequest(rawInput), CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    _logger.Warning(ex, "Immediate composer command resolution failed while sending");
+                    ComposerCommands.ShowFeedback(
+                        string.Format(GetString("Composer.Error.ResolveFailed", "解析输入指令或引用失败：{0}"), ex.Message),
+                        isError: true);
+                    return;
+                }
+
+                if (plan.IsLocalAction)
+                {
+                    await ExecuteLocalComposerActionAsync(plan.LocalAction!, clearInputOnSuccess: true);
+                    return;
+                }
+
+                if (plan.IsError)
+                {
+                    ComposerCommands.ShowFeedback(plan.ValidationError!, isError: true);
+                    return;
+                }
+            }
+        }
+
+        var result = PromptQueue.TryEnqueue(
+            rawInput,
+            ComposerCommands.ActiveModeChip,
+            ComposerCommands.PendingChips,
+            requestSteer: requestSteer,
+            hasPendingAttachments: PendingAttachments.Count > 0);
+
+        if (!result.Accepted)
+        {
+            if (!string.IsNullOrWhiteSpace(result.FeedbackMessage))
+            {
+                ComposerCommands.ShowFeedback(result.FeedbackMessage, result.IsError);
+            }
+            return;
+        }
+
+        InputText = string.Empty;
+        ComposerCommands.ClearPendingTurnState();
+
+        if (result.DegradedToQueue && !string.IsNullOrWhiteSpace(result.FeedbackMessage))
+        {
+            ComposerCommands.ShowFeedback(result.FeedbackMessage, isError: false);
+        }
+        else if (result.EffectiveState == QueuedPromptState.SteerPending)
+        {
+            NotifySteerWaitingIfNeeded();
+        }
+    }
+
+    private void NotifySteerWaitingIfNeeded()
+    {
+        if (!IsWaitingForUserInteraction) return;
+        ComposerCommands.ShowFeedback(
+            GetString("Chat.Queue.SteerWaitingInteraction", "已标记为立即引导，待你处理完当前确认后就会发给助手。"),
+            isError: false);
+    }
+
+    /// <summary>
+    /// 从待发队列撤回一条消息到输入框编辑（<paramref name="itemId"/> 为 null 时取最后一条，供空态按 ↑ 调用）。
+    /// 若当前输入框已有未发送草稿/芯片/附件，则拒绝覆盖并给出温和提示。
+    /// </summary>
+    public bool TryRecallQueuedPromptToComposer(string? itemId = null)
+    {
+        if (!PromptQueue.HasItems) return false;
+        if (!string.IsNullOrEmpty(InputText) || ComposerCommands.HasAnyChips || PendingAttachments.Count > 0)
+        {
+            ComposerCommands.ShowFeedback(
+                GetString("Chat.Queue.RecallRequiresEmptyInput", "输入框里还有未发送的内容，请先清空后再撤回编辑。"),
+                isError: false);
+            return false;
+        }
+
+        var snapshot = PromptQueue.TryTakeForEdit(itemId);
+        if (snapshot is null) return false;
+
+        ComposerCommands.RestorePendingTurnState(snapshot.ActiveModeChip, snapshot.PendingChips);
+        ApplyComposerTextEdit(snapshot.RawInputText, snapshot.RawInputText.Length, requeryAfterApply: false);
+        InputFocusRequested?.Invoke(this, EventArgs.Empty);
+        return true;
+    }
+
+    private void SchedulePromptQueueDrain(int epoch)
+    {
+        if (_disposed || _isDrainingPromptQueue || !IsCurrentConversationEpoch(epoch) || PromptQueue.IsPaused || !PromptQueue.HasItems)
+            return;
+
+        Dispatcher.UIThread.Post(() =>
+            AsyncEventGuard.Run(() => DrainNextQueuedPromptAsync(epoch), nameof(DrainNextQueuedPromptAsync)));
+    }
+
+    private async Task DrainNextQueuedPromptAsync(int epoch)
+    {
+        if (_isDrainingPromptQueue) return;
+
+        _isDrainingPromptQueue = true;
+        SendMessageCommand.NotifyCanExecuteChanged();
+        try
+        {
+            while (!_disposed
+                && IsCurrentConversationEpoch(epoch)
+                && !IsSending
+                && !IsCompressing
+                && !IsResetting
+                && !PromptQueue.IsPaused)
+            {
+                var snapshot = PromptQueue.TryDequeueNextForTurn();
+                if (snapshot is null) break;
+
+                await ExecuteQueuedPromptSnapshotAsync(snapshot, epoch);
+            }
+        }
+        finally
+        {
+            _isDrainingPromptQueue = false;
+            SendMessageCommand.NotifyCanExecuteChanged();
+        }
+    }
+
+    private async Task ExecuteQueuedPromptSnapshotAsync(QueuedPromptSnapshot snapshot, int epoch)
+    {
+        if (_composerTurnResolver is null)
+        {
+            if (ComposerBuiltInCommands.TryMatchHiddenGameModeCommand(snapshot.RawInputText, out var legacyEnabled))
+            {
+                await ExecuteGameModeToggleAsync(legacyEnabled);
+                return;
+            }
+
+            await SendResolvedTurnAsync(
+                snapshot.RawInputText,
+                snapshot.RawInputText,
+                null,
+                TurnToolPolicy.Default,
+                Array.Empty<string>(),
+                null,
+                clearComposerInput: false);
+            return;
+        }
+
+        ComposerTurnPlan plan;
+        try
+        {
+            plan = await _composerTurnResolver.ResolveAsync(BuildComposerSubmissionRequest(snapshot), CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(ex, "Queued prompt resolution failed");
+            PromptQueue.RequeueAtHead(snapshot);
+            PromptQueue.Pause(PromptQueuePauseReason.ResolutionError);
+            ComposerCommands.ShowFeedback(
+                string.Format(GetString("Composer.Error.ResolveFailed", "解析输入指令或引用失败：{0}"), ex.Message),
+                isError: true);
+            return;
+        }
+
+        if (!IsCurrentConversationEpoch(epoch) || _disposed) return;
+
+        if (plan.IsLocalAction)
+        {
+            await ExecuteLocalComposerActionAsync(plan.LocalAction!, clearInputOnSuccess: false);
+            return;
+        }
+
+        if (plan.IsError)
+        {
+            PromptQueue.RequeueAtHead(snapshot);
+            PromptQueue.Pause(PromptQueuePauseReason.ResolutionError);
+            ComposerCommands.ShowFeedback(plan.ValidationError!, isError: true);
+            return;
+        }
+
+        await SendResolvedTurnAsync(
+            plan.CleanUserMessage,
+            plan.DisplayUserMessage,
+            plan.ActiveTurnDirective,
+            plan.TurnToolPolicy,
+            plan.ExplicitSkillNames ?? Array.Empty<string>(),
+            plan.ActiveTurnUserAppendix,
+            clearComposerInput: false);
+    }
+
+    /// <summary>
+    /// 连按两次 Esc 停止当前回复的 KeyDown 入口：
+    /// 第 1 次显示 1.5 秒提示并进入预备态；窗口内第 2 次触发停止。
+    /// 返回 true 表示本次按键已被消费（含长按重复忽略态）。
+    /// </summary>
+    public bool HandleEscapeStopKeyDown()
+    {
+        if (!IsSending || _disposed)
+        {
+            DisarmStopEscape();
+            return false;
+        }
+
+        var outcome = _stopEscapeState.OnEscapeKeyDown();
+        switch (outcome)
+        {
+            case DoubleEscapeOutcome.Armed:
+                IsStopEscapeArmed = true;
+                _stopEscapeTimer ??= new DispatcherTimer(
+                    _stopEscapeState.Window,
+                    DispatcherPriority.Background,
+                    (_, _) => DisarmStopEscape());
+                _stopEscapeTimer.Stop();
+                _stopEscapeTimer.Start();
+                return true;
+
+            case DoubleEscapeOutcome.Confirmed:
+                DisarmStopEscape();
+                StopResponse();
+                return true;
+
+            default:
+                // 长按首次 Esc 触发的重复 KeyDown：保持提示不误停，同时吃掉事件避免冒泡副作用。
+                return IsStopEscapeArmed;
+        }
+    }
+
+    public void HandleEscapeStopKeyUp() => _stopEscapeState.OnEscapeKeyUp();
+
+    public void DisarmStopEscape()
+    {
+        _stopEscapeTimer?.Stop();
+        _stopEscapeState.Disarm();
+        if (IsStopEscapeArmed)
+        {
+            IsStopEscapeArmed = false;
+        }
+    }
+
+    private void FinalizeTimelineInBackground(ExecutionTimelineCollector? collector, ExecutionTimelineState state, long endedAt)
+    {
+        if (collector is null || _executionTimelines is null) return;
+        var service = _executionTimelines;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await service.CompleteAsync(collector, state, endedAt);
+            }
+            catch (Exception ex)
+            {
+                _logger.Warning(ex, "Pre-steer execution timeline finalization failed; the reply is unaffected");
+            }
+        });
+    }
+
     [RelayCommand(CanExecute = nameof(CanStopResponse))]
     private void StopResponse()
     {
         if (!IsSending) return;
+        DisarmStopEscape();
         _logger.Information("User requested to stop the current reply");
         _responseCts?.Cancel();
     }
@@ -2263,6 +2668,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     private void BeginConversationTransition()
     {
         Interlocked.Increment(ref _conversationEpoch);
+        DisarmStopEscape();
+        PromptQueue.Clear();
         _responseCts?.Cancel();
         _rawContextCts?.Cancel();
         IsContextInspectorOpen = false;
@@ -2277,6 +2684,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     private void ResetConversationForRestore()
     {
         ReleaseAttachmentPreviews(Messages.SelectMany(message => message.Attachments));
+        DisarmStopEscape();
+        PromptQueue.Clear();
         InputText = string.Empty;
         ClearPendingAttachments(deleteStoredFiles: true);
         if (_imageGenerationSessionService != null)
@@ -2364,6 +2773,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         _currentContext.TurnToolPolicy = TurnToolPolicy.Default;
         _currentContext.ExplicitSkillNames = Array.Empty<string>();
         _currentContext.ActiveTurnUserAppendix = null;
+        _currentContext.ActiveTurnUserAppendixMessageId = null;
         requestContext.ScheduledInstruction = scheduledInstruction;
         requestContext.ConversationId = _conversationId;
         requestContext.Revision = _revision;
@@ -2438,6 +2848,99 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
                     IsQueued = false;
                 }
             }
+
+            var steerHooks = new ChatTurnSteerHooks(
+                HasPendingSteer: () => PromptQueue.HasPendingSteer(),
+                TryDequeueSteer: () => PromptQueue.TryDequeueSteer(removeFromCollection: false),
+                OnSteerInjected: steer =>
+                {
+                    ExecutionTimelineCollector? ApplySteerSplit()
+                    {
+                        if (!IsCurrentConversationEpoch(epoch) || _disposed) return null;
+
+                        var steerNow = Stopwatch.GetTimestamp();
+                        var previousBubble = assistantMsg;
+                        var previousTimeline = executionTimeline;
+
+                        activeReasoning = EndReasoningRound(activeReasoning);
+                        CollapseStreamingReasoning(previousBubble);
+                        CommitActiveBubbleRound(previousBubble);
+                        // 本工具轮及此前每轮推理均已保存在前置隐藏 assistant(tool_calls) 消息中；
+                        // 封口时清空累计副本，防止 UpdateConversationContext 重复回放一条空正文助手消息，
+                        // 同时完整保留所有可见 Segments（思考、阶段正文、工具调用、生成图片）。
+                        previousBubble.ReasoningContent = null;
+                        previousBubble.DurationMs = (long)Stopwatch.GetElapsedTime(turnStartedAt, steerNow).TotalMilliseconds;
+                        previousBubble.IsLoading = false;
+                        previousBubble.IsComposingFileText = false;
+                        previousBubble.IsStreaming = false;
+                        previousBubble.ToolExecutionSummary = string.Empty;
+                        previousBubble.ContextMaintenanceStatus = string.Empty;
+
+                        if (string.IsNullOrWhiteSpace(previousBubble.Content)
+                            && string.IsNullOrEmpty(previousBubble.ToolCallsJson)
+                            && string.IsNullOrEmpty(previousBubble.ReasoningContent)
+                            && !previousBubble.HasSegments
+                            && previousBubble.Attachments.Count == 0
+                            && string.IsNullOrWhiteSpace(previousBubble.AudioErrorMessage))
+                        {
+                            Messages.Remove(previousBubble);
+                        }
+
+                        FinalizeTimelineInBackground(previousTimeline, ExecutionTimelineState.Succeeded, steerNow);
+
+                        var steerBubble = new ChatMessage
+                        {
+                            Id = steer.Id,
+                            Role = "user",
+                            Content = steer.Content,
+                            Timestamp = steer.Timestamp
+                        };
+                        Messages.Add(steerBubble);
+                        PromptQueue.RemoveConsumedSteerById(steer.Id);
+                        Pet.SetTopicHint(steer.Content);
+
+                        var nextBubble = new ChatMessage
+                        {
+                            Role = "assistant",
+                            Content = string.Empty,
+                            Timestamp = DateTime.Now,
+                            ProviderId = modelSettings?.ProviderId,
+                            ModelId = modelSettings?.Model,
+                            IsLoading = true,
+                            IsStreaming = true
+                        };
+
+                        turnStartedAt = steerNow;
+                        activeReasoning = null;
+                        reasoningSealedByText = false;
+                        _activeTextMaterialized = false;
+                        _forceNewAssistantTextSegment = false;
+
+                        ExecutionTimelineCollector? nextTimeline = null;
+                        try
+                        {
+                            nextTimeline = _executionTimelines?.TryBegin(nextBubble.Id, steerNow, DateTimeOffset.UtcNow);
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.Warning(ex, "Post-steer execution analysis could not start; the reply continues without a trace");
+                        }
+
+                        assistantMsg = nextBubble;
+                        executionTimeline = nextTimeline;
+                        Messages.Add(nextBubble);
+                        UpdateConversationContext();
+                        MarkPersistenceStateChanged();
+                        // 必须在 MarkPersistenceStateChanged() 递增 _revision 之后同步回 requestContext，
+                        // 防止下一轮触发 Layer-2 自动压缩时因修订号差 1 被判 Stale。
+                        requestContext.Revision = _revision;
+                        return nextTimeline;
+                    }
+
+                    return Dispatcher.UIThread.CheckAccess()
+                        ? ApplySteerSplit()
+                        : Dispatcher.UIThread.Invoke(ApplySteerSplit);
+                });
 
             await foreach (var contentDelta in _chatService.StreamMessageAsync(
                 input,
@@ -2699,6 +3202,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
                     });
                 },
                 executionTimeline: executionTimeline,
+                steerHooks: steerHooks,
                 onProviderRetry: notice =>
                 {
                     if (!IsCurrentConversationEpoch(epoch)) return;
@@ -2748,17 +3252,30 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
                 return TaskExecutionResult.Interrupted("Conversation context changed.");
             }
 
+            // OpenAIChatService 在用户点击停止时会吞掉 OperationCanceledException 并正常结束枚举，
+            // 这里显式把取消态翻成 Interrupted，确保宠物反馈、时间线与队列暂停语义一致。
+            if (cancellationToken.IsCancellationRequested)
+            {
+                outcome = TaskExecutionResult.Interrupted("Response was interrupted.");
+            }
             // 流是正常收尾的，但这一轮什么也没做成。不在这里翻面，cron 就会把一次
             // 供应商故障记成 succeeded——错误原文同时进运行记录，省得回头翻日志。
-            if (providerFailure != null)
+            else if (providerFailure != null)
             {
                 outcome = TaskExecutionResult.Failed(providerFailure.Message);
             }
 
             UpdateConversationContext();
 
+            // 队列中还有待自动连发的下一条消息时，不在中间回合重复闪图标或弹系统通知。
+            var willAutoDrainNext = !cancellationToken.IsCancellationRequested
+                && providerFailure == null
+                && outcome.Outcome == TaskExecutionOutcome.Succeeded
+                && PromptQueue.HasItems
+                && !PromptQueue.IsPaused;
+
             // 回复结束触发图标闪烁
-            if (string.IsNullOrEmpty(assistantMsg.ToolCallsJson) && !string.IsNullOrEmpty(assistantMsg.Content))
+            if (!willAutoDrainNext && string.IsNullOrEmpty(assistantMsg.ToolCallsJson) && !string.IsNullOrEmpty(assistantMsg.Content))
             {
                 App.StartTrayFlashing();
                 NotifyAssistantReplied(assistantMsg.Content);
@@ -2807,8 +3324,10 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             // 否则「跳过压缩」按钮会永久亮在那里。
             IsContextMaintenanceRunning = false;
 
+            var shouldScheduleQueueDrain = false;
             if (IsCurrentConversationEpoch(epoch))
             {
+                DisarmStopEscape();
                 // 总用时在这里盖章而不是在成功分支里：成功、用户按停止、供应商报错都从这个 finally 过，
                 // 而「刚才等了多久」恰恰是被停止和报错的那两轮最想知道的事。
                 assistantMsg.DurationMs = (long)Stopwatch.GetElapsedTime(turnStartedAt, turnEndedAt).TotalMilliseconds;
@@ -2866,6 +3385,26 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
                 {
                     _ = RunAudioGenerationAsync(assistantMsg, epoch, forcePlay: false);
                 }
+
+                // 中断或失败时暂停队列并保留所有待发项；仅在干净成功且未暂停时自动调度下一条。
+                if (cancellationToken.IsCancellationRequested || outcome.Outcome == TaskExecutionOutcome.Interrupted)
+                {
+                    if (PromptQueue.HasItems)
+                    {
+                        PromptQueue.Pause(PromptQueuePauseReason.Interrupted);
+                    }
+                }
+                else if (providerFailure != null || outcome.Outcome == TaskExecutionOutcome.Failed)
+                {
+                    if (PromptQueue.HasItems)
+                    {
+                        PromptQueue.Pause(PromptQueuePauseReason.Failed);
+                    }
+                }
+                else if (PromptQueue.HasItems && !PromptQueue.IsPaused)
+                {
+                    shouldScheduleQueueDrain = true;
+                }
             }
             if (executionTimeline != null && _executionTimelines != null)
             {
@@ -2880,6 +3419,11 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
                     await _executionTimelines.CompleteAsync(executionTimeline, state, turnEndedAt);
                 }
                 catch (Exception ex) { _logger.Warning(ex, "Execution timeline finalization failed; the reply is unaffected"); }
+            }
+
+            if (shouldScheduleQueueDrain && !_disposed && IsCurrentConversationEpoch(epoch))
+            {
+                SchedulePromptQueueDrain(epoch);
             }
         }
 
@@ -4967,6 +5511,9 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
 
         _subAgentClearTimer?.Stop();
         _subAgentClearTimer = null;
+        DisarmStopEscape();
+        _stopEscapeTimer = null;
+        PromptQueue.Clear();
         Pet.FilesDropped -= OnPetFilesDropped;
         Pet.HideRequested -= OnPetHideRequested;
         Pet.Dispose();

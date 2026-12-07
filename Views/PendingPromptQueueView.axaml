@@ -1,0 +1,222 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Athena.UI.ViewModels"
+             xmlns:loc="using:Athena.UI.Markup"
+             x:Class="Athena.UI.Views.PendingPromptQueueView"
+             x:DataType="vm:PendingPromptQueueViewModel">
+    <UserControl.Styles>
+        <Style Selector="Border.queue-card">
+            <Setter Property="Background" Value="{DynamicResource App.PanelVeilBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.SurfaceBorder}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="ClipToBounds" Value="True"/>
+        </Style>
+        <Style Selector="Border.queue-card.paused">
+            <Setter Property="BorderBrush" Value="{DynamicResource SemiOrange5}"/>
+        </Style>
+        <Style Selector="Button.queue-header-btn">
+            <Setter Property="Background" Value="{DynamicResource App.SectionBg}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.SurfaceBorder}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="5"/>
+            <Setter Property="Padding" Value="8,2"/>
+            <Setter Property="MinHeight" Value="24"/>
+            <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Caption}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style Selector="Button.queue-row-icon-btn">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="4"/>
+            <Setter Property="MinWidth" Value="24"/>
+            <Setter Property="MinHeight" Value="24"/>
+            <Setter Property="CornerRadius" Value="4"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style Selector="Button.queue-row-icon-btn:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SemiGrey0}"/>
+        </Style>
+        <Style Selector="Button.queue-row-icon-btn:disabled">
+            <Setter Property="Opacity" Value="0.32"/>
+        </Style>
+        <Style Selector="Button.queue-steer-badge">
+            <Setter Property="Background" Value="{DynamicResource App.SelectedBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.EmphasisForeground}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="Padding" Value="6,1"/>
+            <Setter Property="MinHeight" Value="18"/>
+            <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Caption}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.EmphasisForeground}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style Selector="Border.queue-row">
+            <Setter Property="Padding" Value="10,5"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.SurfaceBorder}"/>
+            <Setter Property="BorderThickness" Value="0,1,0,0"/>
+            <Setter Property="Background" Value="Transparent"/>
+        </Style>
+        <Style Selector="Border.queue-row:pointerover">
+            <Setter Property="Background" Value="{DynamicResource SemiGrey0}"/>
+        </Style>
+    </UserControl.Styles>
+
+    <Border x:Name="PendingPromptQueueCard"
+            Classes="queue-card"
+            Classes.paused="{Binding IsPaused}">
+        <!-- 内层使用外圆角减 1px 描边（8 - 1 = 7）做圆角裁剪，防止顶栏背景与底行悬停高亮盖掉外层圆角描边。 -->
+        <Border CornerRadius="7" ClipToBounds="True">
+        <Grid RowDefinitions="Auto,*">
+            <!-- 顶栏：队列状态与继续/暂停/清空 -->
+            <Border Grid.Row="0"
+                    CornerRadius="7,7,0,0"
+                    Background="{DynamicResource App.SectionBg}"
+                    Padding="10,5">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                    <PathIcon Grid.Column="0"
+                              Data="{StaticResource AthenaIconPromptQueue}"
+                              IsVisible="{Binding !IsPaused}"
+                              Width="13" Height="13"
+                              VerticalAlignment="Center"
+                              Foreground="{DynamicResource App.IconAccentForeground}"/>
+                    <PathIcon Grid.Column="0"
+                              Data="{StaticResource AthenaIconWarning}"
+                              IsVisible="{Binding IsPaused}"
+                              Width="13" Height="13"
+                              VerticalAlignment="Center"
+                              Foreground="{DynamicResource SemiOrange5}"/>
+                    <TextBlock Grid.Column="1"
+                               x:Name="PendingPromptQueueHeaderText"
+                               Text="{Binding HeaderStatusText}"
+                               FontSize="{DynamicResource App.FontSize.Caption}"
+                               FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center"/>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <Button x:Name="ResumeQueueButton"
+                                Classes="queue-header-btn"
+                                IsVisible="{Binding ShowResumeButton}"
+                                Command="{Binding ResumeCommand}">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                <PathIcon Data="{StaticResource AthenaIconPlay}" Width="10" Height="10"
+                                          VerticalAlignment="Center"
+                                          Foreground="{DynamicResource App.EmphasisForeground}"/>
+                                <TextBlock Text="{loc:Loc Chat.Queue.Resume}" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="PauseQueueButton"
+                                Classes="queue-header-btn"
+                                IsVisible="{Binding ShowPauseButton}"
+                                Command="{Binding PauseManuallyCommand}">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                <PathIcon Data="{StaticResource AthenaIconTaskPause}" Width="10" Height="10"
+                                          VerticalAlignment="Center"
+                                          Foreground="{DynamicResource App.TextMuted}"/>
+                                <TextBlock Text="{loc:Loc Chat.Queue.Pause}" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="ClearQueueButton"
+                                Classes="queue-header-btn"
+                                Command="{Binding ClearCommand}"
+                                Content="{loc:Loc Chat.Queue.Clear}"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- 排队消息列表（限高可滚动，防止长队列挤压消息区） -->
+            <ScrollViewer Grid.Row="1"
+                          MaxHeight="168"
+                          HorizontalScrollBarVisibility="Disabled"
+                          VerticalScrollBarVisibility="Auto">
+                <ItemsControl x:Name="PendingPromptItemsControl"
+                              ItemsSource="{Binding Items}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:QueuedPromptItemViewModel">
+                            <Border Classes="queue-row"
+                                    ToolTip.Tip="{Binding FullTooltipText}">
+                                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                                    <!-- 序号或「即将引导」徽章 -->
+                                    <Panel Grid.Column="0" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding DisplayIndex}"
+                                                   IsVisible="{Binding ShowIndexNumber}"
+                                                   MinWidth="16"
+                                                   TextAlignment="Center"
+                                                   FontSize="{DynamicResource App.FontSize.Caption}"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource App.TextMuted}"
+                                                   VerticalAlignment="Center"/>
+                                        <Button Classes="queue-steer-badge"
+                                                IsVisible="{Binding IsSteerPending}"
+                                                Command="{Binding DemoteToQueueCommand}"
+                                                Content="{loc:Loc Chat.Queue.SteerBadge}"
+                                                ToolTip.Tip="{loc:Loc Chat.Queue.SteerBadgeTooltip}"
+                                                AutomationProperties.Name="{loc:Loc Chat.Queue.SteerBadgeTooltip}"/>
+                                    </Panel>
+
+                                    <!-- 芯片标签 + 单行预览 -->
+                                    <DockPanel Grid.Column="1" VerticalAlignment="Center" LastChildFill="True">
+                                        <Border DockPanel.Dock="Left"
+                                                IsVisible="{Binding HasBadges}"
+                                                Margin="0,0,6,0"
+                                                Padding="5,1"
+                                                CornerRadius="4"
+                                                Background="{DynamicResource SemiGrey0}"
+                                                BorderBrush="{DynamicResource App.SurfaceBorder}"
+                                                BorderThickness="1"
+                                                VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding BadgesText}"
+                                                       FontSize="{DynamicResource App.FontSize.Caption}"
+                                                       Foreground="{DynamicResource App.TextMuted}"
+                                                       MaxWidth="160"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       VerticalAlignment="Center"/>
+                                        </Border>
+                                        <TextBlock Text="{Binding PreviewText}"
+                                                   FontSize="{DynamicResource App.FontSize.Body}"
+                                                   Foreground="{DynamicResource App.TextPrimary}"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center"/>
+                                    </DockPanel>
+
+                                    <!-- 行级操作：立即引导 / 撤回编辑 / 移除 -->
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                                        <Button Classes="queue-row-icon-btn"
+                                                IsVisible="{Binding ShowSteerButton}"
+                                                IsEnabled="{Binding CanSteer}"
+                                                Command="{Binding PromoteToSteerCommand}"
+                                                ToolTip.ShowOnDisabled="True"
+                                                ToolTip.Tip="{Binding SteerTooltip}"
+                                                AutomationProperties.Name="{Binding SteerTooltip}">
+                                            <PathIcon Data="{StaticResource AthenaIconPromptSteer}"
+                                                      Width="12" Height="12"
+                                                      Foreground="{DynamicResource App.EmphasisForeground}"/>
+                                        </Button>
+                                        <Button Classes="queue-row-icon-btn"
+                                                Command="{Binding EditCommand}"
+                                                ToolTip.Tip="{loc:Loc Chat.Queue.Action.Edit}"
+                                                AutomationProperties.Name="{loc:Loc Chat.Queue.Action.Edit}">
+                                            <PathIcon Data="{StaticResource AthenaIconEdit}"
+                                                      Width="12" Height="12"
+                                                      Foreground="{DynamicResource App.TextMuted}"/>
+                                        </Button>
+                                        <Button Classes="queue-row-icon-btn"
+                                                Command="{Binding RemoveCommand}"
+                                                ToolTip.Tip="{loc:Loc Chat.Queue.Action.Remove}"
+                                                AutomationProperties.Name="{loc:Loc Chat.Queue.Action.Remove}">
+                                            <PathIcon Data="{StaticResource AthenaIconClose}"
+                                                      Width="11" Height="11"
+                                                      Foreground="{DynamicResource App.TextMuted}"/>
+                                        </Button>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+        </Grid>
+        </Border>
+    </Border>
+</UserControl>

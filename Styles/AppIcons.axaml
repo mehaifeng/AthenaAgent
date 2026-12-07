@@ -68,6 +68,8 @@
     <StaticResource x:Key="AthenaIconRewind" ResourceKey="CoreIconActionUndo"/>
     <StaticResource x:Key="AthenaIconReasoning" ResourceKey="CoreIconLightbulb"/>
     <StaticResource x:Key="AthenaIconSend" ResourceKey="CoreIconSend"/>
+    <StaticResource x:Key="AthenaIconPromptQueue" ResourceKey="CoreIconList"/>
+    <StaticResource x:Key="AthenaIconPromptSteer" ResourceKey="CoreIconBolt"/>
     <StaticResource x:Key="AthenaIconScreenshot" ResourceKey="CoreIconCamera"/>
     <StaticResource x:Key="AthenaIconArchive" ResourceKey="CoreIconInbox"/>
     <StaticResource x:Key="AthenaIconContextInspector" ResourceKey="CoreIconDescription"/>

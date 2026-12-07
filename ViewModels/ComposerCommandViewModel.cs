@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.Linq;
@@ -673,6 +674,23 @@ public sealed partial class ComposerCommandViewModel : ObservableObject, IDispos
         ActiveModeChip = null;
         PendingChips.Clear();
         ClearFeedback();
+        NotifyChipsChanged();
+    }
+
+    /// <summary>从待发队列撤回编辑时，无损恢复该条消息挂载的模式芯片与引用/技能芯片。</summary>
+    public void RestorePendingTurnState(ComposerChipItem? modeChip, IReadOnlyList<ComposerChipItem>? pendingChips)
+    {
+        DismissPopup();
+        CancelPromptForm();
+        ActiveModeChip = modeChip;
+        PendingChips.Clear();
+        if (pendingChips is not null)
+        {
+            foreach (var chip in pendingChips)
+            {
+                PendingChips.Add(chip);
+            }
+        }
         NotifyChipsChanged();
     }
 

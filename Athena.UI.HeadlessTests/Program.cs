@@ -237,6 +237,11 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "composer-comm
     ComposerCommandHeadlessTests.Run();
     Environment.Exit(0);
 }
+if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "prompt-queue")
+{
+    PromptQueueHeadlessTests.Run(args.Length == 0 ? null : outputPath);
+    Environment.Exit(0);
+}
 if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "computer-use")
 {
     TestComputerUseToolPolicy();
@@ -294,6 +299,7 @@ PtcTests.VerifyUiProjection();
 ExecutionTimelineHeadlessTests.Run();
 ClarificationHeadlessTests.Run();
 ComposerCommandHeadlessTests.Run();
+PromptQueueHeadlessTests.Run();
 Task.Run(TestResponsesTruncatedToolCallRetryAsync).GetAwaiter().GetResult();
 Task.Run(TestResponsesReasoningTextAsync).GetAwaiter().GetResult();
 Task.Run(TestResponsesThirdPartyNoIncludeAsync).GetAwaiter().GetResult();
@@ -15276,7 +15282,8 @@ sealed class ReasoningStreamingChatService : HeadlessChatService
         Action<ProviderRetryNotice>? onProviderRetry = null,
         Action<IReadOnlyList<string>>? onToolResultsCleared = null,
         Action<PtcProgress>? onPtcProgress = null,
-        ExecutionTimelineCollector? executionTimeline = null)
+        ExecutionTimelineCollector? executionTimeline = null,
+        ChatTurnSteerHooks? steerHooks = null)
     {
         // 注意：迭代体保持全同步（不 Task.Yield）。夹具在池线程驱动，任何投递到 UI 同步
         // 上下文的续体都会在测试线程 RunJobs 泵执行时触发 Avalonia 线程所有权校验。
@@ -15336,7 +15343,8 @@ sealed class InterleavedReasoningChatService : HeadlessChatService
         Action<ProviderRetryNotice>? onProviderRetry = null,
         Action<IReadOnlyList<string>>? onToolResultsCleared = null,
         Action<PtcProgress>? onPtcProgress = null,
-        ExecutionTimelineCollector? executionTimeline = null)
+        ExecutionTimelineCollector? executionTimeline = null,
+        ChatTurnSteerHooks? steerHooks = null)
     {
         await Task.CompletedTask;
         onReasoningDelta?.Invoke(FirstThought);
@@ -15969,7 +15977,8 @@ sealed class GatedUsageChatService : HeadlessChatService
         Action<ProviderRetryNotice>? onProviderRetry = null,
         Action<IReadOnlyList<string>>? onToolResultsCleared = null,
         Action<PtcProgress>? onPtcProgress = null,
-        ExecutionTimelineCollector? executionTimeline = null)
+        ExecutionTimelineCollector? executionTimeline = null,
+        ChatTurnSteerHooks? steerHooks = null)
     {
         static TokenUsageSnapshot Usage(int input) => new(input, 0, 10, input + 10, "gated", "p", "m", DateTimeOffset.UtcNow);
         if (++_calls == 1)
@@ -16019,7 +16028,8 @@ sealed class UsageReportingChatService(IReadOnlyList<(int Input, int Output)> us
         Action<ProviderRetryNotice>? onProviderRetry = null,
         Action<IReadOnlyList<string>>? onToolResultsCleared = null,
         Action<PtcProgress>? onPtcProgress = null,
-        ExecutionTimelineCollector? executionTimeline = null)
+        ExecutionTimelineCollector? executionTimeline = null,
+        ChatTurnSteerHooks? steerHooks = null)
     {
         var usage = usages[Math.Min(_calls++, usages.Count - 1)];
         if (ClearedIdsToReport is { } cleared && _calls == 1) onToolResultsCleared?.Invoke(cleared);
@@ -16055,7 +16065,8 @@ class HeadlessChatService : IChatService
         Action<ProviderRetryNotice>? onProviderRetry = null,
         Action<IReadOnlyList<string>>? onToolResultsCleared = null,
         Action<PtcProgress>? onPtcProgress = null,
-        ExecutionTimelineCollector? executionTimeline = null)
+        ExecutionTimelineCollector? executionTimeline = null,
+        ChatTurnSteerHooks? steerHooks = null)
     {
         StreamCallCount++;
         await Task.CompletedTask;
@@ -16395,7 +16406,8 @@ sealed class ProviderFailureChatService : HeadlessChatService
         Action<ProviderRetryNotice>? onProviderRetry = null,
         Action<IReadOnlyList<string>>? onToolResultsCleared = null,
         Action<PtcProgress>? onPtcProgress = null,
-        ExecutionTimelineCollector? executionTimeline = null)
+        ExecutionTimelineCollector? executionTimeline = null,
+        ChatTurnSteerHooks? steerHooks = null)
     {
         await Task.CompletedTask;
         onProviderError?.Invoke(new ChatTurnFailure(FailureMessage, ProviderErrorCategory.ProviderRawError));
@@ -16427,7 +16439,8 @@ sealed class PlainReplyChatService : HeadlessChatService
         Action<ProviderRetryNotice>? onProviderRetry = null,
         Action<IReadOnlyList<string>>? onToolResultsCleared = null,
         Action<PtcProgress>? onPtcProgress = null,
-        ExecutionTimelineCollector? executionTimeline = null)
+        ExecutionTimelineCollector? executionTimeline = null,
+        ChatTurnSteerHooks? steerHooks = null)
     {
         LastContext = context;
         await Task.CompletedTask;

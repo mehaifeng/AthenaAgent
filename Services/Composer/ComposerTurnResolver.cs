@@ -705,7 +705,7 @@ public sealed partial class ComposerTurnResolver : IComposerTurnResolver
         return CollapseSpacesRegex().Replace(sb.ToString(), " ").Trim();
     }
 
-    private static bool TryExtractLeadingSlashCommand(string trimmedText, out string commandToken, out string remainder)
+    internal static bool TryExtractLeadingSlashCommand(string trimmedText, out string commandToken, out string remainder)
     {
         commandToken = string.Empty;
         remainder = string.Empty;
@@ -775,6 +775,27 @@ public sealed partial class ComposerTurnResolver : IComposerTurnResolver
                 .Replace(">", "&gt;", StringComparison.Ordinal);
 
     private string L(string key, string fallback) => _localization.GetString(key, fallback);
+
+    /// <summary>
+    /// 轻量同步检查文本中是否包含可能的 <c>$skill</c> 标签（至少含一个 ASCII 字母，放行 <c>$100</c> 等纯数字金额）。
+    /// </summary>
+    internal static bool ContainsInlineDollarSkillSyntax(string text)
+    {
+        if (string.IsNullOrEmpty(text) || !text.Contains('$', StringComparison.Ordinal))
+            return false;
+
+        foreach (Match match in InlineDollarSkillRegex().Matches(text))
+        {
+            var name = match.Groups["name"].ValueSpan;
+            foreach (var ch in name)
+            {
+                if (ch is >= 'a' and <= 'z' or >= 'A' and <= 'Z')
+                    return true;
+            }
+        }
+
+        return false;
+    }
 
     [GeneratedRegex(@"(?:^|(?<=\s))(?<token>\$(?<name>[A-Za-z0-9][A-Za-z0-9._-]{0,63}))(?=$|\s)", RegexOptions.CultureInvariant)]
     private static partial Regex InlineDollarSkillRegex();
