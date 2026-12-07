@@ -10,9 +10,11 @@
             BorderThickness="1"
             CornerRadius="8"
             ClipToBounds="True">
+        <Border CornerRadius="7" ClipToBounds="True">
         <Grid RowDefinitions="Auto,*,Auto">
             <!-- 标题栏 -->
             <Border Grid.Row="0"
+                    CornerRadius="7,7,0,0"
                     Background="{DynamicResource App.SectionBg}"
                     BorderBrush="{DynamicResource App.SurfaceBorder}"
                     BorderThickness="0,0,0,1"
@@ -89,6 +91,7 @@
 
             <!-- 底部操作栏 -->
             <Border Grid.Row="2"
+                    CornerRadius="0,0,7,7"
                     Background="{DynamicResource App.SectionBg}"
                     BorderBrush="{DynamicResource App.SurfaceBorder}"
                     BorderThickness="0,1,0,0"
@@ -104,5 +107,6 @@
                 </StackPanel>
             </Border>
         </Grid>
+        </Border>
     </Border>
 </UserControl>
