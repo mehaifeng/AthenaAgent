@@ -2094,4 +2094,32 @@
     <system:String x:Key="Composer.Error.ConfigUnavailable">配置服务不可用，无法切换模型。</system:String>
     <system:String x:Key="Composer.Error.ModelSwitchFailed">切换模型失败：{0}</system:String>
     <system:String x:Key="Composer.Error.ApprovalUnavailable">审批模式选择器不可用。</system:String>
+
+    <!-- Prompt Queue / Steer / Double-Esc Stop -->
+    <system:String x:Key="Chat.BtnStopWithEsc">停止回复（连按两次 Esc）</system:String>
+    <system:String x:Key="Chat.Stop.EscAgainHint">再按一次 Esc 停止当前回复</system:String>
+    <system:String x:Key="Chat.Queue.AddTooltip">加入待发队列（Enter），等当前回复完成后自动发送</system:String>
+    <system:String x:Key="Chat.Queue.SteerTooltip">立即引导（{0}），当前步骤完成后发给助手调整方向</system:String>
+    <system:String x:Key="Chat.Queue.HeaderActive">待发队列（{0}）</system:String>
+    <system:String x:Key="Chat.Queue.HeaderPausedInterrupted">队列已暂停 · 上次回复已停止（{0}）</system:String>
+    <system:String x:Key="Chat.Queue.HeaderPausedFailed">队列已暂停 · 上次回复失败（{0}）</system:String>
+    <system:String x:Key="Chat.Queue.HeaderPausedError">队列已暂停 · 队首消息无法发送（{0}）</system:String>
+    <system:String x:Key="Chat.Queue.HeaderPausedManual">队列已暂停（{0}）</system:String>
+    <system:String x:Key="Chat.Queue.SteerBadge">即将引导</system:String>
+    <system:String x:Key="Chat.Queue.SteerBadgeTooltip">点击改回普通排队</system:String>
+    <system:String x:Key="Chat.Queue.Resume">继续发送</system:String>
+    <system:String x:Key="Chat.Queue.Pause">暂停</system:String>
+    <system:String x:Key="Chat.Queue.Clear">清空</system:String>
+    <system:String x:Key="Chat.Queue.Action.Steer">立即引导</system:String>
+    <system:String x:Key="Chat.Queue.Action.Edit">撤回到输入框编辑</system:String>
+    <system:String x:Key="Chat.Queue.Action.Remove">移除这条消息</system:String>
+    <system:String x:Key="Chat.Queue.LimitReached">待发队列最多保留 {0} 条消息，请先发送或清理后再添加。</system:String>
+    <system:String x:Key="Chat.Queue.RecallRequiresEmptyInput">输入框里还有未发送的内容，请先清空后再撤回编辑。</system:String>
+    <system:String x:Key="Chat.Queue.DegradedToQueue">这条消息包含模式、技能或引用，已加入待发队列，将在当前回复结束后发送。</system:String>
+    <system:String x:Key="Chat.Queue.SteerWaitingInteraction">已标记为立即引导，待你处理完当前确认后就会发给助手。</system:String>
+    <system:String x:Key="Chat.Queue.SteerBlocked.Mode">包含会话模式（如 /plan），需等本轮结束后作为新回合发送</system:String>
+    <system:String x:Key="Chat.Queue.SteerBlocked.Chips">包含技能、文件或扩展引用，需等本轮结束后作为新回合发送</system:String>
+    <system:String x:Key="Chat.Queue.SteerBlocked.Command">包含斜杠指令或技能标签，需等本轮结束后作为新回合发送</system:String>
+    <system:String x:Key="Chat.Queue.SteerBlocked.Attachments">包含附件，需等本轮结束后作为新回合发送</system:String>
+    <system:String x:Key="Chat.Queue.ModeHintWhileSending">（将加入待发队列）</system:String>
 </ResourceDictionary>

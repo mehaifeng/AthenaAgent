@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Athena.UI.Models.Composer;
 using Athena.UI.Services.ExecutionTimeline;
 
 namespace Athena.UI.Services.Interfaces;
@@ -30,6 +31,18 @@ public sealed record ChatTurnFailure(string Message, ProviderErrorCategory? Cate
 /// <param name="Delay">发出重试之前还要等多久。</param>
 /// <param name="Category">被判定为可重试的那个错误的归类。</param>
 public sealed record ProviderRetryNotice(int Attempt, int MaxAttempts, TimeSpan Delay, ProviderErrorCategory? Category);
+
+/// <summary>
+/// 回合内步边界引导（Steer）回调集合。
+/// <paramref name="HasPendingSteer"/> 用于工具批次间无副作用探测是否跳过尚未启动的后续批次；
+/// <paramref name="TryDequeueSteer"/> 在当前工具轮次全部配对完成后原子取出待注入消息；
+/// <paramref name="OnSteerInjected"/> 由 UI 宿主持有：负责封口旧助手气泡、追加用户引导气泡、新建助手气泡、
+/// 同步修订号，并返回新气泡对应的 <see cref="ExecutionTimelineCollector"/>（可为 null）。
+/// </summary>
+public sealed record ChatTurnSteerHooks(
+    Func<bool> HasPendingSteer,
+    Func<SteerMessageInput?> TryDequeueSteer,
+    Func<SteerMessageInput, ExecutionTimelineCollector?>? OnSteerInjected = null);
 
 /// <summary>
 /// AI 对话服务接口
@@ -76,7 +89,8 @@ public interface IChatService
         Action<ProviderRetryNotice>? onProviderRetry = null,
         Action<IReadOnlyList<string>>? onToolResultsCleared = null,
         Action<PtcProgress>? onPtcProgress = null,
-        ExecutionTimelineCollector? executionTimeline = null);
+        ExecutionTimelineCollector? executionTimeline = null,
+        ChatTurnSteerHooks? steerHooks = null);
 
     /// <summary>
     /// 测试 API 连接

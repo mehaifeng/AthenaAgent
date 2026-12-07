@@ -135,6 +135,58 @@ public partial class MainWindow : Window
             _viewModel?.ApprovalQueue?.WithdrawApprovalNotification();
             _viewModel?.ClarificationQueue?.WithdrawClarificationNotification();
         };
+        Deactivated += (_, _) => _viewModel?.MainConversationViewModel?.DisarmStopEscape();
+        AddHandler(KeyDownEvent, OnWindowKeyDownBubble, RoutingStrategies.Bubble, handledEventsToo: false);
+        AddHandler(KeyUpEvent, OnWindowKeyUpBubble, RoutingStrategies.Bubble, handledEventsToo: true);
+    }
+
+    private void OnWindowKeyDownBubble(object? sender, KeyEventArgs e)
+    {
+        if (_viewModel is null || !_viewModel.IsConversationPageActive) return;
+        var chat = _viewModel.MainConversationViewModel;
+        if (chat is null) return;
+
+        if (e.Key != Key.Escape)
+        {
+            if (e.Key is not (Key.LeftShift or Key.RightShift or Key.LeftCtrl or Key.RightCtrl
+                or Key.LeftAlt or Key.RightAlt or Key.LWin or Key.RWin
+                or Key.ImeProcessed or Key.DeadCharProcessed))
+            {
+                chat.DisarmStopEscape();
+            }
+            return;
+        }
+
+        if (e.KeyModifiers != KeyModifiers.None || !chat.IsSending) return;
+        if (e.Source is Visual sourceVisual)
+        {
+            // 不抢占工作区文件重命名、内嵌浏览器页面或对话区之外可编辑输入框的 Escape。
+            if (sourceVisual.FindAncestorOfType<WorkspaceWorkbenchView>(includeSelf: true) is not null
+                || sourceVisual.FindAncestorOfType<EmbeddedBrowserView>(includeSelf: true) is not null)
+            {
+                chat.DisarmStopEscape();
+                return;
+            }
+            if (sourceVisual.FindAncestorOfType<MainConversationView>(includeSelf: true) is null
+                && sourceVisual.FindAncestorOfType<TextBox>(includeSelf: true) is { IsReadOnly: false })
+            {
+                chat.DisarmStopEscape();
+                return;
+            }
+        }
+
+        if (chat.HandleEscapeStopKeyDown())
+        {
+            e.Handled = true;
+        }
+    }
+
+    private void OnWindowKeyUpBubble(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            _viewModel?.MainConversationViewModel?.HandleEscapeStopKeyUp();
+        }
     }
 
     private void OnMainDataContextChanged(object? sender, EventArgs e)

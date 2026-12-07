@@ -872,6 +872,32 @@
                                      Margin="0,0,0,8"
                                      DataContext="{Binding ComposerCommands}"
                                      IsVisible="{Binding IsPromptFormOpen}"/>
+            <views:PendingPromptQueueView x:Name="InlinePendingPromptQueue"
+                                          Margin="0,0,0,6"
+                                          DataContext="{Binding PromptQueue}"
+                                          IsVisible="{Binding HasItems}"/>
+            <Border x:Name="InlineStopEscapeHint"
+                    HorizontalAlignment="Center"
+                    Margin="0,0,0,6"
+                    Padding="10,4"
+                    CornerRadius="12"
+                    Background="{DynamicResource App.SectionBg}"
+                    BorderBrush="{DynamicResource SemiOrange5}"
+                    BorderThickness="1"
+                    IsVisible="{Binding IsStopEscapeArmed}">
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <PathIcon Data="{StaticResource AthenaIconStop}"
+                              Width="11" Height="11"
+                              Foreground="{DynamicResource SemiRed6}"
+                              VerticalAlignment="Center"/>
+                    <TextBlock x:Name="InlineStopEscapeHintText"
+                               Text="{loc:Loc Chat.Stop.EscAgainHint}"
+                               FontSize="{DynamicResource App.FontSize.Caption}"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource App.TextPrimary}"
+                               VerticalAlignment="Center"/>
+                </StackPanel>
+            </Border>
         </StackPanel>
 
         <!-- 输入指令/提及补全浮层：锚定在消息区底部边缘、不推挤输入框行，避免弹出时消息区滚动跳动。 -->
@@ -1070,8 +1096,8 @@
                     </TextBox.Resources>
                 </TextBox>
 
-                <!-- 底部功能工具栏：左侧附件、快捷命令、截图和审批模式，右侧模型与发送/停止。 -->
-                <Grid Grid.Row="5" ColumnDefinitions="Auto,*,Auto,50" ColumnSpacing="8" Margin="0,6,0,0">
+                <!-- 底部功能工具栏：左侧附件、快捷命令、截图和审批模式，右侧模型与发送/排队/引导/停止。 -->
+                <Grid Grid.Row="5" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8" Margin="0,6,0,0">
                     <StackPanel Grid.Column="0"
                                 Orientation="Horizontal"
                                 Spacing="2"
@@ -1231,7 +1257,8 @@
                     </StackPanel>
 
                     <Button Grid.Column="3"
-                            HorizontalAlignment="Stretch"
+                            x:Name="SendMessageButton"
+                            Width="50"
                             Command="{Binding SendMessageCommand}"
                             Theme="{StaticResource AccentButtonTheme}"
                             IsVisible="{Binding !IsSending}"
@@ -1240,18 +1267,47 @@
                         <PathIcon Data="{StaticResource AthenaIconSend}" Width="16" Height="16"/>
                     </Button>
 
-                    <Button Grid.Column="3"
-                            HorizontalAlignment="Stretch"
-                            Command="{Binding StopResponseCommand}"
-                            Theme="{StaticResource AccentButtonTheme}"
-                            IsVisible="{Binding IsSending}"
-                            ToolTip.Tip="{loc:Loc Chat.BtnStop}"
-                            AutomationProperties.Name="{loc:Loc Chat.BtnStop}">
-                        <PathIcon Data="{StaticResource AthenaIconStop}"
-                                  Width="16"
-                                  Height="16"
-                                  Foreground="{DynamicResource SemiRed6}"/>
-                    </Button>
+                    <StackPanel Grid.Column="3"
+                                Orientation="Horizontal"
+                                Spacing="4"
+                                IsVisible="{Binding IsSending}">
+                        <Button x:Name="QueuePromptButton"
+                                MinWidth="34"
+                                Padding="8,0"
+                                Command="{Binding QueueCurrentInputCommand}"
+                                Theme="{StaticResource AccentButtonTheme}"
+                                IsVisible="{Binding ShowBusySendButtons}"
+                                ToolTip.Tip="{loc:Loc Chat.Queue.AddTooltip}"
+                                AutomationProperties.Name="{loc:Loc Chat.Queue.AddTooltip}">
+                            <PathIcon Data="{StaticResource AthenaIconPromptQueue}" Width="14" Height="14"/>
+                        </Button>
+                        <Button x:Name="SteerPromptButton"
+                                MinWidth="34"
+                                Padding="8,0"
+                                Command="{Binding SteerCurrentInputCommand}"
+                                Background="{DynamicResource App.SectionBg}"
+                                BorderBrush="{DynamicResource App.SurfaceBorder}"
+                                BorderThickness="1"
+                                IsVisible="{Binding ShowBusySendButtons}"
+                                ToolTip.Tip="{Binding SteerButtonTooltip}"
+                                AutomationProperties.Name="{Binding SteerButtonTooltip}">
+                            <PathIcon Data="{StaticResource AthenaIconPromptSteer}"
+                                      Width="14" Height="14"
+                                      Foreground="{DynamicResource App.EmphasisForeground}"/>
+                        </Button>
+                        <Button x:Name="StopResponseButton"
+                                MinWidth="38"
+                                Padding="10,0"
+                                Command="{Binding StopResponseCommand}"
+                                Theme="{StaticResource AccentButtonTheme}"
+                                ToolTip.Tip="{Binding StopButtonTooltip}"
+                                AutomationProperties.Name="{Binding StopButtonTooltip}">
+                            <PathIcon Data="{StaticResource AthenaIconStop}"
+                                      Width="16"
+                                      Height="16"
+                                      Foreground="{DynamicResource SemiRed6}"/>
+                        </Button>
+                    </StackPanel>
                 </Grid>
             </Grid>
             </Border>

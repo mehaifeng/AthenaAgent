@@ -261,7 +261,12 @@ var tests = new (string Name, Func<Task> Run)[]
     ("clarification: ask_user skips Layer-1 clearing, releases model slots, records private timeline span, and keeps skip non-failing", TestClarificationClearingAndSlotReleaseAsync),
     ("composer: trigger scanner and fuzzy matcher", TestComposerTriggerScannerAndFuzzyMatcherAsync),
     ("composer: read-only turn hard gate overrides Off and Automatic modes", TestReadOnlyTurnHardGateAsync),
-    ("composer: turn resolver handles built-in commands, explicit skills, @refs, MCP trust isolation, and path security", TestComposerTurnResolverSecurityAndRoutingAsync)
+    ("composer: turn resolver handles built-in commands, explicit skills, @refs, MCP trust isolation, and path security", TestComposerTurnResolverSecurityAndRoutingAsync),
+    ("prompt-queue: steer eligibility rules allow plain text/prices/paths and block modes, chips, commands, and skills", TestPromptQueueEligibilityRulesAsync),
+    ("prompt-queue: FIFO ordering, steer promotion/demotion, race guards, capacity cap, pause/resume, and recall", TestPromptQueueOrderingPauseAndDemoteAsync),
+    ("prompt-queue: double-escape stop state machine suppresses hold-repeat, honors window, and disarms cleanly", TestDoubleEscapeStopStateMachineAsync),
+    ("prompt-queue: ActiveTurnUserAppendixMessageId clones and resets without leaking", TestActiveTurnUserAppendixMessageIdBindingAsync),
+    ("prompt-queue: zh-CN and en-US locale dictionaries maintain exact key parity", TestLocaleParityForQueueKeysAsync)
 };
 
 var failures = new List<string>();

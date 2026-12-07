@@ -207,7 +207,8 @@ public class OpenAIChatService : IChatService
         Action<ProviderRetryNotice>? onProviderRetry = null,
         Action<IReadOnlyList<string>>? onToolResultsCleared = null,
         Action<PtcProgress>? onPtcProgress = null,
-        ExecutionTimelineCollector? executionTimeline = null)
+        ExecutionTimelineCollector? executionTimeline = null,
+        ChatTurnSteerHooks? steerHooks = null)
     {
         var preparationSpan = executionTimeline?.Begin(ExecutionTimelineLane.System, ExecutionTimelineKind.Preparation, "preparation") ?? 0;
         EffectiveRequestRuntimeSnapshot? runtime = null;
@@ -267,7 +268,7 @@ public class OpenAIChatService : IChatService
         // 外层 async 迭代器设置的 AsyncLocal 不能可靠穿过嵌套迭代器边界流入工具执行。
 
         Exception? streamFailure = null;
-        await using (var enumerator = ProcessStreamAsync(runtime, messages, contentBuilder, context, delegatedTask, imageProjection, cancellationToken, onMessageAdded, onUsageReported, onToolCallArgumentsStreaming, onReasoningDelta, onCompressionTransition: onCompressionTransition, onContextWarning: onContextWarning, onAnchorObserved: onAnchorObserved, onCompressionProgress: onCompressionProgress, skipCompressionToken: skipCompressionToken, onProviderError: onProviderError, onProviderRetry: onProviderRetry, onToolResultsCleared: onToolResultsCleared, onPtcProgress: onPtcProgress, executionTimeline: executionTimeline)
+        await using (var enumerator = ProcessStreamAsync(runtime, messages, contentBuilder, context, delegatedTask, imageProjection, cancellationToken, onMessageAdded, onUsageReported, onToolCallArgumentsStreaming, onReasoningDelta, onCompressionTransition: onCompressionTransition, onContextWarning: onContextWarning, onAnchorObserved: onAnchorObserved, onCompressionProgress: onCompressionProgress, skipCompressionToken: skipCompressionToken, onProviderError: onProviderError, onProviderRetry: onProviderRetry, onToolResultsCleared: onToolResultsCleared, onPtcProgress: onPtcProgress, executionTimeline: executionTimeline, steerHooks: steerHooks)
                          .GetAsyncEnumerator(cancellationToken))
         {
             while (true)
@@ -363,7 +364,7 @@ public class OpenAIChatService : IChatService
                                                    // 自己把错误报掉再正常收尾（这个回调），要么抛出去（那个分支）。
                                                    onProviderError: onProviderError,
                                                    onProviderRetry: onProviderRetry,
-                                                   onToolResultsCleared: onToolResultsCleared, onPtcProgress: onPtcProgress, executionTimeline: executionTimeline)
+                                                   onToolResultsCleared: onToolResultsCleared, onPtcProgress: onPtcProgress, executionTimeline: executionTimeline, steerHooks: steerHooks)
                                                .GetAsyncEnumerator(cancellationToken))
             {
                 while (true)
@@ -673,7 +674,8 @@ public class OpenAIChatService : IChatService
         Action<ProviderRetryNotice>? onProviderRetry = null,
         Action<IReadOnlyList<string>>? onToolResultsCleared = null,
         Action<PtcProgress>? onPtcProgress = null,
-        ExecutionTimelineCollector? executionTimeline = null)
+        ExecutionTimelineCollector? executionTimeline = null,
+        ChatTurnSteerHooks? steerHooks = null)
     {
         using var conversationLogScope = LogContext.PushProperty("ConversationId", context.ConversationId ?? string.Empty);
         using var workspaceLogScope = LogContext.PushProperty("WorkspaceId", context.WorkspaceId ?? string.Empty);
@@ -1596,6 +1598,41 @@ public class OpenAIChatService : IChatService
                 {
                     cancellationToken.ThrowIfCancellationRequested();
 
+                    if (start > 0 && steerHooks?.HasPendingSteer() == true)
+                    {
+                        // 批次间收到用户立即引导：不强杀已完成/正在跑的原子批次，
+                        // 但跳过同轮尚未启动的后续工具，并回填合成 tool 结果维持严格配对。
+                        for (int skipIndex = start; skipIndex < toolCalls.Count; skipIndex++)
+                        {
+                            var skippedCall = toolCalls[skipIndex];
+                            if (completedToolCallIds.Contains(skippedCall.Id)) continue;
+
+                            var skippedResult = FunctionResult.FailureResult(
+                                "Tool call skipped because the user sent a steering message mid-turn. Address the user's new instruction first.");
+                            skippedResult.ErrorCode = "tool_skipped_by_steer";
+                            var skippedJson = skippedResult.ToJson();
+                            var skippedResultId = Guid.NewGuid().ToString("N");
+
+                            executionTimeline?.End(timelineTools[skipIndex], ExecutionTimelineState.NotStarted);
+                            onMessageAdded?.Invoke(new Models.ChatMessage
+                            {
+                                Id = skippedResultId,
+                                Role = "tool",
+                                Content = skippedJson,
+                                ToolCallId = skippedCall.Id,
+                                ToolName = skippedCall.FunctionName,
+                                Timestamp = DateTime.Now
+                            });
+
+                            runtime.Transport!.AppendToolResult(messages, skippedCall.Id, skippedJson);
+                            context.AddToolMessage(skippedJson, skippedCall.Id, skippedResultId);
+                            completedToolCallIds.Add(skippedCall.Id);
+                        }
+
+                        Log.Information("Skipped remaining unstarted tool call(s) starting at index {Start} due to pending mid-turn steer", start);
+                        break;
+                    }
+
                     List<FunctionResult> batchResults;
                     if (count > 1)
                     {
@@ -1700,6 +1737,50 @@ public class OpenAIChatService : IChatService
                     Log.Warning(repairEx, "Failed to repair an interrupted tool round; the conversation context may no longer satisfy tool_calls pairing constraints");
                 }
                 throw;
+            }
+
+            if (!cancellationToken.IsCancellationRequested && steerHooks is not null)
+            {
+                var injectedCount = 0;
+                while (steerHooks.TryDequeueSteer() is { } steer)
+                {
+                    var steerText = steer.Content?.Trim() ?? string.Empty;
+                    if (string.IsNullOrEmpty(steerText)) continue;
+
+                    var steerId = string.IsNullOrWhiteSpace(steer.Id) ? Guid.NewGuid().ToString("N") : steer.Id;
+                    var normalizedSteer = new SteerMessageInput(steerId, steerText, steer.Timestamp);
+                    injectedCount++;
+
+                    context.AddUserMessage(steerText, steer.Timestamp, id: steerId, isUserAuthored: true);
+                    // 与 BuildMessagesCore 保持字节级一致，确保 Prefix Cache 前缀稳定且重建后无差异。
+                    var wireText = (steer.Timestamp != default ? BuildTimestampPrefix(steer.Timestamp) : string.Empty)
+                        + steerText;
+                    messages.Add(new UserChatMessage(wireText));
+                    // 立即刷新 Automatic 审批任务快照，绝不混入 ActiveTurnUserAppendix。
+                    delegatedTask = ToolApprovalContext.DescribeTask(context.ApprovalUserRequests);
+
+                    if (steerHooks.OnSteerInjected is not null)
+                    {
+                        executionTimeline = steerHooks.OnSteerInjected(normalizedSteer);
+                    }
+                    else
+                    {
+                        onMessageAdded?.Invoke(new Models.ChatMessage
+                        {
+                            Id = steerId,
+                            Role = "user",
+                            Content = steerText,
+                            Timestamp = steer.Timestamp
+                        });
+                    }
+                }
+
+                if (injectedCount > 0)
+                {
+                    // 用户中途已补充方向或修复前置条件，重置重复失败熔断以便按新指令重试。
+                    repeatedToolFailures = new RepeatedToolFailureGuard(IdenticalToolFailureLimit);
+                    Log.Information("Injected {Count} mid-turn user steering message(s) at tool boundary", injectedCount);
+                }
             }
         }
     }
@@ -1906,13 +1987,17 @@ public class OpenAIChatService : IChatService
             : new HashSet<string>(context.ClearedToolResultIds, StringComparer.Ordinal);
         var clearedToolNames = clearedToolResults == null ? null : ToolResultClearing.BuildToolNameIndex(context.Messages);
 
+        var appendixTargetId = context.ActiveTurnUserAppendixMessageId;
         var lastUserMessageIndex = -1;
-        for (var i = context.Messages.Count - 1; i >= 0; i--)
+        if (string.IsNullOrWhiteSpace(appendixTargetId))
         {
-            if (string.Equals(context.Messages[i].Role, "user", StringComparison.OrdinalIgnoreCase))
+            for (var i = context.Messages.Count - 1; i >= 0; i--)
             {
-                lastUserMessageIndex = i;
-                break;
+                if (string.Equals(context.Messages[i].Role, "user", StringComparison.OrdinalIgnoreCase))
+                {
+                    lastUserMessageIndex = i;
+                    break;
+                }
             }
         }
 
@@ -1927,7 +2012,10 @@ public class OpenAIChatService : IChatService
                         ? BuildTimestampPrefix(msg.Timestamp)
                         : string.Empty;
                     // 附件只注入系统元数据；内容由模型根据任务通过可用工具或 Skill 按需读取。
-                    var appendix = messageIndex == lastUserMessageIndex
+                    var isAppendixTarget = !string.IsNullOrWhiteSpace(appendixTargetId)
+                        ? string.Equals(msg.Id, appendixTargetId, StringComparison.Ordinal)
+                        : messageIndex == lastUserMessageIndex;
+                    var appendix = isAppendixTarget
                                    && !string.IsNullOrWhiteSpace(context.ActiveTurnUserAppendix)
                         ? "\n\n" + context.ActiveTurnUserAppendix.Trim()
                         : string.Empty;

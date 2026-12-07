@@ -36,11 +36,18 @@ public class ConversationContext
     internal IReadOnlyList<string> ExplicitSkillNames { get; set; } = Array.Empty<string>();
 
     /// <summary>
-    /// 仅附加在本回合最后一条 user 消息请求投影尾部的只读上下文与不可信外部扩展块
+    /// 仅附加在本回合目标 user 消息请求投影尾部的只读上下文与不可信外部扩展块
     /// （@file 清单、@diff、@kb、@mcp 资源、/mcp 提示词展开）。
     /// 不落盘、不写入 SystemChatMessage、不进入 ApprovalUserRequests。
     /// </summary>
     internal string? ActiveTurnUserAppendix { get; set; }
+
+    /// <summary>
+    /// <see cref="ActiveTurnUserAppendix"/> 绑定的目标 user 消息 ID。
+    /// 回合中通过 Steer 追加新 user 消息后，若发生清理或压缩并重建请求，附录只附着于原消息，
+    /// 绝不漂移到后续 Steer 消息尾部；为 null 时回退到最后一条 user 消息以兼容直接构造上下文的单测。
+    /// </summary>
+    internal string? ActiveTurnUserAppendixMessageId { get; set; }
 
     internal void RecordApprovalUserRequest(string content)
     {
@@ -192,6 +199,7 @@ public class ConversationContext
         TurnToolPolicy = TurnToolPolicy.Default;
         ExplicitSkillNames = Array.Empty<string>();
         ActiveTurnUserAppendix = null;
+        ActiveTurnUserAppendixMessageId = null;
         _summary = null;
         Anchors = new List<ContextAnchorRecord>();
         ClearedToolResultIds = new List<string>();
@@ -213,6 +221,7 @@ public class ConversationContext
             TurnToolPolicy = TurnToolPolicy,
             ExplicitSkillNames = ExplicitSkillNames.Count == 0 ? Array.Empty<string>() : ExplicitSkillNames.ToArray(),
             ActiveTurnUserAppendix = ActiveTurnUserAppendix,
+            ActiveTurnUserAppendixMessageId = ActiveTurnUserAppendixMessageId,
             WorkspaceDirectoryPath = WorkspaceDirectoryPath,
             WorkspaceKnowledgeFilePath = WorkspaceKnowledgeFilePath,
             Anchors = new List<ContextAnchorRecord>(Anchors),

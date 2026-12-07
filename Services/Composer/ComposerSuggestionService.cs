@@ -113,10 +113,14 @@ public sealed class ComposerSuggestionService : IComposerSuggestionService
 
             var disabled = false;
             string? disabledReason = null;
-            if (context.IsSending && !cmd.AllowWhileSending)
+            if (context.IsSending && !cmd.AllowWhileSending && !cmd.IsTurnMode)
             {
                 disabled = true;
                 disabledReason = L("Composer.Disabled.WhileSending", "回复进行中不可执行");
+            }
+            else if (context.IsSending && cmd.IsTurnMode)
+            {
+                desc = desc + " " + L("Chat.Queue.ModeHintWhileSending", "（将加入待发队列）");
             }
             else if (context.IsGameModeActive && !cmd.AllowInGameMode)
             {

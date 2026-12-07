@@ -391,6 +391,7 @@ public partial class MainConversationView : UserControl
             if (_visiblePreviews.Remove(e.Container, out var previews)) previews.Dispose();
         };
         AddHandler(KeyDownEvent, OnContextInspectorKeyDown, RoutingStrategies.Tunnel);
+        AddHandler(KeyUpEvent, OnConversationKeyUpTunnel, RoutingStrategies.Tunnel);
         AddHandler(LiveMarkdown.Avalonia.MarkdownTextBlock.LinkPointerOverChangedEvent, OnMarkdownLinkHoverChanged);
         AddHandler(PointerMovedEvent, TrackLinkPointer, RoutingStrategies.Tunnel);
         AddHandler(PointerPressedEvent, OnViewPointerPressedTunnel, RoutingStrategies.Tunnel);
@@ -428,32 +429,69 @@ public partial class MainConversationView : UserControl
             _visiblePreviews.Add(container, previews);
     }
 
+    private void OnConversationKeyUpTunnel(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            _viewModel?.HandleEscapeStopKeyUp();
+        }
+    }
+
     private void OnContextInspectorKeyDown(object? sender, KeyEventArgs e)
     {
         if (HandleMessageInputKeyDownTunnel(e)) return;
-        if (e.Key != Key.Escape || _viewModel is null) return;
+        if (_viewModel is null) return;
+        if (e.Key != Key.Escape)
+        {
+            if (!IsModifierOnlyKey(e.Key))
+            {
+                _viewModel.DisarmStopEscape();
+            }
+            return;
+        }
         if (_viewModel.ComposerCommands.IsPopupOpen)
         {
+            _viewModel.DisarmStopEscape();
             _viewModel.ComposerCommands.DismissPopup();
             e.Handled = true;
             return;
         }
         if (_viewModel.ComposerCommands.IsPromptFormOpen)
         {
+            _viewModel.DisarmStopEscape();
             _viewModel.ComposerCommands.CancelPromptFormCommand.Execute(null);
             e.Handled = true;
             return;
         }
-        if (!_viewModel.IsContextInspectorOpen) return;
-        _viewModel.CloseContextInspectorCommand.Execute(null);
-        e.Handled = true;
+        if (_viewModel.IsContextInspectorOpen)
+        {
+            _viewModel.DisarmStopEscape();
+            _viewModel.CloseContextInspectorCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+        if (e.KeyModifiers == KeyModifiers.None && !_isImeComposing && _viewModel.IsSending)
+        {
+            if (_viewModel.HandleEscapeStopKeyDown())
+            {
+                e.Handled = true;
+            }
+        }
     }
+
+    private static bool IsModifierOnlyKey(Key key) => key is
+        Key.LeftShift or Key.RightShift or
+        Key.LeftCtrl or Key.RightCtrl or
+        Key.LeftAlt or Key.RightAlt or
+        Key.LWin or Key.RWin or
+        Key.ImeProcessed or Key.DeadCharProcessed;
 
     private void OnDataContextChanged(object? sender, System.EventArgs e)
     {
         CloseLinkPreview();
         if (_viewModel != null)
         {
+            _viewModel.DisarmStopEscape();
             _viewModel.Messages.CollectionChanged -= OnMessagesCollectionChanged;
             _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
             _viewModel.InputFocusRequested -= OnInputFocusRequested;
@@ -690,21 +728,63 @@ public partial class MainConversationView : UserControl
             }
             if (e.Key == Key.Escape)
             {
+                _viewModel.DisarmStopEscape();
                 commands.DismissPopup();
                 e.Handled = true;
                 return true;
             }
         }
 
-        // 浮层未打开时，纯 Enter 触发发送（Shift+Enter 交给 AcceptsReturn="True" 换行）。
-        // 收口到隧道处理器而非 TextBox.KeyBindings，确保浮层打开时 Enter 优先选中补全、绝不误发。
+        if (e.Key != Key.Escape && !IsModifierOnlyKey(e.Key))
+        {
+            _viewModel.DisarmStopEscape();
+        }
+
+        // 浮层未打开时：
+        // - 空闲态纯 Enter 触发发送；
+        // - 回复进行中纯 Enter 默认加入待发队列（若为 AllowWhileSending 本地命令则立即执行）；
+        // - 回复进行中 Ctrl+Enter（macOS 同时支持 Cmd+Enter）触发立即引导（Steer）。
+        // Shift+Enter 继续交给 AcceptsReturn="True" 换行。
         if (e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.None)
         {
             e.Handled = true;
-            if (_viewModel.SendMessageCommand.CanExecute(null))
+            if (_viewModel.IsSending)
+            {
+                if (_viewModel.QueueCurrentInputCommand.CanExecute(null))
+                {
+                    _viewModel.QueueCurrentInputCommand.Execute(null);
+                }
+            }
+            else if (_viewModel.SendMessageCommand.CanExecute(null))
             {
                 _viewModel.SendMessageCommand.Execute(null);
             }
+            return true;
+        }
+
+        var isSteerChord = e.Key == Key.Enter && (e.KeyModifiers == KeyModifiers.Control
+            || (OperatingSystem.IsMacOS() && e.KeyModifiers == KeyModifiers.Meta));
+        if (isSteerChord && _viewModel.IsSending)
+        {
+            e.Handled = true;
+            if (_viewModel.SteerCurrentInputCommand.CanExecute(null))
+            {
+                _viewModel.SteerCurrentInputCommand.Execute(null);
+            }
+            return true;
+        }
+
+        // 输入框完全为空且光标在最开头时按 ↑，快捷撤回最后一条待发消息进行编辑。
+        if (e.Key == Key.Up
+            && e.KeyModifiers == KeyModifiers.None
+            && string.IsNullOrEmpty(_messageInputTextBox.Text)
+            && !commands.HasAnyChips
+            && _viewModel.PendingAttachments.Count == 0
+            && _messageInputTextBox.CaretIndex == 0
+            && _viewModel.PromptQueue.HasItems
+            && _viewModel.TryRecallQueuedPromptToComposer(null))
+        {
+            e.Handled = true;
             return true;
         }
 
