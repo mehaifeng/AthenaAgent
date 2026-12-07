@@ -93,6 +93,8 @@ public static class ToolRiskClassifier
                 return false;
             return IsAllowedInReadOnlyTurn(targetName, innerArgs);
         }
+        if (string.Equals(functionName, "manage_background_jobs", StringComparison.OrdinalIgnoreCase))
+            return argumentsJson is null || IsReadOnlyBackgroundJobAction(argumentsJson);
         if (string.Equals(functionName, "get_document_outline", StringComparison.OrdinalIgnoreCase))
             return argumentsJson is null || !OutlineRequiresRemoteUpload(argumentsJson);
         return ReadOnlyTools.Contains(functionName);
@@ -146,6 +148,13 @@ public static class ToolRiskClassifier
             return TerminalCommandRisk.Evaluate(argumentsJson, sensitiveLocations);
         }
 
+        if (string.Equals(functionName, "manage_background_jobs", StringComparison.OrdinalIgnoreCase))
+        {
+            return IsReadOnlyBackgroundJobAction(argumentsJson)
+                ? (ToolRisk.ReadOnly, null)
+                : (ToolRisk.Sensitive, "向后台任务发送输入或终止后台任务");
+        }
+
         if (string.Equals(functionName, "get_document_outline", StringComparison.OrdinalIgnoreCase)
             && OutlineRequiresRemoteUpload(argumentsJson))
         {
@@ -195,7 +204,25 @@ public static class ToolRiskClassifier
         }
     }
 
-    private static bool OutlineRequiresRemoteUpload(string? argumentsJson)
+    internal static bool IsReadOnlyBackgroundJobAction(string? argumentsJson)
+    {
+        if (string.IsNullOrWhiteSpace(argumentsJson)) return false;
+        try
+        {
+            if (JsonNode.Parse(argumentsJson) is not JsonObject obj) return false;
+            var action = obj["action"]?.GetValue<string>()?.Trim();
+            return action != null && (action.Equals("list", StringComparison.OrdinalIgnoreCase)
+                                      || action.Equals("status", StringComparison.OrdinalIgnoreCase)
+                                      || action.Equals("wait", StringComparison.OrdinalIgnoreCase));
+        }
+        catch
+        {
+            // 非法 JSON 参数按 fail-safe 敏感处理。
+            return false;
+        }
+    }
+
+    internal static bool OutlineRequiresRemoteUpload(string? argumentsJson)
     {
         try
         {

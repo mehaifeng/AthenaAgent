@@ -21,8 +21,10 @@ public sealed class PtcFunctions
         from result.data, not directly from result. Conditions, loops, Promise.all and Promise.allSettled
         are supported. Emit only useful aggregates via text(value); return only ends execution and
         produces no model output. Await EVERY call; unawaited work is cancelled, not backgrounded.
-        V0 permits only read_system_file/get_file_info/search_in_file/search_in_directory/list_system_directory,
-        intersected with this turn's host snapshot. No filesystem/network/CLR globals, eval or Function
+        Permits only local read-only tools: read_system_file, get_file_info, search_in_file, search_in_directory,
+        list_system_directory, get_document_outline (local formats only; remote upload denied), recall_from_memory,
+        inspect/validate_spreadsheet, inspect/validate_document, and inspect/validate_presentation,
+        intersected with this turn's enabled host snapshot. No filesystem/network/CLR globals, eval or Function
         constructors. No recursive execution, terminal, MCP, browser, cron, configuration or subagents.
         Calls still undergo normal per-tool approval and file quotas. Budgets and Stop cannot be caught
         to resume a run. Data must be losslessly JSON encodable; use strings for integers above 2^53-1.

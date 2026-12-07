@@ -53,6 +53,7 @@ internal sealed class ApprovalReviewEvidence
             "invoke_tool" => "Invokes the named tool through the unified catalog (external MCP server when prefixed with mcp__).",
             "search_tools" => "Lists available deferred built-in and MCP tool names and short summaries without side effects.",
             "get_tool_schema" => "Reads JSON input schemas for the requested catalog tools without side effects.",
+            "manage_background_jobs" => "Lists, inspects, waits on, sends stdin to, or stops conversation background jobs.",
             "generate_image" => "Sends a generation request to the configured image service.",
             "create_new_memory" => "Creates a persistent entry in the local knowledge base.",
             "create_document" or "edit_document" or "convert_document" or "create_spreadsheet" or "edit_spreadsheet"

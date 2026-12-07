@@ -94,6 +94,13 @@
     <Compile Include="../Services/Preview/OfficePreviewCore.cs" Link="Source/Services/Preview/OfficePreviewCore.cs" />
     <Compile Include="../Services/Interfaces/IToolApprovalService.cs" Link="Source/Services/Interfaces/IToolApprovalService.cs" />
     <Compile Include="../Models/SubAgentModels.cs" Link="Source/Models/SubAgentModels.cs" />
+    <Compile Include="../Models/BackgroundJobModels.cs" Link="Source/Models/BackgroundJobModels.cs" />
+    <Compile Include="../Services/Interfaces/IBackgroundJobService.cs" Link="Source/Services/Interfaces/IBackgroundJobService.cs" />
+    <Compile Include="../Services/BackgroundJobs/BackgroundJobService.cs" Link="Source/Services/BackgroundJobs/BackgroundJobService.cs" />
+    <Compile Include="../Services/Functions/BackgroundJobFunctions.cs" Link="Source/Services/Functions/BackgroundJobFunctions.cs" />
+    <Compile Include="../Services/Interfaces/ISubAgentProgress.cs" Link="Source/Services/Interfaces/ISubAgentProgress.cs" />
+    <Compile Include="../Services/Interfaces/ISubAgentOrchestrator.cs" Link="Source/Services/Interfaces/ISubAgentOrchestrator.cs" />
+    <Compile Include="../Services/Functions/SubAgentFunctions.cs" Link="Source/Services/Functions/SubAgentFunctions.cs" />
     <Compile Include="../Models/KnowledgeMaintenanceModels.cs" Link="Source/Models/KnowledgeMaintenanceModels.cs" />
     <Compile Include="../Models/RawContextEntry.cs" Link="Source/Models/RawContextEntry.cs" />
     <Compile Include="../Services/Interfaces/IChatService.cs" Link="Source/Services/Interfaces/IChatService.cs" />

@@ -2,7 +2,6 @@ using Athena.UI.Models;
 using Athena.UI.Services.Interfaces;
 using Athena.UI.Services.Mcp;
 using Athena.UI.Services.Skills;
-using Athena.UI.Services.Ptc;
 using Athena.UI.Services.ExecutionTimeline;
 using OpenAI.Chat;
 using Serilog;
@@ -54,7 +53,8 @@ public class FunctionRegistry : IFunctionRegistry
         IToolApprovalService? approvalService = null,
         IMcpToolHost? mcpToolHost = null,
         McpManagementFunctions? mcpManagementFunctions = null,
-        SkillFunctions? skillFunctions = null)
+        SkillFunctions? skillFunctions = null,
+        BackgroundJobFunctions? backgroundJobFunctions = null)
     {
         _computerUseFunctions = computerUseFunctions;
         _configService = configService;
@@ -518,12 +518,11 @@ public class FunctionRegistry : IFunctionRegistry
                 required = new[] { "instruction" }
             });
 
-        // --- Sub-Agents (parallel delegation) ---
+        // --- Sub-Agents (parallel delegation, sync or non-blocking background) ---
         RegisterFunction("dispatch_subagents", subAgentFunctions.DispatchSubagentsAsync,
-            "Delegates 2–8 INDEPENDENT subtasks to isolated sub-agents, subject to the configured parallelism limit. " +
-            "Use this when the user's request decomposes into several self-contained pieces that can progress at the same time (e.g., research multiple topics, process multiple files, gather several data points). " +
-            "Each sub-agent only returns a concise final summary to you — its intermediate tool calls stay out of this conversation, which keeps your context clean. " +
-            "Do NOT use this for a single small step you can do yourself, for strictly sequential work where one step depends on the previous, or when you need to keep tight control. " +
+            "Delegates independent subtasks to isolated sub-agents, subject to the configured parallelism limit. " +
+            "By default (background=false), runs 2–8 subtasks synchronously and returns their combined concise summaries. " +
+            "Pass background=true to launch 1–8 subtasks asynchronously and immediately get a jobId (track with manage_background_jobs; completion notifications also arrive automatically at the next tool boundary). " +
             "Each task's 'instruction' MUST be complete and self-contained, because the sub-agent cannot see this conversation. Sub-agents cannot themselves dispatch further sub-agents.",
             new
             {
@@ -533,8 +532,8 @@ public class FunctionRegistry : IFunctionRegistry
                     tasks = new
                     {
                         type = "array",
-                        description = "Independent subtasks. Items may queue when the batch exceeds SubAgents.MaxParallel.",
-                        minItems = 2,
+                        description = "Independent subtasks (2–8 when background=false; 1–8 when background=true). Items may queue when the batch exceeds SubAgents.MaxParallel.",
+                        minItems = 1,
                         maxItems = 8,
                         items = new
                         {
@@ -547,10 +546,34 @@ public class FunctionRegistry : IFunctionRegistry
                             },
                             required = new[] { "title", "instruction" }
                         }
+                    },
+                    background = new
+                    {
+                        type = "boolean",
+                        @default = false,
+                        description = "When true, detaches the batch as a non-blocking background job and returns jobId immediately (allows 1–8 tasks)."
                     }
                 },
                 required = new[] { "tasks" }
             });
+
+        if (backgroundJobFunctions is not null)
+        {
+            RegisterFunction("manage_background_jobs", backgroundJobFunctions.ManageBackgroundJobsAsync,
+                "Lists, inspects, waits on (up to 60s), sends input to, or stops non-blocking background terminal commands and background sub-agent batches belonging to the current conversation.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        action = new { type = "string", @enum = new[] { "list", "status", "wait", "send_input", "stop" }, description = "Operation to perform. 'list', 'status', and 'wait' are read-only; 'send_input' and 'stop' are approval-gated." },
+                        jobId = new { type = "string", minLength = 1, maxLength = 128, description = "Target background job ID (required for status, wait, send_input, stop)." },
+                        waitSeconds = new { type = "integer", minimum = 1, maximum = BackgroundJobFunctions.MaxWaitSeconds, @default = BackgroundJobFunctions.DefaultWaitSeconds, description = "Bounded wait duration in seconds for action='wait' (1–60)." },
+                        input = new { type = "string", maxLength = 32768, description = "UTF-8 text to write to a background interactive terminal session for action='send_input' (include '\\n' if submitting a line)." }
+                    },
+                    required = new[] { "action" }
+                });
+        }
 
         // --- Document Parsing (MinerU) ---
         RegisterFunction("parse_office_document", documentParserFunctions.ParseOfficeDocumentAsync,
@@ -1274,8 +1297,9 @@ public class FunctionRegistry : IFunctionRegistry
             "approval", timeline.ParentSpanId) ?? 0;
         try
         {
-            using (await AthenaPtcInvocationScope.AcquireChildApprovalAsync(approvalCt))
-                decision = await _approvalService.EvaluateAsync(functionName, argumentsJson, approvalCt, description);
+            // PTC 子调用的人工弹窗序列化已下沉至 PtcChildPromptBarrier（仅包裹 PromptAsync），
+            // 允许 Automatic 模式下并发执行 AiToolApprovalEvaluator 模型评审网络请求。
+            decision = await _approvalService.EvaluateAsync(functionName, argumentsJson, approvalCt, description);
             timeline?.Recorder.End(approvalSpan, approvalCt.IsCancellationRequested ? ExecutionTimelineState.Cancelled
                 : decision.Approved ? ExecutionTimelineState.Succeeded : ExecutionTimelineState.Denied);
         }

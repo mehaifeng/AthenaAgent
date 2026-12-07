@@ -272,7 +272,10 @@ var tests = new (string Name, Func<Task> Run)[]
     ("agent-loop: automatic approval runs model reviews concurrently with zero bypass and strictly orders deferred popups", TestAgentLoopAutomaticConcurrentAdjudicationAndOrderedPromptsAsync),
     ("agent-loop: stream truncation cancels speculative reads and triggers zero approval popups", TestAgentLoopStreamTruncationCancelsSpeculativeWithoutPopupAsync),
     ("agent-loop: OrderedApprovalPromptGate never deadlocks when maxParallel is 1 or 2 under reverse arrival", TestOrderedApprovalPromptGateNoDeadlockWhenMaxParallelIsOneOrTwoAsync),
-    ("agent-loop: mid-turn steer skips pre-adjudicated calls waiting on approval prompt gate", TestAgentLoopSteerSkipsPendingPreAdjudicatedPromptAsync)
+    ("agent-loop: mid-turn steer skips pre-adjudicated calls waiting on approval prompt gate", TestAgentLoopSteerSkipsPendingPreAdjudicatedPromptAsync),
+    ("agent-loop: BackgroundJobService enforces per-conversation caps, FIFO pruning, one-shot dequeue, and isolation", TestBackgroundJobServiceLifecycleCapsAndIsolationAsync),
+    ("agent-loop: dispatch_subagents(background=true) detaches from turnCt and manage_background_jobs enforces read-only classification", TestBackgroundSubAgentDispatchAndRiskClassificationAsync),
+    ("agent-loop: BackgroundJobBoundaryInjector never contaminates ApprovalUserRequests or delegatedTask", TestBackgroundJobBoundaryNotificationNeverEntersApprovalUserRequestsAsync)
 };
 
 var failures = new List<string>();

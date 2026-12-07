@@ -605,6 +605,16 @@ public partial class App : Application, IAsyncDisposable
 
         try
         {
+            if (Services?.GetService(typeof(IBackgroundJobService)) is IBackgroundJobService backgroundJobs)
+                await backgroundJobs.DisposeAsync();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Failed to stop background jobs");
+        }
+
+        try
+        {
             await PersistSessionStateAsync();
         }
         catch (Exception ex)
@@ -1163,11 +1173,22 @@ public partial class App : Application, IAsyncDisposable
             return new SubAgentOrchestrator(configService, sp, logger);
         });
 
+        services.AddSingleton<IBackgroundJobService>(_ =>
+            new Athena.UI.Services.BackgroundJobs.BackgroundJobService(
+                Log.ForContext<Athena.UI.Services.BackgroundJobs.BackgroundJobService>()));
+
+        services.AddSingleton<BackgroundJobFunctions>(sp =>
+            new BackgroundJobFunctions(
+                sp.GetRequiredService<IBackgroundJobService>(),
+                sp.GetRequiredService<IConversationSessionAccessor>()));
+
         services.AddSingleton<SubAgentFunctions>(sp =>
         {
             var orchestrator = sp.GetRequiredService<ISubAgentOrchestrator>();
             var logger = Log.ForContext<SubAgentFunctions>();
-            return new SubAgentFunctions(orchestrator, logger);
+            var backgroundJobs = sp.GetRequiredService<IBackgroundJobService>();
+            var sessionAccessor = sp.GetRequiredService<IConversationSessionAccessor>();
+            return new SubAgentFunctions(orchestrator, logger, backgroundJobs, sessionAccessor);
         });
 
         services.AddSingleton<DocumentParserFunctions>(sp =>
@@ -1343,9 +1364,10 @@ public partial class App : Application, IAsyncDisposable
             var mcpToolHost = sp.GetService<Athena.UI.Services.Mcp.IMcpToolHost>();
             var mcpManagementFunctions = sp.GetService<Athena.UI.Services.Mcp.McpManagementFunctions>();
             var skillFunctions = sp.GetService<SkillFunctions>();
+            var backgroundJobFunctions = sp.GetRequiredService<BackgroundJobFunctions>();
             var logger = Log.ForContext<FunctionRegistry>();
 
-            return new FunctionRegistry(cronTaskFunctions, knowledgeFunctions, configFunctions, fileSystemFunctions, cliFunctions, webSearchFunctions, webFetchFunctions, imageGenerationFunctions, computerUseFunctions, subAgentFunctions, documentParserFunctions, spreadsheetFunctions, documentFunctions, presentationFunctions, sp.GetRequiredService<PtcFunctions>(), sp.GetRequiredService<ClarificationFunctions>(), configService, logger, approvalService, mcpToolHost, mcpManagementFunctions, skillFunctions);
+            return new FunctionRegistry(cronTaskFunctions, knowledgeFunctions, configFunctions, fileSystemFunctions, cliFunctions, webSearchFunctions, webFetchFunctions, imageGenerationFunctions, computerUseFunctions, subAgentFunctions, documentParserFunctions, spreadsheetFunctions, documentFunctions, presentationFunctions, sp.GetRequiredService<PtcFunctions>(), sp.GetRequiredService<ClarificationFunctions>(), configService, logger, approvalService, mcpToolHost, mcpManagementFunctions, skillFunctions, backgroundJobFunctions);
         });
 
         // 统一 Agent Loop 编排引擎（主对话、子代理、知识库维护共用；无 UI 类型依赖）。
@@ -1483,7 +1505,8 @@ public partial class App : Application, IAsyncDisposable
                 compressionCandidateGenerator,
                 compressionValidator,
                 contextPolicyProvider,
-                sp.GetRequiredService<Athena.UI.Services.AgentLoop.AgentLoopEngine>());
+                sp.GetRequiredService<Athena.UI.Services.AgentLoop.AgentLoopEngine>(),
+                sp.GetRequiredService<IBackgroundJobService>());
             return service;
         });
 

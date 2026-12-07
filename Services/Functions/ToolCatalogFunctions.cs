@@ -37,8 +37,8 @@ public sealed class ToolCatalogFunctions
         "read_system_file", "write_system_file", "modify_system_file",
         "list_system_directory", "search_in_directory", "search_in_file",
         "get_file_info", "create_directory", "delete_system_file",
-        // 终端与后台任务 (1; Phase 4 新增 manage_background_jobs)
-        "execute_terminal_command",
+        // 终端与后台任务 (2)
+        "execute_terminal_command", "manage_background_jobs",
         // 记忆检索与联网搜索 (2)
         "recall_from_memory", "web_search",
         // 编排、技能与人机澄清 (4)

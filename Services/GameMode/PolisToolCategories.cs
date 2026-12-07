@@ -97,6 +97,7 @@ public static class PolisToolCategories
         ["search_tools"] = PolisActionCategory.Workshop,
         ["get_tool_schema"] = PolisActionCategory.Workshop,
         ["invoke_tool"] = PolisActionCategory.Workshop,
+        ["manage_background_jobs"] = PolisActionCategory.Workshop,
         ["mcp_add_server"] = PolisActionCategory.Workshop,
         ["mcp_remove_server"] = PolisActionCategory.Workshop,
         ["mcp_import_json"] = PolisActionCategory.Workshop,

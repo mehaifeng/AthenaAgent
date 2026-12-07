@@ -52,6 +52,7 @@ public static class ToolCallDisplay
         "generate_image" => "AthenaIconImageGeneration",
         "run_computer_task" => "AthenaIconComputerUse",
         "dispatch_subagents" => "AthenaIconSubAgents",
+        "manage_background_jobs" => "AthenaIconScheduledRun",
         "activate_skill" or "read_skill_resource" => "AthenaIconSkills",
         "search_tools" or "get_tool_schema" => "AthenaIconSearch",
         "invoke_tool" or "mcp_add_server" or "mcp_remove_server" or "mcp_import_json" => "AthenaIconConnectors",
@@ -105,6 +106,7 @@ public static class ToolCallDisplay
         string? key = functionName switch
         {
             "search_tools" => Str(args, "query") ?? Str(args, "category") ?? Str(args, "server"),
+            "manage_background_jobs" => Str(args, "jobId") is { } jid ? $"{Str(args, "action")} {jid}" : Str(args, "action"),
             "get_tool_schema" => args?["names"] is JsonArray arr
                 ? string.Join(", ", arr.Select(item => item?.ToString()).Where(s => !string.IsNullOrWhiteSpace(s)))
                 : Str(args, "names") ?? Str(args, "name"),
@@ -263,6 +265,7 @@ public static class ToolCallDisplay
             "search_tools" => ("Tool.Name.SearchTools", "Search tools"),
             "get_tool_schema" => ("Tool.Name.GetToolSchema", "Inspect tool schema"),
             "invoke_tool" => ("Tool.Name.InvokeTool", "Invoke tool"),
+            "manage_background_jobs" => ("Tool.Name.ManageBackgroundJobs", "Background jobs"),
             "ask_user" => ("Tool.Name.AskUser", "Clarify with you"),
             _ => (string.Empty, functionName)
         };

@@ -62,6 +62,7 @@ public class OpenAIChatService : IChatService
     private readonly ICompressionValidator? _compressionValidator;
     private readonly IContextPolicyProvider? _contextPolicyProvider;
     private readonly AgentLoopEngine _loopEngine;
+    private readonly IBackgroundJobService? _backgroundJobService;
     private AppConfig _config;
     private OpenAIClient? _client;
     private ChatClient? _chatClient;
@@ -92,7 +93,8 @@ public class OpenAIChatService : IChatService
         ICompressionCandidateGenerator? compressionCandidateGenerator = null,
         ICompressionValidator? compressionValidator = null,
         IContextPolicyProvider? contextPolicyProvider = null,
-        AgentLoopEngine? loopEngine = null)
+        AgentLoopEngine? loopEngine = null,
+        IBackgroundJobService? backgroundJobService = null)
     {
         _config = config;
         _clientIdentity = OpenAiModelRuntimeFactory.ComputeClientIdentity(
@@ -119,6 +121,7 @@ public class OpenAIChatService : IChatService
         _loopEngine = loopEngine ?? new AgentLoopEngine(
             new ContextBudgetOrchestrator(_compressionPlanner, _compressionCandidateGenerator, _compressionValidator),
             new ModelStreamExecutor(_providerErrorClassifier));
+        _backgroundJobService = backgroundJobService;
         InitializeClient();
     }
 
@@ -697,9 +700,19 @@ public class OpenAIChatService : IChatService
             onProviderRetry,
             onToolResultsCleared);
 
-        var boundaryInjector = steerHooks == null
+        IBoundaryMessageInjector? steerInjector = steerHooks == null
             ? null
             : new SteerBoundaryMessageInjector(steerHooks, BuildTimestampPrefix, onMessageAdded);
+        IBoundaryMessageInjector? bgInjector = _backgroundJobService != null && !string.IsNullOrWhiteSpace(context.ConversationId)
+            ? new BackgroundJobBoundaryInjector(_backgroundJobService, context.ConversationId)
+            : null;
+        IBoundaryMessageInjector? boundaryInjector = (steerInjector, bgInjector) switch
+        {
+            (not null, not null) => new CompositeBoundaryMessageInjector(steerInjector, bgInjector),
+            (not null, null) => steerInjector,
+            (null, not null) => bgInjector,
+            _ => null
+        };
 
         var initialRebuildTail = imageProjection.TransientInstruction == null
             ? null
@@ -817,7 +830,9 @@ public class OpenAIChatService : IChatService
         var ptcScope = scopeReq.Call.FunctionName == "execute_program"
             ? AthenaPtcInvocationScope.Enter(
                 scopeReq.Call.Id,
-                runtime.ToolDefinitions,
+                _functionRegistry?.GetAllAvailableToolDefinitions(allowInteractiveTools: false, readOnlyTurnOnly: true)
+                    .OfType<ChatTool>()
+                    .ToArray() ?? runtime.ToolDefinitions,
                 context.ConversationId,
                 context.WorkspaceId,
                 scopeReq.DelegatedTask,

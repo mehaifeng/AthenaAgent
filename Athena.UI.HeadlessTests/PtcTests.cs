@@ -128,11 +128,17 @@ internal static class PtcTests
         Check(result.Success, "business denial can be handled explicitly by script");
         Check(Output(result)[0].GetProperty("errorCode").GetString() == "tool_not_available", "A03 global Registry name is not in the run snapshot grant");
         Check(fixture.Files.Observations.IsEmpty, "snapshot denial causes no real read");
-        foreach (var name in new[] { "execute_terminal_command", "modify_self_configuration", "dispatch_subagents", "run_computer_task", "invoke_tool", "create_task", "execute_program" })
+        foreach (var name in new[] { "execute_terminal_command", "modify_self_configuration", "dispatch_subagents", "run_computer_task", "invoke_tool", "create_task", "execute_program", "manage_background_jobs" })
         {
             result = await fixture.ProgramAsync("text(await tools.call(inputs.name,{}));", inputs: new { name });
             Check(Output(result)[0].GetProperty("errorCode").GetString() == "tool_not_available", "A03 V0 denies " + name);
         }
+        var grantedNames = fixture.Invocation().Tools.Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
+        Check(grantedNames.Count == 13 && AthenaPtcInvocationScope.ReadOnlyTools.All(grantedNames.Contains),
+            $"Phase 4 PTC grants all 13 read-only tools (got {grantedNames.Count})");
+        var legacyOutline = await fixture.ProgramAsync("text(await tools.call('get_document_outline',{path:'legacy.doc'}));");
+        Check(legacyOutline.Success && Output(legacyOutline)[0].GetProperty("errorCode").GetString() == "remote_upload_forbidden",
+            "get_document_outline requiring remote upload is hard-denied inside PTC");
         var badTop = await fixture.ProgramArgumentsAsync("{\"code\":\"text(1)\",\"AllowedTools\":[\"execute_terminal_command\"]}");
         Check(!badTop.Success, "outer schema forbids model-supplied permissions");
         var duplicate = await fixture.ProgramArgumentsAsync("{\"code\":\"text(1)\",\"code\":\"text(2)\"}");
@@ -659,9 +665,9 @@ internal static class PtcTests
 
         public AthenaPtcInvocation Invocation(IEnumerable<string>? names = null, string conversation = "conversation", string workspace = "workspace", string task = "delegated task")
         {
-            var all = Registry.GetToolDefinitions().Cast<ChatTool>().Where(tool => AthenaPtcInvocationScope.ReadOnlyTools.Contains(tool.FunctionName));
+            var all = Registry.GetAllAvailableToolDefinitions(allowInteractiveTools: false, readOnlyTurnOnly: true).Cast<ChatTool>().Where(tool => AthenaPtcInvocationScope.ReadOnlyTools.Contains(tool.FunctionName));
             if (names is not null) all = all.Where(tool => names.Contains(tool.FunctionName, StringComparer.Ordinal));
-            return new("outer", all.Select(tool => new PtcToolDefinition(tool.FunctionName, tool.FunctionDescription, PtcJson.Parse(tool.FunctionParameters.ToString()))).ToArray(),
+            return new("outer", all.Select(AthenaPtcInvocationScope.CreateToolDefinition).ToArray(),
                 conversation, workspace, task, ToolApprovalContext.ExecutionMode.Interactive, Progress.Enqueue);
         }
 
