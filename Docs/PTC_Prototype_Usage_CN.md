@@ -46,11 +46,17 @@ text({ count: r.data.entries.length });
 - 支持变量、条件、循环、async/await、Promise.all、Promise.allSettled。必须等待每个调用；未完成的 Promise 不能变成后台任务。
 - 非有限数、BigInt、循环对象、稀疏数组、访问器等不能无损 JSON 编码的值明确失败；超过 JavaScript 安全整数范围的业务值须使用字符串。
 
-## Athena V0 权限
+## Athena 授权权限（13 个本地只读工具）
 
-本次回合工具快照与以下名单取交集：read_system_file、get_file_info、search_in_file、search_in_directory、list_system_directory。工具自身分页、文件读取配额、路径/软链接保护全部保留。“完整数据”只指该次工具实际返回的完整结果，不表示无限读取文件。
+当前配置下已启用的内置工具全集（`GetAllAvailableToolDefinitions(allowInteractiveTools: false, readOnlyTurnOnly: true)`）与以下 **13 个本地只读白名单** 取交集：
 
-PTC 的授权范围限于上述只读工具，且仅在交互会话中可用。均衡和严格模式把外层 `execute_program` 归为敏感调用。自动审批由模型分别裁决外层脚本启动和每个子调用，评审材料包含宿主的只读授权以及子调用的具体目标。Strict/Automatic 下调用串行，Off/Balanced 下明确免弹窗的只读调用可以并发。等待期间会重新检查审批模式。
+- 文件系统只读（5）：`read_system_file`、`get_file_info`、`search_in_file`、`search_in_directory`、`list_system_directory`
+- 本地结构与知识检索（2）：`get_document_outline`（仅限本地格式；旧版 `.doc`/`.ppt`/`.xls` 等需要远端上传的参数由 `AthenaPtcToolHost` 硬拒，返回 `remote_upload_forbidden`）、`recall_from_memory`
+- 本地 Office OOXML 只读检查与校验（6）：`inspect_spreadsheet`、`validate_spreadsheet`、`inspect_document`、`validate_document`、`inspect_presentation`、`validate_presentation`
+
+工具自身分页、文件读取配额、路径/软链接保护全部保留；`AthenaPtcInvocationScope.CreateToolDefinition` 仅在向 `Ptc.Core 0.1.0-preview.4` 投影 Schema 时剥离其不支持的 `pattern` 约束词，而每次子调用重新进入生产 `FunctionRegistry.ExecuteAsync` 时仍完整执行 `ToolArgumentSchemaValidator` 的权威正则校验。“完整数据”只指该次工具实际返回的完整结果，不表示无限读取文件。
+
+PTC 严禁授予子代理、维护任务、MCP、终端、`manage_background_jobs` 或递归 `execute_program`，且仅在交互会话中可用。均衡和严格模式把外层 `execute_program` 归为敏感调用。自动审批由模型分别裁决外层脚本启动和每个子调用（绝不以本地只读分类覆盖模型裁决），评审材料包含宿主的只读授权以及子调用的具体目标。Off / Balanced 下只读子调用可并发；Automatic 下借助 `PtcChildPromptBarrier` 可并发执行 `AiToolApprovalEvaluator` 模型评审网络等待，而人工审批弹窗（`PromptAsync`）仍严格串行；Strict 下逐条串行。等待期间会重新检查审批模式。
 
 ## 预算、停止与记录
 

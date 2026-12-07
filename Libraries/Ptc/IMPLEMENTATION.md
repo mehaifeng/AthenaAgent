@@ -262,3 +262,38 @@ Verified on Fedora 44 Linux x64, SDK 10.0.113 / runtime 10.0.13:
   and its referenced local logs. Windows/macOS and real-model behaviour have not
   been verified. SDK-internal retries, auxiliary role calls and subagent internals
   are not counted as main-model attempts in the timeline.
+
+## 2026-12-07: Agent Loop V2 & expanded 13 local read-only PTC grant
+
+Still consumes unchanged `AthenaAgent.Ptc.Core` / `AthenaAgent.Ptc.JavaScript`
+**0.1.0-preview.4** from the repository-local feed (`artifacts/ptc/feed`); no
+NuGet packages were repacked, published, or pushed.
+
+- Expanded `AthenaPtcInvocationScope.ReadOnlyTools` from 5 to **13 local
+  read-only tools**: `read_system_file`, `get_file_info`, `search_in_file`,
+  `search_in_directory`, `list_system_directory`, `get_document_outline`
+  (legacy remote-upload formats hard-denied in `AthenaPtcToolHost` with
+  `remote_upload_forbidden`), `recall_from_memory`, `inspect_spreadsheet`,
+  `validate_spreadsheet`, `inspect_document`, `validate_document`,
+  `inspect_presentation`, and `validate_presentation`.
+- Because deferred Office tools moved into the unified catalog (`ToolCatalogFunctions`),
+  `OpenAIChatService.EnterMainChatToolScope` intersects `ReadOnlyTools` against
+  `IFunctionRegistry.GetAllAvailableToolDefinitions(allowInteractiveTools: false, readOnlyTurnOnly: true)`.
+- `AthenaPtcInvocationScope.CreateToolDefinition` strips the `pattern` JSON Schema
+  keyword only in the `Ptc.Core` 0.1.0-preview.4 catalog projection (preserving
+  property names named `pattern`, such as `search_in_file`); every child call
+  still enters production `FunctionRegistry.ExecuteAsync`, where
+  `ToolArgumentSchemaValidator` retains full regex validation.
+- Child approval serialization moved from wrapping `EvaluateAsync` to
+  `PtcChildPromptBarrier` (mounted via `ToolApprovalContext.EnterPromptBarrier`),
+  serializing only human `PromptAsync` dialogs while permitting concurrent
+  `Automatic` model reviews with zero local bypass.
+- Verified on Fedora Linux x64, .NET SDK `10.0.115` (branch `refactor/agent-loop-v2`):
+  - `dotnet build Athena.UI.sln --no-restore -m:1 -p:UseSharedCompilation=false -nr:false -v:minimal`: exit 0 (**0 warnings, 0 errors**).
+  - `dotnet Athena.Archive.Tests/bin/Debug/net10.0/Athena.Archive.Tests.dll`: exit 0 (**236 PASS**, 0 failures).
+  - `bash Scripts/run-headless-tests.sh`: exit 0 (**192 PASS**, `[ALL HEADLESS TESTS PASSED]`), including PTC A01–A14 + execution timeline (**18 integration groups, 224 assertions**, confirming all 13 granted tools and `remote_upload_forbidden` on `get_document_outline({path:'legacy.doc'})`) and `AgentLoopHeadlessTests`. (One prior full-suite run hit a transient timeout in unrelated `DesktopPerformanceTests.InlineDiagramWheelAsync`; the rerun completed all 192 checks cleanly.)
+  - `dotnet Athena.Presentation.Tests/bin/Debug/net10.0/Athena.Presentation.Tests.dll`: exit 0 (`[ALL PRESENTATION TESTS PASSED]`).
+  - `node --test Tools/GameMode/web/test/*.test.mjs`: exit 0 (**156 pass, 0 fail**).
+- Unverified boundaries: in-process Jint remains **not** a strong sandbox; Windows
+  (`pwsh`/`powershell.exe` ConPTY), macOS (`zsh` PTY), and live production model
+  endpoints were not executed in this environment.
