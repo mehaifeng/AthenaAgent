@@ -3415,9 +3415,11 @@ partial class Program
             window.Height = 850;
             models.AllowResizedSubmit.TrySetResult();
             PumpForCompletion(run, "the model's reply after hidden form submission");
-            if (browser.IsOpen || !ReferenceEquals(taskPage, host.TaskPage) || chat.IsSending || models.ChatRequests != 2
+            if (browser.IsOpen || !ReferenceEquals(taskPage, host.TaskPage) || chat.IsSending || models.ChatRequests != 3
                 || !chat.Messages.Any(message => message.Role == "assistant" && message.Content == "done")
-                || !chat.Messages.Any(message => message.Role == "tool" && message.ToolName == "run_computer_task"
+                || !chat.Messages.Any(message => message.Role == "assistant" && message.ToolCallsJson != null
+                    && message.ToolCallsJson.Contains("run_computer_task", StringComparison.Ordinal))
+                || !chat.Messages.Any(message => message.Role == "tool" && message.ToolName == "invoke_tool"
                     && message.Content!.Contains("Received 苏州", StringComparison.Ordinal)))
                 throw new InvalidOperationException("The completed browser task must return to the same chat without reopening the preview.");
             if (models.BrowserRetryRequests != 4)
@@ -3471,8 +3473,8 @@ partial class Program
             window.MouseDown(stopPoint, MouseButton.Left);
             window.MouseUp(stopPoint, MouseButton.Left);
             PumpForCompletion(interruptedRun, "stopping the task from the chat composer");
-            if (!models.DecisionCancelled.Task.IsCompleted || chat.IsSending || models.ChatRequests != 3
-                || !chat.Messages.Any(message => message.Role == "tool" && message.ToolName == "run_computer_task"
+            if (!models.DecisionCancelled.Task.IsCompleted || chat.IsSending || models.ChatRequests != 4
+                || !chat.Messages.Any(message => message.Role == "tool" && message.ToolName == "invoke_tool"
                     && message.Content!.Contains("interrupted", StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidOperationException("Stopping the chat must cancel the browser decision and record the interrupted tool call.");
             Console.WriteLine("[PASS] The composer stop button cancels a paused browser task and keeps the tool call paired");

@@ -44,11 +44,11 @@ internal sealed class BrowserConversationModelFixture : HttpMessageHandler
     private string ReplyToConversation(JsonElement request)
     {
         var round = Interlocked.Increment(ref _chatRequests);
-        if (round == 2)
+        if (round == 3)
         {
             var output = request.GetProperty("input").EnumerateArray().Last();
             Check(output.GetProperty("type").GetString() == "function_call_output"
-                && output.GetProperty("call_id").GetString() == "call_browser_1", "result must be paired in the next model request");
+                && output.GetProperty("call_id").GetString() == "call_browser_2", "result must be paired in the next model request");
             using var result = JsonDocument.Parse(output.GetProperty("output").GetString()!);
             Check(result.RootElement.GetProperty("success").GetBoolean()
                 && result.RootElement.GetProperty("message").GetString() == "Received 苏州",
@@ -56,19 +56,58 @@ internal sealed class BrowserConversationModelFixture : HttpMessageHandler
             return ResponsesSseHandler.FinalRoundBody;
         }
 
-        Check(round is 1 or 3, "only the completed task may resume the model loop");
-        Check(request.GetProperty("tools").EnumerateArray().Any(tool =>
-            tool.TryGetProperty("name", out var name) && name.GetString() == "run_computer_task"
-            && tool.GetProperty("parameters").GetProperty("properties").TryGetProperty("startingUrl", out _)),
-            "the main model receives the actual browser tool declaration");
-        var arguments = JsonSerializer.Serialize(new { instruction = "Click the address bar and navigate to " + Destination, startingUrl = StartingUrl });
-        var callId = $"call_browser_{round}";
-        var itemId = $"fc_browser_{round}";
-        var item = new { id = itemId, type = "function_call", status = "completed", call_id = callId, name = "run_computer_task", arguments };
+        var declaredToolNames = request.GetProperty("tools").EnumerateArray()
+            .Select(tool => tool.TryGetProperty("name", out var name) ? name.GetString() : null)
+            .Where(name => !string.IsNullOrEmpty(name))
+            .ToHashSet(StringComparer.Ordinal);
+        Check(declaredToolNames.Contains("search_tools")
+              && declaredToolNames.Contains("get_tool_schema")
+              && declaredToolNames.Contains("invoke_tool"),
+            "the main model receives the unified deferred tool catalog meta-tools");
+
+        if (round == 1)
+        {
+            var instructions = request.GetProperty("instructions").GetString() ?? string.Empty;
+            Check(instructions.Contains("desktop (", StringComparison.Ordinal),
+                "the deferred tool catalog summary advertises the desktop category");
+            return EmitFunctionCallSse(round, "call_schema_1", "fc_schema_1", "get_tool_schema",
+                JsonSerializer.Serialize(new { names = new[] { "run_computer_task" } }));
+        }
+
+        if (round == 2)
+        {
+            var output = request.GetProperty("input").EnumerateArray().Last();
+            Check(output.GetProperty("type").GetString() == "function_call_output"
+                && output.GetProperty("call_id").GetString() == "call_schema_1",
+                "get_tool_schema output must be paired before invoking the browser tool");
+            using var schemaPayload = JsonDocument.Parse(output.GetProperty("output").GetString()!);
+            var root = schemaPayload.RootElement;
+            Check(root.GetProperty("success").GetBoolean()
+                && root.GetProperty("data").GetProperty("schemas").EnumerateArray().Any(schema =>
+                    schema.TryGetProperty("name", out var name) && name.GetString() == "run_computer_task"
+                    && schema.GetProperty("inputSchema").GetProperty("properties").TryGetProperty("startingUrl", out _)),
+                "the main model receives the actual browser tool declaration via get_tool_schema");
+        }
+        else
+        {
+            Check(round == 4, "only schema discovery and the completed task may resume the model loop");
+        }
+
+        var invokeArgs = JsonSerializer.Serialize(new
+        {
+            name = "run_computer_task",
+            arguments = new { instruction = "Click the address bar and navigate to " + Destination, startingUrl = StartingUrl }
+        });
+        return EmitFunctionCallSse(round, $"call_browser_{round}", $"fc_browser_{round}", "invoke_tool", invokeArgs);
+    }
+
+    private static string EmitFunctionCallSse(int round, string callId, string itemId, string name, string arguments)
+    {
+        var item = new { id = itemId, type = "function_call", status = "completed", call_id = callId, name, arguments };
         return Sse(new { type = "response.created", sequence_number = 0,
             response = new { id = $"resp_browser_{round}", @object = "response", created_at = 1785580000, status = "in_progress", model = "test-main", output = Array.Empty<object>() } })
             + Sse(new { type = "response.output_item.added", sequence_number = 1, output_index = 0,
-                item = new { id = itemId, type = "function_call", status = "in_progress", call_id = callId, name = "run_computer_task", arguments = "" } })
+                item = new { id = itemId, type = "function_call", status = "in_progress", call_id = callId, name, arguments = "" } })
             + Sse(new { type = "response.function_call_arguments.delta", sequence_number = 2, item_id = itemId, output_index = 0, delta = arguments })
             + Sse(new { type = "response.function_call_arguments.done", sequence_number = 3, item_id = itemId, output_index = 0, arguments })
             + Sse(new { type = "response.output_item.done", sequence_number = 4, output_index = 0, item })
