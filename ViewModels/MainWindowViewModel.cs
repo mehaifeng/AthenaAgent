@@ -1859,7 +1859,10 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
                 foreach (var item in pendingClarifications) item.ConversationTitle = session.Title;
             }
 
-            session.Chat.IsWaitingForUserInteraction = session.IsWaitingForApproval || session.IsWaitingForClarification;
+            if (session.LoadedChat is { } loadedChat)
+            {
+                loadedChat.IsWaitingForUserInteraction = session.IsWaitingForApproval || session.IsWaitingForClarification;
+            }
         }
     }
 
