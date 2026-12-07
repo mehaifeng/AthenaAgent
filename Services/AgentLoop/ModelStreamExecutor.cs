@@ -9,6 +9,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.ExceptionServices;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -60,15 +61,18 @@ public sealed class ModelStreamExecutor
         bool canAttemptOverflowRecovery,
         ExecutionTimelineCollector? executionTimeline,
         IAgentLoopObserver observer,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        StreamingToolExecutor? streamingExecutor = null)
     {
         var runtime = request.Runtime;
         var policy = request.Policy;
         var toolCallBuilders = new Dictionary<int, ToolCallBuilder>();
+        var earlyDispatchedIndices = new HashSet<int>();
         var assistantContent = new StringBuilder();
         var assistantReasoning = new StringBuilder();
         var retryCount = 0;
         var retryWaited = TimeSpan.Zero;
+        var isResponsesTransport = string.Equals(runtime.Transport?.TransportId, "responses", StringComparison.Ordinal);
 
         while (true)
         {
@@ -80,6 +84,8 @@ public sealed class ModelStreamExecutor
                 attempt: retryCount + 1) ?? 0;
 
             toolCallBuilders.Clear();
+            earlyDispatchedIndices.Clear();
+            var highestSeenToolIndex = -1;
             TransportFinishReason? finishReason = null;
             assistantContent.Clear();
             assistantReasoning.Clear();
@@ -181,6 +187,22 @@ public sealed class ModelStreamExecutor
                     if (update.ToolCallIndex is { } index)
                     {
                         visibleOutputEmitted = true;
+
+                        // Chat Completions 没有单项 done 事件：当流推进到更大的 tool_call index 时，
+                        // 尝试把此前参数已闭合为合法 JSON 对象的只读调用提前派发。
+                        if (!isResponsesTransport
+                            && streamingExecutor != null
+                            && index > highestSeenToolIndex)
+                        {
+                            for (var prev = 0; prev <= highestSeenToolIndex; prev++)
+                            {
+                                if (earlyDispatchedIndices.Contains(prev)) continue;
+                                if (!toolCallBuilders.TryGetValue(prev, out var prevBuilder)) continue;
+                                TryDispatchReadyBuilder(prev, prevBuilder, requireObjectJson: true, streamingExecutor, earlyDispatchedIndices, modelSpan);
+                            }
+                            highestSeenToolIndex = index;
+                        }
+
                         if (!toolCallBuilders.TryGetValue(index, out var builder))
                         {
                             builder = new ToolCallBuilder
@@ -202,6 +224,18 @@ public sealed class ModelStreamExecutor
                         {
                             builder.Arguments.Append(update.ToolCallArgumentsDelta);
                             observer.OnToolCallArgumentsStreaming(builder.FunctionName);
+                            if (streamingExecutor != null && earlyDispatchedIndices.Contains(index))
+                            {
+                                streamingExecutor.OnToolCallDeltaAfterLaunch(index);
+                            }
+                        }
+
+                        // Responses API 权威单项终结事件：立即可触发只读流式抢跑。
+                        if (update.ToolCallCompleted == true
+                            && streamingExecutor != null
+                            && !earlyDispatchedIndices.Contains(index))
+                        {
+                            TryDispatchReadyBuilder(index, builder, requireObjectJson: false, streamingExecutor, earlyDispatchedIndices, modelSpan);
                         }
                     }
 
@@ -221,6 +255,11 @@ public sealed class ModelStreamExecutor
                 : finishReason == TransportFinishReason.Error ? ExecutionTimelineState.Failed
                 : finishReason is null or TransportFinishReason.Incomplete or TransportFinishReason.Length ? ExecutionTimelineState.Incomplete
                 : ExecutionTimelineState.Succeeded);
+
+            if (attemptFailure != null && streamingExecutor != null)
+            {
+                await streamingExecutor.AbortSpeculativeAsync();
+            }
 
             if (attemptFailure == null)
             {
@@ -315,6 +354,40 @@ public sealed class ModelStreamExecutor
                         ? ExecutionTimelineState.Cancelled
                         : ExecutionTimelineState.Succeeded);
             }
+        }
+    }
+
+    private static bool TryDispatchReadyBuilder(
+        int index,
+        ToolCallBuilder builder,
+        bool requireObjectJson,
+        StreamingToolExecutor streamingExecutor,
+        HashSet<int> dispatched,
+        long modelSpan)
+    {
+        if (string.IsNullOrWhiteSpace(builder.Id) || string.IsNullOrWhiteSpace(builder.FunctionName))
+            return false;
+
+        var args = builder.Arguments.ToString();
+        if (requireObjectJson && !IsCompleteJsonObject(args))
+            return false;
+
+        dispatched.Add(index);
+        streamingExecutor.OnToolCallReady(index, new ToolCallInfo(builder.Id, builder.FunctionName, args), modelSpan);
+        return true;
+    }
+
+    private static bool IsCompleteJsonObject(string args)
+    {
+        if (string.IsNullOrWhiteSpace(args)) return true;
+        try
+        {
+            using var doc = JsonDocument.Parse(args);
+            return doc.RootElement.ValueKind == JsonValueKind.Object;
+        }
+        catch (JsonException)
+        {
+            return false;
         }
     }
 

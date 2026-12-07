@@ -26,16 +26,13 @@ public sealed class AgentLoopEngine
 {
     private readonly ContextBudgetOrchestrator _budgetOrchestrator;
     private readonly ModelStreamExecutor _streamExecutor;
-    private readonly ToolRoundExecutor _toolRoundExecutor;
 
     public AgentLoopEngine(
         ContextBudgetOrchestrator? budgetOrchestrator = null,
-        ModelStreamExecutor? streamExecutor = null,
-        ToolRoundExecutor? toolRoundExecutor = null)
+        ModelStreamExecutor? streamExecutor = null)
     {
         _budgetOrchestrator = budgetOrchestrator ?? new ContextBudgetOrchestrator();
         _streamExecutor = streamExecutor ?? new ModelStreamExecutor();
-        _toolRoundExecutor = toolRoundExecutor ?? new ToolRoundExecutor();
     }
 
     public async Task<AgentLoopOutcome> RunAsync(
@@ -113,6 +110,18 @@ public sealed class AgentLoopEngine
                                      && ((policy.EnableCompaction && runtime.ContextPolicy.AutoCompress)
                                          || (policy.EnableToolResultClearing && runtime.ContextPolicy.ToolResultClearingEnabled));
 
+            // Owned for this iteration and unconditionally disposed via await using on every exit path.
+#pragma warning disable CA2000
+            await using var streamingExecutor = new StreamingToolExecutor(
+                request,
+                iteration,
+                delegatedTask,
+                repeatedToolFailures,
+                executionTimeline,
+                sink,
+                cancellationToken);
+#pragma warning restore CA2000
+
             var round = await _streamExecutor.ExecuteRoundAsync(
                 request,
                 messages,
@@ -122,10 +131,12 @@ public sealed class AgentLoopEngine
                 canRecoverOverflow,
                 executionTimeline,
                 sink,
-                cancellationToken);
+                cancellationToken,
+                streamingExecutor);
 
             if (round.OverflowRecoveryRequested)
             {
+                await streamingExecutor.AbortSpeculativeAsync();
                 overflowRecoveryUsed = true;
                 overflowFailure = round.OverflowFailure;
                 overflowClassification = round.OverflowClassification;
@@ -135,6 +146,7 @@ public sealed class AgentLoopEngine
 
             if (round.TerminalFailure)
             {
+                await streamingExecutor.AbortSpeculativeAsync();
                 if (policy.EmitDiagnosticTextOnStop && !string.IsNullOrEmpty(round.DiagnosticText))
                 {
                     await sink.OnTextDeltaAsync(round.DiagnosticText, cancellationToken);
@@ -170,6 +182,7 @@ public sealed class AgentLoopEngine
                 var hasIncomplete = toolCalls.Any(call => !runtime.Transport!.IsToolCallArgumentsComplete(call.Arguments));
                 if (truncatedByLength || hasIncomplete)
                 {
+                    await streamingExecutor.AbortSpeculativeAsync();
                     var reason = truncatedByLength ? "finishReason=Length" : "参数 JSON 不完整";
                     Log.Warning("Streaming-response tool calls appear truncated ({Reason}); dropping {Count} possibly incomplete tool calls: {Names}",
                         reason, toolCalls.Count, string.Join(", ", toolCalls.Select(c => c.FunctionName)));
@@ -205,6 +218,7 @@ public sealed class AgentLoopEngine
             var hasToolCalls = round.FinishReason == TransportFinishReason.ToolCalls || toolCalls.Count > 0;
             if (!runtime.FunctionCallingEnabled && hasToolCalls)
             {
+                await streamingExecutor.AbortSpeculativeAsync();
                 Log.Warning("Function Calling is disabled, but the model returned structured tool calls. Retry={Retry}", disabledToolCallRetries);
                 if (disabledToolCallRetries == 0)
                 {
@@ -227,6 +241,7 @@ public sealed class AgentLoopEngine
 
             if (!hasToolCalls)
             {
+                await streamingExecutor.AbortSpeculativeAsync();
                 var finalContent = round.AssistantContent;
                 var reasoningContent = round.ReasoningContent;
 
@@ -299,14 +314,9 @@ public sealed class AgentLoopEngine
             }
 
             // —— 工具调用轮 ——
-            var timelineTools = toolCalls.Select(call => executionTimeline?.QueueOuterTool(
-                call.Id,
-                call.FunctionName,
-                runtime.ToolDefinitions.Any(tool => string.Equals(tool.FunctionName, call.FunctionName, StringComparison.Ordinal)),
-                iteration,
-                parentId: round.CompletedModelSpan == 0 ? null : round.CompletedModelSpan) ?? 0).ToArray();
+            var timelineTools = streamingExecutor.PrepareTimelineSpans(toolCalls, round.CompletedModelSpan);
 
-            Log.Information("Detected {Count} tool call(s)", toolCalls.Count);
+            Log.Information("Detected {Count} tool call(s) (earlyLaunched={Early})", toolCalls.Count, streamingExecutor.EarlyLaunchedCount);
 
             var toolCallsJson = JsonSerializer.Serialize(toolCalls);
             var intermediateAssistantId = Guid.NewGuid().ToString("N");
@@ -331,15 +341,10 @@ public sealed class AgentLoopEngine
 
             runtime.Transport!.AppendAssistantWithTools(messages, round.AssistantContent, toolCalls, round.ReasoningContent);
 
-            await _toolRoundExecutor.ExecuteRoundAsync(
-                request,
+            await streamingExecutor.FinalizeAndExecuteAsync(
                 messages,
                 toolCalls,
                 timelineTools,
-                delegatedTask,
-                repeatedToolFailures,
-                executionTimeline,
-                sink,
                 cancellationToken);
 
             // —— 步边界消息注入（用户 Steer 或后台任务完成通知） ——

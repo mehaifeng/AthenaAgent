@@ -1355,7 +1355,6 @@ public partial class App : Application, IAsyncDisposable
         // 统一 Agent Loop 编排引擎（主对话、子代理、知识库维护共用；无 UI 类型依赖）。
         services.AddSingleton<Athena.UI.Services.AgentLoop.ModelStreamExecutor>(sp =>
             new Athena.UI.Services.AgentLoop.ModelStreamExecutor(sp.GetService<IProviderErrorClassifier>()));
-        services.AddSingleton<Athena.UI.Services.AgentLoop.ToolRoundExecutor>();
         services.AddSingleton<Athena.UI.Services.AgentLoop.ContextBudgetOrchestrator>(sp =>
             new Athena.UI.Services.AgentLoop.ContextBudgetOrchestrator(
                 sp.GetService<ICompressionPlanner>(),
@@ -1364,8 +1363,7 @@ public partial class App : Application, IAsyncDisposable
         services.AddSingleton<Athena.UI.Services.AgentLoop.AgentLoopEngine>(sp =>
             new Athena.UI.Services.AgentLoop.AgentLoopEngine(
                 sp.GetRequiredService<Athena.UI.Services.AgentLoop.ContextBudgetOrchestrator>(),
-                sp.GetRequiredService<Athena.UI.Services.AgentLoop.ModelStreamExecutor>(),
-                sp.GetRequiredService<Athena.UI.Services.AgentLoop.ToolRoundExecutor>()));
+                sp.GetRequiredService<Athena.UI.Services.AgentLoop.ModelStreamExecutor>()));
 
         // 知识库整理 headless Agent 运行器（惰性解析 IFunctionRegistry 以断开构造环）
         services.AddSingleton<KnowledgeBaseMaintenanceRunner>(sp =>

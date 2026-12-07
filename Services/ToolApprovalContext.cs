@@ -40,7 +40,8 @@ public static class ToolApprovalContext
     }
 
     private sealed record State(ExecutionMode Mode, string? UserTask, string? WorkspaceDirectory,
-        string? AgentInstruction = null, TrustedRoutineGrant? Grant = null, bool IsReadOnlyTurn = false);
+        string? AgentInstruction = null, TrustedRoutineGrant? Grant = null, bool IsReadOnlyTurn = false,
+        IApprovalPromptBarrier? PromptBarrier = null);
     private static readonly AsyncLocal<State?> Current = new();
 
     public static ExecutionMode CurrentMode => Current.Value?.Mode ?? ExecutionMode.Unset;
@@ -49,6 +50,7 @@ public static class ToolApprovalContext
     public static string? CurrentWorkspaceDirectory => Current.Value?.WorkspaceDirectory;
     public static string? CurrentAgentInstruction => Current.Value?.AgentInstruction;
     public static bool CurrentIsReadOnlyTurn => Current.Value?.IsReadOnlyTurn ?? false;
+    public static IApprovalPromptBarrier? CurrentPromptBarrier => Current.Value?.PromptBarrier;
 
     // 用户常整段粘贴日志或代码，审批只需要知道「要做什么」，所以两条各自截断。
     private const int LatestTaskMaxChars = 1000;
@@ -109,6 +111,14 @@ public static class ToolApprovalContext
     {
         ArgumentNullException.ThrowIfNull(grant);
         return Enter(new(ExecutionMode.Trusted, null, grant.ConfinementRoot, Grant: grant));
+    }
+
+    /// <summary>在现有审批作用域上挂载本调用的弹窗排序与并发协调槽位（不改变 ExecutionMode/Grant）。</summary>
+    public static IDisposable EnterPromptBarrier(IApprovalPromptBarrier? barrier)
+    {
+        if (barrier == null) return new Scope(Current.Value);
+        var current = Current.Value ?? new State(ExecutionMode.Unset, null, null);
+        return Enter(current with { PromptBarrier = barrier });
     }
 
     private static IDisposable Enter(State state)

@@ -34,7 +34,7 @@ public sealed class KnowledgeBaseMaintenanceRunner
         EnableStreamRetries = true,
         EnableTruncationRepair = true,
         EnableContentlessTruncationRepair = false,
-        EnableStreamingEarlyDispatch = false,
+        EnableStreamingEarlyDispatch = true,
         ThrowOnStreamFailure = false,
         EmitDiagnosticTextOnStop = false,
         TrackContextMessages = true,

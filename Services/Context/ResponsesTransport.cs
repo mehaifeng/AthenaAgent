@@ -186,8 +186,14 @@ public sealed class ResponsesTransport : ICompletionTransport
                     }
                     break;
                 case StreamingResponseOutputItemDoneUpdate done when done.Item is FunctionCallResponseItem doneCall:
-                    // 服务端权威截断标记：替代 chat 的参数 JSON 猜测。
-                    if (doneCall.Status == FunctionCallStatus.Incomplete)
+                    // 服务端权威项终结标记：既替代 chat 的参数 JSON 猜测，也触发只读工具流式抢跑。
+                    if (itemIdToIndex.TryGetValue(doneCall.Id, out var doneIndex))
+                    {
+                        yield return doneCall.Status == FunctionCallStatus.Incomplete
+                            ? new NormalizedUpdate(ToolCallIndex: doneIndex, ToolCallIncomplete: true)
+                            : new NormalizedUpdate(ToolCallIndex: doneIndex, ToolCallCompleted: true);
+                    }
+                    else if (doneCall.Status == FunctionCallStatus.Incomplete)
                     {
                         yield return new NormalizedUpdate(ToolCallIncomplete: true);
                     }

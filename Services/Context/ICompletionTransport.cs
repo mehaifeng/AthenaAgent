@@ -52,6 +52,7 @@ public readonly record struct NormalizedUpdate(
     string? ToolCallName = null,
     string? ToolCallArgumentsDelta = null,
     bool? ToolCallIncomplete = null,
+    bool? ToolCallCompleted = null,
     TransportFinishReason? FinishReason = null,
     TokenUsageSnapshot? Usage = null,
     int? ReasoningTokenCount = null,

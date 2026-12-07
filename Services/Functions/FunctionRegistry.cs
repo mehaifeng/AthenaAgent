@@ -1110,6 +1110,11 @@ public class FunctionRegistry : IFunctionRegistry
                 timeline?.Recorder.End(approvalSpan, approvalCt.IsCancellationRequested ? ExecutionTimelineState.Cancelled
                     : decision.Approved ? ExecutionTimelineState.Succeeded : ExecutionTimelineState.Denied);
             }
+            catch (ApprovalSkippedBySteerException)
+            {
+                timeline?.Recorder.End(approvalSpan, ExecutionTimelineState.NotStarted);
+                throw;
+            }
             catch (OperationCanceledException) when (approvalCt.IsCancellationRequested)
             {
                 timeline?.Recorder.End(approvalSpan, ExecutionTimelineState.Cancelled);
@@ -1128,12 +1133,21 @@ public class FunctionRegistry : IFunctionRegistry
             }
         }
 
-        Athena.UI.Services.SubAgents.ToolExecutionContext.CurrentCancellationToken.ThrowIfCancellationRequested();
+        var execCt = Athena.UI.Services.SubAgents.ToolExecutionContext.CurrentCancellationToken;
+        execCt.ThrowIfCancellationRequested();
         try
         {
+            var execBarrier = ToolApprovalContext.CurrentPromptBarrier;
+            using var execSlot = execBarrier != null
+                ? await execBarrier.AcquireExecutionSlotAsync(execCt)
+                : null;
             var result = await executor(arguments);
             _logger.Information("Function {FunctionName} execution status: {Success}", functionName, result.Success);
             return ApplyResultBudget(functionName, result);
+        }
+        catch (OperationCanceledException) when (execCt.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

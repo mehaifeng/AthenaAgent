@@ -630,7 +630,7 @@ public class OpenAIChatService : IChatService
         EnableStreamRetries = true,
         EnableTruncationRepair = true,
         EnableContentlessTruncationRepair = true,
-        EnableStreamingEarlyDispatch = false, // Phase 2 开启
+        EnableStreamingEarlyDispatch = true,
         ThrowOnStreamFailure = true,
         EmitDiagnosticTextOnStop = true,
         TrackContextMessages = true,

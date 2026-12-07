@@ -29,7 +29,7 @@ public sealed class SubAgentRunner
         EnableStreamRetries = true,
         EnableTruncationRepair = true,
         EnableContentlessTruncationRepair = false,
-        EnableStreamingEarlyDispatch = false, // Phase 2 开启
+        EnableStreamingEarlyDispatch = true,
         ThrowOnStreamFailure = false,
         EmitDiagnosticTextOnStop = false,
         TrackContextMessages = true,

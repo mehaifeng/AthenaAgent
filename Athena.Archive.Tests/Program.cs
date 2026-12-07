@@ -266,7 +266,13 @@ var tests = new (string Name, Func<Task> Run)[]
     ("prompt-queue: FIFO ordering, steer promotion/demotion, race guards, capacity cap, pause/resume, and recall", TestPromptQueueOrderingPauseAndDemoteAsync),
     ("prompt-queue: double-escape stop state machine suppresses hold-repeat, honors window, and disarms cleanly", TestDoubleEscapeStopStateMachineAsync),
     ("prompt-queue: ActiveTurnUserAppendixMessageId clones and resets without leaking", TestActiveTurnUserAppendixMessageIdBindingAsync),
-    ("prompt-queue: zh-CN and en-US locale dictionaries maintain exact key parity", TestLocaleParityForQueueKeysAsync)
+    ("prompt-queue: zh-CN and en-US locale dictionaries maintain exact key parity", TestLocaleParityForQueueKeysAsync),
+    ("agent-loop: responses OutputItemDone early-dispatches read-only tools behind a strict write barrier and overlaps timeline", TestAgentLoopStreamingEarlyDispatchResponsesAsync),
+    ("agent-loop: chat interleaved argument delta invalidates speculative read-only execution and re-runs with final args", TestAgentLoopChatInterleavedDeltaCancelsSpeculativeAsync),
+    ("agent-loop: automatic approval runs model reviews concurrently with zero bypass and strictly orders deferred popups", TestAgentLoopAutomaticConcurrentAdjudicationAndOrderedPromptsAsync),
+    ("agent-loop: stream truncation cancels speculative reads and triggers zero approval popups", TestAgentLoopStreamTruncationCancelsSpeculativeWithoutPopupAsync),
+    ("agent-loop: OrderedApprovalPromptGate never deadlocks when maxParallel is 1 or 2 under reverse arrival", TestOrderedApprovalPromptGateNoDeadlockWhenMaxParallelIsOneOrTwoAsync),
+    ("agent-loop: mid-turn steer skips pre-adjudicated calls waiting on approval prompt gate", TestAgentLoopSteerSkipsPendingPreAdjudicatedPromptAsync)
 };
 
 var failures = new List<string>();
@@ -8834,15 +8840,19 @@ partial class Program
             Plan(new[] { "read_system_file", "read_system_file" }, ToolApprovalMode.Balanced, 1),
             "MaxParallelToolCalls=1 应完全退回逐个执行");
 
-        // 严格模式会对只读工具也弹窗，自动模式要另调模型裁决——并发都会造成同时多路审批。
+        // 严格模式会对只读工具也弹窗，保持串行；自动审批模式允许连续只读并发发起模型裁决（弹窗由 OrderedApprovalPromptGate 保序串行，绝不跳过模型裁决）。
         AssertEqual(
             "read_system_file | read_system_file",
             Plan(new[] { "read_system_file", "read_system_file" }, ToolApprovalMode.Strict, 4),
             "严格模式下只读也要弹窗，必须串行");
         AssertEqual(
-            "read_system_file | read_system_file",
+            "read_system_file,read_system_file",
             Plan(new[] { "read_system_file", "read_system_file" }, ToolApprovalMode.Automatic, 4),
-            "自动审批模式下必须串行");
+            "自动审批模式下连续只读应允许并发调度模型裁决");
+        AssertEqual(
+            "write_system_file | read_system_file,read_system_file",
+            Plan(new[] { "write_system_file", "read_system_file", "read_system_file" }, ToolApprovalMode.Automatic, 4),
+            "自动审批模式下写操作仍必须独占串行且不得重排");
 
         // 覆盖率不变式：每个调用恰好出现在一个批次里，且批次连续无缝拼回原序列。
         var mixed = new[] { "read_system_file", "delete_system_file", "web_search", "recall_from_memory", "execute_terminal_command" };
