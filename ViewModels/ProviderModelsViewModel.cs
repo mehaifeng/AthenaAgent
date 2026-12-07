@@ -616,6 +616,8 @@ public partial class ProviderModelsViewModel : ViewModelBase, IDisposable
     }
 }
 
+public sealed record RoleReasoningEffortOption(ReasoningEffort? Value, string Label);
+
 public partial class ProviderRoleSelectionViewModel : ViewModelBase, IDisposable
 {
     private readonly AppConfig _config;
@@ -642,12 +644,42 @@ public partial class ProviderRoleSelectionViewModel : ViewModelBase, IDisposable
         }
         if (!string.IsNullOrEmpty(Settings.Model))
             _selectedModel = AvailableModels.FirstOrDefault(model => model.Id == Settings.Model);
+        ReasoningEffortOptions = BuildReasoningEffortOptions(text);
+        _selectedReasoningEffort = ReasoningEffortOptions.FirstOrDefault(option => option.Value == Settings.ReasoningEffort)
+            ?? ReasoningEffortOptions[0];
         ObserveProvider(_selectedProvider);
     }
 
     public string Name { get; }
     public ModelRoleSettings Settings { get; }
     public ObservableCollection<OpenAiProviderConfiguration> Providers => _config.AiModels.Providers;
+    public bool ShowReasoningEffort => _role is not AiModelRole.Embedding and not AiModelRole.MainConversation;
+    public IReadOnlyList<RoleReasoningEffortOption> ReasoningEffortOptions { get; }
+    public string ReasoningEffortTooltip => _text(
+        "ProviderModels.RoleEffort.Tooltip",
+        "Independent reasoning effort for this role. 'Model default' inherits the model metadata setting.");
+
+    [ObservableProperty]
+    private RoleReasoningEffortOption _selectedReasoningEffort;
+
+    partial void OnSelectedReasoningEffortChanged(RoleReasoningEffortOption value)
+    {
+        Settings.ReasoningEffort = value?.Value;
+        ResetTest();
+    }
+
+    private static IReadOnlyList<RoleReasoningEffortOption> BuildReasoningEffortOptions(Func<string, string, string> text)
+    {
+        var list = new List<RoleReasoningEffortOption>(1 + Enum.GetValues<ReasoningEffort>().Length)
+        {
+            new(null, text("ProviderModels.RoleEffort.Inherit", "Model default"))
+        };
+        foreach (var effort in Enum.GetValues<ReasoningEffort>())
+        {
+            list.Add(new(effort, text($"ProviderModels.ReasoningEffort.{effort}", effort.ToString())));
+        }
+        return list;
+    }
 
     private ProviderModelDescriptor[]? _availableModels;
     private ObservableCollection<ProviderModelDescriptor>? _observedModels;

@@ -40,7 +40,8 @@ public sealed class BackgroundJobService : IBackgroundJobService
         string title,
         Func<IBackgroundJobSink, CancellationToken, Task<BackgroundJobCompletion>> runner,
         Func<string, CancellationToken, Task<bool>>? sendInput = null,
-        TimeSpan? timeout = null)
+        TimeSpan? timeout = null,
+        bool isDaemon = false)
     {
         ArgumentNullException.ThrowIfNull(runner);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -62,7 +63,7 @@ public sealed class BackgroundJobService : IBackgroundJobService
             }
 
             PruneCompletedUnsafe(normalizedConv);
-            var created = new JobEntry(jobId, normalizedConv, kind, normalizedTitle, sendInput, timeout);
+            var created = new JobEntry(jobId, normalizedConv, kind, normalizedTitle, sendInput, timeout, isDaemon);
             try
             {
                 _jobs[jobId] = created;
@@ -240,6 +241,125 @@ public sealed class BackgroundJobService : IBackgroundJobService
         return (IReadOnlyList<BackgroundJobSnapshot>?)list ?? Array.Empty<BackgroundJobSnapshot>();
     }
 
+    public bool HasPendingWakeupJobs(string conversationId)
+    {
+        if (string.IsNullOrWhiteSpace(conversationId)) return false;
+        var norm = NormalizeConversationId(conversationId);
+        foreach (var entry in _jobs.Values)
+        {
+            if (!string.Equals(entry.ConversationId, norm, StringComparison.Ordinal)) continue;
+            if (entry.HasUnnotifiedCompletion || (!entry.IsDaemon && !entry.IsTerminal))
+                return true;
+        }
+        return false;
+    }
+
+    public async Task<bool> WaitForNextCompletionAsync(
+        string conversationId,
+        TimeSpan? timeout,
+        TimeSpan coalesceWindow,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(conversationId)) return false;
+        cancellationToken.ThrowIfCancellationRequested();
+        var norm = NormalizeConversationId(conversationId);
+
+        DateTimeOffset? deadline = timeout is { } t && t != Timeout.InfiniteTimeSpan
+            ? DateTimeOffset.UtcNow + (t < TimeSpan.Zero ? TimeSpan.Zero : t)
+            : null;
+
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnJobUpdated(object? _, BackgroundJobSnapshot snap)
+            {
+                if (string.Equals(snap.ConversationId, norm, StringComparison.Ordinal) && snap.IsTerminal)
+                    signal.TrySetResult();
+            }
+
+            JobUpdated += OnJobUpdated;
+            try
+            {
+                var convEntries = _jobs.Values
+                    .Where(j => string.Equals(j.ConversationId, norm, StringComparison.Ordinal))
+                    .ToArray();
+
+                if (convEntries.Any(j => j.HasUnnotifiedCompletion))
+                {
+                    await CoalesceRemainingNonDaemonAsync(norm, coalesceWindow, deadline, cancellationToken).ConfigureAwait(false);
+                    return true;
+                }
+
+                var runningNonDaemon = convEntries
+                    .Where(j => !j.IsDaemon && !j.IsTerminal)
+                    .Select(j => j.CompletedTask)
+                    .ToArray();
+                if (runningNonDaemon.Length == 0)
+                    return false;
+
+                var waitCandidates = new Task[runningNonDaemon.Length + 1];
+                Array.Copy(runningNonDaemon, waitCandidates, runningNonDaemon.Length);
+                waitCandidates[runningNonDaemon.Length] = signal.Task;
+                var anyDone = Task.WhenAny(waitCandidates);
+
+                if (deadline is { } dl)
+                {
+                    var remaining = dl - DateTimeOffset.UtcNow;
+                    if (remaining <= TimeSpan.Zero) return false;
+                    using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    var delayTask = Task.Delay(remaining, delayCts.Token);
+                    var winner = await Task.WhenAny(anyDone, delayTask).ConfigureAwait(false);
+                    delayCts.Cancel();
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (winner == delayTask) return false;
+                }
+                else
+                {
+                    await anyDone.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                await CoalesceRemainingNonDaemonAsync(norm, coalesceWindow, deadline, cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+            finally
+            {
+                JobUpdated -= OnJobUpdated;
+            }
+        }
+    }
+
+    private async Task CoalesceRemainingNonDaemonAsync(
+        string normalizedConv,
+        TimeSpan coalesceWindow,
+        DateTimeOffset? deadline,
+        CancellationToken cancellationToken)
+    {
+        if (coalesceWindow <= TimeSpan.Zero) return;
+
+        var remainingTasks = _jobs.Values
+            .Where(j => string.Equals(j.ConversationId, normalizedConv, StringComparison.Ordinal)
+                        && !j.IsDaemon
+                        && !j.IsTerminal)
+            .Select(j => j.CompletedTask)
+            .ToArray();
+        if (remainingTasks.Length == 0) return;
+
+        var window = coalesceWindow;
+        if (deadline is { } dl)
+        {
+            var left = dl - DateTimeOffset.UtcNow;
+            if (left <= TimeSpan.Zero) return;
+            if (left < window) window = left;
+        }
+
+        using var coalesceCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        await Task.WhenAny(Task.WhenAll(remainingTasks), Task.Delay(window, coalesceCts.Token)).ConfigureAwait(false);
+        coalesceCts.Cancel();
+        cancellationToken.ThrowIfCancellationRequested();
+    }
+
     private async Task ExecuteJobAsync(
         JobEntry entry,
         Func<IBackgroundJobSink, CancellationToken, Task<BackgroundJobCompletion>> runner)
@@ -346,13 +466,15 @@ public sealed class BackgroundJobService : IBackgroundJobService
             BackgroundJobKind kind,
             string title,
             Func<string, CancellationToken, Task<bool>>? sendInput,
-            TimeSpan? timeout)
+            TimeSpan? timeout,
+            bool isDaemon)
         {
             JobId = jobId;
             ConversationId = conversationId;
             Kind = kind;
             Title = title;
             SendInput = sendInput;
+            IsDaemon = isDaemon;
             StartedAtUtc = DateTimeOffset.UtcNow;
             if (timeout is { } t && t > TimeSpan.Zero)
             {
@@ -365,11 +487,16 @@ public sealed class BackgroundJobService : IBackgroundJobService
         public string ConversationId { get; }
         public BackgroundJobKind Kind { get; }
         public string Title { get; }
+        public bool IsDaemon { get; }
         public Func<string, CancellationToken, Task<bool>>? SendInput { get; }
         public DateTimeOffset StartedAtUtc { get; }
         public DateTimeOffset? FinishedAtUtc { get; private set; }
         public BackgroundJobState State { get; private set; } = BackgroundJobState.Running;
         public bool IsTerminal => State != BackgroundJobState.Running;
+        public bool HasUnnotifiedCompletion
+        {
+            get { lock (_lock) return IsTerminal && !_notified; }
+        }
         public CancellationToken Token => _cts.Token;
         public Task CompletedTask => _completed.Task;
         public Task? RunTask { get; set; }
@@ -479,7 +606,8 @@ public sealed class BackgroundJobService : IBackgroundJobService
                 tail,
                 _summary,
                 CanSendInput: !IsTerminal && SendInput != null,
-                Notified: _notified);
+                Notified: _notified,
+                IsDaemon: IsDaemon);
         }
     }
 }

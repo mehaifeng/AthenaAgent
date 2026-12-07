@@ -92,6 +92,18 @@ internal static class AgentLoopHeadlessTests
             Check(all.Length >= 53, $"expected >= 53 total registered tools, got {all.Length}");
             Check(fullCoreBytes < fullAllBytes * 0.5, $"expected >50% schema byte reduction, got {reductionPct:F1}%");
 
+            // Schema 契约澄清校验（write_system_file 自动建目录、dispatch_subagents 顶层 background、execute_terminal_command isDaemon）。
+            var writeTool = core.First(t => t.FunctionName == "write_system_file");
+            Check(writeTool.FunctionDescription.Contains("Parent directories are created automatically", StringComparison.Ordinal),
+                "write_system_file description must state parent directories are created automatically");
+            var subTool = core.First(t => t.FunctionName == "dispatch_subagents");
+            Check(subTool.FunctionDescription.Contains("top-level background=true", StringComparison.OrdinalIgnoreCase)
+                  && subTool.FunctionParameters.ToString().Contains("TOP-LEVEL boolean", StringComparison.Ordinal),
+                "dispatch_subagents schema must clarify top-level background parameter");
+            var termTool = core.First(t => t.FunctionName == "execute_terminal_command");
+            Check(termTool.FunctionParameters.ToString().Contains("\"isDaemon\"", StringComparison.Ordinal),
+                "execute_terminal_command schema must expose isDaemon boolean parameter");
+
             // 确定性排序：连续两次快照字节完全一致，保护前缀缓存。
             var coreAgain = reg.GetToolDefinitions().Cast<ChatTool>().ToArray();
             Check(core.Select(t => t.FunctionName).SequenceEqual(coreAgain.Select(t => t.FunctionName), StringComparer.Ordinal),

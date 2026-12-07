@@ -349,7 +349,8 @@ public class FunctionRegistry : IFunctionRegistry
             "Commands that duplicate a dedicated tool are refused with the tool to use instead: ls/dir, cat/type/less/more, " +
             "grep/findstr/rg, cp/mv, mkdir and rm/del all have first-class equivalents that page their output and stay inside " +
             "the context budget. Composite work (pipes, redirection, several commands) belongs here via a shell (e.g. bash -c). " +
-            "Pass waitForExit=false or backgroundOnTimeout=true to detach long-running/interactive processes into manage_background_jobs (supports status, wait, send_input, and stop).",
+            "Pass waitForExit=false or backgroundOnTimeout=true to detach long-running/interactive processes into manage_background_jobs. " +
+            "Non-daemon background jobs automatically wake you with <background_job_completed> when you end your reply with no tool calls — do not poll status or run sleep. Set isDaemon=true for indefinite processes (dev servers, watchers, tunnels).",
             new
             {
                 type = "object",
@@ -361,7 +362,8 @@ public class FunctionRegistry : IFunctionRegistry
                     waitForExit = new { type = "boolean", description = "If true (default), waits for completion. Set to false to detach immediately as a background job (returns jobId for manage_background_jobs).", @default = true },
                     timeoutSeconds = new { type = "integer", minimum = 1, maximum = 1800, description = "Timeout in seconds when waitForExit=true.", @default = 300 },
                     resetSession = new { type = "boolean", description = "When true, terminates and recreates the conversation's persistent shell session before executing.", @default = false },
-                    backgroundOnTimeout = new { type = "boolean", description = "When true and waitForExit=true hits timeoutSeconds, detaches the running command into manage_background_jobs instead of terminating it.", @default = false }
+                    backgroundOnTimeout = new { type = "boolean", description = "When true and waitForExit=true hits timeoutSeconds, detaches the running command into manage_background_jobs instead of terminating it.", @default = false },
+                    isDaemon = new { type = "boolean", description = "When true on a backgrounded command, marks it as an indefinite support process (e.g. dev server, watcher, tunnel) so the turn finishes normally instead of suspending for exit.", @default = false }
                 },
                 required = new[] { "command" }
             });
@@ -525,7 +527,7 @@ public class FunctionRegistry : IFunctionRegistry
         RegisterFunction("dispatch_subagents", subAgentFunctions.DispatchSubagentsAsync,
             "Delegates independent subtasks to isolated sub-agents, subject to the configured parallelism limit. " +
             "By default (background=false), runs 2–8 subtasks synchronously and returns their combined concise summaries. " +
-            "Pass background=true to launch 1–8 subtasks asynchronously and immediately get a jobId (track with manage_background_jobs; completion notifications also arrive automatically at the next tool boundary). " +
+            "Pass top-level background=true (e.g. {\"tasks\":[...],\"background\":true}; NEVER inside tasks[] items) to launch 1–8 subtasks asynchronously and immediately get a jobId — after finishing any other independent work, simply end your reply with no tool calls to wait reactively for automatic <background_job_completed> resumption (do not poll status in a loop). " +
             "Each task's 'instruction' MUST be complete and self-contained, because the sub-agent cannot see this conversation. Sub-agents cannot themselves dispatch further sub-agents.",
             new
             {
@@ -535,7 +537,7 @@ public class FunctionRegistry : IFunctionRegistry
                     tasks = new
                     {
                         type = "array",
-                        description = "Independent subtasks (2–8 when background=false; 1–8 when background=true). Items may queue when the batch exceeds SubAgents.MaxParallel.",
+                        description = "Independent subtasks (2–8 when top-level background=false; 1–8 when top-level background=true). Each element accepts ONLY title, agent_type, and instruction (do NOT place 'background' inside a task object). Items may queue when the batch exceeds SubAgents.MaxParallel.",
                         minItems = 1,
                         maxItems = 8,
                         items = new
@@ -554,7 +556,7 @@ public class FunctionRegistry : IFunctionRegistry
                     {
                         type = "boolean",
                         @default = false,
-                        description = "When true, detaches the batch as a non-blocking background job and returns jobId immediately (allows 1–8 tasks)."
+                        description = "TOP-LEVEL boolean on dispatch_subagents (not inside tasks[] elements). When true, detaches the batch as a non-blocking background job and returns jobId immediately (allows 1–8 tasks)."
                     }
                 },
                 required = new[] { "tasks" }
@@ -563,14 +565,15 @@ public class FunctionRegistry : IFunctionRegistry
         if (backgroundJobFunctions is not null)
         {
             RegisterFunction("manage_background_jobs", backgroundJobFunctions.ManageBackgroundJobsAsync,
-                "Lists, inspects, waits on (up to 60s), sends input to, or stops non-blocking background terminal commands and background sub-agent batches belonging to the current conversation.",
+                "Lists, inspects, waits on (up to 60s), sends input to, or stops non-blocking background terminal commands and background sub-agent batches belonging to the current conversation. " +
+                "Prefer ending your reply with no tool calls to wait reactively for automatic <background_job_completed> resumption instead of polling 'status' in a loop.",
                 new
                 {
                     type = "object",
                     properties = new
                     {
                         action = new { type = "string", @enum = new[] { "list", "status", "wait", "send_input", "stop" }, description = "Operation to perform. 'list', 'status', and 'wait' are read-only; 'send_input' and 'stop' are approval-gated." },
-                        jobId = new { type = "string", minLength = 1, maxLength = 128, description = "Target background job ID (required for status, wait, send_input, stop)." },
+                        jobId = new { type = "string", minLength = 1, maxLength = 128, description = "Target background job ID (required for status, send_input, stop; optional for wait — omit to wait for any running non-daemon job)." },
                         waitSeconds = new { type = "integer", minimum = 1, maximum = BackgroundJobFunctions.MaxWaitSeconds, @default = BackgroundJobFunctions.DefaultWaitSeconds, description = "Bounded wait duration in seconds for action='wait' (1–60)." },
                         input = new { type = "string", maxLength = 32768, description = "UTF-8 text to write to a background interactive terminal session for action='send_input' (include '\\n' if submitting a line)." }
                     },
@@ -744,7 +747,7 @@ public class FunctionRegistry : IFunctionRegistry
             });
 
         RegisterFunction("write_system_file", fileSystemFunctions.WriteSystemFileAsync,
-            "Creates a new file or fully overwrites an existing one. Only use this for new files or when replacing the entire content. For partial edits to existing files, use modify_system_file instead.",
+            "Creates a new file or fully overwrites an existing one. Parent directories are created automatically — do not call create_directory beforehand. Only use this for new files or when replacing the entire content. For partial edits to existing files, use modify_system_file instead.",
             new
             {
                 type = "object",

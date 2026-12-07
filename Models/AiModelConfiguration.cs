@@ -163,7 +163,7 @@ public enum ModelCapability
     Speech
 }
 
-/// <summary>某个业务角色使用的 Provider 和模型。</summary>
+/// <summary>某个业务角色使用的 Provider、模型及可选独立推理强度覆写。</summary>
 public partial class ModelRoleSettings : ObservableObject
 {
     [ObservableProperty]
@@ -171,6 +171,14 @@ public partial class ModelRoleSettings : ObservableObject
 
     [ObservableProperty]
     private string _model = string.Empty;
+
+    /// <summary>
+    /// 可选的角色级推理强度覆写；为 <c>null</c> 时沿用模型元数据 profile（子代理默认保持 <see cref="ReasoningEffort.Auto"/>）。
+    /// 用于避免全角色共用同一推理模型且主对话设为 Max 时，Approval 等辅助角色被迫继承过高思考强度。
+    /// </summary>
+    [ObservableProperty]
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    private ReasoningEffort? _reasoningEffort;
 }
 
 /// <summary>

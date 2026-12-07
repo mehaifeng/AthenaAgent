@@ -1196,7 +1196,8 @@ public partial class App : Application, IAsyncDisposable
         services.AddSingleton<BackgroundJobFunctions>(sp =>
             new BackgroundJobFunctions(
                 sp.GetRequiredService<IBackgroundJobService>(),
-                sp.GetRequiredService<IConversationSessionAccessor>()));
+                sp.GetRequiredService<IConversationSessionAccessor>(),
+                sp.GetRequiredService<ConversationExecutionCoordinator>()));
 
         services.AddSingleton<SubAgentFunctions>(sp =>
         {
@@ -1523,7 +1524,8 @@ public partial class App : Application, IAsyncDisposable
                 compressionValidator,
                 contextPolicyProvider,
                 sp.GetRequiredService<Athena.UI.Services.AgentLoop.AgentLoopEngine>(),
-                sp.GetRequiredService<IBackgroundJobService>());
+                sp.GetRequiredService<IBackgroundJobService>(),
+                sp.GetRequiredService<ConversationExecutionCoordinator>());
             return service;
         });
 

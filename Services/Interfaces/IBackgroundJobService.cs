@@ -28,7 +28,8 @@ public interface IBackgroundJobService : IAsyncDisposable
         string title,
         Func<IBackgroundJobSink, CancellationToken, Task<BackgroundJobCompletion>> runner,
         Func<string, CancellationToken, Task<bool>>? sendInput = null,
-        TimeSpan? timeout = null);
+        TimeSpan? timeout = null,
+        bool isDaemon = false);
 
     /// <summary>列举指定会话（或全部会话）的活动与近期已完成任务快照。</summary>
     IReadOnlyList<BackgroundJobSnapshot> ListJobs(string? conversationId = null);
@@ -61,4 +62,21 @@ public interface IBackgroundJobService : IAsyncDisposable
     /// 注意：回注模型时必须标记 <c>IsUserAuthored = false</c>，绝不写入 <c>ApprovalUserRequests</c>。
     /// </summary>
     IReadOnlyList<BackgroundJobSnapshot> DequeueCompletedNotifications(string conversationId);
+
+    /// <summary>
+    /// 探测指定会话是否存在需要事件驱动唤醒的任务：运行中的非守护任务，或已终结但尚未出队通知的任务。
+    /// 仅运行 <c>IsDaemon = true</c> 守护进程时返回 <c>false</c>，避免主对话回合被永久挂起。
+    /// </summary>
+    bool HasPendingWakeupJobs(string conversationId);
+
+    /// <summary>
+    /// 挂起等待指定会话中任意非守护后台任务完成（或已有未通知的终结任务）；
+    /// 首个任务完成后，若仍有同会话其他运行中的非守护任务，额外合批等待至多 <paramref name="coalesceWindow"/>。
+    /// 无可等待任务或达到 <paramref name="timeout"/> 时返回 <c>false</c>；取消令牌触发时抛出 <see cref="OperationCanceledException"/>。
+    /// </summary>
+    Task<bool> WaitForNextCompletionAsync(
+        string conversationId,
+        TimeSpan? timeout,
+        TimeSpan coalesceWindow,
+        CancellationToken cancellationToken);
 }

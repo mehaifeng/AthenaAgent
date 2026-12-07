@@ -407,15 +407,18 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                     if (!detachedSession.IsRunning || completedTcs.Task.IsCompleted) return false;
                     await detachedSession.WriteAsync(Encoding.UTF8.GetBytes(text), inputCt).ConfigureAwait(false);
                     return true;
-                });
+                },
+                isDaemon: request.IsDaemon);
 
             // 分离成功：把 slot.Session 置空，下次命令立即开启新持久 PTY（保留最后已知 cwd）。
             slot.Session = null;
             lock (parserLock) initialOutput = parser.GetCurrentOutput();
 
-            var note = timedOut
-                ? $"Command timed out after {request.TimeoutSeconds}s and moved to background job '{jobSnap.JobId}'. Use manage_background_jobs(status/wait/send_input/stop) to monitor or interact."
-                : $"Command started in background job '{jobSnap.JobId}'. Use manage_background_jobs(status/wait/send_input/stop) to monitor or interact.";
+            var note = request.IsDaemon
+                ? $"Daemon command started in background job '{jobSnap.JobId}'. It stays running after this turn finishes; use manage_background_jobs(status/send_input/stop) to manage it."
+                : timedOut
+                    ? $"Command timed out after {request.TimeoutSeconds}s and moved to background job '{jobSnap.JobId}'. Continue independent work or end your reply with no tool calls to wait reactively for automatic <background_job_completed> resumption (do not poll status in a loop)."
+                    : $"Command started in background job '{jobSnap.JobId}'. Continue independent work or end your reply with no tool calls to wait reactively for automatic <background_job_completed> resumption (do not poll status in a loop).";
             return new AgentShellCommandResult(
                 IsSuccess: true,
                 ExitCode: 0,

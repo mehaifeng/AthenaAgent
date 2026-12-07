@@ -296,23 +296,103 @@ public sealed class AgentLoopEngine
                         Failure: new ChatTurnFailure(interruption, Category: null));
                 }
 
-                if (!string.IsNullOrWhiteSpace(finalContent) || reasoningContent != null)
+                var assistantRecorded = false;
+                void RecordAssistantReplyOnce()
                 {
-                    if (policy.TrackContextMessages)
+                    if (assistantRecorded) return;
+                    assistantRecorded = true;
+                    if (!string.IsNullOrWhiteSpace(finalContent) || reasoningContent != null)
                     {
-                        context.AddAssistantMessage(finalContent, reasoningContent: reasoningContent);
-                    }
-                    if (policy.EmitFinalReasoningMessage && reasoningContent != null)
-                    {
-                        sink.OnMessageAdded(new Models.ChatMessage
+                        if (policy.TrackContextMessages)
                         {
-                            Role = "assistant",
-                            ReasoningContent = reasoningContent,
-                            Timestamp = DateTime.Now
-                        });
+                            context.AddAssistantMessage(finalContent, reasoningContent: reasoningContent);
+                        }
+                        if (policy.EmitFinalReasoningMessage && reasoningContent != null)
+                        {
+                            sink.OnMessageAdded(new Models.ChatMessage
+                            {
+                                Role = "assistant",
+                                ReasoningContent = reasoningContent,
+                                Timestamp = DateTime.Now
+                            });
+                        }
                     }
                 }
 
+                // —— 档位 A：无工具调用出口的事件驱动被动唤醒 ——
+                // 若模型在发起非守护后台任务后结束本轮，先释放模型槽位挂起等待完成通知（或用户 Steer），
+                // 收到后沿既有 BoundaryInjector（IsUserAuthored=false 安全边界）回注并继续下一轮。
+                if (policy.EnableBackgroundJobWakeup
+                    && !cancellationToken.IsCancellationRequested
+                    && request.BoundaryInjector is not null)
+                {
+                    var wakeupMessages = request.BoundaryInjector.DequeueBoundaryMessages();
+                    while (wakeupMessages.Count == 0
+                           && !cancellationToken.IsCancellationRequested
+                           && request.HasPendingIdleWakeup?.Invoke() == true
+                           && request.WaitForIdleWakeupAsync is not null)
+                    {
+                        RecordAssistantReplyOnce();
+                        var waitSpan = executionTimeline?.Begin(
+                            ExecutionTimelineLane.System,
+                            ExecutionTimelineKind.ToolQueue,
+                            "background_job_wait",
+                            round: iteration) ?? 0;
+                        bool woke;
+                        try
+                        {
+                            woke = await request.WaitForIdleWakeupAsync(cancellationToken);
+                            executionTimeline?.End(waitSpan, ExecutionTimelineState.Succeeded);
+                        }
+                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                        {
+                            executionTimeline?.End(waitSpan, ExecutionTimelineState.Cancelled);
+                            throw;
+                        }
+                        catch
+                        {
+                            executionTimeline?.End(waitSpan, ExecutionTimelineState.Failed);
+                            throw;
+                        }
+
+                        wakeupMessages = request.BoundaryInjector.DequeueBoundaryMessages();
+                        if (!woke && wakeupMessages.Count == 0)
+                        {
+                            break;
+                        }
+                    }
+
+                    if (wakeupMessages.Count > 0)
+                    {
+                        RecordAssistantReplyOnce();
+                        if (!string.IsNullOrWhiteSpace(finalContent))
+                        {
+                            messages.Add(new AssistantChatMessage(finalContent));
+                        }
+
+                        var hadUserSteer = ApplyBoundaryMessages(
+                            wakeupMessages,
+                            request.BoundaryInjector,
+                            policy,
+                            context,
+                            messages,
+                            ref delegatedTask,
+                            ref repeatedToolFailures,
+                            ref executionTimeline);
+
+                        // 用户 Steer 会切分到新气泡；纯后台唤醒仍在同一可见气泡续写，补空行避免过渡句与结论粘连。
+                        if (!hadUserSteer && !string.IsNullOrWhiteSpace(finalContent))
+                        {
+                            await sink.OnTextDeltaAsync("\n\n", cancellationToken);
+                        }
+
+                        Log.Information("Resumed turn reactively after {Count} boundary notification(s) at idle boundary (iteration={Iteration})",
+                            wakeupMessages.Count, iteration);
+                        continue;
+                    }
+                }
+
+                RecordAssistantReplyOnce();
                 return new AgentLoopOutcome(true, finalContent, reasoningContent, iteration);
             }
 
@@ -356,40 +436,62 @@ public sealed class AgentLoopEngine
                 var boundaryMessages = request.BoundaryInjector.DequeueBoundaryMessages();
                 if (boundaryMessages.Count > 0)
                 {
-                    var shouldResetFailureGuard = false;
-                    var refreshDelegatedTask = false;
-                    foreach (var boundary in boundaryMessages)
-                    {
-                        if (policy.TrackContextMessages)
-                        {
-                            context.AddUserMessage(
-                                boundary.Content,
-                                boundary.Timestamp,
-                                id: boundary.Id,
-                                isUserAuthored: boundary.IsUserAuthored);
-                        }
-
-                        messages.Add(new UserChatMessage(boundary.WireText ?? boundary.Content));
-                        if (boundary.IsUserAuthored) refreshDelegatedTask = true;
-                        if (boundary.ResetFailureGuard) shouldResetFailureGuard = true;
-
-                        executionTimeline = request.BoundaryInjector.OnBoundaryMessageInjected(boundary, executionTimeline);
-                    }
-
-                    if (refreshDelegatedTask)
-                    {
-                        delegatedTask = ToolApprovalContext.DescribeTask(context.ApprovalUserRequests);
-                    }
-
-                    if (shouldResetFailureGuard)
-                    {
-                        repeatedToolFailures = new RepeatedToolFailureGuard(policy.IdenticalToolFailureLimit);
-                    }
-
+                    ApplyBoundaryMessages(
+                        boundaryMessages,
+                        request.BoundaryInjector,
+                        policy,
+                        context,
+                        messages,
+                        ref delegatedTask,
+                        ref repeatedToolFailures,
+                        ref executionTimeline);
                     Log.Information("Injected {Count} boundary message(s) at tool round boundary", boundaryMessages.Count);
                 }
             }
         }
+    }
+
+    private static bool ApplyBoundaryMessages(
+        IReadOnlyList<AgentLoopBoundaryMessage> boundaryMessages,
+        IBoundaryMessageInjector injector,
+        AgentLoopPolicy policy,
+        ConversationContext context,
+        List<OpenAI.Chat.ChatMessage> messages,
+        ref string? delegatedTask,
+        ref RepeatedToolFailureGuard repeatedToolFailures,
+        ref ExecutionTimeline.ExecutionTimelineCollector? executionTimeline)
+    {
+        var shouldResetFailureGuard = false;
+        var refreshDelegatedTask = false;
+        foreach (var boundary in boundaryMessages)
+        {
+            if (policy.TrackContextMessages)
+            {
+                context.AddUserMessage(
+                    boundary.Content,
+                    boundary.Timestamp,
+                    id: boundary.Id,
+                    isUserAuthored: boundary.IsUserAuthored);
+            }
+
+            messages.Add(new UserChatMessage(boundary.WireText ?? boundary.Content));
+            if (boundary.IsUserAuthored) refreshDelegatedTask = true;
+            if (boundary.ResetFailureGuard) shouldResetFailureGuard = true;
+
+            executionTimeline = injector.OnBoundaryMessageInjected(boundary, executionTimeline);
+        }
+
+        if (refreshDelegatedTask)
+        {
+            delegatedTask = ToolApprovalContext.DescribeTask(context.ApprovalUserRequests);
+        }
+
+        if (shouldResetFailureGuard)
+        {
+            repeatedToolFailures = new RepeatedToolFailureGuard(policy.IdenticalToolFailureLimit);
+        }
+
+        return refreshDelegatedTask;
     }
 
     /// <summary>

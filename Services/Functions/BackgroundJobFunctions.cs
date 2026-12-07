@@ -14,16 +14,20 @@ public sealed class BackgroundJobFunctions
 {
     public const int DefaultWaitSeconds = 15;
     public const int MaxWaitSeconds = 60;
+    private static readonly TimeSpan DefaultCoalesceWindow = TimeSpan.FromMilliseconds(150);
 
     private readonly IBackgroundJobService _jobService;
     private readonly IConversationSessionAccessor? _sessionAccessor;
+    private readonly ConversationExecutionCoordinator? _executionCoordinator;
 
     public BackgroundJobFunctions(
         IBackgroundJobService jobService,
-        IConversationSessionAccessor? sessionAccessor = null)
+        IConversationSessionAccessor? sessionAccessor = null,
+        ConversationExecutionCoordinator? executionCoordinator = null)
     {
         _jobService = jobService ?? throw new ArgumentNullException(nameof(jobService));
         _sessionAccessor = sessionAccessor;
+        _executionCoordinator = executionCoordinator;
     }
 
     public async Task<FunctionResult> ManageBackgroundJobsAsync(
@@ -58,6 +62,7 @@ public sealed class BackgroundJobFunctions
                         state = j.State.ToString(),
                         exitCode = j.ExitCode,
                         canSendInput = j.CanSendInput,
+                        isDaemon = j.IsDaemon,
                         startedAtUtc = j.StartedAtUtc,
                         finishedAtUtc = j.FinishedAtUtc,
                         summary = j.Summary
@@ -77,10 +82,40 @@ public sealed class BackgroundJobFunctions
 
             case "wait":
             {
-                if (string.IsNullOrWhiteSpace(jobId))
-                    return FunctionResult.FailureResult("'jobId' is required for action 'wait'.");
                 var secs = Math.Clamp(waitSeconds ?? DefaultWaitSeconds, 1, MaxWaitSeconds);
-                var snap = await _jobService.WaitForJobAsync(jobId, TimeSpan.FromSeconds(secs), ct, convId);
+                if (string.IsNullOrWhiteSpace(jobId))
+                {
+                    if (string.IsNullOrWhiteSpace(convId))
+                        return FunctionResult.FailureResult("'jobId' is required when no active conversation scope is present.");
+
+                    Task<bool> WaitAnyAsync() => _jobService.WaitForNextCompletionAsync(
+                        convId, TimeSpan.FromSeconds(secs), DefaultCoalesceWindow, ct);
+                    var woke = _executionCoordinator != null
+                        ? await _executionCoordinator.RunWithoutModelSlotAsync(convId, WaitAnyAsync, ct)
+                        : await WaitAnyAsync();
+
+                    var jobs = _jobService.ListJobs(convId);
+                    var runningCount = jobs.Count(j => !j.IsTerminal);
+                    var nonDaemonRunning = jobs.Count(j => !j.IsTerminal && !j.IsDaemon);
+                    var summaryMsg = woke
+                        ? $"Background job completion observed ({runningCount} still running, {nonDaemonRunning} non-daemon)."
+                        : nonDaemonRunning == 0
+                            ? $"No non-daemon running background jobs to wait for ({runningCount} daemon job(s) active)."
+                            : $"No background job finished within {secs}s ({nonDaemonRunning} non-daemon still running).";
+                    return FunctionResult.SuccessResult(summaryMsg, new
+                    {
+                        wokeOnCompletion = woke,
+                        running = runningCount,
+                        runningNonDaemon = nonDaemonRunning,
+                        jobs = jobs.Select(ProjectDetail).ToArray()
+                    });
+                }
+
+                Task<Models.BackgroundJobSnapshot?> WaitOneAsync() =>
+                    _jobService.WaitForJobAsync(jobId, TimeSpan.FromSeconds(secs), ct, convId);
+                var snap = _executionCoordinator != null
+                    ? await _executionCoordinator.RunWithoutModelSlotAsync(convId, WaitOneAsync, ct)
+                    : await WaitOneAsync();
                 if (snap == null)
                     return FunctionResult.FailureResult($"Background job '{jobId}' was not found in the current conversation.");
                 var msg = snap.IsTerminal
@@ -125,6 +160,7 @@ public sealed class BackgroundJobFunctions
         state = snap.State.ToString(),
         exitCode = snap.ExitCode,
         canSendInput = snap.CanSendInput,
+        isDaemon = snap.IsDaemon,
         startedAtUtc = snap.StartedAtUtc,
         finishedAtUtc = snap.FinishedAtUtc,
         summary = snap.Summary,

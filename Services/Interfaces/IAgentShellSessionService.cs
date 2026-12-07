@@ -15,7 +15,8 @@ public sealed record AgentShellCommandRequest(
     bool WaitForExit,
     int TimeoutSeconds,
     bool ResetSession,
-    bool BackgroundOnTimeout);
+    bool BackgroundOnTimeout,
+    bool IsDaemon = false);
 
 /// <summary>单次持久 PTY 终端命令执行结果。</summary>
 public sealed record AgentShellCommandResult(

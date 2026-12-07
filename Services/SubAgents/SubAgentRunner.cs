@@ -68,9 +68,11 @@ public sealed class SubAgentRunner
     {
         var preset = SubAgentTypes.Resolve(task.AgentType);
         var config = _configService.Load();
-        // Leave reasoning effort at the provider default for sub-agent calls; auxiliary role sends no temperature.
-        var effective = OpenAiModelRuntimeFactory.Resolve(config, AiModelRole.SubAgent)
-            with { Effort = ReasoningEffort.Auto };
+        // Default sub-agent reasoning effort to provider default (Auto) unless explicitly overridden on the SubAgent role; auxiliary role sends no temperature.
+        var resolvedSubAgent = OpenAiModelRuntimeFactory.Resolve(config, AiModelRole.SubAgent);
+        var effective = config.AiModels.SubAgent.ReasoningEffort.HasValue
+            ? resolvedSubAgent
+            : resolvedSubAgent with { Effort = ReasoningEffort.Auto };
         var providerId = config.AiModels.SubAgent.ProviderId ?? "subagent";
 
         _logger.Information(

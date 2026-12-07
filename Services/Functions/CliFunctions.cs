@@ -71,7 +71,8 @@ public class CliFunctions
         bool waitForExit = true,
         int? timeoutSeconds = null,
         bool resetSession = false,
-        bool backgroundOnTimeout = false)
+        bool backgroundOnTimeout = false,
+        bool isDaemon = false)
     {
         try
         {
@@ -100,7 +101,8 @@ public class CliFunctions
                 WaitForExit: waitForExit,
                 TimeoutSeconds: timeoutSeconds ?? DefaultTimeoutSeconds,
                 ResetSession: resetSession,
-                BackgroundOnTimeout: backgroundOnTimeout);
+                BackgroundOnTimeout: backgroundOnTimeout,
+                IsDaemon: isDaemon);
 
             var result = await _shellSessions.ExecuteAsync(req, cancellationToken);
             var maxChars = _configService.Load().MaxTerminalOutputChars;
@@ -123,6 +125,7 @@ public class CliFunctions
                     cwd = result.WorkingDirectory,
                     sessionReset = result.SessionReset,
                     backgrounded = true,
+                    isDaemon,
                     jobId = result.JobId
                 });
             }

@@ -32,7 +32,8 @@ public sealed record BackgroundJobSnapshot(
     string OutputTail,
     string Summary,
     bool CanSendInput,
-    bool Notified)
+    bool Notified,
+    bool IsDaemon = false)
 {
     public bool IsTerminal => State is not BackgroundJobState.Running;
 }

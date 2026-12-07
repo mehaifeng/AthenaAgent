@@ -86,7 +86,7 @@ public class SubAgentFunctions
 
                 _logger.Information("dispatch_subagents started in background: JobId={JobId}, Count={Count}", snapshot.JobId, tasks.Length);
                 return FunctionResult.SuccessResult(
-                    $"Started {tasks.Length} background sub-agent task(s) (jobId={snapshot.JobId}). Continue other work or check progress with manage_background_jobs; a completion notification will be delivered automatically at the next tool boundary.",
+                    $"Started {tasks.Length} background sub-agent task(s) (jobId={snapshot.JobId}). Continue any independent work, or end your reply with no tool calls to wait reactively — you will be automatically resumed with <background_job_completed> when finished (do not poll status in a loop).",
                     new
                     {
                         jobId = snapshot.JobId,

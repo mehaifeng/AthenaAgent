@@ -276,6 +276,9 @@ var tests = new (string Name, Func<Task> Run)[]
     ("agent-loop: BackgroundJobService enforces per-conversation caps, FIFO pruning, one-shot dequeue, and isolation", TestBackgroundJobServiceLifecycleCapsAndIsolationAsync),
     ("agent-loop: dispatch_subagents(background=true) detaches from turnCt and manage_background_jobs enforces read-only classification", TestBackgroundSubAgentDispatchAndRiskClassificationAsync),
     ("agent-loop: BackgroundJobBoundaryInjector never contaminates ApprovalUserRequests or delegatedTask", TestBackgroundJobBoundaryNotificationNeverEntersApprovalUserRequestsAsync),
+    ("agent-loop: per-role ReasoningEffort overrides model profile with null-omitting JSON and policy revision invalidation", TestPerRoleReasoningEffortOverrideAsync),
+    ("agent-loop: BackgroundJobService reactive wakeup coalesces completions, skips daemons, and releases model slot on wait", TestBackgroundJobServiceWakeupCoalescingDaemonAndSlotReleaseAsync),
+    ("agent-loop: AgentLoopEngine idle !hasToolCalls suspends reactively, preserves IsUserAuthored=false, and cancels cleanly", TestAgentLoopIdleReactiveWakeupAndCancellationAsync),
     ("agent-shell: ShellCommandFraming POSIX/PowerShell split sentinels, heredoc wrap, 1-byte streaming parse, and spoof immunity", TestShellCommandFramingAndStreamingParserAsync),
     ("agent-shell: persistent shell live cwd sensitive detection, shell_working_directory evidence, and state-mutation classification", TestPersistentShellRiskClassificationAndEvidenceAsync),
     ("agent-shell: real Linux bash PTY persistence, resetSession, long payload, Ctrl+C, background detach + send_input + stop, and sub-agent cleanup", TestPersistentPtyShellRealLinuxIntegrationAsync)

@@ -63,6 +63,8 @@ public class OpenAIChatService : IChatService
     private readonly IContextPolicyProvider? _contextPolicyProvider;
     private readonly AgentLoopEngine _loopEngine;
     private readonly IBackgroundJobService? _backgroundJobService;
+    private readonly ConversationExecutionCoordinator? _executionCoordinator;
+    private static readonly TimeSpan BackgroundWakeupCoalesceWindow = TimeSpan.FromMilliseconds(150);
     private AppConfig _config;
     private OpenAIClient? _client;
     private ChatClient? _chatClient;
@@ -94,7 +96,8 @@ public class OpenAIChatService : IChatService
         ICompressionValidator? compressionValidator = null,
         IContextPolicyProvider? contextPolicyProvider = null,
         AgentLoopEngine? loopEngine = null,
-        IBackgroundJobService? backgroundJobService = null)
+        IBackgroundJobService? backgroundJobService = null,
+        ConversationExecutionCoordinator? executionCoordinator = null)
     {
         _config = config;
         _clientIdentity = OpenAiModelRuntimeFactory.ComputeClientIdentity(
@@ -122,6 +125,7 @@ public class OpenAIChatService : IChatService
             new ContextBudgetOrchestrator(_compressionPlanner, _compressionCandidateGenerator, _compressionValidator),
             new ModelStreamExecutor(_providerErrorClassifier));
         _backgroundJobService = backgroundJobService;
+        _executionCoordinator = executionCoordinator;
         InitializeClient();
     }
 
@@ -655,7 +659,8 @@ public class OpenAIChatService : IChatService
         DefaultEmptyArgumentsToEmptyObject = false,
         SwallowToolExceptions = false,
         ReportContentlessInterruption = true,
-        EmitFinalReasoningMessage = true
+        EmitFinalReasoningMessage = true,
+        EnableBackgroundJobWakeup = true
     };
 
     private async IAsyncEnumerable<string> ProcessStreamAsync(
@@ -740,6 +745,12 @@ public class OpenAIChatService : IChatService
             InitialDelegatedTask = delegatedTask,
             ExecutionTimeline = executionTimeline,
             BoundaryInjector = boundaryInjector,
+            HasPendingIdleWakeup = _backgroundJobService != null && !string.IsNullOrWhiteSpace(context.ConversationId)
+                ? () => (steerHooks?.HasPendingSteer() == true) || _backgroundJobService.HasPendingWakeupJobs(context.ConversationId)
+                : null,
+            WaitForIdleWakeupAsync = _backgroundJobService != null && !string.IsNullOrWhiteSpace(context.ConversationId)
+                ? waitCt => WaitForIdleBackgroundOrSteerAsync(_backgroundJobService, context.ConversationId, steerHooks, waitCt)
+                : null,
             SkipCompressionToken = skipCompressionToken,
             HasExternalCompressionCommitter = onCompressionTransition != null,
             HasToolResultsClearedListener = onToolResultsCleared != null,
@@ -798,6 +809,67 @@ public class OpenAIChatService : IChatService
                 await runTask;
             }
         }
+    }
+
+    private Task<bool> WaitForIdleBackgroundOrSteerAsync(
+        IBackgroundJobService jobService,
+        string conversationId,
+        ChatTurnSteerHooks? steerHooks,
+        CancellationToken cancellationToken)
+    {
+        async Task<bool> WaitCoreAsync()
+        {
+            if (steerHooks?.HasPendingSteer() == true)
+                return true;
+
+            if (steerHooks == null)
+            {
+                return await jobService.WaitForNextCompletionAsync(
+                    conversationId,
+                    timeout: null,
+                    coalesceWindow: BackgroundWakeupCoalesceWindow,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var jobTask = jobService.WaitForNextCompletionAsync(
+                conversationId,
+                timeout: null,
+                coalesceWindow: BackgroundWakeupCoalesceWindow,
+                linkedCts.Token);
+            var steerTask = PollSteerArrivalAsync(steerHooks, linkedCts.Token);
+
+            var winner = await Task.WhenAny(jobTask, steerTask).ConfigureAwait(false);
+            linkedCts.Cancel();
+            try
+            {
+                await Task.WhenAll(jobTask, steerTask).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Expected cancellation of the losing wait branch.
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (winner == steerTask && steerTask.IsCompletedSuccessfully && steerTask.Result)
+                return true;
+            return jobTask.IsCompletedSuccessfully && jobTask.Result;
+        }
+
+        return _executionCoordinator != null
+            ? _executionCoordinator.RunWithoutModelSlotAsync(conversationId, WaitCoreAsync, cancellationToken)
+            : WaitCoreAsync();
+    }
+
+    private static async Task<bool> PollSteerArrivalAsync(ChatTurnSteerHooks steerHooks, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            if (steerHooks.HasPendingSteer())
+                return true;
+            await Task.Delay(100, ct).ConfigureAwait(false);
+        }
+        return false;
     }
 
     private IDisposable EnterMainChatToolScope(
@@ -957,7 +1029,8 @@ public class OpenAIChatService : IChatService
                 # Tool Calling Policy
 
                 Use the registered tools directly when they are needed. Do not invent tool results and do not render tool calls as text.
-                For specialized capabilities outside the core tool list (Office documents/spreadsheets/presentations, scheduled tasks, image generation, computer use, config, and external MCP servers), discover them via `search_tools`, fetch up to 8 schemas at once via `get_tool_schema`, and execute them via `invoke_tool`.
+                For specialized capabilities outside the core tool list (Office documents/spreadsheets/presentations, scheduled tasks, image generation, computer use, config, and external MCP servers), discover them via a single broad `search_tools` call, fetch up to 8 schemas at once via `get_tool_schema`, and execute them via `invoke_tool`.
+                After starting non-daemon background commands (`waitForExit=false`) or background sub-agents (`dispatch_subagents` with top-level `background=true`), finish any independent work first, then end your reply with no tool calls to wait reactively — you will be automatically resumed with `<background_job_completed>`. Do not poll `manage_background_jobs(status)` or run shell `sleep` in a loop. Set `isDaemon=true` only for indefinite support processes (dev servers, watchers, tunnels).
                 """);
         }
         baseSystemParts.Add(persona);
@@ -1287,7 +1360,7 @@ public class OpenAIChatService : IChatService
         {
             builder.AppendLine($"Connected MCP servers: {string.Join(", ", sanitizedServers)}.");
         }
-        builder.AppendLine("Workflow: call `search_tools` (filter by `category`, `query`, `source`, or `server`) → call `get_tool_schema` (1–8 names per batch) → call `invoke_tool(name, arguments)`.");
+        builder.AppendLine("Workflow: make ONE broad `search_tools` call (pass `category` alone to list an entire category, or a single broad `query` — avoid multiple narrow searches across rounds) → ONE batched `get_tool_schema` call (up to 8 tool names at once) → `invoke_tool(name, arguments)`.");
         return builder.ToString().TrimEnd();
     }
 

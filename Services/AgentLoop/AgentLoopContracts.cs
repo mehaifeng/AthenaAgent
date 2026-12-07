@@ -70,6 +70,13 @@ public sealed record AgentLoopPolicy
 
     /// <summary>是否把空工具参数的截断恢复视为单轮迭代计入 MaxIterations。</summary>
     public bool EmitFinalReasoningMessage { get; init; } = true;
+
+    /// <summary>
+    /// 档位 A 单回合内事件驱动唤醒：当模型以无工具调用结束本轮时，若当前会话仍有运行中的非守护后台作业
+    /// （或未出队的完成通知），释放模型并发槽位并挂起等待完成事件后自动续跑，避免主动轮询。
+    /// 仅对主对话启用；子代理与知识库维护默认关闭。
+    /// </summary>
+    public bool EnableBackgroundJobWakeup { get; init; }
 }
 
 /// <summary>步边界注入消息（用户中途 Steer 或后台任务完成通知）。</summary>
@@ -302,6 +309,10 @@ public sealed class AgentLoopRequest
     public string? InitialDelegatedTask { get; init; }
     public ExecutionTimelineCollector? ExecutionTimeline { get; init; }
     public IBoundaryMessageInjector? BoundaryInjector { get; init; }
+    /// <summary>无副作用探测：无工具调用结束本轮时是否存在待唤醒的非守护后台任务或待注入通知。</summary>
+    public Func<bool>? HasPendingIdleWakeup { get; init; }
+    /// <summary>挂起等待下一次后台任务完成或用户 Steer（宿主负责在此期间释放模型并发槽位）。</summary>
+    public Func<CancellationToken, Task<bool>>? WaitForIdleWakeupAsync { get; init; }
     public CancellationToken SkipCompressionToken { get; init; }
     public bool HasExternalCompressionCommitter { get; init; }
     public bool HasToolResultsClearedListener { get; init; }
