@@ -8,6 +8,9 @@ using Serilog;
 using System;
 using System.ClientModel;
 using System.ClientModel.Primitives;
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 // OpenAI SDK Experimental 面（OPENAI001）：本文件直接使用 Responses 类型。
@@ -44,9 +47,20 @@ public sealed class AiToolApprovalEvaluator : IAiToolApprovalEvaluator
         (allow, deny or ask_user), and rationale (one short sentence in the user's language, with no secret values).
         """;
 
+    private const int MaxCachedClients = 16;
+
+    private readonly record struct ClientCacheKey(
+        string BaseUrl,
+        string Model,
+        string ApiKeyHash,
+        int TimeoutSeconds,
+        bool UseResponses);
+
     private readonly OpenAiModelRuntimeFactory _modelFactory;
     private readonly ILogger _logger;
     private readonly PipelineTransport? _transport;
+    private readonly ConcurrentDictionary<ClientCacheKey, ChatClient> _chatClientCache = new();
+    private readonly ConcurrentDictionary<ClientCacheKey, ResponsesClient> _responsesClientCache = new();
 
     public AiToolApprovalEvaluator(OpenAiModelRuntimeFactory modelFactory, ILogger logger)
         : this(modelFactory, logger, transport: null)
@@ -135,7 +149,7 @@ public sealed class AiToolApprovalEvaluator : IAiToolApprovalEvaluator
         string payload,
         CancellationToken cancellationToken)
     {
-        var client = ResponsesCallHelpers.CreateResponsesClient(effective, timeoutSeconds, _transport);
+        var client = GetOrCreateResponsesClient(effective, timeoutSeconds);
         var options = ResponsesCallHelpers.CreateOptions(
             effective,
             SystemPrompt,
@@ -155,11 +169,7 @@ public sealed class AiToolApprovalEvaluator : IAiToolApprovalEvaluator
         string payload,
         CancellationToken cancellationToken)
     {
-        // 与 OpenAiModelRuntimeFactory.CreateChatClient 同一套选项（重试、超时、流清洗），但直接用上面已经解析好的
-        // effective 构造：不再读第二次配置，也就不会与那次解析读到不同的模型。
-        var clientOptions = OpenAiClientOptionsFactory.Create(effective.BaseUrl, timeoutSeconds);
-        if (_transport != null) clientOptions.Transport = _transport;
-        var client = new OpenAIClient(new ApiKeyCredential(effective.ApiKey), clientOptions).GetChatClient(effective.Model);
+        var client = GetOrCreateChatClient(effective, timeoutSeconds);
         var chatOptions = new ChatCompletionOptions
         {
             MaxOutputTokenCount = maxOutputTokens,
@@ -171,5 +181,53 @@ public sealed class AiToolApprovalEvaluator : IAiToolApprovalEvaluator
             chatOptions,
             cancellationToken);
         return ApprovalJudgeOutput.FromChatCompletion(response.Value);
+    }
+
+    private ChatClient GetOrCreateChatClient(EffectiveOpenAiModel effective, int timeoutSeconds)
+    {
+        if (_transport != null)
+        {
+            var clientOptions = OpenAiClientOptionsFactory.Create(effective.BaseUrl, timeoutSeconds);
+            clientOptions.Transport = _transport;
+            return new OpenAIClient(new ApiKeyCredential(effective.ApiKey), clientOptions).GetChatClient(effective.Model);
+        }
+
+        var key = BuildCacheKey(effective, timeoutSeconds, useResponses: false);
+        if (_chatClientCache.Count >= MaxCachedClients && !_chatClientCache.ContainsKey(key))
+        {
+            _chatClientCache.Clear();
+        }
+        return _chatClientCache.GetOrAdd(key, _ =>
+        {
+            var clientOptions = OpenAiClientOptionsFactory.Create(effective.BaseUrl, timeoutSeconds);
+            return new OpenAIClient(new ApiKeyCredential(effective.ApiKey), clientOptions).GetChatClient(effective.Model);
+        });
+    }
+
+    private ResponsesClient GetOrCreateResponsesClient(EffectiveOpenAiModel effective, int timeoutSeconds)
+    {
+        if (_transport != null)
+        {
+            return ResponsesCallHelpers.CreateResponsesClient(effective, timeoutSeconds, _transport);
+        }
+
+        var key = BuildCacheKey(effective, timeoutSeconds, useResponses: true);
+        if (_responsesClientCache.Count >= MaxCachedClients && !_responsesClientCache.ContainsKey(key))
+        {
+            _responsesClientCache.Clear();
+        }
+        return _responsesClientCache.GetOrAdd(key, _ =>
+            ResponsesCallHelpers.CreateResponsesClient(effective, timeoutSeconds, transport: null));
+    }
+
+    private static ClientCacheKey BuildCacheKey(EffectiveOpenAiModel effective, int timeoutSeconds, bool useResponses)
+    {
+        var keyHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(effective.ApiKey ?? string.Empty)));
+        return new ClientCacheKey(
+            effective.BaseUrl?.Trim() ?? string.Empty,
+            effective.Model ?? string.Empty,
+            keyHash,
+            timeoutSeconds,
+            useResponses);
     }
 }

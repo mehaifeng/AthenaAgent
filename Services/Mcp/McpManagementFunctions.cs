@@ -118,7 +118,7 @@ public sealed class McpManagementFunctions
 
         var msg = replaced ? $"已更新 MCP 服务器 `{server.Name}`。" : $"已新增 MCP 服务器 `{server.Name}`。";
         if (enabledMcp) msg += " 已自动开启 MCP 扩展总开关。";
-        msg += " 正在后台连接，可用 mcp_list_tools 查看其工具。";
+        msg += " 正在后台连接，可用 search_tools(source=\"mcp\") 查看其工具。";
 
         return FunctionResult.SuccessResult(msg, new
         {
@@ -169,7 +169,7 @@ public sealed class McpManagementFunctions
 
         var msg = $"已导入 {names.Count} 个 MCP 服务器：{string.Join("、", names)}。";
         if (enabledMcp) msg += " 已自动开启 MCP 扩展总开关。";
-        msg += " 正在后台连接，可用 mcp_list_tools 查看其工具。";
+        msg += " 正在后台连接，可用 search_tools(source=\"mcp\") 查看其工具。";
         return FunctionResult.SuccessResult(msg, new { imported = names, enabledMcp });
     }
 

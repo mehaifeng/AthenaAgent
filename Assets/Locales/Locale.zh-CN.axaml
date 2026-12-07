@@ -572,6 +572,8 @@
     <system:String x:Key="ProviderModels.ReasoningEffort.High">高（high）</system:String>
     <system:String x:Key="ProviderModels.ReasoningEffort.XHigh">超高（xhigh）</system:String>
     <system:String x:Key="ProviderModels.ReasoningEffort.Max">最高（max）</system:String>
+    <system:String x:Key="ProviderModels.RoleEffort.Inherit">跟随模型</system:String>
+    <system:String x:Key="ProviderModels.RoleEffort.Tooltip">此角色的独立推理强度覆写；选择“跟随模型”时沿用模型元数据设置（子代理默认自动）。</system:String>
     <system:String x:Key="Chat.ReasoningEffort.Default">默认（{0}）</system:String>
     <system:String x:Key="Chat.ReasoningEffort.DefaultUnknown">默认</system:String>
     <system:String x:Key="Chat.ReasoningEffort.Tip">推理强度。可选档位来自 OpenRouter 模型目录（{0}），对使用该模型的所有会话生效，下一轮起作用。</system:String>

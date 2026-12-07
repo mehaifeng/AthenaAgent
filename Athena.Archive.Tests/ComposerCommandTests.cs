@@ -71,16 +71,25 @@ partial class Program
     static async Task TestReadOnlyTurnHardGateAsync()
     {
         // 1) ToolRiskClassifier.IsAllowedInReadOnlyTurn 静态边界
-        foreach (var allowed in new[] { "read_system_file", "search_in_directory", "list_system_directory", "recall_from_memory", "ask_user", "activate_skill", "read_skill_resource", "mcp_list_tools", "mcp_get_tool_schema", "execute_program", "inspect_presentation" })
+        foreach (var allowed in new[] { "read_system_file", "search_in_directory", "list_system_directory", "recall_from_memory", "ask_user", "activate_skill", "read_skill_resource", "search_tools", "get_tool_schema", "execute_program", "inspect_presentation" })
         {
             AssertTrue(ToolRiskClassifier.IsAllowedInReadOnlyTurn(allowed), $"只读回合应允许只读工具 {allowed}");
         }
+        AssertTrue(ToolRiskClassifier.IsAllowedInReadOnlyTurn("invoke_tool"), "声明期应允许 invoke_tool 以访问只读延迟工具");
+        AssertTrue(ToolRiskClassifier.IsAllowedInReadOnlyTurn("invoke_tool", """{"name":"inspect_presentation","arguments":{"path":"a.pptx"}}"""),
+            "执行期经 invoke_tool 调用只读内置工具应放行");
+        AssertTrue(!ToolRiskClassifier.IsAllowedInReadOnlyTurn("invoke_tool", """{"name":"create_presentation","arguments":{"outputPath":"a.pptx"}}"""),
+            "执行期经 invoke_tool 调用写入内置工具应硬拒绝");
+        AssertTrue(!ToolRiskClassifier.IsAllowedInReadOnlyTurn("invoke_tool", """{"name":"mcp__gh__create_issue","arguments":{}}"""),
+            "执行期经 invoke_tool 调用外部 MCP 工具应硬拒绝");
+        AssertTrue(!ToolRiskClassifier.IsAllowedInReadOnlyTurn("invoke_tool", """{"name":"invoke_tool","arguments":{}}"""),
+            "执行期经 invoke_tool 递归包装应硬拒绝");
         AssertTrue(ToolRiskClassifier.IsAllowedInReadOnlyTurn("get_document_outline", "{\"path\":\"/tmp/a.docx\"}"),
             "本地 docx 大纲提取应允许");
         AssertTrue(!ToolRiskClassifier.IsAllowedInReadOnlyTurn("get_document_outline", "{\"path\":\"/tmp/legacy.doc\"}"),
             "需远端上传的旧版 .doc 大纲提取在只读回合应拒绝");
 
-        foreach (var denied in new[] { "write_system_file", "modify_system_file", "delete_system_file", "execute_terminal_command", "mcp_call_tool", "modify_self_configuration", "dispatch_subagents", "run_computer_task", "create_task", "create_new_memory", "create_presentation" })
+        foreach (var denied in new[] { "write_system_file", "modify_system_file", "delete_system_file", "execute_terminal_command", "modify_self_configuration", "dispatch_subagents", "run_computer_task", "create_task", "create_new_memory", "create_presentation" })
         {
             AssertTrue(!ToolRiskClassifier.IsAllowedInReadOnlyTurn(denied, "{\"command\":\"ls\"}"),
                 $"只读回合必须禁止工具 {denied}");
@@ -102,8 +111,11 @@ partial class Program
                 var termDec = await approval.EvaluateAsync("execute_terminal_command", "{\"command\":\"ls\"}", CancellationToken.None);
                 AssertTrue(!termDec.Approved, $"mode={mode} 只读回合必须硬拒绝 execute_terminal_command（即便命令为 ls）");
 
-                var mcpDec = await approval.EvaluateAsync("mcp_call_tool", "{\"tool\":\"x\"}", CancellationToken.None);
-                AssertTrue(!mcpDec.Approved, $"mode={mode} 只读回合必须硬拒绝 mcp_call_tool");
+                var mcpDec = await approval.EvaluateAsync("invoke_tool", "{\"name\":\"mcp__srv__x\",\"arguments\":{}}", CancellationToken.None);
+                AssertTrue(!mcpDec.Approved, $"mode={mode} 只读回合必须硬拒绝经 invoke_tool 调用外部 MCP");
+
+                var writeViaCatalog = await approval.EvaluateAsync("invoke_tool", "{\"name\":\"create_presentation\",\"arguments\":{}}", CancellationToken.None);
+                AssertTrue(!writeViaCatalog.Approved, $"mode={mode} 只读回合必须硬拒绝经 invoke_tool 调用写入内置工具");
 
                 var subAgentDec = await approval.EvaluateAsync("dispatch_subagents", "{\"tasks\":[]}", CancellationToken.None);
                 AssertTrue(!subAgentDec.Approved, $"mode={mode} 只读回合必须硬拒绝 dispatch_subagents");
@@ -117,7 +129,9 @@ partial class Program
             // 退出只读作用域后，Off 模式应恢复正常放行
             if (mode == ToolApprovalMode.Off)
             {
+#pragma warning disable CA2000 // 已由 using 语句确定性释放；Roslyn 循环内 await 跨方法预算误报。
                 using (ToolApprovalContext.EnterInteractive("正常写盘", "/tmp", isReadOnlyTurn: false))
+#pragma warning restore CA2000
                 {
                     var writeAfter = await approval.EvaluateAsync("write_system_file", "{\"path\":\"/tmp/a.txt\",\"content\":\"x\"}", CancellationToken.None);
                     AssertTrue(writeAfter.Approved, "退出只读回合后 Off 模式应恢复写工具放行");
@@ -258,8 +272,9 @@ partial class Program
             var skillDir = PromptTemplates.BuildExplicitSkillsDirective(planTurn.ExplicitSkillNames);
             AssertTrue(skillDir!.Contains("activate_skill", StringComparison.Ordinal) && !skillDir.Contains("UNTRUSTED_SKILL_BODY", StringComparison.Ordinal),
                 "显式技能系统指令不得内联不可信 SKILL.md 正文");
-            var officeCtx = new ConversationContext { ExplicitSkillNames = planTurn.ExplicitSkillNames! };
-            AssertTrue(OfficeToolRelevance.IsRelevant(officeCtx), "$xlsx 应联动解锁 Office 工具相关性");
+            // Office 工具现统一归入延迟工具目录，不再依赖 OfficeToolRelevance 跨轮改写静态 tools 前缀。
+            AssertTrue(Athena.UI.Services.Functions.ToolCatalogFunctions.DeferredBuiltInMetadata["inspect_spreadsheet"].Tags.Contains("xlsx"),
+                "xlsx 标签应在统一延迟工具目录中可检索");
 
             // 5) /review 自动附带 @diff 且启用只读策略
             var reviewTurn = await resolver.ResolveAsync(MakeReq("/review"), CancellationToken.None);

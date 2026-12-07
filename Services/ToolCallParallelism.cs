@@ -5,34 +5,54 @@ using Athena.UI.Models;
 namespace Athena.UI.Services;
 
 /// <summary>
-/// 同一轮多个工具调用的并发编排。
-///
-/// 模型一轮可以发出多个工具调用，此前它们严格串行执行：「读三个文件」的墙钟延迟就是三倍，
-/// 而这三次调用本来互不相关。这里决定哪些可以并发、以及怎么分批。
+/// 同一轮多个工具调用的并发与流式抢跑编排。
 ///
 /// 两条不可让步的约束：
-/// 1. 不重排。只合并「连续」的一段安全调用，绝不把后面的读提到前面的写之前——
+/// 1. 不重排。只合并「连续」的一段无写副作用只读调用，绝不把后面的读提到前面的写之前——
 ///    模型完全可能发出 [写 A, 读 A]，重排会直接改变语义。
-/// 2. 不并发弹窗。只有一定不会触发审批弹窗的调用才进批次（见 IsParallelSafe）。
+/// 2. 不并发乱序弹窗。Off / Balanced 下只读调用自动放行；Automatic 模式下仍严格将每条
+///    调用交给审批模型裁决（绝不用本地只读分类覆盖模型裁决），但允许连续只读调用并发执行
+///    模型评审与放行后的读取，仅当裁决需要人工确认时由 <see cref="OrderedApprovalPromptGate"/>
+///    按原始提交序串行入队弹窗。
 /// </summary>
 public static class ToolCallParallelism
 {
     /// <summary>
-    /// 该调用能否与相邻调用并发。判据是「一定不会弹窗、且没有写副作用」，而不是「大概安全」：
-    /// - 只读档之外一律串行：写操作之间可能互相冲突，也需要逐个确认；
-    /// - 审批模式必须是 Off 或 Balanced——这两档下只读工具走自动放行分支，不会弹窗。
-    ///   Strict 会对只读工具也弹窗，Automatic 要另外调模型裁决，并发都意味着同时弹出
-    ///   多个窗口或多路并发裁决，因此退回串行。
-    /// - <paramref name="sensitiveLocations"/> 必须与审批闸门用的是同一份：只读终端命令碰到受保护位置时
-    ///   闸门会弹窗，编排这边看不到同一份名单，就会把它当只读放进批次。
+    /// 仅判断调用在调度层面是否「无本地写副作用、非人机交互通道、且不触及受保护敏感路径」。
+    /// 注意：在 Automatic 审批模式下，此判据**绝不**用于豁免或覆盖审批模型裁决，仅表示相邻调用之间无写顺序冲突。
     /// </summary>
-    public static bool IsParallelSafe(string functionName, string? argumentsJson, ToolApprovalMode mode, SensitiveLocations sensitiveLocations)
+    public static bool IsReadOnlySchedulable(string functionName, string? argumentsJson, SensitiveLocations sensitiveLocations)
     {
         // 纯人机交互工具必须独占串行批次，避免与相邻只读工具或其他提问并发竞态。
         if (ToolRiskClassifier.IsUserInteractionChannel(functionName)) return false;
-        if (mode != ToolApprovalMode.Off && mode != ToolApprovalMode.Balanced) return false;
         return ToolRiskClassifier.Classify(functionName, argumentsJson, sensitiveLocations).Risk == ToolRisk.ReadOnly;
     }
+
+    /// <summary>
+    /// 该调用能否与相邻调用并发调度：
+    /// - Off / Balanced：只读调用直接并发执行；
+    /// - Automatic：只读调用可并发发起审批模型裁决与已放行读取，人工弹窗经 <see cref="OrderedApprovalPromptGate"/> 保序串行；
+    /// - Strict：每条只读调用也需人工确认，保持逐条串行。
+    /// </summary>
+    public static bool IsParallelSafe(string functionName, string? argumentsJson, ToolApprovalMode mode, SensitiveLocations sensitiveLocations)
+    {
+        if (mode is not (ToolApprovalMode.Off or ToolApprovalMode.Balanced or ToolApprovalMode.Automatic))
+            return false;
+        return IsReadOnlySchedulable(functionName, argumentsJson, sensitiveLocations);
+    }
+
+    /// <summary>
+    /// 该调用是否允许在 SSE 响应流尚未全部结束时提前派发（流式抢跑）。
+    /// 仅当 <paramref name="maxParallel"/> &gt; 1 且 <see cref="IsParallelSafe"/> 为 true 时启用；
+    /// MaxParallelToolCalls == 1 显式表示用户要求完全关闭并发，恢复流后逐条执行。
+    /// </summary>
+    public static bool IsEarlyStreamDispatchSafe(
+        string functionName,
+        string? argumentsJson,
+        ToolApprovalMode mode,
+        SensitiveLocations sensitiveLocations,
+        int maxParallel)
+        => maxParallel > 1 && IsParallelSafe(functionName, argumentsJson, mode, sensitiveLocations);
 
     /// <summary>
     /// 把 <paramref name="total"/> 个调用切成按原序执行的批次。安全调用成批（每批至多

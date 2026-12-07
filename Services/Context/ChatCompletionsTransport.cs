@@ -27,7 +27,7 @@ public sealed class ChatCompletionsTransport : ICompletionTransport
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var stream = runtime.ChatClient.CompleteChatStreamingAsync(
-            messages, WithMaxOutputTokens(runtime.ChatOptions, maxOutputTokens), cancellationToken);
+            messages, PrepareOptions(runtime.ChatOptions, maxOutputTokens, runtime.PromptCacheKey), cancellationToken);
         var sawAnyResponseData = false;
         await using var enumerator = stream.GetAsyncEnumerator(cancellationToken);
         while (true)
@@ -181,9 +181,14 @@ public sealed class ChatCompletionsTransport : ICompletionTransport
     /// 完整副本——温度、TopP、工具、推理强度乃至 Patch 扩展字段都会原样带过来——只改这一个值。
     /// 值与快照一致时直接复用，省掉这次拷贝。
     /// </summary>
-    private static ChatCompletionOptions WithMaxOutputTokens(ChatCompletionOptions options, int maxOutputTokens)
+    private static ChatCompletionOptions PrepareOptions(
+        ChatCompletionOptions options,
+        int maxOutputTokens,
+        string? promptCacheKey)
     {
-        if (maxOutputTokens <= 0 || options.MaxOutputTokenCount == maxOutputTokens)
+        var needsCapCopy = maxOutputTokens > 0 && options.MaxOutputTokenCount != maxOutputTokens;
+        var needsCacheKey = !string.IsNullOrEmpty(promptCacheKey);
+        if (!needsCapCopy && !needsCacheKey)
         {
             return options;
         }
@@ -194,7 +199,16 @@ public sealed class ChatCompletionsTransport : ICompletionTransport
             return options;
         }
 
-        copy.MaxOutputTokenCount = maxOutputTokens;
+        if (needsCapCopy)
+        {
+            copy.MaxOutputTokenCount = maxOutputTokens;
+        }
+        if (needsCacheKey)
+        {
+#pragma warning disable SCME0001
+            copy.Patch.Set("$.prompt_cache_key"u8, promptCacheKey!);
+#pragma warning restore SCME0001
+        }
         return copy;
     }
 

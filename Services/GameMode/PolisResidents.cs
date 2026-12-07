@@ -71,7 +71,7 @@ public static class PolisResidents
         Add(PolisResidentKind.Artisan,
             "run_computer_task", "ask_user",
             "view_self_configuration", "modify_self_configuration", "activate_skill", "read_skill_resource", "execute_program",
-            "mcp_list_tools", "mcp_get_tool_schema", "mcp_call_tool", "mcp_add_server", "mcp_remove_server", "mcp_import_json",
+            "search_tools", "get_tool_schema", "invoke_tool", "manage_background_jobs", "mcp_add_server", "mcp_remove_server", "mcp_import_json",
             // 黄金侍女拿掉之后（2026-10-13），派发子代理也算"把城外的帮手接进来"
             "dispatch_subagents");
         return map;

@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Athena.UI.Models;
 using Athena.UI.Services.Interfaces;
+using Athena.UI.Services.SubAgents;
 using Serilog;
 
 namespace Athena.UI.Services;
@@ -23,6 +24,7 @@ public class ToolApprovalService : IToolApprovalService
     private readonly ILogger _logger;
     private readonly ConversationExecutionCoordinator? _executionCoordinator;
     private readonly IPlatformPathService? _paths;
+    private readonly IAgentShellSessionService? _shellSessionService;
 
     // 会话内「始终允许」的去重键（AllowForSession）。键含当前对话 ID，做到每个对话独立——
     // 新开对话不会继承上一对话的会话放行。终端命令按命令名聚合。
@@ -37,7 +39,8 @@ public class ToolApprovalService : IToolApprovalService
         IAiToolApprovalEvaluator? aiEvaluator = null,
         ILocalizationService? localizationService = null,
         ConversationExecutionCoordinator? executionCoordinator = null,
-        IPlatformPathService? paths = null)
+        IPlatformPathService? paths = null,
+        IAgentShellSessionService? shellSessionService = null)
     {
         _configService = configService;
         _prompter = prompter;
@@ -47,22 +50,47 @@ public class ToolApprovalService : IToolApprovalService
         _logger = logger.ForContext<ToolApprovalService>();
         _executionCoordinator = executionCoordinator;
         _paths = paths;
+        _shellSessionService = shellSessionService;
     }
 
-    public async Task<ToolApprovalDecision> EvaluateAsync(
+    public Task<ToolApprovalDecision> EvaluateAsync(
         string functionName, string argumentsJson, CancellationToken cancellationToken, string? toolDescription = null)
+    {
+        if (_shellSessionService != null && string.Equals(functionName, "execute_terminal_command", StringComparison.OrdinalIgnoreCase))
+        {
+            var convId = _sessionAccessor?.CurrentConversationId;
+            var scopeKey = ToolExecutionContext.CurrentShellScopeKey
+                ?? (string.IsNullOrWhiteSpace(convId) ? "conv:default" : $"conv:{convId.Trim()}");
+            var liveShellCwd = _shellSessionService.GetCurrentWorkingDirectory(scopeKey);
+            if (!string.IsNullOrWhiteSpace(liveShellCwd))
+                return EvaluateWithShellCwdAsync(functionName, argumentsJson, liveShellCwd, cancellationToken, toolDescription);
+        }
+        return EvaluateCoreAsync(functionName, argumentsJson, cancellationToken, toolDescription);
+    }
+
+    private async Task<ToolApprovalDecision> EvaluateWithShellCwdAsync(
+        string functionName, string argumentsJson, string liveShellCwd, CancellationToken cancellationToken, string? toolDescription)
+    {
+        using var shellCwdScope = ToolApprovalContext.EnterShellWorkingDirectory(liveShellCwd);
+        return await EvaluateCoreAsync(functionName, argumentsJson, cancellationToken, toolDescription);
+    }
+
+    private async Task<ToolApprovalDecision> EvaluateCoreAsync(
+        string functionName, string argumentsJson, CancellationToken cancellationToken, string? toolDescription)
     {
         var config = _configService.Load();
         var mode = config.ToolApprovalMode;
         var execMode = ToolApprovalContext.CurrentMode;
+        var barrier = ToolApprovalContext.CurrentPromptBarrier;
 
         // 纯人机澄清通道（ask_user）不具备任何本地或外部能力，其本身即向用户提问的原生卡片：
         // Interactive 下免于套娃审批与审批模型开销，所有无人值守路径（含 Off 模式）一律拒绝。
         if (ToolRiskClassifier.IsUserInteractionChannel(functionName))
         {
+            barrier?.MarkNoPromptNeeded();
             if (cancellationToken.IsCancellationRequested)
             {
-                var cancelled = ToolApprovalDecision.Cancelled("本轮已取消");
+                var cancelled = ToolApprovalDecision.Cancelled(CancelReason(barrier, "本轮已取消"));
                 Audit(functionName, ToolRisk.ReadOnly, execMode, cancelled);
                 return cancelled;
             }
@@ -78,6 +106,7 @@ public class ToolApprovalService : IToolApprovalService
         if (ToolApprovalContext.CurrentIsReadOnlyTurn
             && !ToolRiskClassifier.IsAllowedInReadOnlyTurn(functionName, argumentsJson))
         {
+            barrier?.MarkNoPromptNeeded();
             var (blockedRisk, _) = ToolRiskClassifier.Classify(
                 functionName, argumentsJson, SensitiveLocations.From(config.FileSystemPolicy, _configService.ConfigFilePath));
             var readOnlyDenial = ToolApprovalDecision.Deny(
@@ -87,7 +116,7 @@ public class ToolApprovalService : IToolApprovalService
         }
 
         if (mode == ToolApprovalMode.Automatic && execMode != ToolApprovalContext.ExecutionMode.Trusted)
-            return await EvaluateAutomaticallyAsync(functionName, argumentsJson, toolDescription, execMode, cancellationToken);
+            return await EvaluateAutomaticallyAsync(functionName, argumentsJson, toolDescription, execMode, barrier, cancellationToken);
 
         // 只读终端命令碰到文件工具的读黑名单或 config.json 时不再免审批。名单取自当前配置，不另写一份。
         var (risk, riskReason) = ToolRiskClassifier.Classify(
@@ -98,7 +127,8 @@ public class ToolApprovalService : IToolApprovalService
 
         if (cancellationToken.IsCancellationRequested)
         {
-            var cancelled = ToolApprovalDecision.Cancelled("本轮已取消");
+            barrier?.MarkNoPromptNeeded();
+            var cancelled = ToolApprovalDecision.Cancelled(CancelReason(barrier, "本轮已取消"));
             Audit(functionName, risk, execMode, cancelled);
             return cancelled;
         }
@@ -119,21 +149,23 @@ public class ToolApprovalService : IToolApprovalService
             decision = ResolveNonInteractive(functionName, risk, execMode, config);
         if (decision != null)
         {
+            barrier?.MarkNoPromptNeeded();
             Audit(functionName, risk, execMode, decision);
             return decision;
         }
 
         var request = BuildRequest(functionName, argumentsJson, risk, riskReason, keyInfo);
-        return await PromptAsync(request, execMode, cancellationToken, keyInfo, sessionKey);
+        return await PromptAsync(request, execMode, barrier, cancellationToken, keyInfo, sessionKey);
     }
 
     private async Task<ToolApprovalDecision> EvaluateAutomaticallyAsync(
         string functionName, string argumentsJson, string? toolDescription,
-        ToolApprovalContext.ExecutionMode execMode, CancellationToken cancellationToken)
+        ToolApprovalContext.ExecutionMode execMode, IApprovalPromptBarrier? barrier, CancellationToken cancellationToken)
     {
         if (cancellationToken.IsCancellationRequested)
         {
-            var cancelled = ToolApprovalDecision.Cancelled("本轮已取消");
+            barrier?.MarkNoPromptNeeded();
+            var cancelled = ToolApprovalDecision.Cancelled(CancelReason(barrier, "本轮已取消"));
             Audit(functionName, null, execMode, cancelled);
             return cancelled;
         }
@@ -149,11 +181,15 @@ public class ToolApprovalService : IToolApprovalService
         {
             try
             {
+                // 审批模型并发槽仅包裹评审网络调用，进入弹窗等待前必须释放，避免死锁。
+                using var adjSlot = barrier != null
+                    ? await barrier.AcquireAdjudicationSlotAsync(cancellationToken)
+                    : null;
                 review = await _aiEvaluator.EvaluateAsync(request, cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                review = ToolApprovalDecision.Cancelled("本轮已取消");
+                review = ToolApprovalDecision.Cancelled(CancelReason(barrier, "本轮已取消"));
             }
             catch (Exception ex)
             {
@@ -162,7 +198,7 @@ public class ToolApprovalService : IToolApprovalService
             }
         }
         if (cancellationToken.IsCancellationRequested)
-            review = ToolApprovalDecision.Cancelled("本轮已取消");
+            review = ToolApprovalDecision.Cancelled(CancelReason(barrier, "本轮已取消"));
         _logger.Information("ToolApproval review: Function={Function}, Source={Source}, FailureKind={FailureKind}, Approved={Approved}",
             functionName, review.Source, review.FailureKind, review.Approved);
 
@@ -170,9 +206,10 @@ public class ToolApprovalService : IToolApprovalService
         {
             request.ReviewReason = review.ReviewDetail;
             request.ReviewRisk = review.ReviewRisk;
-            return await PromptAsync(request, execMode, cancellationToken);
+            return await PromptAsync(request, execMode, barrier, cancellationToken);
         }
 
+        barrier?.MarkNoPromptNeeded();
         Audit(functionName, null, execMode, review);
         return review;
     }
@@ -181,14 +218,17 @@ public class ToolApprovalService : IToolApprovalService
         execMode == ToolApprovalContext.ExecutionMode.Interactive && _prompter != null;
 
     private async Task<ToolApprovalDecision> PromptAsync(
-        ToolApprovalRequest request, ToolApprovalContext.ExecutionMode execMode, CancellationToken cancellationToken,
-        ToolApprovalKey.Result keyInfo = default, string sessionKey = "")
+        ToolApprovalRequest request, ToolApprovalContext.ExecutionMode execMode, IApprovalPromptBarrier? barrier,
+        CancellationToken cancellationToken, ToolApprovalKey.Result keyInfo = default, string sessionKey = "")
     {
         var functionName = request.FunctionName;
         var risk = request.Risk;
         ToolApprovalScope scope;
         try
         {
+            using var promptSlot = barrier != null
+                ? await barrier.AcquirePromptSlotAsync(cancellationToken)
+                : null;
             scope = _executionCoordinator == null
                 ? await _prompter!.PromptAsync(request, cancellationToken)
                 : await _executionCoordinator.RunWithoutModelSlotAsync(
@@ -196,16 +236,22 @@ public class ToolApprovalService : IToolApprovalService
                     () => _prompter!.PromptAsync(request, cancellationToken),
                     cancellationToken);
         }
+        catch (ApprovalSkippedBySteerException)
+        {
+            throw;
+        }
         catch (OperationCanceledException)
         {
-            var cancelled = ToolApprovalDecision.Cancelled("用户取消了本轮回复");
-            _logger.Information("ToolApproval prompt cancelled by user: Function={Function}", functionName);
+            barrier?.MarkNoPromptNeeded();
+            var reason = CancelReason(barrier, "用户取消了本轮回复");
+            var cancelled = ToolApprovalDecision.Cancelled(reason);
+            _logger.Information("ToolApproval prompt cancelled: Function={Function}, Reason={Reason}", functionName, reason);
             Audit(functionName, risk, execMode, cancelled);
             return cancelled;
         }
         if (cancellationToken.IsCancellationRequested)
         {
-            var cancelled = ToolApprovalDecision.Cancelled("本轮已取消");
+            var cancelled = ToolApprovalDecision.Cancelled(CancelReason(barrier, "本轮已取消"));
             Audit(functionName, risk, execMode, cancelled);
             return cancelled;
         }
@@ -459,6 +505,9 @@ public class ToolApprovalService : IToolApprovalService
     /// 会话放行去重键 = 当前对话 ID + 审批键。做到「本会话允许」严格限定在当前对话，
     /// 新开对话即失效。无对话上下文时退化为固定前缀（不跨对话共享）。
     /// </summary>
+    private static string CancelReason(IApprovalPromptBarrier? barrier, string defaultReason)
+        => barrier?.IsStreamAborted == true ? "discarded_by_stream_abort" : defaultReason;
+
     private string BuildSessionKey(string approvalKey)
     {
         var conversationId = _sessionAccessor?.CurrentConversationId ?? "(no-conversation)";

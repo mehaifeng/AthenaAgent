@@ -14,7 +14,7 @@
             </Style.Animations>
         </Style>
     </UserControl.Styles>
-    <Grid ColumnDefinitions="3*,4*,62" ColumnSpacing="8">
+    <Grid ColumnDefinitions="3*,4*,Auto,62" ColumnSpacing="8">
         <ComboBox x:Name="ProviderPicker" HorizontalAlignment="Stretch"
                   ItemsSource="{Binding Providers}" SelectedItem="{Binding SelectedProvider}"
                   PlaceholderText="{loc:Loc Config.UnifiedModels.Provider}"
@@ -35,7 +35,19 @@
                 </DataTemplate>
             </ComboBox.ItemTemplate>
         </ComboBox>
-        <Button x:Name="TestModelButton" Grid.Column="2" Classes="icon-plain" Width="62"
+        <ComboBox x:Name="RoleEffortPicker" Grid.Column="2" Width="112"
+                  IsVisible="{Binding ShowReasoningEffort}"
+                  ItemsSource="{Binding ReasoningEffortOptions}"
+                  SelectedItem="{Binding SelectedReasoningEffort}"
+                  ToolTip.Tip="{Binding ReasoningEffortTooltip}"
+                  AutomationProperties.Name="{loc:Loc ProviderModels.Metadata.ReasoningEffort}">
+            <ComboBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:RoleReasoningEffortOption">
+                    <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Label}"/>
+                </DataTemplate>
+            </ComboBox.ItemTemplate>
+        </ComboBox>
+        <Button x:Name="TestModelButton" Grid.Column="3" Classes="icon-plain" Width="62"
                 HorizontalContentAlignment="Center" VerticalAlignment="Center" Padding="0"
                 Command="{Binding TestCommand}" ToolTip.Tip="{Binding TestTooltip}"
                 AutomationProperties.Name="{Binding TestAccessibleName}">

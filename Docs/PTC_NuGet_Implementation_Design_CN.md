@@ -421,7 +421,7 @@ V0 不自动重试工具或整段脚本。模型请求失败后的 SDK 重试属
 | [ToolExecutionContext](../Services/SubAgents/ToolExecutionContext.cs) | AsyncLocal 传递取消令牌 | 传入链接后的工具取消令牌 |
 | [IConversationSessionAccessor](../Services/Interfaces/IConversationSessionAccessor.cs) | 会话与工作区作用域 | 不同 Run 不能串用 |
 | [ToolCallParallelism](../Services/ToolCallParallelism.cs) | 只读并发及审批限制 | 共用风险判定与 SensitiveLocations |
-| [McpDiscoveryFunctions](../Services/Mcp/McpDiscoveryFunctions.cs) | 发现、Schema、调用 meta-tool | 其调用路径目前向 MCP 传 default 令牌 |
+| `McpDiscoveryFunctions`（历史设计期名称，已由 [ToolCatalogFunctions.cs](../Services/Functions/ToolCatalogFunctions.cs) 完整替代） | 发现、Schema、调用 meta-tool | 历史基线记录 |
 | [ConversationPersistenceHelper](../Models/ConversationPersistenceHelper.cs) | 消息持久化白名单 | UI 子调用不能扩写共享消息 schema |
 
 README 的“隔离 Tool Agent”等历史表述不能代替代码核对。本次只按上表描述适配入口，后续修改相关行为时同步 README、AGENTS.md 和 CLAUDE.md。

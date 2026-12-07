@@ -72,9 +72,24 @@ public sealed class TerminalSession : IAsyncDisposable
         string name,
         string workingDirectory,
         ILogger logger,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyDictionary<string, string>? environmentOverrides = null,
+        (string Executable, string[] Arguments, string DisplayName)? shellOverride = null)
     {
-        var shell = ResolveShell();
+        var shell = shellOverride is { } custom
+            ? new ShellLaunchInfo(custom.Executable, custom.Arguments, custom.DisplayName)
+            : ResolveShell();
+        var env = new Dictionary<string, string>
+        {
+            ["TERM"] = "xterm-256color",
+            ["COLORTERM"] = "truecolor"
+        };
+        if (environmentOverrides != null)
+        {
+            foreach (var kv in environmentOverrides)
+                env[kv.Key] = kv.Value;
+        }
+
         var options = new PtyOptions
         {
             Name = name,
@@ -83,11 +98,7 @@ public sealed class TerminalSession : IAsyncDisposable
             Cwd = workingDirectory,
             App = shell.Executable,
             CommandLine = shell.Arguments,
-            Environment = new Dictionary<string, string>
-            {
-                ["TERM"] = "xterm-256color",
-                ["COLORTERM"] = "truecolor"
-            }
+            Environment = env
         };
 
         var connection = await PtyProvider.SpawnAsync(options, cancellationToken);

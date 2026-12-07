@@ -242,6 +242,11 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "prompt-queue"
     PromptQueueHeadlessTests.Run(args.Length == 0 ? null : outputPath);
     Environment.Exit(0);
 }
+if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "agent-loop")
+{
+    AgentLoopHeadlessTests.Run();
+    Environment.Exit(0);
+}
 if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "computer-use")
 {
     TestComputerUseToolPolicy();
@@ -300,6 +305,7 @@ ExecutionTimelineHeadlessTests.Run();
 ClarificationHeadlessTests.Run();
 ComposerCommandHeadlessTests.Run();
 PromptQueueHeadlessTests.Run();
+AgentLoopHeadlessTests.Run();
 Task.Run(TestResponsesTruncatedToolCallRetryAsync).GetAwaiter().GetResult();
 Task.Run(TestResponsesReasoningTextAsync).GetAwaiter().GetResult();
 Task.Run(TestResponsesThirdPartyNoIncludeAsync).GetAwaiter().GetResult();
@@ -3409,9 +3415,11 @@ partial class Program
             window.Height = 850;
             models.AllowResizedSubmit.TrySetResult();
             PumpForCompletion(run, "the model's reply after hidden form submission");
-            if (browser.IsOpen || !ReferenceEquals(taskPage, host.TaskPage) || chat.IsSending || models.ChatRequests != 2
+            if (browser.IsOpen || !ReferenceEquals(taskPage, host.TaskPage) || chat.IsSending || models.ChatRequests != 3
                 || !chat.Messages.Any(message => message.Role == "assistant" && message.Content == "done")
-                || !chat.Messages.Any(message => message.Role == "tool" && message.ToolName == "run_computer_task"
+                || !chat.Messages.Any(message => message.Role == "assistant" && message.ToolCallsJson != null
+                    && message.ToolCallsJson.Contains("run_computer_task", StringComparison.Ordinal))
+                || !chat.Messages.Any(message => message.Role == "tool" && message.ToolName == "invoke_tool"
                     && message.Content!.Contains("Received 苏州", StringComparison.Ordinal)))
                 throw new InvalidOperationException("The completed browser task must return to the same chat without reopening the preview.");
             if (models.BrowserRetryRequests != 4)
@@ -3465,8 +3473,8 @@ partial class Program
             window.MouseDown(stopPoint, MouseButton.Left);
             window.MouseUp(stopPoint, MouseButton.Left);
             PumpForCompletion(interruptedRun, "stopping the task from the chat composer");
-            if (!models.DecisionCancelled.Task.IsCompleted || chat.IsSending || models.ChatRequests != 3
-                || !chat.Messages.Any(message => message.Role == "tool" && message.ToolName == "run_computer_task"
+            if (!models.DecisionCancelled.Task.IsCompleted || chat.IsSending || models.ChatRequests != 4
+                || !chat.Messages.Any(message => message.Role == "tool" && message.ToolName == "invoke_tool"
                     && message.Content!.Contains("interrupted", StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidOperationException("Stopping the chat must cancel the browser decision and record the interrupted tool call.");
             Console.WriteLine("[PASS] The composer stop button cancels a paused browser task and keeps the tool call paired");
@@ -14856,7 +14864,7 @@ sealed class ImmediateUsageFunctionRegistry(List<string> events, int resultSize 
         BinaryData.FromString("{\"type\":\"object\",\"properties\":{}}"));
 
     public bool HasFunctions => true;
-    public IEnumerable<object> GetToolDefinitions(bool includeOfficeTools = false) => [_tool];
+    public IEnumerable<object> GetToolDefinitions() => [_tool];
     public IEnumerable<object> GetToolDefinitions(IEnumerable<string> toolNames)
         => toolNames.Contains("probe", StringComparer.Ordinal) ? [_tool] : [];
     public Task<FunctionResult> ExecuteAsync(string functionName, string argumentsJson)
@@ -14880,7 +14888,7 @@ sealed class SizedResultFunctionRegistry(List<string> events, int[] sizes) : IFu
     private int _calls;
 
     public bool HasFunctions => true;
-    public IEnumerable<object> GetToolDefinitions(bool includeOfficeTools = false) => [_tool];
+    public IEnumerable<object> GetToolDefinitions() => [_tool];
     public IEnumerable<object> GetToolDefinitions(IEnumerable<string> toolNames)
         => toolNames.Contains("probe", StringComparer.Ordinal) ? [_tool] : [];
     public Task<FunctionResult> ExecuteAsync(string functionName, string argumentsJson)
@@ -14907,7 +14915,7 @@ sealed class ApprovalContextProbeRegistry : IFunctionRegistry
     public string? DelegatedTask { get; private set; }
 
     public bool HasFunctions => true;
-    public IEnumerable<object> GetToolDefinitions(bool includeOfficeTools = false) => [_tool];
+    public IEnumerable<object> GetToolDefinitions() => [_tool];
     public IEnumerable<object> GetToolDefinitions(IEnumerable<string> toolNames)
         => toolNames.Contains("probe", StringComparer.Ordinal) ? [_tool] : [];
     public Task<FunctionResult> ExecuteAsync(string functionName, string argumentsJson)
@@ -15839,7 +15847,7 @@ sealed class RecordingTerminalFunctionRegistry : IFunctionRegistry
     public List<(string Name, string Arguments)> Calls { get; } = [];
 
     public bool HasFunctions => true;
-    public IEnumerable<object> GetToolDefinitions(bool includeOfficeTools = false) => [_tool];
+    public IEnumerable<object> GetToolDefinitions() => [_tool];
     public IEnumerable<object> GetToolDefinitions(IEnumerable<string> toolNames)
         => toolNames.Contains("execute_terminal_command", StringComparer.Ordinal) ? [_tool] : [];
     public Task<FunctionResult> ExecuteAsync(string functionName, string argumentsJson)

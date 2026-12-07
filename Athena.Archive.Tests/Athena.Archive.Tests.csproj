@@ -15,6 +15,7 @@
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0-preview.6.26359.118" />
     <PackageReference Include="OpenAI" Version="2.12.0" />
     <PackageReference Include="PdfPig" Version="0.1.15" />
+    <PackageReference Include="Porta.Pty" Version="1.0.7" />
     <PackageReference Include="Serilog" Version="4.4.0" />
     <PackageReference Include="System.Numerics.Tensors" Version="11.0.0-preview.6.26359.118" />
   </ItemGroup>
@@ -94,7 +95,21 @@
     <Compile Include="../Services/Preview/OfficePreviewCore.cs" Link="Source/Services/Preview/OfficePreviewCore.cs" />
     <Compile Include="../Services/Interfaces/IToolApprovalService.cs" Link="Source/Services/Interfaces/IToolApprovalService.cs" />
     <Compile Include="../Models/SubAgentModels.cs" Link="Source/Models/SubAgentModels.cs" />
+    <Compile Include="../Models/BackgroundJobModels.cs" Link="Source/Models/BackgroundJobModels.cs" />
+    <Compile Include="../Services/Interfaces/IBackgroundJobService.cs" Link="Source/Services/Interfaces/IBackgroundJobService.cs" />
+    <Compile Include="../Services/BackgroundJobs/BackgroundJobService.cs" Link="Source/Services/BackgroundJobs/BackgroundJobService.cs" />
+    <Compile Include="../Services/Functions/BackgroundJobFunctions.cs" Link="Source/Services/Functions/BackgroundJobFunctions.cs" />
+    <Compile Include="../Services/Interfaces/IAgentShellSessionService.cs" Link="Source/Services/Interfaces/IAgentShellSessionService.cs" />
+    <Compile Include="../Services/TerminalSession.cs" Link="Source/Services/TerminalSession.cs" />
+    <Compile Include="../Services/Shell/*.cs" Link="Source/Services/Shell/%(Filename)%(Extension)" />
+    <Compile Include="../Services/Functions/CliFunctions.cs" Link="Source/Services/Functions/CliFunctions.cs" />
+    <Compile Include="../Services/Interfaces/ISubAgentProgress.cs" Link="Source/Services/Interfaces/ISubAgentProgress.cs" />
+    <Compile Include="../Services/Interfaces/ISubAgentOrchestrator.cs" Link="Source/Services/Interfaces/ISubAgentOrchestrator.cs" />
+    <Compile Include="../Services/Functions/SubAgentFunctions.cs" Link="Source/Services/Functions/SubAgentFunctions.cs" />
     <Compile Include="../Models/KnowledgeMaintenanceModels.cs" Link="Source/Models/KnowledgeMaintenanceModels.cs" />
+    <Compile Include="../Models/RawContextEntry.cs" Link="Source/Models/RawContextEntry.cs" />
+    <Compile Include="../Services/Interfaces/IChatService.cs" Link="Source/Services/Interfaces/IChatService.cs" />
+    <Compile Include="../Services/AgentLoop/*.cs" Link="Source/Services/AgentLoop/%(Filename)%(Extension)" />
     <Compile Include="../Services/KnowledgeBaseMaintenanceRunner.cs" Link="Source/Services/KnowledgeBaseMaintenanceRunner.cs" />
     <Compile Include="../Models/VectorIndexRebuildResult.cs" Link="Source/Models/VectorIndexRebuildResult.cs" />
     <Compile Include="../Models/ChatAttachment.cs" Link="Source/Models/ChatAttachment.cs" />
@@ -161,7 +176,7 @@
     <Compile Include="../Services/ToolApprovalKey.cs" Link="Source/Services/ToolApprovalKey.cs" />
     <Compile Include="../Services/ToolCallParallelism.cs" Link="Source/Services/ToolCallParallelism.cs" />
     <Compile Include="../Services/RepeatedToolFailureGuard.cs" Link="Source/Services/RepeatedToolFailureGuard.cs" />
-    <Compile Include="../Services/OfficeToolRelevance.cs" Link="Source/Services/OfficeToolRelevance.cs" />
+    <Compile Include="../Services/Functions/ToolCatalogFunctions.cs" Link="Source/Services/Functions/ToolCatalogFunctions.cs" />
     <Compile Include="../Services/Functions/ToolResultTruncator.cs" Link="Source/Services/Functions/ToolResultTruncator.cs" />
     <Compile Include="../Services/Interfaces/IAttachmentStoreService.cs" Link="Source/Services/Interfaces/IAttachmentStoreService.cs" />
     <Compile Include="../Services/Interfaces/IConfigService.cs" Link="Source/Services/Interfaces/IConfigService.cs" />
@@ -188,7 +203,6 @@
     <Compile Include="../Services/Mcp/IMcpToolHost.cs" Link="Source/Services/Mcp/IMcpToolHost.cs" />
     <Compile Include="../Services/Mcp/McpToolNameEncoder.cs" Link="Source/Services/Mcp/McpToolNameEncoder.cs" />
     <Compile Include="../Services/Mcp/McpToolRegistry.cs" Link="Source/Services/Mcp/McpToolRegistry.cs" />
-    <Compile Include="../Services/Mcp/McpDiscoveryFunctions.cs" Link="Source/Services/Mcp/McpDiscoveryFunctions.cs" />
     <Compile Include="../Services/Mcp/McpConfigImporter.cs" Link="Source/Services/Mcp/McpConfigImporter.cs" />
     <Compile Include="../Services/Mcp/McpConfigDiff.cs" Link="Source/Services/Mcp/McpConfigDiff.cs" />
     <Compile Include="../Services/Mcp/McpManagementFunctions.cs" Link="Source/Services/Mcp/McpManagementFunctions.cs" />

@@ -880,7 +880,7 @@ internal static class PromptQueueHeadlessTests
 
         public bool HasFunctions => _tools.Count > 0;
 
-        public IEnumerable<object> GetToolDefinitions(bool includeOfficeTools = false) => _tools;
+        public IEnumerable<object> GetToolDefinitions() => _tools;
 
         public IEnumerable<object> GetToolDefinitions(IEnumerable<string> toolNames)
         {

@@ -56,15 +56,21 @@ public sealed class AthenaPtcToolHost : IPtcToolHost
             || _invocation.Mode != ToolApprovalContext.ExecutionMode.Interactive)
             return PtcToolResult.Error("tool_not_available", "PTC tool grant is no longer available.");
 
+        var rawArgsText = call.Arguments.GetRawText();
+        if (string.Equals(call.Name, "get_document_outline", StringComparison.Ordinal)
+            && ToolRiskClassifier.OutlineRequiresRemoteUpload(rawArgsText))
+            return PtcToolResult.Error("remote_upload_forbidden", "PTC permits only local document outline inspection; remote uploads are denied.");
+
         using var conversation = _sessions.Enter(_invocation.ConversationId ?? string.Empty);
         using var workspace = _sessions.EnterWorkspace(_invocation.WorkspaceId);
         using var tokenScope = ToolExecutionContext.Enter(cancellationToken);
         using var approval = ToolApprovalContext.EnterInteractive(_invocation.DelegatedTask, _invocation.WorkspaceDirectory, _invocation.IsReadOnlyTurn);
+        using var childBarrier = ToolApprovalContext.EnterPromptBarrier(_invocation.CreateChildBarrier());
         using var child = AthenaPtcInvocationScope.EnterChild(_invocation);
         var timeline = _invocation.Timeline?.Recorder;
         var childSpan = timeline?.EnsurePtcChild(call.CallId, call.Name, context.RunId) ?? 0;
         using var timelineScope = ExecutionTimelineScope.Enter(timeline, childSpan);
-        var result = await _registry.ExecuteAsync(call.Name, call.Arguments.GetRawText()).ConfigureAwait(false);
+        var result = await _registry.ExecuteAsync(call.Name, rawArgsText).ConfigureAwait(false);
 
         // Do not use BudgetedJson: that is a model-reading projection, not complete business data.
         // The coordinator, not the ordinary context budget, bounds this complete returned result.

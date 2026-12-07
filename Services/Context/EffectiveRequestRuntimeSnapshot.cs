@@ -32,4 +32,5 @@ public sealed record EffectiveRequestRuntimeSnapshot(
     DateTimeOffset CapturedAtUtc,
     EffectiveContextPolicySnapshot? CompressionPolicySnapshot = null,
     ResponsesClient? ResponsesClient = null,
-    ICompletionTransport? Transport = null);
+    ICompletionTransport? Transport = null,
+    string? PromptCacheKey = null);

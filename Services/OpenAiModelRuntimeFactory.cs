@@ -40,7 +40,7 @@ public sealed class OpenAiModelRuntimeFactory
         var profile = config.AiModels.ModelMetadataProfiles.FirstOrDefault(candidate =>
             string.Equals(candidate.ProviderId, settings.ProviderId, StringComparison.Ordinal)
             && string.Equals(candidate.ExternalModelId, settings.Model, StringComparison.Ordinal));
-        var effort = profile?.Overrides.ReasoningEffort ?? ReasoningEffort.Auto;
+        var effort = settings.ReasoningEffort ?? profile?.Overrides.ReasoningEffort ?? ReasoningEffort.Auto;
 
         return new EffectiveOpenAiModel(
             provider.ProviderPreset,
@@ -86,10 +86,13 @@ public sealed class OpenAiModelRuntimeFactory
         var profile = config.AiModels.ModelMetadataProfiles.FirstOrDefault(candidate =>
             string.Equals(candidate.ProviderId, settings.ProviderId, StringComparison.Ordinal)
             && string.Equals(candidate.ExternalModelId, settings.Model, StringComparison.Ordinal));
+        var profileRevision = settings.ReasoningEffort is { } roleEffort
+            ? $"{ComputeProfileRevision(profile)}\u001froleEffort:{roleEffort}"
+            : ComputeProfileRevision(profile);
         return new OpenAiModelExecutionPolicyIdentity(
             settings.ProviderId,
             settings.Model,
-            ComputeProfileRevision(profile),
+            profileRevision,
             catalogRevision,
             policy.ContextWindowTokens,
             policy.OutputReserveTokens,

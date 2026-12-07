@@ -6,6 +6,24 @@ using Athena.UI.Models;
 
 namespace Athena.UI.Services.Interfaces;
 
+/// <summary>统一工具目录中的一条延迟工具描述（涵盖内置低频工具与外部 MCP 工具）。</summary>
+public sealed record ToolCatalogEntry(
+    string Name,
+    string Source,
+    string Category,
+    string Summary,
+    string Description,
+    JsonElement InputSchema,
+    JsonElement? OutputSchema,
+    bool ReadOnly,
+    string? Server = null,
+    IReadOnlyList<string>? Tags = null);
+
+/// <summary>供静态系统提示词展示的紧凑目录摘要（按字母序稳定排序，保护前缀缓存）。</summary>
+public sealed record ToolCatalogSummary(
+    IReadOnlyList<(string Category, int Count)> BuiltInCategories,
+    IReadOnlyList<string> McpServers);
+
 /// <summary>
 /// Function 调用结果
 /// </summary>
@@ -69,53 +87,48 @@ public class FunctionResult
 }
 
 /// <summary>
-/// Function 注册接口（预留用于 Function Calling）
+/// Function 注册接口：主对话获取稳定排序的核心直调工具集（含统一目录元工具 search_tools / get_tool_schema / invoke_tool），
+/// 子代理与后台例程按显式白名单获取极窄直调集，所有执行统一经过审批与结果体量闸门。
 /// </summary>
 public interface IFunctionRegistry
 {
-    /// <summary>
-    /// 获取所有已注册的工具定义。
-    /// <paramref name="includeOfficeTools"/> 由调用方在构建请求快照时判定（见 OfficeToolRelevance）：
-    /// 工具列表随快照一次性绑定、回合内不再重建，因此这个决定只能在此刻做出，
-    /// 不能交给模型在回合中途"解锁"。
-    /// </summary>
-    IEnumerable<object> GetToolDefinitions(bool includeOfficeTools = false);
+    /// <summary>获取主对话核心直调工具定义（按名称稳定排序，零跨轮启发式抖动）。</summary>
+    IEnumerable<object> GetToolDefinitions();
 
     /// <summary>
-    /// 按需控制交互式工具（例如 ask_user）的可见性：定时任务等无人值守回合传 false，
-    /// 直接从工具列表中隐藏。默认回退单参版本以保持测试替身兼容。
+    /// 按交互可见性与只读回合约束获取核心直调工具定义：
+    /// 定时任务等无人值守回合传 <paramref name="allowInteractiveTools"/>=false；
+    /// `/plan`、`/ask`、`/review` 传 <paramref name="readOnlyTurnOnly"/>=true。
     /// </summary>
-    IEnumerable<object> GetToolDefinitions(bool includeOfficeTools, bool allowInteractiveTools)
-        => GetToolDefinitions(includeOfficeTools);
-
-    /// <summary>
-    /// 在交互可见性基础上，按只读回合约束过滤掉全部非只读/副作用工具（/plan、/ask、/review）。
-    /// 默认回退双参版本并按 <see cref="ToolRiskClassifier.IsAllowedInReadOnlyTurn"/> 过滤，以保持测试替身兼容。
-    /// </summary>
-    IEnumerable<object> GetToolDefinitions(bool includeOfficeTools, bool allowInteractiveTools, bool readOnlyTurnOnly)
+    IEnumerable<object> GetToolDefinitions(bool allowInteractiveTools, bool readOnlyTurnOnly = false)
         => readOnlyTurnOnly
-            ? GetToolDefinitions(includeOfficeTools, allowInteractiveTools)
+            ? GetToolDefinitions()
                 .Where(tool => tool is OpenAI.Chat.ChatTool chatTool
+                    && (allowInteractiveTools || !ToolRiskClassifier.IsUserInteractionChannel(chatTool.FunctionName))
                     && ToolRiskClassifier.IsAllowedInReadOnlyTurn(chatTool.FunctionName))
-            : GetToolDefinitions(includeOfficeTools, allowInteractiveTools);
+            : allowInteractiveTools
+                ? GetToolDefinitions()
+                : GetToolDefinitions()
+                    .Where(tool => tool is OpenAI.Chat.ChatTool chatTool
+                        && !ToolRiskClassifier.IsUserInteractionChannel(chatTool.FunctionName));
 
-    /// <summary>
-    /// 根据名称列表获取工具定义
-    /// </summary>
-    /// <param name="toolNames">工具名称列表</param>
-    /// <returns>工具定义列表</returns>
+    /// <summary>根据显式名称列表获取工具定义（子代理预设、知识库维护、PTC 授权交集）。</summary>
     IEnumerable<object> GetToolDefinitions(IEnumerable<string> toolNames);
 
-    /// <summary>
-    /// 执行指定的 Function
-    /// </summary>
-    /// <param name="functionName">函数名</param>
-    /// <param name="argumentsJson">参数 JSON</param>
-    /// <returns>执行结果</returns>
+    /// <summary>获取当前配置下全部可用内置工具（核心 + 延迟目录），供 PTC 只读白名单交集与诊断使用。</summary>
+    IEnumerable<object> GetAllAvailableToolDefinitions(bool allowInteractiveTools = true, bool readOnlyTurnOnly = false)
+        => GetToolDefinitions(allowInteractiveTools, readOnlyTurnOnly);
+
+    /// <summary>获取统一目录中当前可见的延迟工具条目（内置低频 + 外部 MCP）。</summary>
+    IReadOnlyList<ToolCatalogEntry> GetCatalogEntries(bool readOnlyOnly = false) => [];
+
+    /// <summary>获取供静态系统提示词使用的稳定排序目录摘要。</summary>
+    ToolCatalogSummary GetCatalogSummary(bool readOnlyOnly = false)
+        => new([], []);
+
+    /// <summary>执行指定的 Function（若为 invoke_tool，在审批闸门前透明解包目标工具）。</summary>
     Task<FunctionResult> ExecuteAsync(string functionName, string argumentsJson);
 
-    /// <summary>
-    /// 是否有注册的 Function
-    /// </summary>
+    /// <summary>是否有注册的 Function。</summary>
     bool HasFunctions { get; }
 }

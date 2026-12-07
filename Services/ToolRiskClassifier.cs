@@ -4,6 +4,7 @@ using System.IO;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Athena.UI.Models;
+using Athena.UI.Services.Functions;
 
 namespace Athena.UI.Services;
 
@@ -22,10 +23,8 @@ public static class ToolRiskClassifier
         // 表格/文档/演示只读：解析本地 OOXML 包，不落盘、不外发。
         "inspect_spreadsheet", "validate_spreadsheet", "inspect_document", "validate_document",
         "inspect_presentation", "validate_presentation",
-        // MCP 元工具：仅返回快照/schema，无副作用。真正的调用 mcp_call_tool 仍走 fail-safe Sensitive。
-        "mcp_list_tools", "mcp_get_tool_schema", "activate_skill", "read_skill_resource",
-        // Office 工具集解锁：只是把工具声明与格式规范放进本次对话，本身不碰任何文件。
-        "enable_office_tools",
+        // 统一工具目录只读发现元工具 + 技能读取：仅返回快照/schema/文档，无副作用。
+        "search_tools", "get_tool_schema", "activate_skill", "read_skill_resource",
         // 纯人机澄清通道：无本地或外部副作用，仅在交互式对话弹出卡片向用户提问。
         "ask_user"
     };
@@ -83,6 +82,19 @@ public static class ToolRiskClassifier
         if (IsUserInteractionChannel(functionName)) return true;
         if (string.Equals(functionName, "execute_program", StringComparison.OrdinalIgnoreCase))
             return true;
+        if (string.Equals(functionName, ToolCatalogFunctions.InvokeToolName, StringComparison.OrdinalIgnoreCase))
+        {
+            // 声明期（argumentsJson == null）保留 invoke_tool，使 inspect_spreadsheet 等只读延迟工具可达；
+            // 执行期必须成功解包、非递归、非外部 MCP，且内部目标工具本身满足只读回合约束。
+            if (argumentsJson is null) return true;
+            if (!ToolCatalogFunctions.TryUnwrapInvokeTool(argumentsJson, out var targetName, out var innerArgs, out _, out _))
+                return false;
+            if (ToolCatalogFunctions.IsForbiddenInvokeTarget(targetName) || ToolCatalogFunctions.IsMcpToolName(targetName))
+                return false;
+            return IsAllowedInReadOnlyTurn(targetName, innerArgs);
+        }
+        if (string.Equals(functionName, "manage_background_jobs", StringComparison.OrdinalIgnoreCase))
+            return argumentsJson is null || IsReadOnlyBackgroundJobAction(argumentsJson);
         if (string.Equals(functionName, "get_document_outline", StringComparison.OrdinalIgnoreCase))
             return argumentsJson is null || !OutlineRequiresRemoteUpload(argumentsJson);
         return ReadOnlyTools.Contains(functionName);
@@ -101,12 +113,13 @@ public static class ToolRiskClassifier
         // 保持敏感档——外网内容进入工作区是真实的信任边界；但审批键按 host 聚合，
         // 放行一次 example.com 即覆盖同批次的其余下载，不会一张图一次弹窗。
         "fetch_url_to_file",
-        // MCP：调用外部工具、增删外部服务器均需人工确认（新增=授权拉起外部子进程）。
-        "mcp_call_tool", "mcp_add_server", "mcp_remove_server", "mcp_import_json"
+        // 统一目录调用（外部 MCP 或无法解包时默认 fail-safe 敏感）与 MCP 服务器增删。
+        "invoke_tool", "mcp_add_server", "mcp_remove_server", "mcp_import_json"
     };
 
     /// <summary>
-    /// 判定某次工具调用的风险档位。终端命令会解析 command/arguments 做命令级评估。
+    /// 判定某次工具调用的风险档位。终端命令会解析 command/arguments 做命令级评估；
+    /// <c>invoke_tool</c> 若指向内置工具则递归按真实目标分级，外部 MCP 一律 fail-safe 归为 Sensitive。
     /// </summary>
     /// <param name="sensitiveLocations">
     /// 只读终端命令不经审批就不能碰的位置，由调用方从当前配置构造。审批闸门与并发编排必须传同一份（见 <see cref="SensitiveLocations"/>）。
@@ -119,9 +132,30 @@ public static class ToolRiskClassifier
             return (ToolRisk.Sensitive, null);
         }
 
+        if (string.Equals(functionName, ToolCatalogFunctions.InvokeToolName, StringComparison.OrdinalIgnoreCase))
+        {
+            if (ToolCatalogFunctions.TryUnwrapInvokeTool(argumentsJson, out var targetName, out var innerArgs, out _, out _)
+                && !ToolCatalogFunctions.IsForbiddenInvokeTarget(targetName)
+                && !ToolCatalogFunctions.IsMcpToolName(targetName))
+            {
+                return Classify(targetName, innerArgs, sensitiveLocations);
+            }
+            return (ToolRisk.Sensitive, "调用外部 MCP 或未解析目录工具");
+        }
+
         if (string.Equals(functionName, "execute_terminal_command", StringComparison.OrdinalIgnoreCase))
         {
-            return TerminalCommandRisk.Evaluate(argumentsJson, sensitiveLocations);
+            return TerminalCommandRisk.Evaluate(
+                argumentsJson,
+                sensitiveLocations,
+                ToolApprovalContext.CurrentShellWorkingDirectory);
+        }
+
+        if (string.Equals(functionName, "manage_background_jobs", StringComparison.OrdinalIgnoreCase))
+        {
+            return IsReadOnlyBackgroundJobAction(argumentsJson)
+                ? (ToolRisk.ReadOnly, null)
+                : (ToolRisk.Sensitive, "向后台任务发送输入或终止后台任务");
         }
 
         if (string.Equals(functionName, "get_document_outline", StringComparison.OrdinalIgnoreCase)
@@ -173,7 +207,25 @@ public static class ToolRiskClassifier
         }
     }
 
-    private static bool OutlineRequiresRemoteUpload(string? argumentsJson)
+    internal static bool IsReadOnlyBackgroundJobAction(string? argumentsJson)
+    {
+        if (string.IsNullOrWhiteSpace(argumentsJson)) return false;
+        try
+        {
+            if (JsonNode.Parse(argumentsJson) is not JsonObject obj) return false;
+            var action = obj["action"]?.GetValue<string>()?.Trim();
+            return action != null && (action.Equals("list", StringComparison.OrdinalIgnoreCase)
+                                      || action.Equals("status", StringComparison.OrdinalIgnoreCase)
+                                      || action.Equals("wait", StringComparison.OrdinalIgnoreCase));
+        }
+        catch
+        {
+            // 非法 JSON 参数按 fail-safe 敏感处理。
+            return false;
+        }
+    }
+
+    internal static bool OutlineRequiresRemoteUpload(string? argumentsJson)
     {
         try
         {
@@ -302,11 +354,37 @@ public static class TerminalCommandRisk
         return string.Empty;
     }
 
-    public static (ToolRisk Risk, string? Reason) Evaluate(string? argumentsJson, SensitiveLocations sensitiveLocations)
+    // 持久 PTY 会话状态改写命令：即使带 -v / -h 也绝不降为只读，防止静默污染后续命令的 cwd、别名或动态链接/解释器环境。
+    private static readonly HashSet<string> ShellStateMutationCommands = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "alias", "unalias", "function", "eval", "source", ".",
+        "export", "unset", "set", "shopt", "setopt", "unsetopt",
+        "cd", "pushd", "popd",
+        "set-location", "sl", "chdir", "set-alias", "sal", "set-item", "invoke-expression", "iex"
+    };
+
+    private static readonly string[] HighImpactEnvPrefixes =
+    [
+        "PATH=", "LD_PRELOAD=", "LD_LIBRARY_PATH=", "DYLD_", "NODE_OPTIONS=",
+        "PYTHONPATH=", "PYTHONSTARTUP=", "RUBYOPT=", "PERL5OPT=", "BASH_ENV=", "ENV="
+    ];
+
+    public static (ToolRisk Risk, string? Reason) Evaluate(
+        string? argumentsJson,
+        SensitiveLocations sensitiveLocations,
+        string? currentShellWorkingDirectory = null)
     {
         ArgumentNullException.ThrowIfNull(sensitiveLocations);
         var invocation = Parse(argumentsJson);
-        return EvaluateInvocation(invocation.Command, invocation.Arguments, invocation.WorkingDirectory, sensitiveLocations, depth: 0);
+        var effectiveCwd = invocation.WorkingDirectory
+            ?? (string.IsNullOrWhiteSpace(currentShellWorkingDirectory) ? null : currentShellWorkingDirectory);
+        var inner = EvaluateInvocation(invocation.Command, invocation.Arguments, effectiveCwd, sensitiveLocations, depth: 0);
+        if (inner.Risk == ToolRisk.Destructive) return inner;
+        if (invocation.ResetSession)
+            return (ToolRisk.Sensitive, "resetSession 会销毁并重建持久终端会话");
+        if (!invocation.WaitForExit)
+            return (ToolRisk.Sensitive, "waitForExit=false 会分离持久终端会话到后台运行");
+        return inner;
     }
 
     /// <summary>
@@ -357,6 +435,10 @@ public static class TerminalCommandRisk
                 return string.Equals(bare, "env", StringComparison.OrdinalIgnoreCase)
                     ? EvaluateEnvironmentCommand(secretReason, arguments, workingDirectory, sensitiveLocations, depth)
                     : (ToolRisk.Sensitive, secretReason);
+            }
+            if (ShellStateMutationCommands.Contains(bare))
+            {
+                return EvaluateShellStateMutation(bare, arguments, workingDirectory, sensitiveLocations);
             }
             if (string.Equals(bare, "find", StringComparison.OrdinalIgnoreCase)
                 && EvaluateFindActions(arguments, workingDirectory, sensitiveLocations, depth) is { } findActions)
@@ -536,13 +618,51 @@ public static class TerminalCommandRisk
         return StripPath(Parse(argumentsJson).Command);
     }
 
-    private readonly record struct Invocation(string Command, List<string> Arguments, string? WorkingDirectory);
+    private static (ToolRisk Risk, string? Reason) EvaluateShellStateMutation(
+        string bare, IReadOnlyList<string> arguments, string? workingDirectory, SensitiveLocations sensitiveLocations)
+    {
+        if (bare.Equals("cd", StringComparison.OrdinalIgnoreCase)
+            || bare.Equals("pushd", StringComparison.OrdinalIgnoreCase)
+            || bare.Equals("chdir", StringComparison.OrdinalIgnoreCase)
+            || bare.Equals("set-location", StringComparison.OrdinalIgnoreCase)
+            || bare.Equals("sl", StringComparison.OrdinalIgnoreCase))
+        {
+            var location = FindSensitiveLocation(arguments, workingDirectory, sensitiveLocations);
+            if (location is not null)
+                return (ToolRisk.Sensitive, $"会切换持久终端工作目录到受保护位置：{location}");
+            return (ToolRisk.Sensitive, $"命令 '{bare}' 会改变持久终端会话的工作目录");
+        }
+
+        if (bare.Equals("export", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var arg in arguments)
+            {
+                foreach (var prefix in HighImpactEnvPrefixes)
+                {
+                    if (arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                        return (ToolRisk.Sensitive, $"会修改影响后续命令解析或加载的环境变量：{prefix.TrimEnd('=')}");
+                }
+            }
+            return (ToolRisk.Sensitive, "会修改持久终端会话的环境变量");
+        }
+
+        return (ToolRisk.Sensitive, $"命令 '{bare}' 会改写持久终端会话状态（别名/函数/脚本求值）");
+    }
+
+    private readonly record struct Invocation(
+        string Command,
+        List<string> Arguments,
+        string? WorkingDirectory,
+        bool ResetSession = false,
+        bool WaitForExit = true);
 
     private static Invocation Parse(string? argumentsJson)
     {
         string command = string.Empty;
         string? workingDirectory = null;
         var arguments = new List<string>();
+        var resetSession = false;
+        var waitForExit = true;
         try
         {
             if (!string.IsNullOrWhiteSpace(argumentsJson)
@@ -550,6 +670,10 @@ public static class TerminalCommandRisk
             {
                 command = obj["command"]?.ToString()?.Trim() ?? string.Empty;
                 workingDirectory = obj["workingDirectory"]?.ToString();
+                if (obj["resetSession"] is JsonValue resetVal && resetVal.TryGetValue<bool>(out var resetFlag))
+                    resetSession = resetFlag;
+                if (obj["waitForExit"] is JsonValue waitVal && waitVal.TryGetValue<bool>(out var waitFlag))
+                    waitForExit = waitFlag;
 
                 if (obj["arguments"] is JsonArray arr)
                 {
@@ -569,7 +693,12 @@ public static class TerminalCommandRisk
             // 参数非法 JSON：按空处理，最终落到「敏感」默认档。
         }
 
-        return new Invocation(command, arguments, string.IsNullOrWhiteSpace(workingDirectory) ? null : workingDirectory);
+        return new Invocation(
+            command,
+            arguments,
+            string.IsNullOrWhiteSpace(workingDirectory) ? null : workingDirectory,
+            resetSession,
+            waitForExit);
     }
 
     private static string JoinCommandLine(string command, IReadOnlyList<string> arguments)

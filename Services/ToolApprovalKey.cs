@@ -58,6 +58,14 @@ public static class ToolApprovalKey
                 : new Result($"{functionName}@{host}", host, null);
         }
 
+        if (string.Equals(functionName, "invoke_tool", StringComparison.OrdinalIgnoreCase))
+        {
+            var target = ReadStringArgument(argumentsJson, "name");
+            return string.IsNullOrWhiteSpace(target)
+                ? new Result(functionName, null, null)
+                : new Result($"{functionName}@{target}", target, null);
+        }
+
         if (PathScopedTools.TryGetValue(functionName, out var argumentName))
         {
             var directory = ExtractDirectory(argumentsJson, argumentName);

@@ -1,13 +1,11 @@
 using Athena.UI.Models;
+using Athena.UI.Services.AgentLoop;
 using Athena.UI.Services.Context;
 using Athena.UI.Services.Interfaces;
-using OpenAI;
 using OpenAI.Chat;
 using OpenAI.Responses;
 using Serilog;
 using System;
-using System.ClientModel;
-using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -17,20 +15,48 @@ using System.Threading.Tasks;
 namespace Athena.UI.Services.SubAgents;
 
 /// <summary>
-/// 隔离的子代理执行循环（非流式逐轮）。每个子代理拥有独立消息列表与模型客户端，
-/// 只把最终摘要返回。工具执行经外部传入的"全局工具闸"串行，规避并发副作用竞态。
+/// 隔离的子代理执行器：复用统一 <see cref="AgentLoopEngine"/>（双协议流式、Responses 降级、
+/// 瞬时断流重试、重复失败熔断、单轮只读工具并发与 Layer-1 旧工具结果清理）。
+/// 每个子代理拥有独立上下文，仅返回最终摘要；写工具经外部传入的跨代理写闸串行互斥。
 /// </summary>
 public sealed class SubAgentRunner
 {
+    private static readonly AgentLoopPolicy RunnerPolicy = new()
+    {
+        MaxIterations = null, // 子代理工具轮数不设上限；靠任务完成、取消或超时终止。
+        EnableToolResultClearing = true,
+        EnableCompaction = false,
+        EnableStreamRetries = true,
+        EnableTruncationRepair = true,
+        EnableContentlessTruncationRepair = false,
+        EnableStreamingEarlyDispatch = true,
+        ThrowOnStreamFailure = false,
+        EmitDiagnosticTextOnStop = false,
+        TrackContextMessages = true,
+        DefaultEmptyArgumentsToEmptyObject = true,
+        SwallowToolExceptions = false,
+        ReportContentlessInterruption = false,
+        EmitFinalReasoningMessage = false
+    };
+
     private readonly IConfigService _configService;
     private readonly IFunctionRegistry _functionRegistry;
     private readonly ILogger _logger;
+    private readonly AgentLoopEngine _loopEngine;
+    private readonly IAgentShellSessionService? _shellSessions;
 
-    public SubAgentRunner(IConfigService configService, IFunctionRegistry functionRegistry, ILogger logger)
+    public SubAgentRunner(
+        IConfigService configService,
+        IFunctionRegistry functionRegistry,
+        ILogger logger,
+        AgentLoopEngine? loopEngine = null,
+        IAgentShellSessionService? shellSessions = null)
     {
         _configService = configService;
         _functionRegistry = functionRegistry;
         _logger = logger.ForContext<SubAgentRunner>();
+        _loopEngine = loopEngine ?? new AgentLoopEngine();
+        _shellSessions = shellSessions;
     }
 
     public async Task<SubAgentResult> RunAsync(
@@ -42,9 +68,12 @@ public sealed class SubAgentRunner
     {
         var preset = SubAgentTypes.Resolve(task.AgentType);
         var config = _configService.Load();
-        // Leave reasoning effort at the provider default for sub-agent calls.
-        var effective = OpenAiModelRuntimeFactory.Resolve(config, AiModelRole.SubAgent)
-            with { Effort = ReasoningEffort.Auto };
+        // Default sub-agent reasoning effort to provider default (Auto) unless explicitly overridden on the SubAgent role; auxiliary role sends no temperature.
+        var resolvedSubAgent = OpenAiModelRuntimeFactory.Resolve(config, AiModelRole.SubAgent);
+        var effective = config.AiModels.SubAgent.ReasoningEffort.HasValue
+            ? resolvedSubAgent
+            : resolvedSubAgent with { Effort = ReasoningEffort.Auto };
+        var providerId = config.AiModels.SubAgent.ProviderId ?? "subagent";
 
         _logger.Information(
             "SubAgentRunner starting: Title={Title}, AgentType={AgentType}, Model={Model}",
@@ -57,13 +86,11 @@ public sealed class SubAgentRunner
         }
 
         var isResponses = ResponsesCallHelpers.ShouldUseResponses(effective);
-        ChatClient chatClient = null!;
-        ResponsesClient responsesClient = null!;
+        ChatClient chatClient;
+        ResponsesClient? responsesClient = null;
         try
         {
-            var clientOptions = OpenAiClientOptionsFactory.Create(effective.BaseUrl, config.Timeout);
-
-            var client = new OpenAIClient(new ApiKeyCredential(effective.ApiKey), clientOptions);
+            var client = OpenAiModelRuntimeFactory.CreateClient(effective, config.Timeout);
             chatClient = client.GetChatClient(effective.Model);
             if (isResponses)
             {
@@ -77,22 +104,19 @@ public sealed class SubAgentRunner
         }
 
         var tools = _functionRegistry.GetToolDefinitions(preset.AllowedTools).OfType<ChatTool>().ToList();
+        var runtime = AgentLoopEngine.BuildAuxiliaryRuntimeSnapshot(
+            providerId,
+            effective,
+            chatClient,
+            responsesClient,
+            tools,
+            preset.SystemPrompt,
+            config.Timeout,
+            config.ContextPolicy);
 
-        var messages = new List<OpenAI.Chat.ChatMessage>
-        {
-            new SystemChatMessage(preset.SystemPrompt),
-            new UserChatMessage(task.Instruction)
-        };
-
-        var options = new ChatCompletionOptions
-        {
-            Temperature = (float?)effective.Temperature,
-            MaxOutputTokenCount = effective.MaxOutputTokens
-        };
-        foreach (var tool in tools)
-        {
-            options.Tools.Add(tool);
-        }
+        var subContext = new ConversationContext();
+        subContext.AddUserMessage(task.Instruction, isUserAuthored: false);
+        var messages = AgentLoopEngine.RebuildSimpleMessages(preset.SystemPrompt, subContext, runtime.Transport!);
 
         uiPost(() =>
         {
@@ -101,130 +125,63 @@ public sealed class SubAgentRunner
             vm.CurrentAction = "thinking…";
         });
 
-        // 子代理是无人值守路径：审批闸门绝不弹窗，敏感/破坏性工具按静态策略处理。
-        // 必须显式进入非交互作用域，覆盖来自主对话（dispatch_subagents 调用点）的交互式环境。
-        using var approvalScope = Athena.UI.Services.ToolApprovalContext.EnterNonInteractive(task.Instruction);
+        // 捕获调用点的用户授权任务与工作区目录，确保子代理每步工具调用都在 NonInteractive 作用域内执行且不丢来源。
+        var parentDelegatedTask = ToolApprovalContext.CurrentDelegatedTask;
+        var parentWorkspaceDir = ToolApprovalContext.CurrentWorkspaceDirectory;
+        var parentReadOnlyTurn = ToolApprovalContext.CurrentIsReadOnlyTurn;
+        var ephemeralShellScope = $"subagent:{Guid.NewGuid():N}";
+
+        var observer = new SubAgentLoopObserver(task.Title, vm, uiPost, _logger);
+        var loopRequest = new AgentLoopRequest
+        {
+            Runtime = runtime,
+            Messages = messages,
+            Context = subContext,
+            FunctionRegistry = _functionRegistry,
+            Policy = RunnerPolicy,
+            GetRetryOptions = () => _configService.Load().ProviderRetry,
+            GetApprovalMode = () => _configService.Load().ToolApprovalMode,
+            GetSensitiveLocations = () => SensitiveLocations.From(_configService.Load().FileSystemPolicy, _configService.ConfigFilePath),
+            GetMaxParallelToolCalls = () => Math.Max(1, _configService.Load().MaxParallelToolCalls),
+            RebuildMessages = () => AgentLoopEngine.RebuildSimpleMessages(preset.SystemPrompt, subContext, runtime.Transport!),
+            GetToolGate = gateFor,
+            EnterToolScope = scopeReq =>
+            {
+                var cancelScope = ToolExecutionContext.Enter(scopeReq.CancellationToken);
+                var shellScope = ToolExecutionContext.EnterShellScope(ephemeralShellScope);
+                var approvalScope = ToolApprovalContext.EnterNonInteractive(
+                    task.Instruction,
+                    parentDelegatedTask,
+                    parentWorkspaceDir,
+                    parentReadOnlyTurn);
+                return new ActionScope(() =>
+                {
+                    approvalScope.Dispose();
+                    shellScope.Dispose();
+                    cancelScope.Dispose();
+                });
+            },
+            InitialDelegatedTask = parentDelegatedTask
+        };
+
+        // 外层也显式进入 NonInteractive，覆盖来自主对话（dispatch_subagents 调用点）的交互式环境。
+        using var outerApprovalScope = ToolApprovalContext.EnterNonInteractive(task.Instruction);
         _logger.Debug("SubAgentRunner entered NonInteractive approval scope: Title={Title}", task.Title);
 
         try
         {
-            // 工具轮数不设上限；任务完成、取消或调用方的超时令牌结束运行。
-            for (var iteration = 0; ; iteration++)
+            var outcome = await _loopEngine.RunAsync(loopRequest, observer, cancellationToken).ConfigureAwait(false);
+            if (!outcome.Succeeded)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                _logger.Debug("SubAgentRunner thinking iteration: Title={Title}, Iteration={Iteration}", task.Title, iteration);
-                uiPost(() =>
-                {
-                    vm.RequestZone(SubAgentZone.Meditation);
-                    vm.CurrentAction = "thinking…";
-                });
-
-                ChatCompletion? value = null;
-                ResponseResult? responsesValue = null;
-                try
-                {
-                    if (isResponses)
-                    {
-                        var responsesOptions = ResponsesCallHelpers.CreateOptions(effective, preset.SystemPrompt, (float?)effective.Temperature, effective.MaxOutputTokens, tools);
-                        ResponsesCallHelpers.AddInputItems(responsesOptions, messages.Skip(1));
-                        responsesValue = (await responsesClient.CreateResponseAsync(responsesOptions, cancellationToken)).Value;
-                    }
-                    else
-                    {
-                        value = (await chatClient.CompleteChatAsync(messages, options, cancellationToken)).Value;
-                    }
-                }
-                catch (OperationCanceledException)
-                {
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    _logger.Error(ex, "SubAgentRunner model call failed: Title={Title}, Iteration={Iteration}", task.Title, iteration);
-                    return Fail(vm, uiPost, task, $"Model call failed: {ex.Message}");
-                }
-
-                var toolCalls = isResponses
-                    ? ResponsesCallHelpers.GetFunctionCalls(responsesValue!)
-                    : value!.ToolCalls
-                        .Select(call => new ToolCallInfo(call.Id, call.FunctionName, call.FunctionArguments?.ToString() ?? string.Empty))
-                        .ToList();
-                if (toolCalls.Count == 0)
-                {
-                    var finalText = isResponses
-                        ? ResponsesCallHelpers.GetFirstOutputText(responsesValue!) ?? string.Empty
-                        : (value!.Content.Count > 0 ? value.Content[0].Text ?? string.Empty : string.Empty);
-                    _logger.Information(
-                        "SubAgentRunner completed (no tool call): Title={Title}, Length={Length}",
-                        task.Title, finalText.Length);
-                    return Succeed(vm, uiPost, task, finalText);
-                }
-
-                // 把本轮（可能含正文 + 工具调用）的助手消息加入子上下文，供下一轮衔接。
-                if (isResponses)
-                {
-                    var assistant = new AssistantChatMessage(ResponsesCallHelpers.GetConcatenatedOutputText(responsesValue!));
-                    foreach (var call in toolCalls)
-                    {
-                        assistant.ToolCalls.Add(ChatToolCall.CreateFunctionToolCall(call.Id, call.FunctionName, BinaryData.FromString(call.Arguments)));
-                    }
-                    messages.Add(assistant);
-                }
-                else
-                {
-                    messages.Add(new AssistantChatMessage(value!));
-                }
-
-                foreach (var toolCall in toolCalls)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-
-                    var zone = SubAgentZones.ForTool(toolCall.FunctionName);
-                    var argsText = string.IsNullOrEmpty(toolCall.Arguments) ? "{}" : toolCall.Arguments;
-
-                    _logger.Debug(
-                        "SubAgentRunner tool call: Title={Title}, Tool={Tool}, Zone={Zone}",
-                        task.Title, toolCall.FunctionName, zone);
-                    uiPost(() =>
-                    {
-                        vm.Step += 1;
-                        vm.RequestZone(zone);
-                        vm.CurrentAction = SummarizeToolCall(toolCall.FunctionName, argsText);
-                    });
-
-                    // 按工具类别取闸：浏览器/写入串行，其余（只读/网络/快速）无闸并行。
-                    var gate = gateFor(toolCall.FunctionName);
-                    FunctionResult toolResult;
-                    if (gate != null)
-                    {
-                        await gate.WaitAsync(cancellationToken);
-                    }
-                    try
-                    {
-                        _logger.Debug(
-                            "SubAgentRunner executing tool: Title={Title}, Tool={Tool}",
-                            task.Title, toolCall.FunctionName);
-                        toolResult = await _functionRegistry.ExecuteAsync(toolCall.FunctionName, argsText);
-                    }
-                    finally
-                    {
-                        gate?.Release();
-                    }
-
-                    var resultJson = toolResult.ToJson();
-                    _logger.Debug(
-                        "SubAgentRunner tool result: Title={Title}, Tool={Tool}, Preview={Preview}",
-                        task.Title, toolCall.FunctionName, Preview(resultJson));
-                    uiPost(() => vm.Log.Add(new SubAgentLogEntry
-                    {
-                        Kind = "tool",
-                        Text = $"{toolCall.FunctionName} → {Preview(resultJson)}"
-                    }));
-
-                    messages.Add(new ToolChatMessage(toolCall.Id, resultJson));
-                }
+                var err = outcome.Failure?.Message ?? "Model call failed.";
+                _logger.Error("SubAgentRunner failed: Title={Title}, Error={Error}", task.Title, err);
+                return Fail(vm, uiPost, task, $"Model call failed: {err}");
             }
+
+            _logger.Information(
+                "SubAgentRunner completed: Title={Title}, Iterations={Iterations}, Length={Length}",
+                task.Title, outcome.IterationsExecuted, outcome.FinalText.Length);
+            return Succeed(vm, uiPost, task, outcome.FinalText);
         }
         catch (OperationCanceledException)
         {
@@ -253,6 +210,66 @@ public sealed class SubAgentRunner
             _logger.Error(ex, "SubAgentRunner exception: Title={Title}", task.Title);
             return Fail(vm, uiPost, task, ex.Message);
         }
+        finally
+        {
+            if (_shellSessions != null)
+            {
+                try
+                {
+                    await _shellSessions.DisposeScopeAsync(ephemeralShellScope).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    _logger.Warning(ex, "Failed to dispose ephemeral sub-agent PTY scope {Scope}", ephemeralShellScope);
+                }
+            }
+        }
+    }
+
+    private sealed class SubAgentLoopObserver(
+        string title,
+        ISubAgentProgress vm,
+        Action<Action> uiPost,
+        ILogger logger) : IAgentLoopObserver
+    {
+        public void OnRoundStarting(int iteration)
+        {
+            logger.Debug("SubAgentRunner thinking iteration: Title={Title}, Iteration={Iteration}", title, iteration - 1);
+            uiPost(() =>
+            {
+                vm.RequestZone(SubAgentZone.Meditation);
+                vm.CurrentAction = "thinking…";
+            });
+        }
+
+        public void OnToolStarting(ToolCallInfo call, int index)
+        {
+            var zone = SubAgentZones.ForTool(call.FunctionName);
+            logger.Debug("SubAgentRunner tool call: Title={Title}, Tool={Tool}, Zone={Zone}", title, call.FunctionName, zone);
+            uiPost(() =>
+            {
+                vm.Step += 1;
+                vm.RequestZone(zone);
+                vm.CurrentAction = SummarizeToolCall(call.FunctionName, call.Arguments);
+            });
+        }
+
+        public void OnToolCompleted(ToolCallInfo call, int index, FunctionResult result, string resultJson)
+        {
+            logger.Debug("SubAgentRunner tool result: Title={Title}, Tool={Tool}, Preview={Preview}",
+                title, call.FunctionName, Preview(resultJson));
+            uiPost(() => vm.Log.Add(new SubAgentLogEntry
+            {
+                Kind = "tool",
+                Text = $"{call.FunctionName} → {Preview(resultJson)}"
+            }));
+        }
+    }
+
+    private sealed class ActionScope(Action dispose) : IDisposable
+    {
+        private Action? _dispose = dispose;
+        public void Dispose() => Interlocked.Exchange(ref _dispose, null)?.Invoke();
     }
 
     private static SubAgentResult Succeed(
