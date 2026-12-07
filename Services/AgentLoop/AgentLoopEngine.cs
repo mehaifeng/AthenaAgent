@@ -106,9 +106,12 @@ public sealed class AgentLoopEngine
                 return new AgentLoopOutcome(false, string.Empty, null, iteration, Failure: failure);
             }
 
+            // 主对话（EnableCompaction=true）严格受 runtime.ContextPolicy.AutoCompress 总开关门控：
+            // 关闭自动压缩时绝不静默清理或重发超限请求；子代理（EnableCompaction=false）保留 Layer-1 结果清理。
             var canRecoverOverflow = !overflowRecoveryUsed
-                                     && ((policy.EnableCompaction && runtime.ContextPolicy.AutoCompress)
-                                         || (policy.EnableToolResultClearing && runtime.ContextPolicy.ToolResultClearingEnabled));
+                                     && (policy.EnableCompaction
+                                         ? runtime.ContextPolicy.AutoCompress
+                                         : (policy.EnableToolResultClearing && runtime.ContextPolicy.ToolResultClearingEnabled));
 
             // Owned for this iteration and unconditionally disposed via await using on every exit path.
 #pragma warning disable CA2000

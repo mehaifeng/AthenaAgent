@@ -93,8 +93,11 @@ public sealed class ContextBudgetOrchestrator
             "ContextBudgetDecision RequestId={RequestId} Measured={Measured} Threshold={Threshold}",
             apiRequestId, state.MeasuredTokens, runtime.ContextPolicy.CompressionThresholdTokens);
 
-        var canReduce = (policy.EnableCompaction && runtime.ContextPolicy.AutoCompress)
-                        || (policy.EnableToolResultClearing && runtime.ContextPolicy.ToolResultClearingEnabled);
+        // 主对话（EnableCompaction=true）关闭 AutoCompress 时，Layer-1 清理与 Layer-2 压缩一并关闭，
+        // 避免在用户关闭自动压缩时静默改写请求或吞掉超限错误；子代理保留独立 Layer-1 清理。
+        var canReduce = policy.EnableCompaction
+            ? runtime.ContextPolicy.AutoCompress
+            : (policy.EnableToolResultClearing && runtime.ContextPolicy.ToolResultClearingEnabled);
 
         if (canReduce
             && (forcedByOverflow
