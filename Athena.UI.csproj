@@ -57,6 +57,7 @@
     <InternalsVisibleTo Include="Athena.UI.HeadlessTests" />
     <InternalsVisibleTo Include="BrowserUseBench" />
     <InternalsVisibleTo Include="DesktopUseBench" />
+    <InternalsVisibleTo Include="AthenaEvalCli" />
   </ItemGroup>
 
   <!-- AthenaSoul.md 作为嵌入式资源 -->
@@ -87,17 +88,17 @@
     <CuaPython Condition="$([MSBuild]::IsOSPlatform('Windows'))">python</CuaPython>
     <CuaPython Condition="'$(CuaPython)' == ''">python3</CuaPython>
   </PropertyGroup>
-  <ItemGroup Condition="'$(CuaDriverLibrary)' != ''">
+  <ItemGroup Condition="'$(CuaDriverLibrary)' != '' And '$(SkipAthenaNativeDesktopDriver)' != 'true'">
     <Content Include="$(CuaDriverDir)/$(CuaDriverLibrary)" Link="$(CuaDriverLibrary)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="$(CuaDriverDir)/CuaDriver-LICENSE.txt" Link="CuaDriver-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
-  <Target Name="PrepareNativeDesktopDriver" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true' And '$(CuaDriverLibrary)' != ''"
+  <Target Name="PrepareNativeDesktopDriver" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true' And '$(CuaDriverLibrary)' != '' And '$(SkipAthenaNativeDesktopDriver)' != 'true'"
           Inputs="$(MSBuildProjectDirectory)/Scripts/stage-cua-driver.py" Outputs="$(CuaDriverDir)/$(CuaDriverLibrary);$(CuaDriverDir)/CuaDriver-LICENSE.txt">
     <Exec WorkingDirectory="$(MSBuildProjectDirectory)" Command="$(CuaPython) Scripts/stage-cua-driver.py &quot;$(CuaDriverRid)&quot; &quot;$(CuaDriverDir)&quot;" />
   </Target>
 
   <Target Name="PrepareBrowserRuntimeForReleaseBuild" AfterTargets="Build"
-          Condition="'$(Configuration)' == 'Release'" DependsOnTargets="PrepareBrowserRuntime" />
+          Condition="'$(Configuration)' == 'Release' And '$(SkipAthenaBrowserRuntime)' != 'true'" DependsOnTargets="PrepareBrowserRuntime" />
 
   <!-- The CLI and IDE also prepare the runtime when launching a source build. -->
   <Target Name="PrepareBrowserRuntime" BeforeTargets="ComputeRunArguments" Condition="'$(DesignTimeBuild)' != 'true'">
