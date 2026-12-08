@@ -366,20 +366,8 @@ internal sealed class ComputerUsePlanner
         return true;
     }
 
-    internal static void ApplyChatEffort(ChatCompletionOptions options, ReasoningEffort effort)
-    {
-        if (effort == ReasoningEffort.Auto) return;
-        options.ReasoningEffortLevel = effort switch
-        {
-            ReasoningEffort.None => ChatReasoningEffortLevel.None,
-            ReasoningEffort.Minimal => ChatReasoningEffortLevel.Minimal,
-            ReasoningEffort.Low => ChatReasoningEffortLevel.Low,
-            ReasoningEffort.High => ChatReasoningEffortLevel.High,
-            ReasoningEffort.XHigh => (ChatReasoningEffortLevel)"xhigh",
-            ReasoningEffort.Max => (ChatReasoningEffortLevel)"max",
-            _ => ChatReasoningEffortLevel.Medium
-        };
-    }
+    internal static void ApplyChatEffort(ChatCompletionOptions options, ReasoningEffort effort) =>
+        OpenAiModelRuntimeFactory.ApplyChatReasoningEffort(options, effort);
 
     internal static bool IsEmptyIncompleteResponse(ResponseResult response) =>
         response.Status == ResponseStatus.Incomplete

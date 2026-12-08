@@ -191,10 +191,14 @@ public sealed class OpenAiModelRuntimeFactory
     {
         try
         {
-            var client = CreateChatClient(config, role);
+            var effective = Resolve(config, role);
+            effective.ValidateChatRole(role);
+            var client = CreateClient(effective, config.Timeout).GetChatClient(effective.Model);
+            var options = new ChatCompletionOptions();
+            ApplyChatReasoningEffort(options, effective.Effort);
             var completion = await client.CompleteChatAsync(
                 new List<OpenAI.Chat.ChatMessage> { new UserChatMessage("Reply with OK.") },
-                new ChatCompletionOptions(),
+                options,
                 cancellationToken);
             var text = string.Concat(completion.Value.Content.Select(part => part.Text));
             return (true, string.IsNullOrWhiteSpace(text) ? "Connection succeeded." : text.Trim());
@@ -203,6 +207,24 @@ public sealed class OpenAiModelRuntimeFactory
         {
             return (false, ex.Message);
         }
+    }
+
+    /// <summary>将 Athena 的推理强度映射到 Chat Completions 的 <c>reasoning_effort</c>（Auto 表示不发送）。</summary>
+    internal static void ApplyChatReasoningEffort(ChatCompletionOptions options, ReasoningEffort effort)
+    {
+        if (effort == ReasoningEffort.Auto) return;
+#pragma warning disable OPENAI001
+        options.ReasoningEffortLevel = effort switch
+        {
+            ReasoningEffort.None => ChatReasoningEffortLevel.None,
+            ReasoningEffort.Minimal => ChatReasoningEffortLevel.Minimal,
+            ReasoningEffort.Low => ChatReasoningEffortLevel.Low,
+            ReasoningEffort.High => ChatReasoningEffortLevel.High,
+            ReasoningEffort.XHigh => (ChatReasoningEffortLevel)"xhigh",
+            ReasoningEffort.Max => (ChatReasoningEffortLevel)"max",
+            _ => ChatReasoningEffortLevel.Medium
+        };
+#pragma warning restore OPENAI001
     }
 
     internal static OpenAIClient CreateClient(EffectiveOpenAiModel effective, int timeoutSeconds,

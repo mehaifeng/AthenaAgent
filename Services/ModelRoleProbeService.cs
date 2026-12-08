@@ -104,7 +104,8 @@ public sealed class ModelRoleProbeService(
             };
             configuredEffort = effective.Effort;
         }
-        if (_resolvedEfforts.TryGetValue(ReasoningEffortKey.For(provider.Id, effective, configuredEffort), out var cachedEffort))
+        if (role == AiModelRole.ComputerUse
+            && _resolvedEfforts.TryGetValue(ReasoningEffortKey.For(provider.Id, effective, configuredEffort), out var cachedEffort))
             effective = effective with { Effort = cachedEffort };
         var vision = ComputerUseModelSelection.Classify(model, metadata);
         if (vision == CapabilitySupport.Unknown && officialFlash && effective.Protocol == ProviderProtocol.Responses)
@@ -163,18 +164,24 @@ public sealed class ModelRoleProbeService(
             ? new UserChatMessage(ChatMessageContentPart.CreateTextPart("Read the six digits in this image. Reply with only the digits."),
                 ChatMessageContentPart.CreateImagePart(BinaryData.FromBytes(image), "image/png"))
             : new UserChatMessage(instruction);
+        var maxOutputTokens = model.Effort is ReasoningEffort.High or ReasoningEffort.XHigh or ReasoningEffort.Max ? 4096 : 2048;
         string text;
         if (ResponsesCallHelpers.ShouldUseResponses(model))
         {
-            var options = ResponsesCallHelpers.CreateOptions(model, "", null, 2048);
+            var options = ResponsesCallHelpers.CreateOptions(model, "", null, maxOutputTokens);
             ResponsesCallHelpers.AddInputItems(options, [observation]);
             var client = ResponsesCallHelpers.CreateResponsesClient(model, request.Timeout, transport);
-            text = ResponsesCallHelpers.GetConcatenatedOutputText((await client.CreateResponseAsync(options, token).ConfigureAwait(false)).Value);
+            var response = (await client.CreateResponseAsync(options, token).ConfigureAwait(false)).Value;
+            text = ResponsesCallHelpers.GetConcatenatedOutputText(response);
+            if (string.IsNullOrWhiteSpace(text) && ComputerUsePlanner.IsEmptyIncompleteResponse(response))
+                throw new InvalidOperationException("The model exhausted the test output budget while reasoning; try a lower reasoning effort.");
         }
         else
         {
             var client = OpenAiModelRuntimeFactory.CreateClient(model, request.Timeout, transport).GetChatClient(model.Model);
-            var completion = await client.CompleteChatAsync([observation], new ChatCompletionOptions { MaxOutputTokenCount = 2048 }, token)
+            var chatOptions = new ChatCompletionOptions { MaxOutputTokenCount = maxOutputTokens };
+            OpenAiModelRuntimeFactory.ApplyChatReasoningEffort(chatOptions, model.Effort);
+            var completion = await client.CompleteChatAsync([observation], chatOptions, token)
                 .ConfigureAwait(false);
             text = string.Concat(completion.Value.Content.Select(part => part.Text));
         }

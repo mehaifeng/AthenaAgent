@@ -748,6 +748,12 @@ partial class Program
             "MainConversation effort must remain unchanged when Approval is overridden");
         AssertEqual(ReasoningEffort.Low, OpenAiModelRuntimeFactory.Resolve(cfg, AiModelRole.SubAgent).Effort,
             "SubAgent role override must resolve cleanly when explicitly configured");
+        cfg.AiModels.MainConversation.ReasoningEffort = ReasoningEffort.High;
+        AssertEqual(ReasoningEffort.High, OpenAiModelRuntimeFactory.Resolve(cfg, AiModelRole.MainConversation).Effort,
+            "MainConversation role override must take precedence over model profile");
+        AssertEqual(ReasoningEffort.None, OpenAiModelRuntimeFactory.Resolve(cfg, AiModelRole.Approval).Effort,
+            "Overriding MainConversation effort must not affect Approval role");
+        cfg.AiModels.MainConversation.ReasoningEffort = null;
 
         // JSON serialization omits null ReasoningEffort and round-trips non-null overrides.
         var jsonMain = JsonSerializer.Serialize(cfg.AiModels.MainConversation);

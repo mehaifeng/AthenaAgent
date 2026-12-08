@@ -1326,15 +1326,23 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         {
             if (_configurationSession is not null)
             {
-                _configurationSession.Current.AiModels.MainConversation.ProviderId = providerId;
-                _configurationSession.Current.AiModels.MainConversation.Model = modelId;
+                var main = _configurationSession.Current.AiModels.MainConversation;
+                var modelChanged = !string.Equals(main.ProviderId, providerId, StringComparison.Ordinal)
+                    || !string.Equals(main.Model, modelId, StringComparison.Ordinal);
+                main.ProviderId = providerId;
+                main.Model = modelId;
+                if (modelChanged) main.ReasoningEffort = null;
                 await _configurationSession.SaveNowAsync();
             }
             else if (_configService is not null)
             {
                 var config = _configService.Load();
-                config.AiModels.MainConversation.ProviderId = providerId;
-                config.AiModels.MainConversation.Model = modelId;
+                var main = config.AiModels.MainConversation;
+                var modelChanged = !string.Equals(main.ProviderId, providerId, StringComparison.Ordinal)
+                    || !string.Equals(main.Model, modelId, StringComparison.Ordinal);
+                main.ProviderId = providerId;
+                main.Model = modelId;
+                if (modelChanged) main.ReasoningEffort = null;
                 await _configService.SaveAsync(config);
             }
             else

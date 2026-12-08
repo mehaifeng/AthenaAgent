@@ -19,8 +19,10 @@ public sealed record ReasoningEffortChoice(ReasoningEffort Value, string Label, 
 /// <c>reasoning.supported_efforts</c> 时出现：没有佐证就不让选，因为发一个模型不认的档位会被端点直接拒掉，
 /// 而那一轮失败看上去和这个按钮毫无关系。
 ///
-/// 它不是新设置：写的就是设置页「模型元数据」里同一个 <see cref="ModelMetadataOverrides.ReasoningEffort"/>，
-/// 按（供应商, 模型）存，对用这个模型的所有会话生效；请求快照按回合构建，所以改动从下一轮起作用。
+/// 与「供应商与模型 → 模型角色分工 → 主对话」的 <see cref="ModelRoleSettings.ReasoningEffort"/> 实时双向联动：
+/// 读取时沿用 <see cref="Services.OpenAiModelRuntimeFactory.Resolve(AppConfig, AiModelRole)"/> 的优先级（主对话角色覆写 &gt; 模型元数据覆写 &gt; 自动），
+/// 写入时只改主对话角色配置，不改动模型元数据覆写，避免误影响共用同一模型的审批/标题/压缩/子代理等辅助角色；
+/// 请求快照按回合构建，所以改动从下一轮起生效。
 /// </summary>
 public sealed partial class ReasoningEffortPickerViewModel : ObservableObject
 {
@@ -58,7 +60,8 @@ public sealed partial class ReasoningEffortPickerViewModel : ObservableObject
         // 回合进行中换了主模型时，会话手里的元数据还是旧模型的；档位不能拿旧模型的去显示。
         var efforts = metadata != null && IsMainModel(config, metadata) ? metadata.ReasoningEfforts : null;
         var profile = efforts != null ? FindProfile(config, metadata!) : null;
-        Current = profile?.Overrides.ReasoningEffort ?? ReasoningEffort.Auto;
+        var roleEffort = efforts != null ? config?.AiModels.MainConversation.ReasoningEffort : null;
+        Current = roleEffort ?? profile?.Overrides.ReasoningEffort ?? ReasoningEffort.Auto;
         IsAvailable = efforts != null;
         if (efforts == null)
         {
@@ -68,7 +71,7 @@ public sealed partial class ReasoningEffortPickerViewModel : ObservableObject
             return;
         }
 
-        // 已经在设置页里选了一个目录没列的档位时也照实列出来：藏掉它，按钮上的字就和真正发出去的对不上了。
+        // 已经在设置页或主对话角色里选了一个目录没列的档位时也照实列出来：藏掉它，按钮上的字就和真正发出去的对不上了。
         var values = efforts.Supported.Contains(Current) || Current == ReasoningEffort.Auto
             ? efforts.Supported
             : efforts.Supported.Append(Current).OrderByDescending(value => value).ToList();
@@ -78,7 +81,7 @@ public sealed partial class ReasoningEffortPickerViewModel : ObservableObject
             .ToList();
         Label = FormatLabel(Current, efforts.Default);
         Tip = string.Format(
-            _getString("Chat.ReasoningEffort.Tip", "Reasoning effort. Levels come from the OpenRouter catalog ({0}); applies to every conversation using this model."),
+            _getString("Chat.ReasoningEffort.Tip", "Main conversation reasoning effort, synced with the Main conversation role setting (does not affect auxiliary roles). Levels come from the OpenRouter catalog ({0}); applies from the next turn."),
             efforts.OpenRouterModelId);
     }
 
@@ -109,20 +112,15 @@ public sealed partial class ReasoningEffortPickerViewModel : ObservableObject
                 return;
             }
 
-            var profile = FindProfile(config, _metadata);
-            if (profile == null)
-            {
-                if (effort == ReasoningEffort.Auto) return;
-                profile = new ProviderModelMetadataProfile
-                {
-                    ProviderId = _metadata.ProviderId,
-                    ExternalModelId = _metadata.ExternalModelId
-                };
-                config.AiModels.ModelMetadataProfiles.Add(profile);
-            }
+            // 选回「默认（Auto）」时：若模型元数据本身没有非 Auto 覆写，则清回 null（「跟随模型」），保持配置整洁；
+            // 若模型元数据有非 Auto 覆写（如其他角色共用模型并设了 Medium），则显式写入 Auto，仅让主对话回到端点默认而不污染其他角色。
+            var profileEffort = FindProfile(config, _metadata)?.Overrides.ReasoningEffort ?? ReasoningEffort.Auto;
+            ReasoningEffort? nextRoleEffort = effort == ReasoningEffort.Auto && profileEffort == ReasoningEffort.Auto
+                ? null
+                : effort;
 
-            if (profile.Overrides.ReasoningEffort == effort) return;
-            profile.Overrides.ReasoningEffort = effort;
+            if (config.AiModels.MainConversation.ReasoningEffort == nextRoleEffort) return;
+            config.AiModels.MainConversation.ReasoningEffort = nextRoleEffort;
             await _configService.SaveAsync(config);
             Refresh(_metadata);
         }

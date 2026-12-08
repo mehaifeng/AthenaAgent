@@ -14,40 +14,47 @@
             </Style.Animations>
         </Style>
     </UserControl.Styles>
-    <Grid ColumnDefinitions="3*,4*,Auto,62" ColumnSpacing="8">
-        <ComboBox x:Name="ProviderPicker" HorizontalAlignment="Stretch"
-                  ItemsSource="{Binding Providers}" SelectedItem="{Binding SelectedProvider}"
-                  PlaceholderText="{loc:Loc Config.UnifiedModels.Provider}"
-                  AutomationProperties.Name="{loc:Loc Config.UnifiedModels.Provider}">
-            <ComboBox.ItemTemplate>
-                <DataTemplate>
-                    <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding DisplayName}"/>
-                </DataTemplate>
-            </ComboBox.ItemTemplate>
-        </ComboBox>
-        <ComboBox x:Name="ModelPicker" Grid.Column="1" HorizontalAlignment="Stretch"
-                  ItemsSource="{Binding AvailableModels}" SelectedItem="{Binding SelectedModel}"
-                  PlaceholderText="{loc:Loc Config.UnifiedModels.Model}"
-                  AutomationProperties.Name="{loc:Loc Config.UnifiedModels.Model}">
-            <ComboBox.ItemTemplate>
-                <DataTemplate>
-                    <TextBlock Text="{Binding Id}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Id}"/>
-                </DataTemplate>
-            </ComboBox.ItemTemplate>
-        </ComboBox>
-        <ComboBox x:Name="RoleEffortPicker" Grid.Column="2" Width="112"
-                  IsVisible="{Binding ShowReasoningEffort}"
-                  ItemsSource="{Binding ReasoningEffortOptions}"
-                  SelectedItem="{Binding SelectedReasoningEffort}"
-                  ToolTip.Tip="{Binding ReasoningEffortTooltip}"
-                  AutomationProperties.Name="{loc:Loc ProviderModels.Metadata.ReasoningEffort}">
-            <ComboBox.ItemTemplate>
-                <DataTemplate x:DataType="vm:RoleReasoningEffortOption">
-                    <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Label}"/>
-                </DataTemplate>
-            </ComboBox.ItemTemplate>
-        </ComboBox>
-        <Button x:Name="TestModelButton" Grid.Column="3" Classes="icon-plain" Width="62"
+    <!-- 外层将「配置组合区」与「测试按钮」分开，内层仅在 RoleEffortPicker 可见时通过其左 Margin 占 8px 间距：
+         这样嵌入模型隐藏思考强度下拉框后，不会残留空 Auto 列的 8px 幽灵间距，
+         「供应商 + 模型」两者的组合宽度与其他模型「供应商 + 模型 + 思考强度」的组合配置宽度像素级一致。 -->
+    <Grid ColumnDefinitions="*,62" ColumnSpacing="8">
+        <Grid ColumnDefinitions="*,Auto">
+            <Grid ColumnDefinitions="3*,4*" ColumnSpacing="8">
+                <ComboBox x:Name="ProviderPicker" HorizontalAlignment="Stretch"
+                          ItemsSource="{Binding Providers}" SelectedItem="{Binding SelectedProvider}"
+                          PlaceholderText="{loc:Loc Config.UnifiedModels.Provider}"
+                          AutomationProperties.Name="{loc:Loc Config.UnifiedModels.Provider}">
+                    <ComboBox.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding DisplayName}"/>
+                        </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                </ComboBox>
+                <ComboBox x:Name="ModelPicker" Grid.Column="1" HorizontalAlignment="Stretch"
+                          ItemsSource="{Binding AvailableModels}" SelectedItem="{Binding SelectedModel}"
+                          PlaceholderText="{loc:Loc Config.UnifiedModels.Model}"
+                          AutomationProperties.Name="{loc:Loc Config.UnifiedModels.Model}">
+                    <ComboBox.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding Id}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Id}"/>
+                        </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                </ComboBox>
+            </Grid>
+            <ComboBox x:Name="RoleEffortPicker" Grid.Column="1" Width="112" Margin="8,0,0,0"
+                      IsVisible="{Binding ShowReasoningEffort}"
+                      ItemsSource="{Binding ReasoningEffortOptions}"
+                      SelectedItem="{Binding SelectedReasoningEffort}"
+                      ToolTip.Tip="{Binding ReasoningEffortTooltip}"
+                      AutomationProperties.Name="{loc:Loc ProviderModels.Metadata.ReasoningEffort}">
+                <ComboBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:RoleReasoningEffortOption">
+                        <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Label}"/>
+                    </DataTemplate>
+                </ComboBox.ItemTemplate>
+            </ComboBox>
+        </Grid>
+        <Button x:Name="TestModelButton" Grid.Column="1" Classes="icon-plain" Width="62"
                 HorizontalContentAlignment="Center" VerticalAlignment="Center" Padding="0"
                 Command="{Binding TestCommand}" ToolTip.Tip="{Binding TestTooltip}"
                 AutomationProperties.Name="{Binding TestAccessibleName}">

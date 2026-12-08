@@ -5802,6 +5802,33 @@ partial class Program
             var deleteProvider = provider.GetVisualDescendants().OfType<Button>().Single(button => button.Classes.Contains("provider-item-delete"));
             if (!ReferenceEquals(deleteProvider.Command, ((ProviderModelsViewModel)provider.DataContext!).DeleteProviderCommand))
                 throw new InvalidOperationException("供应商列表项必须从嵌入页面解析删除命令。");
+            // 验证主对话已具备思考强度配置，且嵌入模型的「供应商 + 模型」两者组合宽度与其他模型「供应商 + 模型 + 思考强度」的组合配置宽度完全一致。
+            var roleEditors = provider.GetVisualDescendants().OfType<ProviderRoleEditor>().ToList();
+            var mainRoleEditor = roleEditors.Single(editor => editor.DataContext is ProviderRoleSelectionViewModel vm && ReferenceEquals(vm.Settings, config.AiModels.MainConversation));
+            var embeddingRoleEditor = roleEditors.Single(editor => editor.DataContext is ProviderRoleSelectionViewModel vm && ReferenceEquals(vm.Settings, config.AiModels.Embedding));
+            var mainEffortPicker = mainRoleEditor.FindControl<ComboBox>("RoleEffortPicker")!;
+            var embeddingEffortPicker = embeddingRoleEditor.FindControl<ComboBox>("RoleEffortPicker")!;
+            if (!mainEffortPicker.IsVisible || embeddingEffortPicker.IsVisible)
+                throw new InvalidOperationException("主对话角色必须显示思考强度下拉框，嵌入模型角色必须隐藏它。");
+            var mainProviderPicker = mainRoleEditor.FindControl<ComboBox>("ProviderPicker")!;
+            var embedProviderPicker = embeddingRoleEditor.FindControl<ComboBox>("ProviderPicker")!;
+            var embedModelPicker = embeddingRoleEditor.FindControl<ComboBox>("ModelPicker")!;
+            var mainLeft = mainProviderPicker.TranslatePoint(default, mainRoleEditor)!.Value.X;
+            var mainRight = mainEffortPicker.TranslatePoint(new Point(mainEffortPicker.Bounds.Width, 0), mainRoleEditor)!.Value.X;
+            var embedLeft = embedProviderPicker.TranslatePoint(default, embeddingRoleEditor)!.Value.X;
+            var embedRight = embedModelPicker.TranslatePoint(new Point(embedModelPicker.Bounds.Width, 0), embeddingRoleEditor)!.Value.X;
+            var mainCombinedConfigWidth = mainRight - mainLeft;
+            var embedCombinedWidth = embedRight - embedLeft;
+            var mainTestBtn = mainRoleEditor.FindControl<Button>("TestModelButton")!;
+            var embedTestBtn = embeddingRoleEditor.FindControl<Button>("TestModelButton")!;
+            var mainTestX = mainTestBtn.TranslatePoint(default, mainRoleEditor)!.Value.X;
+            var embedTestX = embedTestBtn.TranslatePoint(default, embeddingRoleEditor)!.Value.X;
+            if (Math.Abs(embedCombinedWidth - mainCombinedConfigWidth) > 0.5
+                || Math.Abs(embedLeft - mainLeft) > 0.5
+                || Math.Abs(embedRight - mainRight) > 0.5
+                || Math.Abs(embedTestX - mainTestX) > 0.5)
+                throw new InvalidOperationException(
+                    $"嵌入模型的供应商+模型组合宽度必须与其他模型的组合配置宽度一致（main={mainCombinedConfigWidth:F1} [{mainLeft:F1}..{mainRight:F1}], embedding={embedCombinedWidth:F1} [{embedLeft:F1}..{embedRight:F1}], testX={mainTestX:F1}/{embedTestX:F1}）。");
             SaveWindowFrame(window, Path.Combine(Path.GetDirectoryName(outputPath)!, "provider-models-popup.png"));
             var wasDarkTheme = Application.Current!.ActualThemeVariant == ThemeVariant.Dark;
             try
@@ -11869,26 +11896,51 @@ partial class Program
         Dispatcher.UIThread.RunJobs();
         flyout.Hide();
 
-        var profile = configService.Load().AiModels.ModelMetadataProfiles.SingleOrDefault(p =>
-            p.ProviderId == "or" && p.ExternalModelId == "deepseek/deepseek-v4.1-flash");
-        if (profile?.Overrides.ReasoningEffort != ReasoningEffort.High)
-            throw new InvalidOperationException("档位必须写进主对话模型的元数据覆盖（和设置页同一个字段）。");
+        var savedConfig = configService.Load();
+        if (savedConfig.AiModels.MainConversation.ReasoningEffort != ReasoningEffort.High)
+            throw new InvalidOperationException("输入框选择的档位必须写进主对话角色的 ReasoningEffort，与供应商模型角色页实时联动。");
+        if (savedConfig.AiModels.ModelMetadataProfiles.Count != 0)
+            throw new InvalidOperationException("主对话输入框切换推理强度不得污染模型元数据覆写，以免影响共用同一模型的辅助角色。");
         if (picker.Label != "高（high）" || picker.Choices.Single(choice => choice.IsSelected).Value != ReasoningEffort.High)
             throw new InvalidOperationException($"选择后按钮文字必须立即更新：{picker.Label}");
-        if (OpenAiModelRuntimeFactory.Resolve(configService.Load(), AiModelRole.MainConversation).Effort != ReasoningEffort.High)
+        if (OpenAiModelRuntimeFactory.Resolve(savedConfig, AiModelRole.MainConversation).Effort != ReasoningEffort.High)
             throw new InvalidOperationException("请求侧没有读到新的推理强度。");
 
-        // 设置页里选了一个目录没列的档位：照实显示，不能藏掉。
-        profile.Overrides.ReasoningEffort = ReasoningEffort.Medium;
-        configService.PublishExternal(configService.Load());
-        PumpUntil(() => picker.Label == "中（medium）", 3000, "外部改动档位后选择器必须跟上。");
+        // 在供应商与模型 → 主对话角色里选了一个目录没列的档位（Medium）：输入框选择器立即同步且照实列出。
+        savedConfig.AiModels.MainConversation.ReasoningEffort = ReasoningEffort.Medium;
+        configService.PublishExternal(savedConfig);
+        PumpUntil(() => picker.Label == "中（medium）", 3000, "外部改动主对话角色档位后选择器必须跟上。");
         if (!picker.Choices.Select(choice => choice.Value).SequenceEqual(
                 [ReasoningEffort.Auto, ReasoningEffort.Max, ReasoningEffort.High, ReasoningEffort.Medium, ReasoningEffort.Low, ReasoningEffort.None]))
             throw new InvalidOperationException("当前档位不在目录里时也必须列出来。");
 
-        // 选回默认。
+        // 角色设为「跟随模型」（null）时回退继承模型元数据覆写；此时在输入框选回「默认」应显式写入角色 Auto，不改写模型元数据。
+        savedConfig = configService.Load();
+        savedConfig.AiModels.MainConversation.ReasoningEffort = null;
+        savedConfig.AiModels.ModelMetadataProfiles.Add(new ProviderModelMetadataProfile
+        {
+            ProviderId = "or",
+            ExternalModelId = "deepseek/deepseek-v4.1-flash",
+            Overrides = new ModelMetadataOverrides { ReasoningEffort = ReasoningEffort.Medium }
+        });
+        configService.PublishExternal(savedConfig);
+        PumpUntil(() => picker.Label == "中（medium）", 3000, "主对话角色为跟随模型时应继承模型元数据覆写。");
         picker.SelectCommand.Execute(ReasoningEffort.Auto);
         PumpUntil(() => picker.Label == "默认（high）", 3000, "选回默认后按钮文字没有恢复。");
+        savedConfig = configService.Load();
+        if (savedConfig.AiModels.MainConversation.ReasoningEffort != ReasoningEffort.Auto
+            || savedConfig.AiModels.ModelMetadataProfiles.Single().Overrides.ReasoningEffort != ReasoningEffort.Medium)
+            throw new InvalidOperationException("模型元数据存在覆写时，输入框选回默认应写入主对话角色 Auto 并保持模型元数据原样。");
+
+        // 清掉模型元数据覆写后再选默认：角色配置清回 null（「跟随模型」）。
+        savedConfig.AiModels.ModelMetadataProfiles.Clear();
+        configService.PublishExternal(savedConfig);
+        PumpUntil(() => picker.Label == "默认（high）", 3000, "清掉模型元数据后默认显示应保持一致。");
+        picker.SelectCommand.Execute(ReasoningEffort.High);
+        PumpUntil(() => picker.Label == "高（high）", 3000, "再次切换高档位应生效。");
+        picker.SelectCommand.Execute(ReasoningEffort.Auto);
+        PumpUntil(() => picker.Label == "默认（high）" && configService.Load().AiModels.MainConversation.ReasoningEffort == null,
+            3000, "无模型元数据覆写时，输入框选回默认应把主对话角色还原为跟随模型（null）。");
 
         // 没有档位佐证的模型：按钮消失。
         config = configService.Load();
@@ -11908,7 +11960,7 @@ partial class Program
         viewModel.Dispose();
         // 下一个用例从线程池调 RunJobs：留在队列里的作业（关窗、配置变更的 Post）会在那里因线程归属炸掉。
         Dispatcher.UIThread.RunJobs();
-        Console.WriteLine($"[PASS] composer reasoning effort picker appears only with OpenRouter supported_efforts, lists catalog levels, and writes the model's effort override: {effortShotPath}");
+        Console.WriteLine($"[PASS] composer reasoning effort picker syncs bidirectionally with MainConversation role effort, inherits profile fallback, and stays isolated from auxiliary roles: {effortShotPath}");
     }
 
     static void TestProcessRunFolding(string outputPath)

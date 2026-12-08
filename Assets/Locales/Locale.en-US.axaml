@@ -574,9 +574,10 @@
     <system:String x:Key="ProviderModels.ReasoningEffort.Max">Max</system:String>
     <system:String x:Key="ProviderModels.RoleEffort.Inherit">Model default</system:String>
     <system:String x:Key="ProviderModels.RoleEffort.Tooltip">Independent reasoning effort override for this role. 'Model default' inherits the model metadata setting (sub-agents default to Auto).</system:String>
+    <system:String x:Key="ProviderModels.RoleEffort.MainTooltip">Reasoning effort for main conversations, synced with the chat composer selector (does not affect auxiliary roles). 'Model default' inherits the model metadata setting.</system:String>
     <system:String x:Key="Chat.ReasoningEffort.Default">Default ({0})</system:String>
     <system:String x:Key="Chat.ReasoningEffort.DefaultUnknown">Default</system:String>
-    <system:String x:Key="Chat.ReasoningEffort.Tip">Reasoning effort. Levels come from the OpenRouter catalog ({0}); applies to every conversation using this model, from the next turn.</system:String>
+    <system:String x:Key="Chat.ReasoningEffort.Tip">Main conversation reasoning effort, synced with the Main conversation role setting (does not affect auxiliary roles). Levels come from the OpenRouter catalog ({0}); applies from the next turn.</system:String>
     <system:String x:Key="ProviderModels.Metadata.Input">Input modalities:</system:String>
     <system:String x:Key="ProviderModels.Metadata.Output">Output modalities:</system:String>
     <system:String x:Key="ProviderModels.Metadata.InputPlaceholder">input modalities: text, image</system:String>

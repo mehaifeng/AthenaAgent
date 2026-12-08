@@ -69,6 +69,7 @@ internal static class ModelRoleProbeTests
         Console.WriteLine("[PASS] Role model tests use Chat Completions, Responses, real synthetic image codes and finite embeddings");
         VerifyActionSchemasPortable();
         await VerifyStructuredOutputFallbackAsync();
+        await VerifyReasoningEffortProbesAsync();
         await VerifyRowStateAsync();
     }
 
@@ -231,6 +232,69 @@ internal static class ModelRoleProbeTests
         Console.WriteLine("[PASS] Computer Use falls back cleanly from structured-output 400s without masking modality or unrelated errors");
     }
 
+    private static async Task VerifyReasoningEffortProbesAsync()
+    {
+        var config = new AppConfig();
+        var provider = new OpenAiProviderConfiguration
+        {
+            DisplayName = "EffortProvider",
+            ProviderPreset = "OpenAI",
+            BaseUrl = "https://effort-probe.invalid/v1",
+            ApiKey = "effort-probe-key",
+            Protocol = ProviderProtocol.ChatCompletions
+        };
+        provider.Models.Add(new() { Id = "reasoning-model", Capability = ModelCapability.Text });
+        provider.Models.Add(new() { Id = "embed-model", Capability = ModelCapability.Embedding });
+        config.AiModels.Providers.Add(provider);
+        config.AiModels.MainConversation = new() { ProviderId = provider.Id, Model = "reasoning-model", ReasoningEffort = ReasoningEffort.High };
+        config.AiModels.Embedding = new() { ProviderId = provider.Id, Model = "embed-model" };
+
+        var service = new ModelRoleProbeService();
+        using var endpoint = new ProbeEndpoint();
+        using var http = new HttpClient(endpoint, disposeHandler: false);
+        using var transport = new HttpClientPipelineTransport(http);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        // 1. Chat Completions sends reasoning_effort for MainConversation when configured, omits on Auto.
+        await service.TestAsync(service.Resolve(config, AiModelRole.MainConversation), timeout.Token, transport);
+        Check(endpoint.LastReasoningEffort == "high",
+            $"Chat Completions role probe must send configured reasoning_effort=high, got '{endpoint.LastReasoningEffort ?? "(omitted)"}'.");
+
+        config.AiModels.MainConversation.ReasoningEffort = ReasoningEffort.Auto;
+        await service.TestAsync(service.Resolve(config, AiModelRole.MainConversation), timeout.Token, transport);
+        Check(endpoint.LastReasoningEffort == null,
+            $"Chat Completions role probe must omit reasoning_effort for Auto, got '{endpoint.LastReasoningEffort}'.");
+
+        // 2. Responses API sends reasoning.effort for MainConversation when configured, omits on Auto.
+        provider.Protocol = ProviderProtocol.Responses;
+        config.AiModels.MainConversation.ReasoningEffort = ReasoningEffort.XHigh;
+        await service.TestAsync(service.Resolve(config, AiModelRole.MainConversation), timeout.Token, transport);
+        Check(endpoint.LastReasoningEffort == "xhigh",
+            $"Responses role probe must send configured reasoning.effort=xhigh, got '{endpoint.LastReasoningEffort ?? "(omitted)"}'.");
+
+        config.AiModels.MainConversation.ReasoningEffort = null;
+        await service.TestAsync(service.Resolve(config, AiModelRole.MainConversation), timeout.Token, transport);
+        Check(endpoint.LastReasoningEffort == null,
+            $"Responses role probe must omit reasoning.effort when unset/Auto, got '{endpoint.LastReasoningEffort}'.");
+
+        // 3. ProviderRoleSelectionViewModel exposes reasoning effort for MainConversation and hides it for Embedding.
+        using var mainRow = new ProviderRoleSelectionViewModel("Main conversation", AiModelRole.MainConversation, config,
+            service, (_, fallback) => fallback);
+        using var embedRow = new ProviderRoleSelectionViewModel("Embedding", AiModelRole.Embedding, config,
+            service, (_, fallback) => fallback);
+        Check(mainRow.ShowReasoningEffort && !embedRow.ShowReasoningEffort,
+            "MainConversation role must expose reasoning effort picker while Embedding hides it.");
+        var lowOption = mainRow.ReasoningEffortOptions.Single(option => option.Value == ReasoningEffort.Low);
+        mainRow.SelectedReasoningEffort = lowOption;
+        Check(config.AiModels.MainConversation.ReasoningEffort == ReasoningEffort.Low,
+            "Selecting effort on MainConversation role row must write Settings.ReasoningEffort.");
+        config.AiModels.MainConversation.ReasoningEffort = ReasoningEffort.High;
+        Check(mainRow.SelectedReasoningEffort.Value == ReasoningEffort.High,
+            "External changes to MainConversation.ReasoningEffort must sync back to the role row selection.");
+
+        Console.WriteLine("[PASS] Model role probes carry reasoning effort on both Chat Completions and Responses, and MainConversation role exposes effort selection");
+    }
+
     private static async Task VerifyMigrationAsync()
     {
         var directory = Directory.CreateTempSubdirectory("athena-computer-role-");
@@ -328,6 +392,7 @@ internal static class ModelRoleProbeTests
         public int Requests { get; private set; }
         public int ImagesRead { get; private set; }
         public int StructuredRejections { get; private set; }
+        public string? LastReasoningEffort { get; private set; }
         public bool BreakImage { get; set; }
         public bool RejectStructuredOutput { get; set; }
         public bool WrapInThinkBlock { get; set; }
@@ -352,6 +417,11 @@ internal static class ModelRoleProbeTests
             }
 
             var responses = path.EndsWith("/responses", StringComparison.Ordinal);
+            LastReasoningEffort = responses
+                ? (root.TryGetProperty("reasoning", out var reasoningNode) && reasoningNode.TryGetProperty("effort", out var effortNode)
+                    ? effortNode.GetString()
+                    : null)
+                : (root.TryGetProperty("reasoning_effort", out var chatEffortNode) ? chatEffortNode.GetString() : null);
             if (RejectStructuredOutput)
             {
                 var hasStructured = responses

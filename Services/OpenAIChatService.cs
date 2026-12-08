@@ -549,21 +549,7 @@ public class OpenAIChatService : IChatService
         };
         // 推理强度：仅在显式配置时发送（Auto = 端点默认）。OpenAI 官方 chat 端点
         // 的 o 系列/gpt-5 模型支持 reasoning_effort；第三方端点不接受时请勿配置。
-        if (mainModel.Effort != ReasoningEffort.Auto)
-        {
-#pragma warning disable OPENAI001
-            options.ReasoningEffortLevel = mainModel.Effort switch
-            {
-                ReasoningEffort.None => ChatReasoningEffortLevel.None,
-                ReasoningEffort.Minimal => ChatReasoningEffortLevel.Minimal,
-                ReasoningEffort.Low => ChatReasoningEffortLevel.Low,
-                ReasoningEffort.High => ChatReasoningEffortLevel.High,
-                ReasoningEffort.XHigh => (ChatReasoningEffortLevel)"xhigh",
-                ReasoningEffort.Max => (ChatReasoningEffortLevel)"max",
-                _ => ChatReasoningEffortLevel.Medium
-            };
-#pragma warning restore OPENAI001
-        }
+        OpenAiModelRuntimeFactory.ApplyChatReasoningEffort(options, mainModel.Effort);
         if (functionCallingEnabled)
         {
             foreach (var tool in tools) options.Tools.Add(tool);

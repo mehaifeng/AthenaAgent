@@ -647,25 +647,41 @@ public partial class ProviderRoleSelectionViewModel : ViewModelBase, IDisposable
         ReasoningEffortOptions = BuildReasoningEffortOptions(text);
         _selectedReasoningEffort = ReasoningEffortOptions.FirstOrDefault(option => option.Value == Settings.ReasoningEffort)
             ?? ReasoningEffortOptions[0];
+        Settings.PropertyChanged += OnRoleSettingsChanged;
         ObserveProvider(_selectedProvider);
     }
 
     public string Name { get; }
     public ModelRoleSettings Settings { get; }
     public ObservableCollection<OpenAiProviderConfiguration> Providers => _config.AiModels.Providers;
-    public bool ShowReasoningEffort => _role is not AiModelRole.Embedding and not AiModelRole.MainConversation;
+    public bool ShowReasoningEffort => _role != AiModelRole.Embedding;
     public IReadOnlyList<RoleReasoningEffortOption> ReasoningEffortOptions { get; }
-    public string ReasoningEffortTooltip => _text(
-        "ProviderModels.RoleEffort.Tooltip",
-        "Independent reasoning effort for this role. 'Model default' inherits the model metadata setting.");
+    public string ReasoningEffortTooltip => _role == AiModelRole.MainConversation
+        ? _text(
+            "ProviderModels.RoleEffort.MainTooltip",
+            "Reasoning effort for main conversations, synced with the chat composer selector. 'Model default' inherits the model metadata setting.")
+        : _text(
+            "ProviderModels.RoleEffort.Tooltip",
+            "Independent reasoning effort for this role. 'Model default' inherits the model metadata setting.");
 
     [ObservableProperty]
     private RoleReasoningEffortOption _selectedReasoningEffort;
 
     partial void OnSelectedReasoningEffortChanged(RoleReasoningEffortOption value)
     {
-        Settings.ReasoningEffort = value?.Value;
+        var next = value?.Value;
+        if (Settings.ReasoningEffort != next)
+            Settings.ReasoningEffort = next;
         ResetTest();
+    }
+
+    private void OnRoleSettingsChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(ModelRoleSettings.ReasoningEffort)) return;
+        var matching = ReasoningEffortOptions.FirstOrDefault(option => option.Value == Settings.ReasoningEffort)
+            ?? ReasoningEffortOptions[0];
+        if (!Equals(SelectedReasoningEffort, matching))
+            SelectedReasoningEffort = matching;
     }
 
     private static IReadOnlyList<RoleReasoningEffortOption> BuildReasoningEffortOptions(Func<string, string, string> text)
@@ -834,6 +850,7 @@ public partial class ProviderRoleSelectionViewModel : ViewModelBase, IDisposable
     public void Dispose()
     {
         _disposed = true;
+        Settings.PropertyChanged -= OnRoleSettingsChanged;
         if (SelectedProvider != null) SelectedProvider.PropertyChanged -= OnProviderChanged;
         ObserveModels(null);
         ResetTest();
