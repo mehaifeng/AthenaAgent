@@ -969,14 +969,97 @@ partial class Program
             throw new InvalidOperationException("The compact log toolbar must not expose a pause command.");
         if (window.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text is "工作区文件" or "编辑区"))
             throw new InvalidOperationException("The workspace file header must not expose redundant section labels or editor buttons.");
-        // 系统标题栏：自绘标题栏在 GNOME/XWayland 上缩放抓手极窄、最小宽度时右侧被裁，两轮补丁都没修好，
-        // 改回系统装饰。不能再出现任何自绘标题栏控件，也不能再扩展客户区。
-        if (window.WindowDecorations != WindowDecorations.Full || window.ExtendClientAreaToDecorationsHint)
-            throw new InvalidOperationException("The main window must use the system title bar (WindowDecorations.Full, no extended client area).");
-        var staleTitleBarControl = window.GetVisualDescendants().OfType<Control>()
-            .FirstOrDefault(control => control.Name?.StartsWith("TitleBar", StringComparison.Ordinal) == true);
-        if (staleTitleBarControl != null)
-            throw new InvalidOperationException($"Custom title bar control {staleTitleBarControl.Name} is still present.");
+        // 自定义应用标题栏：跟随主题与全部配色方案，三端窗口按钮在标题栏内竖直居中。
+        if (window.WindowDecorations != WindowDecorations.Full || !window.ExtendClientAreaToDecorationsHint)
+            throw new InvalidOperationException("The main window must use the custom application title bar (WindowDecorations.Full + ExtendClientAreaToDecorationsHint).");
+        var appTitleBar = window.FindControl<Athena.UI.Controls.AppTitleBar>("AppTitleBar")
+                          ?? throw new InvalidOperationException("Custom AppTitleBar control was not found on MainWindow.");
+        var titleBarRoot = appTitleBar.FindControl<Panel>("TitleBarRoot")
+                           ?? throw new InvalidOperationException("AppTitleBar TitleBarRoot panel was not found.");
+        var titleBarMinBtn = appTitleBar.FindControl<Button>("TitleBarMinimizeButton")
+                             ?? throw new InvalidOperationException("AppTitleBar TitleBarMinimizeButton was not found.");
+        var titleBarMaxBtn = appTitleBar.FindControl<Button>("TitleBarMaximizeButton")
+                             ?? throw new InvalidOperationException("AppTitleBar TitleBarMaximizeButton was not found.");
+        var titleBarCloseBtn = appTitleBar.FindControl<Button>("TitleBarCloseButton")
+                               ?? throw new InvalidOperationException("AppTitleBar TitleBarCloseButton was not found.");
+        var titleBarMaxIcon = appTitleBar.FindControl<PathIcon>("TitleBarMaximizeIcon")!;
+        var titleBarRestoreIcon = appTitleBar.FindControl<PathIcon>("TitleBarRestoreIcon")!;
+        if (!appTitleBar.IsEffectivelyVisible || Math.Abs(appTitleBar.Bounds.Height - Athena.UI.Controls.AppTitleBar.StandardHeight) > 0.5)
+            throw new InvalidOperationException($"AppTitleBar must be visible with standard height {Athena.UI.Controls.AppTitleBar.StandardHeight}px, got {appTitleBar.Bounds.Height:F1}px.");
+        if (appTitleBar.GetVisualDescendants().OfType<Image>().Any())
+            throw new InvalidOperationException("AppTitleBar must not render a title bar icon.");
+        // 验证最小化、最大化/还原、关闭按钮及其内部图标在标题栏竖直居中。
+        var titleBarCenterY = appTitleBar.Bounds.Height / 2.0;
+        foreach (var (btnName, btn) in new[] { ("Minimize", titleBarMinBtn), ("Maximize", titleBarMaxBtn), ("Close", titleBarCloseBtn) })
+        {
+            if (!btn.IsEffectivelyVisible)
+                throw new InvalidOperationException($"Title bar {btnName} button must be visible on Windows/Linux layout.");
+            var btnOrigin = btn.TranslatePoint(default, appTitleBar)
+                            ?? throw new InvalidOperationException($"Cannot project {btnName} button bounds into AppTitleBar.");
+            var btnCenterY = btnOrigin.Y + btn.Bounds.Height / 2.0;
+            if (Math.Abs(btnCenterY - titleBarCenterY) > 0.5)
+                throw new InvalidOperationException($"Title bar {btnName} button must be vertically centered (titleBarCenterY={titleBarCenterY:F2}, btnCenterY={btnCenterY:F2}).");
+            var visibleIcon = btn.GetVisualDescendants().OfType<PathIcon>().Single(icon => icon.IsEffectivelyVisible);
+            if (visibleIcon.Data is null)
+                throw new InvalidOperationException($"Title bar {btnName} button icon geometry did not resolve.");
+            var iconOrigin = visibleIcon.TranslatePoint(default, appTitleBar)!.Value;
+            var iconCenterY = iconOrigin.Y + visibleIcon.Bounds.Height / 2.0;
+            if (Math.Abs(iconCenterY - titleBarCenterY) > 0.5)
+                throw new InvalidOperationException($"Title bar {btnName} icon must be vertically centered (titleBarCenterY={titleBarCenterY:F2}, iconCenterY={iconCenterY:F2}).");
+        }
+        // 最大化/还原图标随 WindowState 切换。
+        window.WindowState = WindowState.Maximized;
+        Dispatcher.UIThread.RunJobs();
+        if (titleBarMaxIcon.IsVisible || !titleBarRestoreIcon.IsVisible)
+            throw new InvalidOperationException("Maximized window must show the restore icon instead of the maximize icon.");
+        window.WindowState = WindowState.Normal;
+        Dispatcher.UIThread.RunJobs();
+        if (!titleBarMaxIcon.IsVisible || titleBarRestoreIcon.IsVisible)
+            throw new InvalidOperationException("Normal window must show the maximize icon instead of the restore icon.");
+        // 标题栏背景必须同时跟随浅/深色主题与配色方案切换。
+        var savedScheme = App.CurrentColorScheme;
+        var savedTheme = Application.Current!.RequestedThemeVariant;
+        try
+        {
+            Application.Current.RequestedThemeVariant = ThemeVariant.Dark;
+            App.SetColorScheme("Default");
+            Dispatcher.UIThread.RunJobs();
+            var defaultDarkBg = (titleBarRoot.Background as ISolidColorBrush)?.Color;
+            App.SetColorScheme("Tokyo");
+            Dispatcher.UIThread.RunJobs();
+            var tokyoDarkBg = (titleBarRoot.Background as ISolidColorBrush)?.Color;
+            Application.Current.RequestedThemeVariant = ThemeVariant.Light;
+            Dispatcher.UIThread.RunJobs();
+            var tokyoLightBg = (titleBarRoot.Background as ISolidColorBrush)?.Color;
+            if (defaultDarkBg is null || tokyoDarkBg is null || tokyoLightBg is null
+                || defaultDarkBg == tokyoDarkBg || tokyoDarkBg == tokyoLightBg)
+                throw new InvalidOperationException($"AppTitleBar background must follow both theme and color palette switches (DefaultDark={defaultDarkBg}, TokyoDark={tokyoDarkBg}, TokyoLight={tokyoLightBg}).");
+        }
+        finally
+        {
+            App.SetColorScheme(savedScheme);
+            Application.Current.RequestedThemeVariant = savedTheme;
+            Dispatcher.UIThread.RunJobs();
+        }
+        // macOS 布局校验：隐藏右侧自绘按钮，保留系统默认标题栏高度（-1）与居中标题，确保原生红绿灯竖直居中且不与标题重叠。
+        try
+        {
+            appTitleBar.IsMacOSLayoutOverride = true;
+            Dispatcher.UIThread.RunJobs();
+            var captionPanel = appTitleBar.FindControl<StackPanel>("TitleBarCaptionButtons")!;
+            var brandPanel = appTitleBar.FindControl<StackPanel>("TitleBarBrandPanel")!;
+            if (captionPanel.IsVisible
+                || Math.Abs(window.ExtendClientAreaTitleBarHeightHint - (-1)) > 0.01
+                || Math.Abs(appTitleBar.Height - Athena.UI.Controls.AppTitleBar.MacFallbackHeight) > 0.5
+                || brandPanel.HorizontalAlignment != Avalonia.Layout.HorizontalAlignment.Center
+                || brandPanel.Margin.Left < 70)
+                throw new InvalidOperationException("macOS layout must hide right caption buttons, use native titlebar height (-1), and center the title with traffic-light clearance.");
+        }
+        finally
+        {
+            appTitleBar.IsMacOSLayoutOverride = null;
+            Dispatcher.UIThread.RunJobs();
+        }
         var themeToggleButton = window.FindControl<Button>("ThemeToggleButton")
                                 ?? throw new InvalidOperationException("The theme command was not moved into the shell footer.");
         var shellSettingsButton = window.FindControl<Button>("ShellSettingsButton")
@@ -2150,7 +2233,7 @@ partial class Program
             if (soul == null || soul.Length == 0)
                 throw new InvalidOperationException("The prompt and Knowledge Base fallback require the separate AthenaSoul manifest resource.");
         }
-        foreach (var retiredResource in new[] { "AthenaSoul.md", "Polis/CLAUDE.md", "owl.webp", "owl2.webp", "SubAgents/owl-fly-01.png" })
+        foreach (var retiredResource in new[] { "AthenaSoul.md", "Polis/CLAUDE.md", "owl.webp", "owl2.webp", "AthenaLogo.webp", "SubAgents/owl-fly-01.png" })
         {
             if (Avalonia.Platform.AssetLoader.Exists(new Uri($"avares://Athena.UI/Assets/{retiredResource}")))
                 throw new InvalidOperationException($"Unused resource is still shipped through Avalonia: {retiredResource}");
@@ -5528,20 +5611,26 @@ partial class Program
                     throw new InvalidOperationException($"主窗体弹窗 {expectedTitle} 必须保留可见背景并显示居中弹窗与右上角关闭按钮。");
                 if (backdropLayer.Effect is not BlurEffect blur || Math.Abs(blur.Radius - ShellMaterial.ModalBackdropBlurRadius) > 0.01)
                     throw new InvalidOperationException($"弹窗打开时主界面外围必须施加虚化（期望半径 {ShellMaterial.ModalBackdropBlurRadius}，实际 {backdropLayer.Effect}）。");
+                var titleBar = window.FindControl<Athena.UI.Controls.AppTitleBar>("AppTitleBar")
+                               ?? throw new InvalidOperationException("主窗体缺少自定义应用标题栏 AppTitleBar。");
+                var overlayOrigin = pageOverlay.TranslatePoint(default, window)
+                                    ?? throw new InvalidOperationException("无法计算弹窗遮罩在主窗体内的位置。");
+                if (titleBar.Bounds.Bottom > overlayOrigin.Y + 0.5)
+                    throw new InvalidOperationException($"自定义标题栏必须位于弹窗遮罩上方且不被遮挡（titleBarBottom={titleBar.Bounds.Bottom:F1}, overlayY={overlayOrigin.Y:F1}）。");
                 var hostOrigin = pageHost.TranslatePoint(default, window)
                     ?? throw new InvalidOperationException("无法计算弹窗在主窗体内的位置。");
-                var leftGap = hostOrigin.X;
-                var rightGap = window.ClientSize.Width - (hostOrigin.X + pageHost.Bounds.Width);
-                var topGap = hostOrigin.Y;
-                var bottomGap = window.ClientSize.Height - (hostOrigin.Y + pageHost.Bounds.Height);
-                var expectedModalWidth = window.ClientSize.Width * ShellMaterial.ModalSizeRatio;
-                var expectedModalHeight = window.ClientSize.Height * ShellMaterial.ModalSizeRatio;
+                var leftGap = hostOrigin.X - overlayOrigin.X;
+                var rightGap = (overlayOrigin.X + pageOverlay.Bounds.Width) - (hostOrigin.X + pageHost.Bounds.Width);
+                var topGap = hostOrigin.Y - overlayOrigin.Y;
+                var bottomGap = (overlayOrigin.Y + pageOverlay.Bounds.Height) - (hostOrigin.Y + pageHost.Bounds.Height);
+                var expectedModalWidth = pageOverlay.Bounds.Width * ShellMaterial.ModalSizeRatio;
+                var expectedModalHeight = pageOverlay.Bounds.Height * ShellMaterial.ModalSizeRatio;
                 if (Math.Abs(pageHost.Bounds.Width - expectedModalWidth) > 1.5
                     || Math.Abs(pageHost.Bounds.Height - expectedModalHeight) > 1.5
                     || Math.Abs(leftGap - rightGap) > 1.5
                     || Math.Abs(topGap - bottomGap) > 1.5)
                     throw new InvalidOperationException(
-                        $"弹窗 {expectedTitle} 必须按主窗体比例居中缩放（window={window.ClientSize}, expected={expectedModalWidth:F1}x{expectedModalHeight:F1}, host={pageHost.Bounds.Size}, gaps=L{leftGap:F1}/R{rightGap:F1}/T{topGap:F1}/B{bottomGap:F1}）。");
+                        $"弹窗 {expectedTitle} 必须按内容区比例居中缩放（overlay={pageOverlay.Bounds.Size}, expected={expectedModalWidth:F1}x{expectedModalHeight:F1}, host={pageHost.Bounds.Size}, gaps=L{leftGap:F1}/R{rightGap:F1}/T{topGap:F1}/B{bottomGap:F1}）。");
                 var titlePos = title.TranslatePoint(default, window)!.Value;
                 var closePos = closeButton.TranslatePoint(default, window)!.Value;
                 if (closePos.X <= titlePos.X)
@@ -5552,7 +5641,8 @@ partial class Program
             void AssertOutsideClickAndEscapeDoNotDismiss()
             {
                 var activeBefore = shell.ActivePage;
-                var outside = new Point(12, 12);
+                var overlayOrigin = pageOverlay.TranslatePoint(default, window)!.Value;
+                var outside = new Point(overlayOrigin.X + 12, overlayOrigin.Y + 12);
                 window.MouseMove(outside);
                 window.MouseDown(outside, MouseButton.Left);
                 window.MouseUp(outside, MouseButton.Left);

@@ -20,6 +20,8 @@
 
 # --- window chrome / shell -------------------------------------------------
 x
+window-maximize
+window-restore
 moon
 sun
 settings

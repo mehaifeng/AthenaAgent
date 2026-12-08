@@ -1,7 +1,9 @@
+using Athena.UI.Controls;
 using Athena.UI.Markup;
 using Athena.UI.Services.Interfaces;
 using Athena.UI.ViewModels;
 using Avalonia.Controls;
+using Avalonia.Data;
 
 namespace Athena.UI.Views;
 
@@ -14,7 +16,23 @@ public sealed class DetailedLogsWindow : Window
         MinWidth = 800;
         MinHeight = 520;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        Content = new LogsView { DataContext = viewModel };
+        WindowDecorations = WindowDecorations.Full;
+        ExtendClientAreaToDecorationsHint = true;
+        ExtendClientAreaTitleBarHeightHint = AppTitleBar.StandardHeight;
+        this.Bind(PaddingProperty, new Binding(nameof(OffScreenMargin)) { Source = this });
+
+        var layout = new Grid
+        {
+            RowDefinitions = RowDefinitions.Parse("Auto,*")
+        };
+        var titleBar = new AppTitleBar();
+        var logsView = new LogsView { DataContext = viewModel };
+        Grid.SetRow(titleBar, 0);
+        Grid.SetRow(logsView, 1);
+        layout.Children.Add(titleBar);
+        layout.Children.Add(logsView);
+        Content = layout;
+
         const string title = "Detailed logs";
         Title = title;
         if (localization != null)

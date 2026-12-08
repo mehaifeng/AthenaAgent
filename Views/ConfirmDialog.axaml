@@ -1,18 +1,26 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:Athena.UI.ViewModels"
+        xmlns:controls="using:Athena.UI.Controls"
         xmlns:loc="using:Athena.UI.Markup"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-        mc:Ignorable="d" d:DesignWidth="400" d:DesignHeight="200"
+        mc:Ignorable="d" d:DesignWidth="400" d:DesignHeight="236"
         x:Class="Athena.UI.Views.ConfirmDialog"
         x:DataType="vm:ConfirmDialogViewModel"
         Title="{Binding TitleDisplay}"
-        Width="400" Height="200"
+        Width="400" Height="236"
         WindowStartupLocation="CenterOwner"
-        CanResize="False">
+        WindowDecorations="Full"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaTitleBarHeightHint="36"
+        CanResize="False"
+        CanMinimize="False"
+        CanMaximize="False">
 
-    <Grid RowDefinitions="*,Auto,Auto" Margin="20">
+    <Grid RowDefinitions="Auto,*">
+        <controls:AppTitleBar Grid.Row="0"/>
+        <Grid Grid.Row="1" RowDefinitions="*,Auto,Auto" Margin="20">
         <!-- 消息内容 -->
         <ScrollViewer Grid.Row="0">
             <TextBlock Text="{Binding MessageDisplay}"
@@ -41,5 +49,6 @@
                     MinWidth="80"
                     Content="{Binding ConfirmTextDisplay}"/>
         </StackPanel>
+        </Grid>
     </Grid>
 </Window>

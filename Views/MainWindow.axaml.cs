@@ -214,6 +214,8 @@ public partial class MainWindow : Window
             CancelOnboardingEntrance();
         if (change.Property == WindowStateProperty || change.Property == IsVisibleProperty)
             UpdateGameRenderVisibility();
+        if (change.Property == WindowDecorationMarginProperty)
+            ApplySavedLayout();
     }
 
     private void UpdateGameRenderVisibility()
@@ -508,7 +510,12 @@ public partial class MainWindow : Window
             + semanticRightMinWidth
             + ShellSplitterWidth
             + semanticRightSplitterWidth);
-        MinWidth = contentMinWidth;
+        // X11 客户端自绘边框（DefaultFrameThickness=1）会占用外框宽度；将水平边框补偿进 MinWidth，
+        // 避免 WM_NORMAL_HINTS 按整窗夹紧时挤占客户区并裁切右缘（2026-10-10 实测根因）。
+        var horizontalChromeInset = WindowDecorationMargin.Left + WindowDecorationMargin.Right;
+        if (horizontalChromeInset <= 0 && OperatingSystem.IsLinux() && ExtendClientAreaToDecorationsHint)
+            horizontalChromeInset = 2;
+        MinWidth = contentMinWidth + horizontalChromeInset;
         // 只在内容真的放不下时才主动撑宽（例如右栏展开、工作台要求更宽）。比的是 ClientSize：
         // 交互缩放期间 WM 不理睬客户端的尺寸请求，拿一个会被忽略的 Width=… 去"纠正"它，
         // 只会让 Avalonia 按新宽度重排、右侧画到窗外。

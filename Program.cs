@@ -106,6 +106,14 @@ class Program
             {
                 RenderingMode = [AvaloniaNativeRenderingMode.OpenGl, AvaloniaNativeRenderingMode.Software]
             })
+            // Linux X11/XWayland 启用客户端自绘装饰，使 ExtendClientAreaToDecorationsHint 生效并挂载
+            // AthenaWindowDecorationsTheme（1px 主题边框 + 宽裕缩放抓手），未扩展客户区的窗口保持原样。
+#pragma warning disable AVALONIA_X11_CSD
+            .With(new X11PlatformOptions
+            {
+                EnableDrawnDecorations = true
+            })
+#pragma warning restore AVALONIA_X11_CSD
             .WithInterFont()
             .LogToTrace();
 

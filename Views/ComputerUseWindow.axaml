@@ -8,8 +8,14 @@
         x:DataType="vm:ComputerUseViewModel"
         Title="{loc:Loc ComputerUse.DesktopTitle}"
         Width="950" Height="650" MinWidth="600" MinHeight="440"
+        WindowDecorations="Full"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaTitleBarHeightHint="36"
+        Padding="{Binding $self.OffScreenMargin}"
         WindowStartupLocation="CenterScreen">
-    <Grid Margin="22" RowDefinitions="Auto,Auto,Auto,Auto,*,Auto" RowSpacing="12">
+    <Grid RowDefinitions="Auto,*">
+        <controls:AppTitleBar Grid.Row="0"/>
+        <Grid Grid.Row="1" Margin="22" RowDefinitions="Auto,Auto,Auto,Auto,*,Auto" RowSpacing="12">
         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
             <StackPanel Spacing="4">
                 <TextBlock Text="{loc:Loc ComputerUse.DesktopTitle}" FontSize="24" FontWeight="SemiBold"/>
@@ -81,5 +87,6 @@
             <TextBlock Text="{Binding Status}" FontSize="15" FontWeight="SemiBold"/>
             <TextBlock Text="{Binding Detail}" TextWrapping="Wrap" Foreground="{DynamicResource App.TextMuted}"/>
         </StackPanel>
+        </Grid>
     </Grid>
 </Window>

@@ -78,19 +78,27 @@ internal static class ThemeResources
             "AvaloniaTerminalColor0");
         Brushes(surface, "App.SurfaceBackground", "App.SectionBg", "SemiColorBackground1",
             "App.WorkspaceRightBackground", "Chat.AssistantBubbleBg", "App.AssistantBubbleBg", "SemiGrey0",
-            "App.NavigationCardBackgroundBrush");
+            "App.NavigationCardBackgroundBrush", "App.TitleBarBackground", "TitleBarBackground");
         Brushes(raised, "App.RaisedBackground", "SemiColorBackground2", "SemiColorBackground3",
             "SemiColorBackground4", "SemiGrey1", "SemiColorFill0", "SemiColorFill1");
         Brushes(Mix(raised, text, 0.06), "SemiColorFill2");
         Brushes(text, "App.TextPrimary", "SemiColorText0", "App.IconForeground", "Markdown.HeadingFg",
             "Chat.UserForeground", "Chat.AssistantForeground", "Editor.Foreground", "Terminal.Foreground",
-            "AvaloniaTerminalColor7", "AvaloniaTerminalColor15", "AvaloniaTerminalCaretBrush");
-        Brushes(secondary, "App.TextSecondary", "SemiColorText1", "CodeBlock.ToolButtonForeground");
+            "AvaloniaTerminalColor7", "AvaloniaTerminalColor15", "AvaloniaTerminalCaretBrush",
+            "App.TitleBarForeground", "CaptionButtonForeground");
+        Brushes(secondary, "App.TextSecondary", "SemiColorText1", "CodeBlock.ToolButtonForeground",
+            "App.TitleBarMutedForeground");
         // Opaque secondary text: alpha-based greys change contrast on every container.
         Brushes(muted, "App.TextMuted", "SemiColorText2", "SemiColorText3", "Chat.TimestampFg",
             "App.IconMutedForeground");
         Brushes(border, "App.SurfaceBorder", "SemiColorBorder", "SemiGreyLowBrush", "App.PanelBorderBrush",
-            "App.NavigationCardBorderBrush", "App.NavigationDividerBrush");
+            "App.NavigationCardBorderBrush", "App.NavigationDividerBrush", "App.TitleBarBorderBrush");
+        var titleBarCloseHover = Color.Parse(dark ? "#C42B1C" : "#E81123");
+        var titleBarClosePressed = Color.Parse(dark ? "#A62317" : "#C5101F");
+        result["App.TitleBarCloseBackgroundFaded"] = new SolidColorBrush(titleBarCloseHover, 0);
+        Brushes(titleBarCloseHover, "App.TitleBarCloseHoverBackground", "CaptionButtonClosePointeroverBackground");
+        Brushes(titleBarClosePressed, "App.TitleBarClosePressedBackground", "CaptionButtonClosePressedBackground");
+        Brushes(Colors.White, "App.TitleBarCloseHoverForeground", "CaptionButtonCloseForeground");
         result["App.PanelShadow"] = default(BoxShadows);
         Brushes(accent, "App.EmphasisForeground", "App.IconAccentForeground", "App.SelectedBorderBrush",
             "App.FocusBorderBrush", "App.ToggleCheckedBackground", "SemiColorPrimary", "SemiColorSecondary",

@@ -35,6 +35,7 @@
                 <ResourceInclude Source="avares://Athena.UI/Styles/CoreIcons.axaml" />
                 <ResourceInclude Source="avares://Athena.UI/Styles/AppIcons.axaml" />
                 <ResourceInclude Source="avares://Athena.UI/Styles/Overlays.axaml" />
+                <ResourceInclude Source="avares://Athena.UI/Styles/WindowChrome.axaml" />
                 <ResourceInclude Source="avares://LiveMarkdown.Avalonia/Defaults.axaml"/>
             </ResourceDictionary.MergedDictionaries>
             <lmd:MarkdownStreamingRevealMode x:Key="Markdown.StreamingReplyEffect">Character</lmd:MarkdownStreamingRevealMode>

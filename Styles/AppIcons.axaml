@@ -15,6 +15,9 @@
 
     <!-- Window chrome -->
     <StaticResource x:Key="AthenaIconClose" ResourceKey="CoreIconX"/>
+    <StaticResource x:Key="AthenaIconWindowMinimize" ResourceKey="CoreIconMinus"/>
+    <StaticResource x:Key="AthenaIconWindowMaximize" ResourceKey="CoreIconWindowMaximize"/>
+    <StaticResource x:Key="AthenaIconWindowRestore" ResourceKey="CoreIconWindowRestore"/>
     <StaticResource x:Key="AthenaIconThemeDark" ResourceKey="CoreIconMoon"/>
     <StaticResource x:Key="AthenaIconThemeLight" ResourceKey="CoreIconSun"/>
     <StaticResource x:Key="AthenaIconSettings" ResourceKey="CoreIconSettings"/>

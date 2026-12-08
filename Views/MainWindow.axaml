@@ -2,6 +2,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:Athena.UI.ViewModels"
         xmlns:views="using:Athena.UI.Views"
+        xmlns:controls="using:Athena.UI.Controls"
         xmlns:loc="using:Athena.UI.Markup"
         xmlns:appconv="using:Athena.UI.Converters"
         x:Class="Athena.UI.Views.MainWindow"
@@ -11,6 +12,9 @@
         MinWidth="1180" MinHeight="720"
         WindowStartupLocation="CenterScreen"
         WindowDecorations="Full"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaTitleBarHeightHint="36"
+        Padding="{Binding $self.OffScreenMargin}"
         Icon="/Assets/Athena.ico"
         FontFamily="{DynamicResource MainFontFamily}">
     <Design.DataContext><vm:MainWindowViewModel/></Design.DataContext>
@@ -355,7 +359,10 @@
         </Style>
     </Window.Styles>
 
-    <Grid x:Name="WindowRootGrid">
+    <Grid x:Name="WindowRootGrid" RowDefinitions="Auto,*">
+        <controls:AppTitleBar x:Name="AppTitleBar" Grid.Row="0"/>
+
+        <Grid x:Name="WindowContentGrid" Grid.Row="1">
         <!-- 主窗口背景与三栏对话壳层统一包进可虚化容器：
              模态弹窗打开时由 code-behind 挂 BlurEffect，关闭时置 null 保持正常对话零离屏开销。 -->
         <Panel x:Name="MainWindowBackdropLayer">
@@ -916,6 +923,7 @@
                     </Grid>
                 </Border>
             </Border>
+        </Grid>
         </Grid>
     </Grid>
 </Window>

@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:Athena.UI.ViewModels"
+        xmlns:controls="using:Athena.UI.Controls"
         xmlns:loc="using:Athena.UI.Markup"
         xmlns:conv="using:Athena.UI.Converters"
         xmlns:u="https://irihi.tech/ursa"
@@ -14,6 +15,10 @@
         MinWidth="1180" MinHeight="720"
         Icon="/Assets/Athena.ico"
         WindowStartupLocation="CenterScreen"
+        WindowDecorations="Full"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaTitleBarHeightHint="36"
+        Padding="{Binding $self.OffScreenMargin}"
         Background="{DynamicResource SemiColorBackground0}"
         CanResize="True">
 
@@ -140,7 +145,9 @@
         </Style>
     </Window.Styles>
 
-    <Panel>
+    <Grid RowDefinitions="Auto,*">
+    <controls:AppTitleBar Grid.Row="0"/>
+    <Panel Grid.Row="1">
     <Image Source="{DynamicResource App.BackgroundImage}" Stretch="UniformToFill" Opacity="0.24" IsHitTestVisible="False"/>
     <Border x:Name="OnboardingCard" Width="720" Height="600"
             HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -356,4 +363,5 @@
 
     </Border>
     </Panel>
+    </Grid>
 </Window>

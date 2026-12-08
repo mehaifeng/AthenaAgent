@@ -1,12 +1,19 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:Athena.UI.ViewModels"
+        xmlns:controls="using:Athena.UI.Controls"
         xmlns:loc="using:Athena.UI.Markup"
         x:Class="Athena.UI.Views.GitBranchesWindow"
         x:DataType="vm:GitBranchManagerViewModel"
         Title="{Binding Title}" Width="720" Height="670" MinWidth="440" MinHeight="480"
+        WindowDecorations="Full"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaTitleBarHeightHint="36"
+        Padding="{Binding $self.OffScreenMargin}"
         WindowStartupLocation="CenterOwner">
-    <Grid RowDefinitions="Auto,Auto,Auto,*,Auto,Auto" Margin="22" RowSpacing="12">
+    <Grid RowDefinitions="Auto,*">
+        <controls:AppTitleBar Grid.Row="0"/>
+        <Grid Grid.Row="1" RowDefinitions="Auto,Auto,Auto,*,Auto,Auto" Margin="22" RowSpacing="12">
         <StackPanel>
             <TextBlock Text="{Binding Title}" FontSize="{DynamicResource App.FontSize.Title}" FontWeight="SemiBold"/>
             <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding RepositoryTitle}" TextWrapping="Wrap" Margin="0,4,0,0"/>
@@ -91,5 +98,6 @@
             <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding StatusText}" TextWrapping="Wrap"/>
         </StackPanel>
         <Button Grid.Row="5" Content="{loc:Loc Git.Branches.Close}" HorizontalAlignment="Right" Click="OnCloseClicked" IsEnabled="{Binding !IsBusy}"/>
+        </Grid>
     </Grid>
 </Window>
