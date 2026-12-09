@@ -13,11 +13,17 @@
         WindowStartupLocation="CenterOwner"
         WindowDecorations="Full"
         ExtendClientAreaToDecorationsHint="True"
-        ExtendClientAreaTitleBarHeightHint="36"
+        ExtendClientAreaTitleBarHeightHint="38"
+        TransparencyLevelHint="Transparent, None"
+        Background="Transparent"
         CanResize="False"
         CanMinimize="False"
         CanMaximize="False">
 
+    <Border x:Name="WindowFrameBorder"
+            Background="{DynamicResource SemiColorBackground0}"
+            CornerRadius="5"
+            ClipToBounds="True">
     <Grid RowDefinitions="Auto,*">
         <controls:AppTitleBar Grid.Row="0"/>
         <Grid Grid.Row="1" RowDefinitions="*,Auto,Auto" Margin="20">
@@ -51,4 +57,5 @@
         </StackPanel>
         </Grid>
     </Grid>
+    </Border>
 </Window>

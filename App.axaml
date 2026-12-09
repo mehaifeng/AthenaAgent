@@ -47,8 +47,6 @@
             <conv:BoolToAlignmentConverter x:Key="BoolToAlignmentConverter"/>
             <conv:IntToColumnConverter x:Key="IntToColumnConverter"/>
             <conv:EnumEqualsConverter x:Key="EnumEqualsConverter"/>
-            <conv:SidePanelColumnConverter x:Key="SidePanelColumnConverter"/>
-            <conv:EditorPaneGridConverter x:Key="EditorPaneGridConverter"/>
             <conv:RoleToTitleConverter x:Key="RoleToTitleConverter"/>
             <conv:LocConverter x:Key="LocConverter"/>
             <conv:DurationToTextConverter x:Key="DurationToTextConverter"/>

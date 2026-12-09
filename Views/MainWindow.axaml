@@ -3,9 +3,11 @@
         xmlns:vm="using:Athena.UI.ViewModels"
         xmlns:views="using:Athena.UI.Views"
         xmlns:controls="using:Athena.UI.Controls"
+        xmlns:chrome="using:Avalonia.Controls.Chrome"
         xmlns:loc="using:Athena.UI.Markup"
         xmlns:appconv="using:Athena.UI.Converters"
         x:Class="Athena.UI.Views.MainWindow"
+        x:Name="MainWindowRoot"
         x:DataType="vm:MainWindowViewModel"
         Title="{loc:Loc App.Title}"
         Width="1440" Height="900"
@@ -13,7 +15,9 @@
         WindowStartupLocation="CenterScreen"
         WindowDecorations="Full"
         ExtendClientAreaToDecorationsHint="True"
-        ExtendClientAreaTitleBarHeightHint="36"
+        ExtendClientAreaTitleBarHeightHint="38"
+        TransparencyLevelHint="Transparent, None"
+        Background="Transparent"
         Padding="{Binding $self.OffScreenMargin}"
         Icon="/Assets/Athena.ico"
         FontFamily="{DynamicResource MainFontFamily}">
@@ -44,10 +48,6 @@
 
         <DataTemplate x:Key="ConversationSessionItemTemplate" x:DataType="vm:ConversationSessionItemViewModel">
             <Grid Classes="conversation-row" Classes.selected="{Binding IsSelected}" IsVisible="{Binding IsSearchMatch}">
-                <!-- 选中指示条：从中心纵向长出来。用 Classes.on 直接绑 IsSelected，
-                     而不是 `Grid.conversation-row.selected Border.row-accent` 这种跨元素后代
-                     选择器——后者每次状态翻转都要重算整条后代样式链（CLAUDE.md 里量过的那条）。
-                     scaleY 是合成器变换，不触发布局，所以这条动画不会让会话树重排。 -->
                 <Border Classes="row-accent" Classes.on="{Binding IsSelected}"
                         Width="3" HorizontalAlignment="Left" VerticalAlignment="Stretch"
                         Margin="0,3" CornerRadius="2"
@@ -84,8 +84,6 @@
                                 <TextBlock Text="✓" FontSize="{DynamicResource App.FontSize.Caption}" Foreground="{DynamicResource SemiGreen6}"
                                            HorizontalAlignment="Center" VerticalAlignment="Center" IsVisible="{Binding ShowCompletionIndicator}"/>
                             </Grid>
-                            <!-- 来源标识：分支会话显示分支图标（深度≥2 追加 (n)）；cron 触发的会话显示时钟。
-                                 两者互斥（定时会话总是全新的，不可能同时是分支），共用同一列。 -->
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="3"
                                         Margin="8,0,0,0" VerticalAlignment="Center">
                                 <PathIcon Data="{StaticResource AthenaIconBranch}" Width="12" Height="12"
@@ -125,45 +123,114 @@
     </Window.Resources>
 
     <Window.Styles>
+        <!-- 无缝零圆角三栏：取消浮岛 10px 圆角与外框投影，仅保留 1px 紧贴分割线。 -->
         <Style Selector="Border.shell-panel">
             <Setter Property="Background" Value="{DynamicResource SemiColorBackground0}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource App.PanelBorderBrush}"/>
-            <Setter Property="BoxShadow" Value="{DynamicResource App.PanelShadow}"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="10"/>
-            <!-- 面板透明度：只让面板 Background 画笔变透明以透出背景图像，内容（文字/图标/文件等）保持完全不透明。
-                 画笔由 MainWindow.ApplyShellPanelMaterial 按 ShellPanelOpacity 动态构造并赋值，
-                 不能对整个 Border 设 Opacity —— 那会让整个子树合成后一起变淡。
-                 描边与投影同样走窗口级动态资源（App.PanelBorderBrush / App.PanelShadow），
-                 由同一个 ApplyShellPanelMaterial 重建：新增面板只要消费这三个键就自动跟随材质，
-                 不需要再挂类或加绑定。 -->
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="CornerRadius" Value="0"/>
             <Setter Property="Transitions">
                 <Transitions>
                     <BrushTransition Property="BorderBrush" Duration="0:0:0.26" Easing="CubicEaseOut"/>
                 </Transitions>
             </Setter>
         </Style>
-        <Style Selector="Border.shell-panel.full-view-tabbed">
-            <Setter Property="CornerRadius" Value="0,0,10,10"/>
-            <Setter Property="BorderThickness" Value="1,0,1,1"/>
+
+        <!-- 标题栏窗口控制按钮（竖直居中于 38px 顶部标题栏） -->
+        <Style Selector="Button.window-caption-btn">
+            <Setter Property="Width" Value="32"/>
+            <Setter Property="Height" Value="28"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Background" Value="{DynamicResource App.HoverOverlayFaded}"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.TitleBarForeground}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" Easing="CubicEaseOut"/>
+                </Transitions>
+            </Setter>
         </Style>
-        <!-- ══ 微交互动效层 ════════════════════════════════════════════════════
-             时长三档：120ms 按下反馈 / 180ms 悬停与选中 / 260ms 材质切换，缓动统一
-             CubicEaseOut。这三档和曲线是取值，没有测量撑着，随便调。
-             下面三条边界不一样——它们来自 CLAUDE.md 里已经量过的数字，不要越过：
-               1. 选择器只覆盖 MainWindow 作用域的 shell 类，MainConversationView
-                  一个都不用。旧版消息列表曾测得一条 hover 过渡耗费 16.9ms/行
-                  （无过渡 1.1ms）。任何往消息列表里加动效的改动都必须先用
-                  ATHENA_SCROLL_PERF=1 重测。
-               1b. BrushTransition 的起点不能是 Transparent：直通 alpha 插值会经过
-                  半透明白，深色主题下闪白光（AvaloniaUI/Avalonia#15419）。这就是
-                  hover 态（起点由 Semi 主题决定，控制不了）没有画笔过渡、
-                  只有选中态有的原因——后者两端都由我们自己给。
-               2. 全部是自身属性选择器，没有 `A:pointerover B` 跨元素后代选择器——
-                  那种选择器每次悬停翻转都要重算整条后代样式链。
-               3. 没有 IterationCount="Infinite"。过渡跟随属性变化，属性不动就没有帧，
-                  不存在隐藏元素上仍在驱动合成器逐帧重绘的问题（Avalonia#17139）。
-             ═══════════════════════════════════════════════════════════════════ -->
+        <Style Selector="Button.window-caption-btn:pointerover">
+            <Setter Property="Background" Value="{DynamicResource App.HoverOverlay}"/>
+        </Style>
+        <Style Selector="Button.window-caption-btn:pressed">
+            <Setter Property="Background" Value="{DynamicResource App.PressOverlay}"/>
+        </Style>
+        <Style Selector="Button.window-caption-btn.window-close-btn">
+            <Setter Property="Background" Value="{DynamicResource App.TitleBarCloseBackgroundFaded}"/>
+        </Style>
+        <Style Selector="Button.window-caption-btn.window-close-btn:pointerover">
+            <Setter Property="Background" Value="{DynamicResource App.TitleBarCloseHoverBackground}"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.TitleBarCloseHoverForeground}"/>
+        </Style>
+        <Style Selector="Button.window-caption-btn.window-close-btn:pressed">
+            <Setter Property="Background" Value="{DynamicResource App.TitleBarClosePressedBackground}"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.TitleBarCloseHoverForeground}"/>
+        </Style>
+        <Style Selector="Button.window-close-btn:pointerover PathIcon">
+            <Setter Property="Foreground" Value="{DynamicResource App.TitleBarCloseHoverForeground}"/>
+        </Style>
+        <Style Selector="Button.window-close-btn:pressed PathIcon">
+            <Setter Property="Foreground" Value="{DynamicResource App.TitleBarCloseHoverForeground}"/>
+        </Style>
+
+        <Style Selector="Button.titlebar-action-btn">
+            <Setter Property="Width" Value="28"/>
+            <Setter Property="Height" Value="28"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Background" Value="{DynamicResource App.HoverOverlayFaded}"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.TitleBarForeground}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" Easing="CubicEaseOut"/>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.titlebar-action-btn:pointerover">
+            <Setter Property="Background" Value="{DynamicResource App.HoverOverlay}"/>
+        </Style>
+        <Style Selector="Button.titlebar-action-btn:pressed">
+            <Setter Property="Background" Value="{DynamicResource App.PressOverlay}"/>
+        </Style>
+
+        <!-- 1px 视觉线 + 5px 透明抓取热区的无缝列分隔条 -->
+        <Style Selector="GridSplitter.seamless-splitter">
+            <Setter Property="Width" Value="5"/>
+            <Setter Property="Margin" Value="-2,0,-2,0"/>
+            <Setter Property="ZIndex" Value="45"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Panel Background="Transparent">
+                        <Border x:Name="PART_Line"
+                                Width="1"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Stretch"
+                                Background="{DynamicResource App.PanelBorderBrush}"/>
+                    </Panel>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="GridSplitter.seamless-splitter:pointerover /template/ Border#PART_Line">
+            <Setter Property="Width" Value="2"/>
+            <Setter Property="Background" Value="{DynamicResource App.IconAccentForeground}"/>
+        </Style>
+        <Style Selector="GridSplitter.seamless-splitter:pressed /template/ Border#PART_Line">
+            <Setter Property="Width" Value="2"/>
+            <Setter Property="Background" Value="{DynamicResource App.IconAccentForeground}"/>
+        </Style>
+
         <Style Selector="Button.launcher">
             <Setter Property="HorizontalContentAlignment" Value="Left"/>
             <Setter Property="HorizontalAlignment" Value="Stretch"/>
@@ -171,7 +238,6 @@
             <Setter Property="Padding" Value="11,9"/>
             <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Body}"/>
             <Setter Property="Height" Value="40"/>
-            <!-- RenderTransformOrigin 必须显式给中心：默认是左上角，scale 会把按钮往右下推而不是原地缩。 -->
             <Setter Property="RenderTransformOrigin" Value="50%,50%"/>
             <Setter Property="RenderTransform" Value="none"/>
             <Setter Property="Transitions">
@@ -180,9 +246,6 @@
                 </Transitions>
             </Setter>
         </Style>
-        <!-- launcher 的 Background 交给 Semi 主题：它是一块真实的按钮表面，
-             覆盖成自建画笔会把它压平。这里只做位移——底色照旧瞬时切换，
-             颜色snap配合尺度动画是原生 UI 的常见做法，不会显得断。 -->
         <Style Selector="Button.launcher:pointerover">
             <Setter Property="RenderTransform" Value="scale(1.025)"/>
         </Style>
@@ -193,12 +256,8 @@
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="HorizontalAlignment" Value="Stretch"/>
             <Setter Property="Height" Value="28"/>
-            <!-- 左内边距要留出选中指示条的宽度（3px）再加一段呼吸间距，
-                 否则条和会话图标是贴着的。这是行内容的缩进，不是条的位置——
-                 条绝对定位在行左缘，给它加 Margin 只会让条自己变窄。 -->
             <Setter Property="Padding" Value="12,2"/>
             <Setter Property="BorderThickness" Value="0"/>
-            <!-- 同上：同色零透明度起点，只过渡画笔不过渡 transform（这是个可滚动列表）。 -->
             <Setter Property="Background" Value="{DynamicResource App.HoverOverlayFaded}"/>
             <Setter Property="Transitions">
                 <Transitions>
@@ -209,11 +268,6 @@
         <Style Selector="Button.session-row:pointerover">
             <Setter Property="Background" Value="{DynamicResource App.HoverOverlay}"/>
         </Style>
-        <!-- 选中态淡入。起点刻意不用 Transparent：BrushTransition 走直通 alpha 插值，
-             从 Transparent（#00FFFFFF）过渡到深色选中色会在中途经过"半透明白"，
-             深色主题下肉眼就是闪一下白光（AvaloniaUI/Avalonia#15419）。
-             App.SelectedBackgroundFaded 是同色零透明度版本，由 ApplyShellPanelMaterial
-             用 RebuildBrushWithOpacity 生成，插值全程同色，只有 alpha 在动。 -->
         <Style Selector="Grid.conversation-row">
             <Setter Property="Background" Value="{DynamicResource App.SelectedBackgroundFaded}"/>
             <Setter Property="Transitions">
@@ -222,32 +276,11 @@
                 </Transitions>
             </Setter>
         </Style>
-        <!-- 工作区窗格进场。刻意用一次性 Style.Animations 而不是"基础 Opacity=0 + .shown 置 1"：
-             后者一旦 class 绑定失灵，右上角就是一块永远看不见的空白——正是 CLAUDE.md 规则 1
-             说的那种静默失败。这里的局部值始终是"完全可见"，动画只是在 class 挂上的那一刻
-             播一遍；没有 FillMode，播完属性就回落到局部值。class 没挂上 = 没有动画，而不是消失。
-             它够不到 workbench 的视觉用例：那些用例自建 Window 承载 view，吃不到 MainWindow 的样式。 -->
-        <Style Selector="views|WorkspaceWorkbenchView.shown">
-            <Style.Animations>
-                <Animation Duration="0:0:0.26" Easing="CubicEaseOut">
-                    <KeyFrame Cue="0%">
-                        <Setter Property="Opacity" Value="0"/>
-                        <Setter Property="TranslateTransform.Y" Value="8"/>
-                    </KeyFrame>
-                    <KeyFrame Cue="100%">
-                        <Setter Property="Opacity" Value="1"/>
-                        <Setter Property="TranslateTransform.Y" Value="0"/>
-                    </KeyFrame>
-                </Animation>
-            </Style.Animations>
-        </Style>
         <Style Selector="Border.row-accent">
             <Setter Property="RenderTransformOrigin" Value="0%,50%"/>
             <Setter Property="RenderTransform" Value="scaleY(0)"/>
             <Setter Property="Transitions">
                 <Transitions>
-                    <!-- 0.38s：这是一条"长出来/收回去"的动作，不是状态反馈，
-                         快了就只剩一次闪烁，看不出它在生长。 -->
                     <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.38" Easing="CubicEaseOut"/>
                 </Transitions>
             </Setter>
@@ -255,12 +288,9 @@
         <Style Selector="Border.row-accent.on">
             <Setter Property="RenderTransform" Value="scaleY(1)"/>
         </Style>
-        <!-- 当前打开（选中）的会话行高亮。IsSelected 由 MainWindowViewModel 随 SelectedConversation 维护。 -->
         <Style Selector="Grid.conversation-row.selected">
             <Setter Property="Background" Value="{DynamicResource App.SelectedBackground}"/>
         </Style>
-        <!-- 运行中绿色指示点：仅 ShowRunningIndicator 挂载 .running 类时才运行动画，
-             避免隐藏状态下关键帧动画仍驱动合成器逐帧重绘（AvaloniaUI/Avalonia#17139）。 -->
         <Style Selector="Border.running-indicator.running">
             <Style.Animations>
                 <Animation Duration="0:0:0.8" IterationCount="Infinite" PlaybackDirection="Alternate" Easing="SineEaseInOut">
@@ -269,12 +299,6 @@
                 </Animation>
             </Style.Animations>
         </Style>
-        <!-- 图标按钮的悬停/按下反馈。起点用 App.HoverOverlayFaded（同色零透明度）而不是
-             Transparent：BrushTransition 走直通 alpha 插值，从 Transparent（#00FFFFFF）
-             过渡到深色覆盖层会中途经过半透明白，深色主题下就是闪一下白光
-             （AvaloniaUI/Avalonia#15419）。三支覆盖画笔由 ApplyShellPanelMaterial 同色生成。
-             这里不加 transform：icon-plain 会出现在会话树的行里，而列表滚动时指针底下的行
-             会逐个翻转 :pointerover，能少一个动画属性就少一个。 -->
         <Style Selector="Button.icon-plain">
             <Setter Property="Background" Value="{DynamicResource App.HoverOverlayFaded}"/>
             <Setter Property="Transitions">
@@ -306,20 +330,6 @@
         <Style Selector="StackPanel.nav-group">
             <Setter Property="Spacing" Value="0"/>
         </Style>
-        <Style Selector="GridSplitter.layout-splitter">
-            <Setter Property="Background" Value="{DynamicResource SemiColorBorder}"/>
-            <Setter Property="Transitions">
-                <Transitions>
-                    <BrushTransition Property="Background" Duration="0:0:0.18" Easing="CubicEaseOut"/>
-                </Transitions>
-            </Setter>
-        </Style>
-        <Style Selector="GridSplitter.layout-splitter:pointerover">
-            <Setter Property="Background" Value="{DynamicResource App.IconAccentForeground}"/>
-        </Style>
-        <Style Selector="GridSplitter.layout-splitter:pressed">
-            <Setter Property="Background" Value="{DynamicResource App.IconAccentForeground}"/>
-        </Style>
         <Style Selector="Button.modal-close">
             <Setter Property="Background" Value="{DynamicResource App.HoverOverlayFaded}"/>
             <Setter Property="BorderThickness" Value="0"/>
@@ -345,9 +355,9 @@
             <Setter Property="Background" Value="{DynamicResource History.PendingCardBackground}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource History.PendingCardBorderBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="14"/>
-            <Setter Property="Padding" Value="10,4"/>
-            <Setter Property="MinHeight" Value="28"/>
+            <Setter Property="CornerRadius" Value="12"/>
+            <Setter Property="Padding" Value="8,3"/>
+            <Setter Property="MinHeight" Value="24"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="Cursor" Value="Hand"/>
         </Style>
@@ -359,571 +369,748 @@
         </Style>
     </Window.Styles>
 
-    <Grid x:Name="WindowRootGrid" RowDefinitions="Auto,*">
-        <controls:AppTitleBar x:Name="AppTitleBar" Grid.Row="0"/>
-
-        <Grid x:Name="WindowContentGrid" Grid.Row="1">
-        <!-- 主窗口背景与三栏对话壳层统一包进可虚化容器：
-             模态弹窗打开时由 code-behind 挂 BlurEffect，关闭时置 null 保持正常对话零离屏开销。 -->
-        <Panel x:Name="MainWindowBackdropLayer">
-        <!-- 两层底图的 Opacity 过渡就是材质切换的视觉斜坡。260ms 是取值，不是测量结论。
-             终值由 ApplyShellPanelMaterial 同步赋，这里只负责斜坡。
-             注意底图的 Opacity 只有材质代码会写——主题过渡动的是 RenderTransform 与 Effect，
-             不会和这条过渡打架。 -->
-        <Image x:Name="BaseBackgroundImage" Source="{DynamicResource App.BackgroundImage}" Stretch="UniformToFill" Opacity="0.24" IsHitTestVisible="False">
-            <Image.Transitions>
-                <Transitions>
-                    <DoubleTransition Property="Opacity" Duration="0:0:0.26" Easing="CubicEaseOut"/>
-                </Transitions>
-            </Image.Transitions>
-        </Image>
-        <!-- 毛玻璃底图层：同一张背景图解码到 96px 再由 UniformToFill 升采样铺满窗口。
-             HighQuality 插值（mipmap + 三次卷积）把 15 倍放大变成一层高斯模糊，
-             运行期成本为零——刻意不用 Effect="blur(n)"，那是每帧一次全窗口离屏渲染，
-             而这张图是静态的。Source / Opacity 由 ApplyShellPanelMaterial 驱动；
-             关闭时只把 Opacity 归零、刻意保留 Source（位图是进程级缓存的，置空省不下内存，
-             只会把"淡出还没结束就把图抹掉"变成一个要防的竞态）。
-             位置在清晰底图之上、主题过渡层之下：主题切换时过渡层照旧盖住两者。 -->
-        <Image x:Name="GlassBackdropImage" Stretch="UniformToFill" Opacity="0" IsHitTestVisible="False"
-               RenderOptions.BitmapInterpolationMode="HighQuality">
-            <Image.Transitions>
-                <Transitions>
-                    <DoubleTransition Property="Opacity" Duration="0:0:0.26" Easing="CubicEaseOut"/>
-                </Transitions>
-            </Image.Transitions>
-        </Image>
-        <Image x:Name="ThemeTransitionImage" Stretch="UniformToFill" Opacity="0" IsHitTestVisible="False"/>
-
-        <Grid x:Name="MainShellGrid" Margin="5">
+    <!-- 窗体四角 5px 圆角根裁剪框（Normal=5px, Maximized/FullScreen=0px，由 WindowCornerRounding 同步） -->
+    <Border x:Name="WindowFrameBorder"
+            Background="{DynamicResource SemiColorBackground0}"
+            CornerRadius="5"
+            ClipToBounds="True">
+        <Grid x:Name="WindowRootGrid">
             <Grid.RowDefinitions>
-                <RowDefinition Height="0"/>
+                <RowDefinition Height="38"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="292" MinWidth="260"/>
-                <ColumnDefinition Width="5" MinWidth="5"/>
-                <ColumnDefinition Width="*" MinWidth="540"/>
-                <ColumnDefinition Width="5" MinWidth="5"/>
-                <ColumnDefinition Width="470" MinWidth="360"/>
-            </Grid.ColumnDefinitions>
-            <!-- 左侧：入口 + 工作区会话树。语义区域可与右侧整体对调。 -->
-            <Border x:Name="LeftPanel"
-                    Grid.Row="0"
-                    Grid.RowSpan="2"
-                    Grid.Column="{Binding IsSidePanelsSwapped, Converter={StaticResource SidePanelColumnConverter}, ConverterParameter=LeftPanel}"
-                    Classes="shell-panel" MinWidth="260">
-                <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
-                    <Grid Margin="10" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="7" RowSpacing="7">
-                        <Button Classes="launcher" Command="{Binding OpenProviderModelsCommand}">
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <PathIcon Data="{StaticResource AthenaIconModelProvider}" Width="16" Height="16" Foreground="{DynamicResource App.IconAccentForeground}"/>
-                                <TextBlock Text="{loc:Loc MainWindow.Launcher.Providers}"/>
-                            </StackPanel>
-                        </Button>
-                        <Button Grid.Column="1" Classes="launcher" Command="{Binding OpenKnowledgeBaseCommand}">
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <PathIcon Data="{StaticResource AthenaIconKnowledgeBase}" Width="16" Height="16" Foreground="{DynamicResource App.IconAccentForeground}"/>
-                                <TextBlock Text="{loc:Loc MainWindow.Launcher.KnowledgeBase}"/>
-                            </StackPanel>
-                        </Button>
-                        <Button Grid.Row="1" Classes="launcher" Command="{Binding OpenTasksCommand}">
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <PathIcon Data="{StaticResource AthenaIconScheduledMessages}" Width="16" Height="16" Foreground="{DynamicResource App.IconAccentForeground}"/>
-                                <TextBlock Text="{loc:Loc MainWindow.Launcher.Tasks}"/>
-                            </StackPanel>
-                        </Button>
-                        <Button Grid.Row="1" Grid.Column="1" Classes="launcher" Command="{Binding OpenSkillsConnectorsCommand}">
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <PathIcon Data="{StaticResource AthenaIconSkillsConnectors}" Width="16" Height="16" Foreground="{DynamicResource App.IconAccentForeground}"/>
-                                <TextBlock Text="{loc:Loc MainWindow.Launcher.Skills}"/>
-                            </StackPanel>
-                        </Button>
-                    </Grid>
 
-                    <Grid Grid.Row="1" Margin="10,0,10,7" ColumnDefinitions="*,Auto" ColumnSpacing="6">
-                        <TextBox x:Name="WorkspaceSearchBox"
-                                 PlaceholderText="{loc:Loc MainWindow.Search.Placeholder}"
-                                 Text="{Binding ConversationSearchText}"/>
-                        <Button x:Name="AddWorkspaceButton" Grid.Column="1" Classes="icon-plain" ToolTip.Tip="{loc:Loc MainWindow.Tip.AddWorkspace}" Command="{Binding AddWorkspaceCommand}">
-                            <PathIcon Data="{StaticResource AthenaIconWorkspaceAdd}" Width="16" Height="16"
-                                      Foreground="{DynamicResource App.IconAccentForeground}"/>
-                        </Button>
-                    </Grid>
+            <!-- 主窗口背景与无缝三栏对话壳层（贯穿 Row 0..1，1px 竖向分割线直通窗体顶缘至底缘） -->
+            <Panel x:Name="MainWindowBackdropLayer" Grid.Row="0" Grid.RowSpan="2">
+                <Image x:Name="BaseBackgroundImage" Source="{DynamicResource App.BackgroundImage}" Stretch="UniformToFill" Opacity="0.24" IsHitTestVisible="False">
+                    <Image.Transitions>
+                        <Transitions>
+                            <DoubleTransition Property="Opacity" Duration="0:0:0.26" Easing="CubicEaseOut"/>
+                        </Transitions>
+                    </Image.Transitions>
+                </Image>
+                <Image x:Name="GlassBackdropImage" Stretch="UniformToFill" Opacity="0" IsHitTestVisible="False"
+                       RenderOptions.BitmapInterpolationMode="HighQuality">
+                    <Image.Transitions>
+                        <Transitions>
+                            <DoubleTransition Property="Opacity" Duration="0:0:0.26" Easing="CubicEaseOut"/>
+                        </Transitions>
+                    </Image.Transitions>
+                </Image>
+                <Image x:Name="ThemeTransitionImage" Stretch="UniformToFill" Opacity="0" IsHitTestVisible="False"/>
 
-                    <StackPanel x:Name="PinnedConversationsSection" Grid.Row="2" Margin="8,0,8,4"
-                                IsVisible="{Binding HasPinnedConversations}" Spacing="0">
-                        <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc MainWindow.Section.Pinned}" FontSize="{DynamicResource App.FontSize.Caption}" FontWeight="SemiBold" Margin="6,0,0,2"/>
-                        <ItemsControl x:Name="PinnedConversationsList"
-                                      ItemsSource="{Binding PinnedConversations}"
-                                      ItemTemplate="{StaticResource ConversationSessionItemTemplate}">
-                            <ItemsControl.ItemsPanel>
-                                <ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate>
-                            </ItemsControl.ItemsPanel>
-                        </ItemsControl>
-                    </StackPanel>
+                <Grid x:Name="MainShellGrid" Margin="0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="292" MinWidth="260"/>
+                        <ColumnDefinition Width="1" MinWidth="1"/>
+                        <ColumnDefinition Width="*" MinWidth="540"/>
+                        <ColumnDefinition Width="1" MinWidth="1"/>
+                        <ColumnDefinition Width="470" MinWidth="360"/>
+                    </Grid.ColumnDefinitions>
 
-                    <ScrollViewer Grid.Row="3" Margin="6,0">
-                        <ItemsControl ItemsSource="{Binding ConversationGroups}">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate x:DataType="vm:WorkspaceConversationGroupViewModel">
-                                    <StackPanel Classes="nav-group" IsVisible="{Binding IsSearchMatch}" Margin="0,0,0,1">
-                                        <Grid Classes="nav-group-header" ColumnDefinitions="Auto,Auto,*,Auto,Auto">
-                                            <Button Grid.Column="0" Classes="icon-plain nav-expand"
-                                                    ToolTip.Tip="{loc:Loc MainWindow.Tip.ExpandCollapse}"
-                                                    Command="{Binding ToggleExpandedCommand}">
-                                                <PathIcon Data="{Binding IsExpanded, Converter={StaticResource BoolToExpandIcon}}"
-                                                          Width="10" Height="10"
-                                                          Foreground="{DynamicResource App.IconMutedForeground}"/>
-                                            </Button>
-                                            <PathIcon Grid.Column="1" Width="13" Height="13" Margin="1,0,0,0"
-                                                      Data="{Binding IconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"
-                                                      Foreground="{DynamicResource App.IconAccentForeground}"
-                                                      VerticalAlignment="Center"/>
-                                            <TextBlock Grid.Column="2" Text="{Binding Name}" FontWeight="SemiBold" FontSize="{DynamicResource App.FontSize.Body}"
-                                                       Margin="6,0,4,0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
-                                                       IsVisible="{Binding !IsRenaming}"/>
-                                            <TextBox Grid.Column="2" Text="{Binding RenameText}" FontSize="{DynamicResource App.FontSize.Body}" VerticalAlignment="Center"
-                                                     Margin="6,1,0,1" IsVisible="{Binding IsRenaming}"/>
-                                            <Button Grid.Column="3" Classes="icon-plain workspace-add-conversation"
-                                                    ToolTip.Tip="{loc:Loc MainWindow.Tip.NewConversation}"
-                                                    Command="{Binding $parent[Window].DataContext.CreateConversationCommand}"
-                                                    CommandParameter="{Binding}">
-                                                <PathIcon Data="{StaticResource AthenaIconConversationAdd}" Width="14" Height="14"
-                                                          Foreground="{DynamicResource App.IconAccentForeground}"/>
-                                            </Button>
-                                            <Button Grid.Column="4" Classes="icon-plain global-menu" ToolTip.Tip="{loc:Loc MainWindow.Tip.GlobalMenu}"
-                                                    HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                    Click="OnOverflowMenuClick"
-                                                    IsVisible="{Binding !IsWorkspace}">
-                                            <PathIcon Data="{StaticResource AthenaIconOverflowMenu}" Width="13" Height="13" Foreground="{DynamicResource App.IconMutedForeground}"/>
-                                            <Button.ContextFlyout>
-                                                <MenuFlyout>
-                                                    <MenuItem Header="{loc:Loc MainWindow.Tip.RevealInFolder}" Command="{Binding RequestRevealCommand}">
-                                                        <MenuItem.Icon><PathIcon Data="{StaticResource AthenaIconFolderReveal}" Width="16" Height="16" Foreground="{DynamicResource App.IconForeground}"/></MenuItem.Icon>
-                                                    </MenuItem>
-                                                    <MenuItem Header="{loc:Loc MainWindow.Tip.CopyPath}" Command="{Binding RequestCopyPathCommand}">
-                                                        <MenuItem.Icon><PathIcon Data="{StaticResource AthenaIconCopy}" Foreground="{DynamicResource App.IconForeground}"/></MenuItem.Icon>
-                                                    </MenuItem>
-                                                </MenuFlyout>
-                                            </Button.ContextFlyout>
-                                            </Button>
-                                            <Button Grid.Column="4" Classes="icon-plain workspace-menu" ToolTip.Tip="{loc:Loc MainWindow.Tip.WorkspaceMenu}"
-                                                    HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                    Click="OnOverflowMenuClick"
-                                                    IsVisible="{Binding IsWorkspace}">
-                                                <PathIcon Data="{StaticResource AthenaIconOverflowMenu}" Width="13" Height="13" Foreground="{DynamicResource App.IconMutedForeground}"/>
-                                                <Button.ContextFlyout>
-                                                    <MenuFlyout>
-                                                        <MenuItem Header="{loc:Loc MainWindow.Menu.Rename}" Command="{Binding StartRenameCommand}">
-                                                            <MenuItem.Icon><PathIcon Data="{StaticResource AthenaIconEdit}" Foreground="{DynamicResource App.IconForeground}"/></MenuItem.Icon>
-                                                        </MenuItem>
-                                                        <MenuItem Header="{loc:Loc WorkspaceContext.Menu}" Command="{Binding RequestContextSettingsCommand}">
-                                                            <MenuItem.Icon><PathIcon Data="{StaticResource AthenaIconSettings}" Foreground="{DynamicResource App.IconForeground}"/></MenuItem.Icon>
-                                                        </MenuItem>
-                                                        <MenuItem Header="{loc:Loc MainWindow.Menu.RelocateWorkspace}" Command="{Binding RequestRelocateCommand}">
-                                                            <MenuItem.Icon><PathIcon Data="{StaticResource AthenaIconWorkspaceRelocate}" Foreground="{DynamicResource App.IconForeground}"/></MenuItem.Icon>
-                                                        </MenuItem>
-                                                        <MenuItem Header="{loc:Loc MainWindow.Tip.RevealInFolder}" Command="{Binding RequestRevealCommand}">
-                                                            <MenuItem.Icon>
-                                                                <PathIcon Data="{StaticResource AthenaIconFolderReveal}" Width="16" Height="16" Foreground="{DynamicResource App.IconForeground}"/>
-                                                            </MenuItem.Icon>
-                                                        </MenuItem>
-                                                        <MenuItem Header="{loc:Loc MainWindow.Tip.CopyPath}" Command="{Binding RequestCopyPathCommand}">
-                                                            <MenuItem.Icon><PathIcon Data="{StaticResource AthenaIconCopy}" Foreground="{DynamicResource App.IconForeground}"/></MenuItem.Icon>
-                                                        </MenuItem>
-                                                        <MenuItem Header="{loc:Loc MainWindow.Menu.Delete}" Command="{Binding RequestDeleteCommand}">
-                                                            <MenuItem.Icon><PathIcon Data="{StaticResource AthenaIconDelete}" Foreground="{DynamicResource App.IconDangerForeground}"/></MenuItem.Icon>
-                                                        </MenuItem>
-                                                    </MenuFlyout>
-                                                </Button.ContextFlyout>
-                                            </Button>
-                                            <Button Grid.Column="4" Classes="icon-plain" ToolTip.Tip="{loc:Loc MainWindow.Tip.ConfirmRename}"
-                                                    IsVisible="{Binding IsRenaming}" Command="{Binding CommitRenameCommand}">
-                                                <PathIcon Data="{StaticResource AthenaIconConfirm}" Width="13" Height="13" Foreground="{DynamicResource App.IconAccentForeground}"/>
-                                            </Button>
-                                        </Grid>
-                                        <ItemsControl ItemsSource="{Binding Conversations}"
-                                                      ItemTemplate="{StaticResource ConversationSessionItemTemplate}"
-                                                      IsVisible="{Binding IsExpanded}"
-                                                      Margin="14,0,0,0">
-                                            <ItemsControl.ItemsPanel>
-                                                <ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate>
-                                            </ItemsControl.ItemsPanel>
-                                        </ItemsControl>
-                                    </StackPanel>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                    </ScrollViewer>
-                    <!-- 外壳控制都在这一排：全局对话、左右对调、主题、设置。
-                         窗口用系统标题栏后，原自定义标题栏上的主题与设置挪到这里；
-                         工作台收起/展开去了对话标题栏右端（MainConversationView.RightPanelToggleButton）。 -->
-                    <Grid Grid.Row="4" Margin="10,7" ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="4">
-                        <Button x:Name="GlobalConversationButton" HorizontalAlignment="Stretch"
-                                Command="{Binding CreateConversationCommand}" CommandParameter="{Binding GlobalConversationGroup}">
-                            <StackPanel Orientation="Horizontal" Spacing="7">
-                                <PathIcon Data="{StaticResource AthenaIconConversationAdd}" Width="16" Height="16"
-                                          Foreground="{DynamicResource App.IconAccentForeground}"/>
-                                <TextBlock Text="{loc:Loc MainWindow.Launcher.GlobalChat}"/>
-                            </StackPanel>
-                        </Button>
-                        <Button Grid.Column="1" Classes="icon-plain" ToolTip.Tip="{loc:Loc MainWindow.Tip.SwapLayout}" Command="{Binding ToggleSidePanelsCommand}">
-                            <PathIcon Data="{StaticResource AthenaIconLayoutSwap}" Width="16" Height="16" Foreground="{DynamicResource App.IconAccentForeground}"/>
-                        </Button>
-                        <Button x:Name="ThemeToggleButton"
-                                Grid.Column="2"
-                                Classes="icon-plain"
-                                Command="{Binding MainConversationViewModel.ToggleThemeCommand}"
-                                ToolTip.Tip="{loc:Loc Chat.BtnTheme}">
-                            <Panel>
-                                <PathIcon Width="16" Height="16"
-                                          Data="{StaticResource AthenaIconThemeDark}"
-                                          Foreground="{DynamicResource App.IconAccentForeground}"
-                                          IsVisible="{Binding MainConversationViewModel.ThemeIcon, Converter={StaticResource ThemeTagToVisibilityConverter}, ConverterParameter=Moon}"/>
-                                <PathIcon Width="16" Height="16"
-                                          Data="{StaticResource AthenaIconThemeLight}"
-                                          Foreground="{DynamicResource App.IconAccentForeground}"
-                                          IsVisible="{Binding MainConversationViewModel.ThemeIcon, Converter={StaticResource ThemeTagToVisibilityConverter}, ConverterParameter=Sun}"/>
-                            </Panel>
-                        </Button>
-                        <Button Grid.Column="3" Classes="icon-plain" Click="OnOpenComputerUse"
-                                ToolTip.Tip="{loc:Loc ComputerUse.DesktopTitle}"
-                                AutomationProperties.Name="{loc:Loc ComputerUse.DesktopTitle}">
-                            <PathIcon Data="{StaticResource AthenaIconComputerUse}" Width="16" Height="16"
-                                      Foreground="{DynamicResource App.IconAccentForeground}"/>
-                        </Button>
-                        <Button x:Name="ShellSettingsButton"
-                                Grid.Column="4"
-                                Classes="icon-plain"
-                                Command="{Binding OpenAppSettingsCommand}"
-                                ToolTip.Tip="{loc:Loc Settings.Window.Title}">
-                            <PathIcon Data="{StaticResource AthenaIconSettings}"
-                                      Width="16" Height="16"
-                                      Foreground="{DynamicResource App.IconAccentForeground}"/>
-                        </Button>
-                    </Grid>
-                </Grid>
-            </Border>
-
-            <GridSplitter x:Name="LeftSideSplitter"
-                          Classes="layout-splitter"
-                          Grid.Row="0"
-                          Grid.RowSpan="2"
-                          Grid.Column="{Binding IsSidePanelsSwapped, Converter={StaticResource SidePanelColumnConverter}, ConverterParameter=LeftSplitter}"
-                          Width="5"
-                          MinWidth="5"
-                          ResizeDirection="Columns"
-                          ResizeBehavior="PreviousAndNext"
-                          ShowsPreview="False"
-                          DragCompleted="OnSideSplitterDragCompleted"/>
-
-            <!-- 中间始终是当前主对话，会话切换不销毁其他 Chat VM。间隙由相邻 ColumnDefinition 控制，
-                 不要在这里再加 Margin，否则会和 5px 列间隙叠加成 10px。 -->
-            <Border x:Name="ConversationPanel"
-                    Grid.Row="{Binding ConversationPanelRow}"
-                    Grid.RowSpan="{Binding ConversationPanelRowSpan}"
-                    Grid.Column="2"
-                    MinWidth="540"
-                    IsVisible="{Binding IsConversationPanelVisible}"
-                    Classes="shell-panel"
-                    Classes.full-view-tabbed="{Binding IsFullViewConversationSelected}"
-                    loc:MarkdownHelper.SearchText="{Binding ConversationSearchText}">
-                <!-- 绑 DisplayedConversation 而不是 MainConversationViewModel：这是整棵气泡树的
-                     DataContext，也是会话切换里唯一贵的那个绑定，它要比选中态晚一拍落地，
-                     好让幕布先画出来一帧。理由见 MainWindowViewModel.BeginConversationSurfaceSwap。
-                     幕布本身在 MainConversationView 里（消息列表那一格），这样骨架屏能直接
-                     套用真实气泡的几何，不必在这里复刻一份行高与边距。 -->
-                <views:MainConversationView x:Name="MainConversationView"
-                                            Workbench="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).Workbench}"
-                                            ApprovalQueue="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ApprovalQueue}"
-                                            ClarificationQueue="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ClarificationQueue}"
-                                            ApprovalModePicker="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ApprovalModePicker}"
-                                            IsSwitching="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).IsConversationSwitching}"
-                                            RevealBrowserCommand="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).Browser.RevealCommand}"
-                                            RightPanelToggleCommand="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ToggleRightPanelCommand}"
-                                            RightPanelToggleIconKey="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RightPanelToggleIconKey}"
-                                            RightPanelToggleTip="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RightPanelToggleTip}"
-                                            GameMode="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).GameMode}"
-                                            IsGameModeActive="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).IsGameModeActive}"
-                                            DataContext="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).DisplayedConversation}"/>
-            </Border>
-
-            <GridSplitter x:Name="RightSideSplitter"
-                          Classes="layout-splitter"
-                          Grid.Row="0"
-                          Grid.RowSpan="2"
-                          IsVisible="{Binding ShowRightSideSplitter}"
-                          Grid.Column="{Binding IsSidePanelsSwapped, Converter={StaticResource SidePanelColumnConverter}, ConverterParameter=RightSplitter}"
-                          Width="5"
-                          MinWidth="5"
-                          ResizeDirection="Columns"
-                          ResizeBehavior="PreviousAndNext"
-                          ShowsPreview="False"
-                          DragStarted="OnRightSideSplitterDragStarted"
-                          DragCompleted="OnSideSplitterDragCompleted"/>
-
-            <!-- 右侧整体：上部编辑器/文件浏览器，下部日志。不再包外层 shell-panel 边框，
-                 工作区与日志区各自成独立圆角面板悬浮（各自自带背景，透明度跟随 App.PanelBackgroundBrush）。
-                 面板直接占满右列，距窗口边缘仅剩外壳 5px，与左/中面板一致。 -->
-            <Grid x:Name="RightPanelGrid"
-                  Grid.Row="0"
-                  Grid.RowSpan="{Binding RightPanelGridRowSpan}"
-                  IsVisible="{Binding ShowRightPanelGrid}"
-                  Grid.Column="{Binding RightPanelGridColumn}"
-                  MinWidth="360">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="*" MinHeight="280"/>
-                        <RowDefinition Height="5"/>
-                        <RowDefinition Height="190" MinHeight="120"/>
-                    </Grid.RowDefinitions>
-                    <!-- IsVisible 照旧独占布局；Classes.shown 只驱动那一次进场动画。
-                         打开一个文件时右上窗格从"凭空出现"变成"淡着抬起来"。 -->
-                    <Panel IsVisible="{Binding !ShowEmbeddedBrowser}">
-                        <views:WorkspaceWorkbenchView x:Name="WorkspaceWorkbench"
-                                                      DataContext="{Binding Workbench}"
-                                                      IsVisible="{Binding ShowWorkbenchPane}"
-                                                      IsNativePreviewSuppressed="{Binding !$parent[Window].((vm:MainWindowViewModel)DataContext).IsConversationPageActive}"
-                                                      Classes.shown="{Binding ShowWorkbenchPane}"/>
-                    </Panel>
-                    <GridSplitter Grid.Row="1"
-                                  Classes="layout-splitter"
-                                  Height="5"
-                                  ResizeDirection="Rows"
-                                  ResizeBehavior="PreviousAndNext"
-                                  ShowsPreview="False"
-                                  DragCompleted="OnRightRowSplitterDragCompleted">
-                        <GridSplitter.IsVisible>
-                            <MultiBinding Converter="{x:Static BoolConverters.And}">
-                                <Binding Path="!ShowEmbeddedBrowser"/>
-                                <Binding Path="Workbench.ShowRowSplitter"/>
-                            </MultiBinding>
-                        </GridSplitter.IsVisible>
-                    </GridSplitter>
-                    <Border Grid.Row="{Binding Workbench.LogGridRow}"
-                            Grid.RowSpan="{Binding Workbench.LogGridRowSpan}"
-                            IsVisible="{Binding !ShowEmbeddedBrowser}"
-                            BorderThickness="1"
-                            BorderBrush="{DynamicResource App.PanelBorderBrush}"
-                            BoxShadow="{DynamicResource App.PanelShadow}"
-                            CornerRadius="8"
-                            Background="{DynamicResource App.PanelBackgroundBrush}">
-                        <TabControl x:Name="UtilityTabControl"
-                                    SelectedIndex="{Binding SelectedUtilityTabIndex}">
-                            <TabItem>
-                                <TabItem.Header>
-                                    <StackPanel Orientation="Horizontal" Spacing="5">
-                                        <PathIcon Data="{StaticResource AthenaIconLogs}"
-                                                  Width="15"
-                                                  Height="15"
-                                                  Foreground="{DynamicResource App.IconMutedForeground}"/>
-                                        <TextBlock Text="{loc:Loc Logs.Header}" FontWeight="SemiBold"/>
-                                        <TextBlock Text="{Binding GlobalErrorCount}"
-                                                   Foreground="{DynamicResource SemiRed5}"/>
-                                    </StackPanel>
-                                </TabItem.Header>
-                                <Grid RowDefinitions="Auto,*" Classes="utility-tab-page">
-                                    <Button HorizontalAlignment="Right"
-                                            Margin="5,3,5,0"
-                                            Padding="7,3"
-                                            Command="{Binding OpenDetailedLogsCommand}">
-                                        <StackPanel Orientation="Horizontal" Spacing="5">
-                                            <PathIcon Data="{StaticResource AthenaIconDetails}"
-                                                      Width="14"
-                                                      Height="14"
-                                                      Foreground="{DynamicResource App.IconAccentForeground}"/>
-                                            <TextBlock Text="{loc:Loc MainWindow.Launcher.Detailed}"/>
-                                        </StackPanel>
+                    <!-- 左栏：集成左侧标题栏（AthenaAgent + 左侧折叠）+ 入口 + 工作区会话树 + 底部工具 -->
+                    <Border x:Name="LeftPanel"
+                            Grid.Column="0"
+                            IsVisible="{Binding ShowLeftPanel}"
+                            Classes="shell-panel sidebar-panel"
+                            MinWidth="260">
+                        <Grid RowDefinitions="Auto,Auto,Auto,Auto,*,Auto">
+                            <!-- 左侧标题栏（38px，与中/右栏齐平） -->
+                            <Border x:Name="LeftTitleBar"
+                                    Grid.Row="0"
+                                    Height="{Binding #MainWindowRoot.TitleBarHeight}"
+                                    Background="Transparent"
+                                    BorderBrush="{DynamicResource App.TitleBarBorderBrush}"
+                                    BorderThickness="0,0,0,1">
+                                <Grid x:Name="LeftTitleBarContentGrid"
+                                      ColumnDefinitions="Auto,*,Auto"
+                                      Margin="{Binding #MainWindowRoot.LeftBrandMacPadding}">
+                                    <TextBlock x:Name="LeftBrandTitle"
+                                               Grid.Column="0"
+                                               Text="{loc:Loc App.Title}"
+                                               Margin="12,0,6,0"
+                                               VerticalAlignment="Center"
+                                               FontSize="{DynamicResource App.FontSize.Subheading}"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource App.TitleBarForeground}"
+                                               IsHitTestVisible="False"/>
+                                    <Border Grid.Column="1" Background="Transparent"/>
+                                    <Button x:Name="LeftPanelToggleButton"
+                                            Grid.Column="2"
+                                            Classes="titlebar-action-btn titlebar-interactive"
+                                            Margin="0,0,6,0"
+                                            Command="{Binding ToggleLeftPanelCommand}"
+                                            ToolTip.Tip="{Binding LeftPanelToggleTip}"
+                                            AutomationProperties.Name="{Binding LeftPanelToggleTip}">
+                                        <controls:SidebarToggleIcon Side="Left"
+                                                                    IsPanelOpen="True"
+                                                                    Foreground="{DynamicResource App.TitleBarForeground}"/>
                                     </Button>
-                                    <ListBox x:Name="CompactLogsList"
-                                             Grid.Row="1"
-                                             ItemsSource="{Binding CompactLogEntries}"
-                                             Margin="5"
-                                             HorizontalAlignment="Stretch"
-                                             VerticalAlignment="Stretch"
-                                             ScrollViewer.VerticalScrollBarVisibility="Auto">
-                                        <ListBox.ItemTemplate>
-                                            <DataTemplate x:DataType="vm:LogEntryViewModel">
-                                                <Grid ColumnDefinitions="64,48,*" Margin="2">
-                                                    <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding Timestamp, StringFormat={}{0:HH:mm:ss}}" FontSize="{DynamicResource App.FontSize.Caption}"/>
-                                                    <TextBlock Grid.Column="1" Text="{Binding Level}" FontSize="{DynamicResource App.FontSize.Caption}"/>
-                                                    <TextBlock Grid.Column="2" Text="{Binding Message}" FontSize="{DynamicResource App.FontSize.Caption}" TextTrimming="CharacterEllipsis"/>
-                                                </Grid>
-                                            </DataTemplate>
-                                        </ListBox.ItemTemplate>
-                                    </ListBox>
                                 </Grid>
-                            </TabItem>
-                            <TabItem>
-                                <TabItem.Header>
-                                    <StackPanel Orientation="Horizontal" Spacing="5">
-                                        <PathIcon Data="{StaticResource AthenaIconTerminal}"
-                                                  Width="15"
-                                                  Height="15"
-                                                  Foreground="{DynamicResource App.IconMutedForeground}"/>
-                                        <TextBlock Text="{loc:Loc Terminal.Header}" FontWeight="SemiBold"/>
+                            </Border>
+
+                            <Grid Grid.Row="1" Margin="10" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="7" RowSpacing="7">
+                                <Button Classes="launcher" Command="{Binding OpenProviderModelsCommand}">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <PathIcon Data="{StaticResource AthenaIconModelProvider}" Width="16" Height="16" Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                        <TextBlock Text="{loc:Loc MainWindow.Launcher.Providers}"/>
                                     </StackPanel>
-                                </TabItem.Header>
-                                <!-- 终端刻意不挂 utility-tab-page：它是一张活的等宽字符网格，
-                                     任何动画都会让字形重新栅格化，读起来就是"抽一下"。
-                                     而且终端的价值在于立刻看到内容，淡入对它是纯负收益。 -->
-                                <views:TerminalPanelView DataContext="{Binding TerminalPanelViewModel}"/>
-                            </TabItem>
-                        </TabControl>
-                    </Border>
-                    <views:EmbeddedBrowserView x:Name="EmbeddedBrowserPane" Grid.RowSpan="3"
-                                               IsVisible="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ShowEmbeddedBrowser}"
-                                               PreviewEnabled="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).IsBrowserPreviewActive}"
-                                               DataContext="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).Browser}"/>
-                </Grid>
-
-        <!-- 窗口级宠物覆盖层：根据漫游区域锚定到不同面板的底部。
-             游戏模式里收起来（设计稿 12.1）：原生 WebView 永远在最上层，宠物会被它盖住；IsSuppressed 同时停掉它的计时器。 -->
-        <views:VirtualPetView x:Name="VirtualPet"
-                              Grid.Row="0"
-                              Grid.RowSpan="2"
-                              Grid.ColumnSpan="5"
-                              ZIndex="60"
-                              HorizontalAlignment="Left"
-                              VerticalAlignment="Top"
-                              DataContext="{Binding MainConversationViewModel.Pet.VisiblePet}">
-            <views:VirtualPetView.IsSuppressed>
-                <MultiBinding Converter="{x:Static BoolConverters.Or}">
-                    <Binding Path="$parent[Window].((vm:MainWindowViewModel)DataContext).IsGameModeActive"/>
-                    <Binding Path="!$parent[Window].((vm:MainWindowViewModel)DataContext).IsConversationPageActive"/>
-                    <Binding Path="$parent[Window].((vm:MainWindowViewModel)DataContext).IsBrowserFullViewWebActive"/>
-                </MultiBinding>
-            </views:VirtualPetView.IsSuppressed>
-        </views:VirtualPetView>
-
-        </Grid>
-        </Panel>
-
-        <!-- 主窗口功能页与应用设置模态弹窗覆盖层：外围虚化 + 遮罩拦截外部交互，仅右上角关闭按钮或明确的跳回主屏幕操作可关闭。
-             使用 1*:6*:1*（75%×75%）星型网格居中承载，所有弹窗尺寸完全统一，并随主窗体缩放等比例伸缩（与 ShellMaterial.ModalSizeRatio 保持一致）。 -->
-        <Grid x:Name="MainPageOverlay"
-              ZIndex="200"
-              IsVisible="{Binding !IsConversationPageActive}"
-              ColumnDefinitions="1*,6*,1*"
-              RowDefinitions="1*,6*,1*">
-            <Border x:Name="MainPageBackdropScrim"
-                    Grid.RowSpan="3"
-                    Grid.ColumnSpan="3"
-                    Background="{DynamicResource App.ModalScrimBrush}"
-                    PointerPressed="OnModalBackdropPointerPressed"
-                    PointerWheelChanged="OnModalBackdropPointerWheelChanged"/>
-            <Border x:Name="MainPageHost"
-                    Grid.Row="1"
-                    Grid.Column="1"
-                    HorizontalAlignment="Stretch"
-                    VerticalAlignment="Stretch"
-                    Background="{DynamicResource App.PanelVeilBrush}"
-                    BorderBrush="{DynamicResource App.ModalBorderBrush}"
-                    BorderThickness="1"
-                    CornerRadius="14"
-                    BoxShadow="{DynamicResource App.ModalShadow}"
-                    KeyboardNavigation.TabNavigation="Cycle"
-                    Focusable="True">
-                <!-- 外层负责 BoxShadow（不能 ClipToBounds，否则投影被裁），内层负责圆角内容裁剪。 -->
-                <Border CornerRadius="13" ClipToBounds="True">
-                    <Grid RowDefinitions="Auto,*">
-                        <Border x:Name="MainPageHeader"
-                                Background="{DynamicResource App.SectionBg}"
-                                BorderBrush="{DynamicResource App.SurfaceBorder}"
-                                BorderThickness="0,0,0,1"
-                                Padding="18,12">
-                            <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
-                                <Border Width="28" Height="28"
-                                        CornerRadius="7"
-                                        Background="{DynamicResource App.SelectedBackground}"
-                                        VerticalAlignment="Center">
-                                    <PathIcon x:Name="MainPageIcon"
-                                              Width="15" Height="15"
-                                              Foreground="{DynamicResource App.IconAccentForeground}"
-                                              IsVisible="{Binding !IsConversationPageActive}"
-                                              Data="{Binding ActivePageIconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"/>
-                                </Border>
-                                <TextBlock x:Name="MainPageTitle"
-                                           Grid.Column="1"
-                                           VerticalAlignment="Center"
-                                           FontSize="{DynamicResource App.FontSize.PageTitle}"
-                                           FontWeight="SemiBold"
-                                           Text="{Binding ActivePageTitle}"
-                                           TextTrimming="CharacterEllipsis"/>
-                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Spacing="6">
-                                    <Button x:Name="PageApprovalStatusButton"
-                                            Classes="modal-approval-pill"
-                                            Command="{Binding JumpToPendingApprovalCommand}"
-                                            IsVisible="{Binding ApprovalQueue.HasPending, FallbackValue=False}"
-                                            ToolTip.Tip="{loc:Loc MainWindow.Navigation.Conversation}"
-                                            AutomationProperties.Name="{loc:Loc Approval.Heading}">
-                                        <StackPanel x:Name="PageApprovalStatus"
-                                                    Orientation="Horizontal"
-                                                    VerticalAlignment="Center"
-                                                    Spacing="6">
-                                            <PathIcon Data="{StaticResource AthenaIconToolApproval}" Width="14" Height="14"
-                                                      Foreground="{DynamicResource App.WarningForeground}"/>
-                                            <TextBlock Text="{loc:Loc Approval.Heading}"
-                                                       Foreground="{DynamicResource App.WarningForeground}"/>
-                                            <TextBlock Text="{Binding ApprovalQueue.Pending.Count}" FontWeight="SemiBold"
-                                                       Foreground="{DynamicResource App.WarningForeground}"/>
-                                        </StackPanel>
-                                    </Button>
-                                    <Button x:Name="PageClarificationStatusButton"
-                                            Classes="modal-approval-pill"
-                                            Command="{Binding JumpToPendingClarificationCommand}"
-                                            IsVisible="{Binding ClarificationQueue.HasPending, FallbackValue=False}"
-                                            ToolTip.Tip="{loc:Loc MainWindow.Navigation.Conversation}"
-                                            AutomationProperties.Name="{loc:Loc Clarification.Heading}">
-                                        <StackPanel x:Name="PageClarificationStatus"
-                                                    Orientation="Horizontal"
-                                                    VerticalAlignment="Center"
-                                                    Spacing="6">
-                                            <PathIcon Data="{StaticResource AthenaIconClarification}" Width="14" Height="14"
-                                                      Foreground="{DynamicResource App.EmphasisForeground}"/>
-                                            <TextBlock Text="{loc:Loc Clarification.Heading}"
-                                                       Foreground="{DynamicResource App.EmphasisForeground}"/>
-                                            <TextBlock Text="{Binding ClarificationQueue.Pending.Count}" FontWeight="SemiBold"
-                                                       Foreground="{DynamicResource App.EmphasisForeground}"/>
-                                        </StackPanel>
-                                    </Button>
-                                </StackPanel>
-                                <Button x:Name="MainPageCloseButton"
-                                        Grid.Column="3"
-                                        Classes="modal-close"
-                                        Command="{Binding ReturnToConversationCommand}"
-                                        ToolTip.Tip="{loc:Loc MainWindow.Close}"
-                                        AutomationProperties.Name="{loc:Loc MainWindow.Close}">
-                                    <PathIcon Data="{StaticResource AthenaIconClose}" Width="13" Height="13"
-                                              Foreground="{DynamicResource App.IconForeground}"/>
+                                </Button>
+                                <Button Grid.Column="1" Classes="launcher" Command="{Binding OpenKnowledgeBaseCommand}">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <PathIcon Data="{StaticResource AthenaIconKnowledgeBase}" Width="16" Height="16" Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                        <TextBlock Text="{loc:Loc MainWindow.Launcher.KnowledgeBase}"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button Grid.Row="1" Classes="launcher" Command="{Binding OpenTasksCommand}">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <PathIcon Data="{StaticResource AthenaIconScheduledMessages}" Width="16" Height="16" Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                        <TextBlock Text="{loc:Loc MainWindow.Launcher.Tasks}"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button Grid.Row="1" Grid.Column="1" Classes="launcher" Command="{Binding OpenSkillsConnectorsCommand}">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <PathIcon Data="{StaticResource AthenaIconSkillsConnectors}" Width="16" Height="16" Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                        <TextBlock Text="{loc:Loc MainWindow.Launcher.Skills}"/>
+                                    </StackPanel>
                                 </Button>
                             </Grid>
+
+                            <Grid Grid.Row="2" Margin="10,0,10,7" ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                                <TextBox x:Name="WorkspaceSearchBox"
+                                         PlaceholderText="{loc:Loc MainWindow.Search.Placeholder}"
+                                         Text="{Binding ConversationSearchText}"/>
+                                <Button x:Name="AddWorkspaceButton" Grid.Column="1" Classes="icon-plain" ToolTip.Tip="{loc:Loc MainWindow.Tip.AddWorkspace}" Command="{Binding AddWorkspaceCommand}">
+                                    <PathIcon Data="{StaticResource AthenaIconWorkspaceAdd}" Width="16" Height="16"
+                                              Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                </Button>
+                            </Grid>
+
+                            <StackPanel x:Name="PinnedConversationsSection" Grid.Row="3" Margin="8,0,8,4"
+                                        IsVisible="{Binding HasPinnedConversations}" Spacing="0">
+                                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc MainWindow.Section.Pinned}" FontSize="{DynamicResource App.FontSize.Caption}" FontWeight="SemiBold" Margin="6,0,0,2"/>
+                                <ItemsControl x:Name="PinnedConversationsList"
+                                              ItemsSource="{Binding PinnedConversations}"
+                                              ItemTemplate="{StaticResource ConversationSessionItemTemplate}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                </ItemsControl>
+                            </StackPanel>
+
+                            <ScrollViewer Grid.Row="4" Margin="6,0">
+                                <ItemsControl ItemsSource="{Binding ConversationGroups}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:WorkspaceConversationGroupViewModel">
+                                            <StackPanel Classes="nav-group" IsVisible="{Binding IsSearchMatch}" Margin="0,0,0,1">
+                                                <Grid Classes="nav-group-header" ColumnDefinitions="Auto,Auto,*,Auto,Auto">
+                                                    <Button Grid.Column="0" Classes="icon-plain nav-expand"
+                                                            ToolTip.Tip="{loc:Loc MainWindow.Tip.ExpandCollapse}"
+                                                            Command="{Binding ToggleExpandedCommand}">
+                                                        <PathIcon Data="{Binding IsExpanded, Converter={StaticResource BoolToExpandIcon}}"
+                                                                  Width="10" Height="10"
+                                                                  Foreground="{DynamicResource App.IconMutedForeground}"/>
+                                                    </Button>
+                                                    <PathIcon Grid.Column="1" Width="13" Height="13" Margin="1,0,0,0"
+                                                              Data="{Binding IconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"
+                                                              Foreground="{DynamicResource App.IconAccentForeground}"
+                                                              VerticalAlignment="Center"/>
+                                                    <TextBlock Grid.Column="2" Text="{Binding Name}" FontWeight="SemiBold" FontSize="{DynamicResource App.FontSize.Body}"
+                                                               Margin="6,0,4,0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                                               IsVisible="{Binding !IsRenaming}"/>
+                                                    <TextBox Grid.Column="2" Text="{Binding RenameText}" FontSize="{DynamicResource App.FontSize.Body}" VerticalAlignment="Center"
+                                                             Margin="6,1,0,1" IsVisible="{Binding IsRenaming}"/>
+                                                    <Button Grid.Column="3" Classes="icon-plain workspace-add-conversation"
+                                                            ToolTip.Tip="{loc:Loc MainWindow.Tip.NewConversation}"
+                                                            Command="{Binding $parent[Window].DataContext.CreateConversationCommand}"
+                                                            CommandParameter="{Binding}">
+                                                        <PathIcon Data="{StaticResource AthenaIconConversationAdd}" Width="14" Height="14"
+                                                                  Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                                    </Button>
+                                                    <Button Grid.Column="4" Classes="icon-plain global-menu" ToolTip.Tip="{loc:Loc MainWindow.Tip.GlobalMenu}"
+                                                            HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                            Click="OnOverflowMenuClick"
+                                                            IsVisible="{Binding !IsWorkspace}">
+                                                        <PathIcon Data="{StaticResource AthenaIconOverflowMenu}" Width="13" Height="13" Foreground="{DynamicResource App.IconMutedForeground}"/>
+                                                        <Button.ContextFlyout>
+                                                            <MenuFlyout>
+                                                                <MenuItem Header="{loc:Loc MainWindow.Tip.RevealInFolder}" Command="{Binding RequestRevealCommand}">
+                                                                    <MenuItem.Icon><PathIcon Data="{StaticResource AthenaIconFolderReveal}" Width="16" Height="16" Foreground="{DynamicResource App.IconForeground}"/></MenuItem.Icon>
+                                                                </MenuItem>
+                                                                <MenuItem Header="{loc:Loc MainWindow.Tip.CopyPath}" Command="{Binding RequestCopyPathCommand}">
+                                                                    <MenuItem.Icon><PathIcon Data="{StaticResource AthenaIconCopy}" Foreground="{DynamicResource App.IconForeground}"/></MenuItem.Icon>
+                                                                </MenuItem>
+                                                            </MenuFlyout>
+                                                        </Button.ContextFlyout>
+                                                    </Button>
+                                                    <Button Grid.Column="4" Classes="icon-plain workspace-menu" ToolTip.Tip="{loc:Loc MainWindow.Tip.WorkspaceMenu}"
+                                                            HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                            Click="OnOverflowMenuClick"
+                                                            IsVisible="{Binding IsWorkspace}">
+                                                        <PathIcon Data="{StaticResource AthenaIconOverflowMenu}" Width="13" Height="13" Foreground="{DynamicResource App.IconMutedForeground}"/>
+                                                        <Button.ContextFlyout>
+                                                            <MenuFlyout>
+                                                                <MenuItem Header="{loc:Loc MainWindow.Menu.Rename}" Command="{Binding StartRenameCommand}">
+                                                                    <MenuItem.Icon><PathIcon Data="{StaticResource AthenaIconEdit}" Foreground="{DynamicResource App.IconForeground}"/></MenuItem.Icon>
+                                                                </MenuItem>
+                                                                <MenuItem Header="{loc:Loc WorkspaceContext.Menu}" Command="{Binding RequestContextSettingsCommand}">
+                                                                    <MenuItem.Icon><PathIcon Data="{StaticResource AthenaIconSettings}" Foreground="{DynamicResource App.IconForeground}"/></MenuItem.Icon>
+                                                                </MenuItem>
+                                                                <MenuItem Header="{loc:Loc MainWindow.Menu.RelocateWorkspace}" Command="{Binding RequestRelocateCommand}">
+                                                                    <MenuItem.Icon><PathIcon Data="{StaticResource AthenaIconWorkspaceRelocate}" Foreground="{DynamicResource App.IconForeground}"/></MenuItem.Icon>
+                                                                </MenuItem>
+                                                                <MenuItem Header="{loc:Loc MainWindow.Tip.RevealInFolder}" Command="{Binding RequestRevealCommand}">
+                                                                    <MenuItem.Icon>
+                                                                        <PathIcon Data="{StaticResource AthenaIconFolderReveal}" Width="16" Height="16" Foreground="{DynamicResource App.IconForeground}"/>
+                                                                    </MenuItem.Icon>
+                                                                </MenuItem>
+                                                                <MenuItem Header="{loc:Loc MainWindow.Tip.CopyPath}" Command="{Binding RequestCopyPathCommand}">
+                                                                    <MenuItem.Icon><PathIcon Data="{StaticResource AthenaIconCopy}" Foreground="{DynamicResource App.IconForeground}"/></MenuItem.Icon>
+                                                                </MenuItem>
+                                                                <MenuItem Header="{loc:Loc MainWindow.Menu.Delete}" Command="{Binding RequestDeleteCommand}">
+                                                                    <MenuItem.Icon><PathIcon Data="{StaticResource AthenaIconDelete}" Foreground="{DynamicResource App.IconDangerForeground}"/></MenuItem.Icon>
+                                                                </MenuItem>
+                                                            </MenuFlyout>
+                                                        </Button.ContextFlyout>
+                                                    </Button>
+                                                    <Button Grid.Column="4" Classes="icon-plain" ToolTip.Tip="{loc:Loc MainWindow.Tip.ConfirmRename}"
+                                                            IsVisible="{Binding IsRenaming}" Command="{Binding CommitRenameCommand}">
+                                                        <PathIcon Data="{StaticResource AthenaIconConfirm}" Width="13" Height="13" Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                                    </Button>
+                                                </Grid>
+                                                <ItemsControl ItemsSource="{Binding Conversations}"
+                                                              ItemTemplate="{StaticResource ConversationSessionItemTemplate}"
+                                                              IsVisible="{Binding IsExpanded}"
+                                                              Margin="14,0,0,0">
+                                                    <ItemsControl.ItemsPanel>
+                                                        <ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate>
+                                                    </ItemsControl.ItemsPanel>
+                                                </ItemsControl>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+
+                            <!-- 左栏底栏：全局对话、主题、Computer Use、设置 -->
+                            <Border Grid.Row="5" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource App.PanelBorderBrush}">
+                                <Grid Margin="10,7" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="4">
+                                    <Button x:Name="GlobalConversationButton" HorizontalAlignment="Stretch"
+                                            Command="{Binding CreateConversationCommand}" CommandParameter="{Binding GlobalConversationGroup}">
+                                        <StackPanel Orientation="Horizontal" Spacing="7">
+                                            <PathIcon Data="{StaticResource AthenaIconConversationAdd}" Width="16" Height="16"
+                                                      Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                            <TextBlock Text="{loc:Loc MainWindow.Launcher.GlobalChat}"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="ThemeToggleButton"
+                                            Grid.Column="1"
+                                            Classes="icon-plain"
+                                            Command="{Binding MainConversationViewModel.ToggleThemeCommand}"
+                                            ToolTip.Tip="{loc:Loc Chat.BtnTheme}">
+                                        <Panel>
+                                            <PathIcon Width="16" Height="16"
+                                                      Data="{StaticResource AthenaIconThemeDark}"
+                                                      Foreground="{DynamicResource App.IconAccentForeground}"
+                                                      IsVisible="{Binding MainConversationViewModel.ThemeIcon, Converter={StaticResource ThemeTagToVisibilityConverter}, ConverterParameter=Moon}"/>
+                                            <PathIcon Width="16" Height="16"
+                                                      Data="{StaticResource AthenaIconThemeLight}"
+                                                      Foreground="{DynamicResource App.IconAccentForeground}"
+                                                      IsVisible="{Binding MainConversationViewModel.ThemeIcon, Converter={StaticResource ThemeTagToVisibilityConverter}, ConverterParameter=Sun}"/>
+                                        </Panel>
+                                    </Button>
+                                    <Button Grid.Column="2" Classes="icon-plain" Click="OnOpenComputerUse"
+                                            ToolTip.Tip="{loc:Loc ComputerUse.DesktopTitle}"
+                                            AutomationProperties.Name="{loc:Loc ComputerUse.DesktopTitle}">
+                                        <PathIcon Data="{StaticResource AthenaIconComputerUse}" Width="16" Height="16"
+                                                  Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                    </Button>
+                                    <Button x:Name="ShellSettingsButton"
+                                            Grid.Column="3"
+                                            Classes="icon-plain"
+                                            Command="{Binding OpenAppSettingsCommand}"
+                                            ToolTip.Tip="{loc:Loc Settings.Window.Title}">
+                                        <PathIcon Data="{StaticResource AthenaIconSettings}"
+                                                  Width="16" Height="16"
+                                                  Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                    </Button>
+                                </Grid>
+                            </Border>
+                        </Grid>
+                    </Border>
+
+                    <!-- 左分隔线（1px 视觉线 + 5px 抓取热区，零列间隙） -->
+                    <GridSplitter x:Name="LeftSideSplitter"
+                                  Classes="seamless-splitter"
+                                  Grid.Column="1"
+                                  IsVisible="{Binding ShowLeftSideSplitter}"
+                                  ResizeDirection="Columns"
+                                  ResizeBehavior="PreviousAndNext"
+                                  ShowsPreview="False"
+                                  DragCompleted="OnSideSplitterDragCompleted"/>
+
+                    <!-- 中栏：主对话（自身 Row 0 即为集成中间标题栏） -->
+                    <Border x:Name="ConversationPanel"
+                            Grid.Column="2"
+                            MinWidth="540"
+                            IsVisible="{Binding IsConversationPanelVisible}"
+                            Classes="shell-panel"
+                            loc:MarkdownHelper.SearchText="{Binding ConversationSearchText}">
+                        <views:MainConversationView x:Name="MainConversationView"
+                                                    TitleBarHeight="{Binding #MainWindowRoot.TitleBarHeight}"
+                                                    ConversationTitle="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ActiveConversationTitle}"
+                                                    IsRenamingConversation="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).IsHeaderRenamingConversation}"
+                                                    ConversationRenameText="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).HeaderRenameText, Mode=TwoWay}"
+                                                    BeginRenameConversationCommand="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).BeginHeaderRenameCommand}"
+                                                    CommitRenameConversationCommand="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CommitHeaderRenameCommand}"
+                                                    CancelRenameConversationCommand="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).CancelHeaderRenameCommand}"
+                                                    ShowCollapsedLeftBrand="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ShowCollapsedLeftBrandInCenter}"
+                                                    LeftBrandMacPadding="{Binding #MainWindowRoot.LeftBrandMacPadding}"
+                                                    ToggleLeftPanelCommand="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ToggleLeftPanelCommand}"
+                                                    LeftPanelToggleTip="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).LeftPanelToggleTip}"
+                                                    CenterHeaderRightMargin="{Binding #MainWindowRoot.CenterHeaderReservedMargin}"
+                                                    Workbench="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).Workbench}"
+                                                    ApprovalQueue="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ApprovalQueue}"
+                                                    ClarificationQueue="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ClarificationQueue}"
+                                                    ApprovalModePicker="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ApprovalModePicker}"
+                                                    IsSwitching="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).IsConversationSwitching}"
+                                                    GameMode="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).GameMode}"
+                                                    IsGameModeActive="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).IsGameModeActive}"
+                                                    DataContext="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).DisplayedConversation}"/>
+                    </Border>
+
+                    <!-- 右分隔线（1px 视觉线 + 5px 抓取热区；向左超拉 200px 自动进入右侧放大态） -->
+                    <GridSplitter x:Name="RightSideSplitter"
+                                  Classes="seamless-splitter"
+                                  Grid.Column="3"
+                                  IsVisible="{Binding ShowRightSideSplitter}"
+                                  ResizeDirection="Columns"
+                                  ResizeBehavior="PreviousAndNext"
+                                  ShowsPreview="False"
+                                  DragStarted="OnRightSideSplitterDragStarted"
+                                  DragCompleted="OnSideSplitterDragCompleted"/>
+
+                    <!-- 右栏：集成右侧标题栏（统一标签条 + 「+」功能页入口）+ 无缝通栏内容区 -->
+                    <Grid x:Name="RightPanelGrid"
+                          Grid.Column="{Binding RightPanelGridColumn}"
+                          IsVisible="{Binding ShowRightPanelGrid}"
+                          MinWidth="360"
+                          Background="{DynamicResource App.PanelBackgroundBrush}"
+                          RowDefinitions="Auto,*">
+                        <!-- 右侧标题栏（38px，右侧动态预留 TopRightChromeCluster 宽度避免与窗口按钮重叠） -->
+                        <Border x:Name="RightTitleBar"
+                                Grid.Row="0"
+                                Height="{Binding #MainWindowRoot.TitleBarHeight}"
+                                Background="Transparent"
+                                BorderBrush="{DynamicResource App.TitleBarBorderBrush}"
+                                BorderThickness="0,0,0,1">
+                            <Grid x:Name="RightTitleBarContentGrid"
+                                  ColumnDefinitions="Auto,*"
+                                  Margin="{Binding #MainWindowRoot.RightHeaderReservedMargin}">
+                                <!-- 左侧收起 + 右侧放大（全窗宽）时，由最左端接管 AthenaAgent 与展开左栏按钮 -->
+                                <StackPanel x:Name="CollapsedLeftBrandInRight"
+                                            Grid.Column="0"
+                                            Orientation="Horizontal"
+                                            Spacing="6"
+                                            Margin="{Binding #MainWindowRoot.RightCollapsedBrandMargin}"
+                                            VerticalAlignment="Center"
+                                            IsVisible="{Binding ShowCollapsedLeftBrandInRight}">
+                                    <TextBlock Text="{loc:Loc App.Title}"
+                                               FontSize="{DynamicResource App.FontSize.Subheading}"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource App.TitleBarForeground}"
+                                               VerticalAlignment="Center"
+                                               IsHitTestVisible="False"/>
+                                    <Button x:Name="RightExpandLeftPanelButton"
+                                            Classes="titlebar-action-btn titlebar-interactive"
+                                            Width="26" Height="26"
+                                            Command="{Binding ToggleLeftPanelCommand}"
+                                            ToolTip.Tip="{Binding LeftPanelToggleTip}"
+                                            AutomationProperties.Name="{Binding LeftPanelToggleTip}">
+                                        <controls:SidebarToggleIcon Side="Left"
+                                                                    IsPanelOpen="False"
+                                                                    Foreground="{DynamicResource App.TitleBarForeground}"/>
+                                    </Button>
+                                    <Border Width="1" Height="16"
+                                            Margin="2,0"
+                                            VerticalAlignment="Center"
+                                            Background="{DynamicResource App.TitleBarBorderBrush}"
+                                            IsHitTestVisible="False"/>
+                                </StackPanel>
+
+                                <!-- 统一标签栏 + 尾随空白拖拽区 -->
+                                <Panel Grid.Column="1" Background="Transparent">
+                                    <controls:RightPaneTabBar x:Name="RightPaneTabBar"
+                                                              DataContext="{Binding RightPane}"
+                                                              Margin="6,0,12,0"
+                                                              VerticalAlignment="Center"/>
+                                </Panel>
+                            </Grid>
                         </Border>
-                        <ContentControl x:Name="MainPageContent" Grid.Row="1" Content="{Binding ActivePage}">
-                            <ContentControl.DataTemplates>
-                                <DataTemplate DataType="vm:AppSettingsViewModel">
-                                    <views:AppSettingsView/>
-                                </DataTemplate>
-                                <DataTemplate DataType="vm:ProviderModelsViewModel">
-                                    <views:ProviderModelsView/>
-                                </DataTemplate>
-                                <DataTemplate DataType="vm:SkillsConnectorsViewModel">
-                                    <views:SkillsConnectorsView/>
-                                </DataTemplate>
-                                <DataTemplate DataType="vm:WorkspaceContextSettingsViewModel">
-                                    <views:WorkspaceContextSettingsView/>
-                                </DataTemplate>
-                                <DataTemplate DataType="vm:TasksViewModel">
-                                    <views:TasksView/>
-                                </DataTemplate>
-                                <DataTemplate DataType="vm:KnowledgeBaseViewModel">
-                                    <views:KnowledgeBaseView/>
-                                </DataTemplate>
-                            </ContentControl.DataTemplates>
-                        </ContentControl>
+
+                        <!-- 右侧统一内容承载区（100% 完整纵向高度，无圆角、无底部二次分屏） -->
+                        <Panel Grid.Row="1">
+                            <views:RightPaneLauncherView x:Name="RightPaneLauncher"
+                                                         DataContext="{Binding RightPane}"
+                                                         IsVisible="{Binding ShowLauncherContent}"/>
+
+                            <views:EmbeddedBrowserView x:Name="EmbeddedBrowserPane"
+                                                       DataContext="{Binding Browser}"
+                                                       IsVisible="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RightPane.ShowBrowserContent}"
+                                                       PreviewEnabled="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).IsBrowserPreviewActive}"/>
+
+                            <views:WorkspaceWorkbenchView x:Name="WorkspaceWorkbench"
+                                                          DataContext="{Binding Workbench}"
+                                                          IsVisible="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RightPane.ShowWorkbenchContent}"
+                                                          ActiveSection="{Binding #MainWindowRoot.ActiveWorkbenchSection}"
+                                                          IsNativePreviewSuppressed="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).IsNativeOfficePreviewSuppressed}"/>
+
+                            <views:TerminalPanelView x:Name="RightTerminalPane"
+                                                     DataContext="{Binding TerminalPanelViewModel}"
+                                                     IsVisible="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RightPane.ShowTerminalContent}"/>
+
+                            <Grid x:Name="RightLogsPane"
+                                  RowDefinitions="Auto,*"
+                                  IsVisible="{Binding RightPane.ShowLogsContent}">
+                                <Border Grid.Row="0" Padding="10,6" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource App.SurfaceBorder}">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                            <PathIcon Data="{StaticResource AthenaIconLogs}" Width="14" Height="14"
+                                                      Foreground="{DynamicResource App.IconMutedForeground}"/>
+                                            <TextBlock Text="{loc:Loc Logs.Header}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <TextBlock Text="{Binding GlobalErrorCount}"
+                                                       Foreground="{DynamicResource SemiRed5}"
+                                                       FontWeight="SemiBold"
+                                                       VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                        <Button Grid.Column="1"
+                                                Padding="8,3"
+                                                Command="{Binding OpenDetailedLogsCommand}">
+                                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                                <PathIcon Data="{StaticResource AthenaIconDetails}" Width="13" Height="13"
+                                                          Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                                <TextBlock Text="{loc:Loc MainWindow.Launcher.Detailed}"/>
+                                            </StackPanel>
+                                        </Button>
+                                    </Grid>
+                                </Border>
+                                <ListBox x:Name="CompactLogsList"
+                                         Grid.Row="1"
+                                         ItemsSource="{Binding CompactLogEntries}"
+                                         Margin="6"
+                                         Background="Transparent"
+                                         HorizontalAlignment="Stretch"
+                                         VerticalAlignment="Stretch"
+                                         ScrollViewer.VerticalScrollBarVisibility="Auto">
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:LogEntryViewModel">
+                                            <Grid ColumnDefinitions="64,48,*" Margin="2">
+                                                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding Timestamp, StringFormat={}{0:HH:mm:ss}}" FontSize="{DynamicResource App.FontSize.Caption}"/>
+                                                <TextBlock Grid.Column="1" Text="{Binding Level}" FontSize="{DynamicResource App.FontSize.Caption}"/>
+                                                <TextBlock Grid.Column="2" Text="{Binding Message}" FontSize="{DynamicResource App.FontSize.Caption}" TextTrimming="CharacterEllipsis"/>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                            </Grid>
+                        </Panel>
                     </Grid>
+
+                    <!-- 窗口级宠物覆盖层 -->
+                    <views:VirtualPetView x:Name="VirtualPet"
+                                          Grid.ColumnSpan="5"
+                                          ZIndex="60"
+                                          HorizontalAlignment="Left"
+                                          VerticalAlignment="Top"
+                                          DataContext="{Binding MainConversationViewModel.Pet.VisiblePet}">
+                        <views:VirtualPetView.IsSuppressed>
+                            <MultiBinding Converter="{x:Static BoolConverters.Or}">
+                                <Binding Path="$parent[Window].((vm:MainWindowViewModel)DataContext).IsGameModeActive"/>
+                                <Binding Path="!$parent[Window].((vm:MainWindowViewModel)DataContext).IsConversationPageActive"/>
+                                <Binding Path="$parent[Window].((vm:MainWindowViewModel)DataContext).IsPetSuppressedByExpandedRight"/>
+                            </MultiBinding>
+                        </views:VirtualPetView.IsSuppressed>
+                    </views:VirtualPetView>
+                </Grid>
+            </Panel>
+
+            <!-- 模态弹窗覆盖层：严格位于顶部标题栏下方（Grid.Row="1"），不遮挡顶部窗口控制区 -->
+            <Grid x:Name="MainPageOverlay"
+                  Grid.Row="1"
+                  ZIndex="200"
+                  IsVisible="{Binding !IsConversationPageActive}"
+                  ColumnDefinitions="1*,6*,1*"
+                  RowDefinitions="1*,6*,1*">
+                <Border x:Name="MainPageBackdropScrim"
+                        Grid.RowSpan="3"
+                        Grid.ColumnSpan="3"
+                        Background="{DynamicResource App.ModalScrimBrush}"
+                        PointerPressed="OnModalBackdropPointerPressed"
+                        PointerWheelChanged="OnModalBackdropPointerWheelChanged"/>
+                <Border x:Name="MainPageHost"
+                        Grid.Row="1"
+                        Grid.Column="1"
+                        HorizontalAlignment="Stretch"
+                        VerticalAlignment="Stretch"
+                        Background="{DynamicResource App.PanelVeilBrush}"
+                        BorderBrush="{DynamicResource App.ModalBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="14"
+                        BoxShadow="{DynamicResource App.ModalShadow}"
+                        KeyboardNavigation.TabNavigation="Cycle"
+                        Focusable="True">
+                    <Border CornerRadius="13" ClipToBounds="True">
+                        <Grid RowDefinitions="Auto,*">
+                            <Border x:Name="MainPageHeader"
+                                    Background="{DynamicResource App.SectionBg}"
+                                    BorderBrush="{DynamicResource App.SurfaceBorder}"
+                                    BorderThickness="0,0,0,1"
+                                    Padding="18,12">
+                                <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+                                    <Border Width="28" Height="28"
+                                            CornerRadius="7"
+                                            Background="{DynamicResource App.SelectedBackground}"
+                                            VerticalAlignment="Center">
+                                        <PathIcon x:Name="MainPageIcon"
+                                                  Width="15" Height="15"
+                                                  Foreground="{DynamicResource App.IconAccentForeground}"
+                                                  IsVisible="{Binding !IsConversationPageActive}"
+                                                  Data="{Binding ActivePageIconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"/>
+                                    </Border>
+                                    <TextBlock x:Name="MainPageTitle"
+                                               Grid.Column="1"
+                                               VerticalAlignment="Center"
+                                               FontSize="{DynamicResource App.FontSize.PageTitle}"
+                                               FontWeight="SemiBold"
+                                               Text="{Binding ActivePageTitle}"
+                                               TextTrimming="CharacterEllipsis"/>
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Spacing="6">
+                                        <Button x:Name="PageApprovalStatusButton"
+                                                Classes="modal-approval-pill"
+                                                Command="{Binding JumpToPendingApprovalCommand}"
+                                                IsVisible="{Binding ApprovalQueue.HasPending, FallbackValue=False}"
+                                                ToolTip.Tip="{loc:Loc MainWindow.Navigation.Conversation}"
+                                                AutomationProperties.Name="{loc:Loc Approval.Heading}">
+                                            <StackPanel x:Name="PageApprovalStatus"
+                                                        Orientation="Horizontal"
+                                                        VerticalAlignment="Center"
+                                                        Spacing="6">
+                                                <PathIcon Data="{StaticResource AthenaIconToolApproval}" Width="14" Height="14"
+                                                          Foreground="{DynamicResource App.WarningForeground}"/>
+                                                <TextBlock Text="{loc:Loc Approval.Heading}"
+                                                           Foreground="{DynamicResource App.WarningForeground}"/>
+                                                <TextBlock Text="{Binding ApprovalQueue.Pending.Count}" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource App.WarningForeground}"/>
+                                            </StackPanel>
+                                        </Button>
+                                        <Button x:Name="PageClarificationStatusButton"
+                                                Classes="modal-approval-pill"
+                                                Command="{Binding JumpToPendingClarificationCommand}"
+                                                IsVisible="{Binding ClarificationQueue.HasPending, FallbackValue=False}"
+                                                ToolTip.Tip="{loc:Loc MainWindow.Navigation.Conversation}"
+                                                AutomationProperties.Name="{loc:Loc Clarification.Heading}">
+                                            <StackPanel x:Name="PageClarificationStatus"
+                                                        Orientation="Horizontal"
+                                                        VerticalAlignment="Center"
+                                                        Spacing="6">
+                                                <PathIcon Data="{StaticResource AthenaIconClarification}" Width="14" Height="14"
+                                                          Foreground="{DynamicResource App.EmphasisForeground}"/>
+                                                <TextBlock Text="{loc:Loc Clarification.Heading}"
+                                                           Foreground="{DynamicResource App.EmphasisForeground}"/>
+                                                <TextBlock Text="{Binding ClarificationQueue.Pending.Count}" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource App.EmphasisForeground}"/>
+                                            </StackPanel>
+                                        </Button>
+                                    </StackPanel>
+                                    <Button x:Name="MainPageCloseButton"
+                                            Grid.Column="3"
+                                            Classes="modal-close"
+                                            Command="{Binding ReturnToConversationCommand}"
+                                            ToolTip.Tip="{loc:Loc MainWindow.Close}"
+                                            AutomationProperties.Name="{loc:Loc MainWindow.Close}">
+                                        <PathIcon Data="{StaticResource AthenaIconClose}" Width="13" Height="13"
+                                                  Foreground="{DynamicResource App.IconForeground}"/>
+                                    </Button>
+                                </Grid>
+                            </Border>
+                            <ContentControl x:Name="MainPageContent" Grid.Row="1" Content="{Binding ActivePage}">
+                                <ContentControl.DataTemplates>
+                                    <DataTemplate DataType="vm:AppSettingsViewModel">
+                                        <views:AppSettingsView/>
+                                    </DataTemplate>
+                                    <DataTemplate DataType="vm:ProviderModelsViewModel">
+                                        <views:ProviderModelsView/>
+                                    </DataTemplate>
+                                    <DataTemplate DataType="vm:SkillsConnectorsViewModel">
+                                        <views:SkillsConnectorsView/>
+                                    </DataTemplate>
+                                    <DataTemplate DataType="vm:WorkspaceContextSettingsViewModel">
+                                        <views:WorkspaceContextSettingsView/>
+                                    </DataTemplate>
+                                    <DataTemplate DataType="vm:TasksViewModel">
+                                        <views:TasksView/>
+                                    </DataTemplate>
+                                    <DataTemplate DataType="vm:KnowledgeBaseViewModel">
+                                        <views:KnowledgeBaseView/>
+                                    </DataTemplate>
+                                </ContentControl.DataTemplates>
+                            </ContentControl>
+                        </Grid>
+                    </Border>
                 </Border>
+            </Grid>
+
+            <!-- 模态弹窗开启时的顶部清晰标题栏罩层：保持可拖动/双击最大化，同时隔离后方标签与侧栏按钮 -->
+            <Border x:Name="ModalTitleBarShield"
+                    Grid.Row="0"
+                    ZIndex="205"
+                    IsVisible="{Binding !IsConversationPageActive}"
+                    Background="{DynamicResource App.TitleBarBackground}"
+                    BorderBrush="{DynamicResource App.TitleBarBorderBrush}"
+                    BorderThickness="0,0,0,1">
+                <TextBlock x:Name="ModalTitleBarBrandText"
+                           Text="{loc:Loc App.Title}"
+                           Margin="{Binding #MainWindowRoot.ModalTitleBarBrandMargin}"
+                           VerticalAlignment="Center"
+                           FontSize="{DynamicResource App.FontSize.Subheading}"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource App.TitleBarForeground}"
+                           IsHitTestVisible="False"/>
             </Border>
+
+            <!-- 窗口最右上角固定锚点：放大/还原 + 右侧收起/展开 + 竖直居中的最小化/最大化/关闭按钮（零坐标漂移、不被模态模糊） -->
+            <StackPanel x:Name="TopRightChromeCluster"
+                        Grid.Row="0"
+                        ZIndex="210"
+                        Orientation="Horizontal"
+                        Spacing="2"
+                        Margin="0,0,6,0"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Center">
+                <!-- 右侧放大态期间的待审批/追问提醒胶囊：避免中间栏隐藏时漏看待办 -->
+                <StackPanel Orientation="Horizontal"
+                            Spacing="4"
+                            Margin="0,0,4,0"
+                            VerticalAlignment="Center"
+                            IsVisible="{Binding IsConversationPageActive}">
+                    <Button x:Name="ExpandedApprovalStatusButton"
+                            Classes="modal-approval-pill titlebar-interactive"
+                            IsVisible="{Binding ShowExpandedApprovalPill}"
+                            Command="{Binding JumpToPendingApprovalCommand}"
+                            ToolTip.Tip="{loc:Loc MainWindow.Navigation.Conversation}">
+                        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                            <PathIcon Data="{StaticResource AthenaIconToolApproval}" Width="12" Height="12"
+                                      Foreground="{DynamicResource App.WarningForeground}"/>
+                            <TextBlock Text="{Binding ApprovalQueue.Pending.Count}" FontSize="11" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource App.WarningForeground}"/>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="ExpandedClarificationStatusButton"
+                            Classes="modal-approval-pill titlebar-interactive"
+                            IsVisible="{Binding ShowExpandedClarificationPill}"
+                            Command="{Binding JumpToPendingClarificationCommand}"
+                            ToolTip.Tip="{loc:Loc MainWindow.Navigation.Conversation}">
+                        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                            <PathIcon Data="{StaticResource AthenaIconClarification}" Width="12" Height="12"
+                                      Foreground="{DynamicResource App.EmphasisForeground}"/>
+                            <TextBlock Text="{Binding ClarificationQueue.Pending.Count}" FontSize="11" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource App.EmphasisForeground}"/>
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+
+                <!-- 右侧工作区控制（仅主对话页显示；右侧显示时始终呈现放大按钮） -->
+                <StackPanel x:Name="RightPaneChromeButtons"
+                            Orientation="Horizontal"
+                            Spacing="2"
+                            VerticalAlignment="Center"
+                            IsVisible="{Binding IsConversationPageActive}">
+                    <Button x:Name="RightPanelExpandButton"
+                            Classes="titlebar-action-btn titlebar-interactive"
+                            IsVisible="{Binding ShowRightExpandButton}"
+                            Command="{Binding ToggleRightPanelExpandedCommand}"
+                            ToolTip.Tip="{Binding RightPanelExpandTip}"
+                            AutomationProperties.Name="{Binding RightPanelExpandTip}">
+                        <PathIcon Width="14" Height="14"
+                                  VerticalAlignment="Center"
+                                  HorizontalAlignment="Center"
+                                  Data="{Binding RightPanelExpandIconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"
+                                  Foreground="{DynamicResource App.TitleBarForeground}"/>
+                    </Button>
+                    <Button x:Name="RightPanelToggleButton"
+                            Classes="titlebar-action-btn titlebar-interactive"
+                            Command="{Binding ToggleRightPanelCommand}"
+                            ToolTip.Tip="{Binding RightPanelToggleTip}"
+                            AutomationProperties.Name="{Binding RightPanelToggleTip}">
+                        <controls:SidebarToggleIcon Side="Right"
+                                                    IsPanelOpen="{Binding !IsRightPanelCollapsed}"
+                                                    Foreground="{DynamicResource App.TitleBarForeground}"/>
+                    </Button>
+                </StackPanel>
+
+                <Border x:Name="CaptionButtonsDivider"
+                        Width="1" Height="14"
+                        Margin="4,0"
+                        VerticalAlignment="Center"
+                        Background="{DynamicResource App.TitleBarBorderBrush}"
+                        IsVisible="{Binding IsConversationPageActive}"
+                        IsHitTestVisible="False"/>
+
+                <!-- Windows & Linux 窗口按钮（macOS 隐藏，保留原生左上红绿灯） -->
+                <StackPanel x:Name="TitleBarCaptionButtons"
+                            Orientation="Horizontal"
+                            Spacing="2"
+                            VerticalAlignment="Center">
+                    <Button x:Name="TitleBarMinimizeButton"
+                            Classes="window-caption-btn"
+                            Click="OnMinimizeClick"
+                            ToolTip.Tip="{loc:Loc MainWindow.Minimize}"
+                            AutomationProperties.Name="{loc:Loc MainWindow.Minimize}"
+                            chrome:WindowDecorationProperties.ElementRole="MinimizeButton">
+                        <PathIcon Width="12" Height="12"
+                                  VerticalAlignment="Center"
+                                  HorizontalAlignment="Center"
+                                  Data="{StaticResource AthenaIconWindowMinimize}"
+                                  Foreground="{DynamicResource App.TitleBarForeground}"/>
+                    </Button>
+                    <Button x:Name="TitleBarMaximizeButton"
+                            Classes="window-caption-btn"
+                            Click="OnMaximizeRestoreClick"
+                            ToolTip.Tip="{loc:Loc MainWindow.MaximizeRestore}"
+                            AutomationProperties.Name="{loc:Loc MainWindow.MaximizeRestore}"
+                            chrome:WindowDecorationProperties.ElementRole="MaximizeButton">
+                        <Panel Width="12" Height="12"
+                               VerticalAlignment="Center"
+                               HorizontalAlignment="Center">
+                            <PathIcon x:Name="TitleBarMaximizeIcon"
+                                      Width="12" Height="12"
+                                      VerticalAlignment="Center"
+                                      HorizontalAlignment="Center"
+                                      Data="{StaticResource AthenaIconWindowMaximize}"
+                                      Foreground="{DynamicResource App.TitleBarForeground}"/>
+                            <PathIcon x:Name="TitleBarRestoreIcon"
+                                      Width="12" Height="12"
+                                      VerticalAlignment="Center"
+                                      HorizontalAlignment="Center"
+                                      IsVisible="False"
+                                      Data="{StaticResource AthenaIconWindowRestore}"
+                                      Foreground="{DynamicResource App.TitleBarForeground}"/>
+                        </Panel>
+                    </Button>
+                    <Button x:Name="TitleBarCloseButton"
+                            Classes="window-caption-btn window-close-btn"
+                            Click="OnCloseClick"
+                            ToolTip.Tip="{loc:Loc MainWindow.Close}"
+                            AutomationProperties.Name="{loc:Loc MainWindow.Close}"
+                            chrome:WindowDecorationProperties.ElementRole="CloseButton">
+                        <PathIcon Width="15" Height="15"
+                                  VerticalAlignment="Center"
+                                  HorizontalAlignment="Center"
+                                  Data="{StaticResource AthenaIconClose}"
+                                  Foreground="{DynamicResource App.TitleBarForeground}"/>
+                    </Button>
+                </StackPanel>
+            </StackPanel>
         </Grid>
-        </Grid>
-    </Grid>
+    </Border>
 </Window>

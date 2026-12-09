@@ -13,6 +13,14 @@ using System.Threading.Tasks;
 
 namespace Athena.UI.Views;
 
+public enum WorkspaceWorkbenchSection
+{
+    Auto,
+    Files,
+    Review,
+    Editor
+}
+
 public partial class WorkspaceWorkbenchView : UserControl
 {
     private const double ReviewPaneDefaultWidth = 280;
@@ -21,7 +29,8 @@ public partial class WorkspaceWorkbenchView : UserControl
     private const double EditorPaneMinWidth = 248;
     private const double FileTreePaneDefaultWidth = 180;
     private const double FileTreePaneMinWidth = 100;
-    private const double SplitterWidth = 5;
+    private const double SplitterWidth = 1;
+    internal const double ReviewWideLayoutThreshold = 660;
 
     private ColumnDefinition? _reviewColumn;
     private ColumnDefinition? _reviewSplitterColumn;
@@ -42,6 +51,43 @@ public partial class WorkspaceWorkbenchView : UserControl
     private double _internalDragCumulativeDelta;
     private bool _isApplyingLayout;
     private bool _isPaneLayoutQueued;
+
+    public static readonly StyledProperty<bool> IsNativePreviewSuppressedProperty =
+        AvaloniaProperty.Register<WorkspaceWorkbenchView, bool>(nameof(IsNativePreviewSuppressed));
+
+    public static readonly StyledProperty<WorkspaceWorkbenchSection> ActiveSectionProperty =
+        AvaloniaProperty.Register<WorkspaceWorkbenchView, WorkspaceWorkbenchSection>(
+            nameof(ActiveSection),
+            WorkspaceWorkbenchSection.Auto);
+
+    public static readonly DirectProperty<WorkspaceWorkbenchView, bool> ShowReviewSectionProperty =
+        AvaloniaProperty.RegisterDirect<WorkspaceWorkbenchView, bool>(nameof(ShowReviewSection), o => o.ShowReviewSection);
+
+    public static readonly DirectProperty<WorkspaceWorkbenchView, bool> ShowEditorSectionProperty =
+        AvaloniaProperty.RegisterDirect<WorkspaceWorkbenchView, bool>(nameof(ShowEditorSection), o => o.ShowEditorSection);
+
+    public static readonly DirectProperty<WorkspaceWorkbenchView, bool> ShowFilesSectionProperty =
+        AvaloniaProperty.RegisterDirect<WorkspaceWorkbenchView, bool>(nameof(ShowFilesSection), o => o.ShowFilesSection);
+
+    public static readonly DirectProperty<WorkspaceWorkbenchView, bool> ShowReviewSplitterProperty =
+        AvaloniaProperty.RegisterDirect<WorkspaceWorkbenchView, bool>(nameof(ShowReviewSplitter), o => o.ShowReviewSplitter);
+
+    public static readonly DirectProperty<WorkspaceWorkbenchView, bool> ShowEditorSplitterProperty =
+        AvaloniaProperty.RegisterDirect<WorkspaceWorkbenchView, bool>(nameof(ShowEditorSplitter), o => o.ShowEditorSplitter);
+
+    public static readonly DirectProperty<WorkspaceWorkbenchView, bool> ShowStandaloneEditorChromeProperty =
+        AvaloniaProperty.RegisterDirect<WorkspaceWorkbenchView, bool>(nameof(ShowStandaloneEditorChrome), o => o.ShowStandaloneEditorChrome);
+
+    public static readonly DirectProperty<WorkspaceWorkbenchView, bool> IsReviewWideLayoutProperty =
+        AvaloniaProperty.RegisterDirect<WorkspaceWorkbenchView, bool>(nameof(IsReviewWideLayout), o => o.IsReviewWideLayout);
+
+    private bool _showReviewSection;
+    private bool _showEditorSection;
+    private bool _showFilesSection = true;
+    private bool _showReviewSplitter;
+    private bool _showEditorSplitter;
+    private bool _showStandaloneEditorChrome = true;
+    private bool _isReviewWideLayout;
 
     public WorkspaceWorkbenchView()
     {
@@ -67,38 +113,101 @@ public partial class WorkspaceWorkbenchView : UserControl
         AttachedToVisualTree += (_, _) =>
         {
             AttachViewModel(DataContext as WorkspaceWorkbenchViewModel);
+            UpdateSectionVisibility();
             ApplyPaneLayoutFromPreferences();
+            ApplyReviewSubLayout();
         };
         DetachedFromVisualTree += (_, _) => AttachViewModel(null);
         AttachViewModel(DataContext as WorkspaceWorkbenchViewModel);
+        UpdateSectionVisibility();
     }
 
-    public static readonly StyledProperty<bool> IsNativePreviewSuppressedProperty =
-        AvaloniaProperty.Register<WorkspaceWorkbenchView, bool>(nameof(IsNativePreviewSuppressed));
-
-    /// <summary>主窗口打开模态弹窗时抑制 Office NativeWebView，防止原生子窗口穿透弹窗。</summary>
+    /// <summary>主窗口打开模态弹窗或切离 Office 标签时抑制 Office NativeWebView，防止原生子窗口穿透。</summary>
     public bool IsNativePreviewSuppressed
     {
         get => GetValue(IsNativePreviewSuppressedProperty);
         set => SetValue(IsNativePreviewSuppressedProperty, value);
     }
 
+    /// <summary>
+    /// 当前呈现的单标签分区：主窗体统一标签栏传入 Files / Review / Editor，独立测试默认 Auto。
+    /// </summary>
+    public WorkspaceWorkbenchSection ActiveSection
+    {
+        get => GetValue(ActiveSectionProperty);
+        set => SetValue(ActiveSectionProperty, value);
+    }
+
+    public bool ShowReviewSection
+    {
+        get => _showReviewSection;
+        private set => SetAndRaise(ShowReviewSectionProperty, ref _showReviewSection, value);
+    }
+
+    public bool ShowEditorSection
+    {
+        get => _showEditorSection;
+        private set => SetAndRaise(ShowEditorSectionProperty, ref _showEditorSection, value);
+    }
+
+    public bool ShowFilesSection
+    {
+        get => _showFilesSection;
+        private set => SetAndRaise(ShowFilesSectionProperty, ref _showFilesSection, value);
+    }
+
+    public bool ShowReviewSplitter
+    {
+        get => _showReviewSplitter;
+        private set => SetAndRaise(ShowReviewSplitterProperty, ref _showReviewSplitter, value);
+    }
+
+    public bool ShowEditorSplitter
+    {
+        get => _showEditorSplitter;
+        private set => SetAndRaise(ShowEditorSplitterProperty, ref _showEditorSplitter, value);
+    }
+
+    public bool ShowStandaloneEditorChrome
+    {
+        get => _showStandaloneEditorChrome;
+        private set => SetAndRaise(ShowStandaloneEditorChromeProperty, ref _showStandaloneEditorChrome, value);
+    }
+
+    public bool IsReviewWideLayout
+    {
+        get => _isReviewWideLayout;
+        private set => SetAndRaise(IsReviewWideLayoutProperty, ref _isReviewWideLayout, value);
+    }
+
     public event EventHandler? MinimumRequiredWidthChanged;
 
-    /// <summary>NativeWebView 创建/加载失败：回退为二进制占位并提示（OfficePreviewBridge 静态事件）。</summary>
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == ActiveSectionProperty)
+        {
+            UpdateSectionVisibility();
+            NotifyMinimumRequiredWidthChanged();
+            ApplyPaneLayoutFromPreferences();
+            ApplyReviewSubLayout();
+        }
+    }
+
     private void OnOfficePreviewFailed(Border border, Exception? error)
     {
         if (border.DataContext is not WorkspaceEditorTabViewModel tab) return;
         if (DataContext is WorkspaceWorkbenchViewModel workbench)
-        {
             workbench.MarkOfficePreviewFailed(tab);
-        }
     }
 
     public double MinimumRequiredWidth
     {
         get
         {
+            if (ActiveSection != WorkspaceWorkbenchSection.Auto)
+                return ReviewPaneMinWidth;
+
             var width = FileTreePaneMinWidth;
             if (IsEditorVisible) width += SplitterWidth + EditorPaneMinWidth;
             if (IsReviewVisible) width += SplitterWidth + ReviewPaneMinWidth;
@@ -121,12 +230,21 @@ public partial class WorkspaceWorkbenchView : UserControl
         if (_viewModel != null) _viewModel.PropertyChanged -= OnWorkbenchPropertyChanged;
         _viewModel = viewModel;
         if (_viewModel != null) _viewModel.PropertyChanged += OnWorkbenchPropertyChanged;
+        UpdateSectionVisibility();
         NotifyMinimumRequiredWidthChanged();
         ApplyPaneLayoutFromPreferences();
+        ApplyReviewSubLayout();
     }
 
     private void OnWorkbenchPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName is nameof(WorkspaceWorkbenchViewModel.ReviewDiffTab)
+            or nameof(WorkspaceWorkbenchViewModel.HasReviewDiffTab))
+        {
+            ApplyReviewSubLayout();
+            return;
+        }
+
         if (e.PropertyName is not (
             nameof(WorkspaceWorkbenchViewModel.IsReviewVisible)
             or nameof(WorkspaceWorkbenchViewModel.IsEditorVisible)
@@ -135,8 +253,87 @@ public partial class WorkspaceWorkbenchView : UserControl
             return;
         }
 
+        UpdateSectionVisibility();
         NotifyMinimumRequiredWidthChanged();
         QueuePaneLayoutFromPreferences();
+        ApplyReviewSubLayout();
+    }
+
+    private void UpdateSectionVisibility()
+    {
+        var isSingleSection = ActiveSection != WorkspaceWorkbenchSection.Auto;
+        ShowStandaloneEditorChrome = !isSingleSection;
+
+        if (isSingleSection)
+        {
+            ShowReviewSection = ActiveSection == WorkspaceWorkbenchSection.Review;
+            ShowEditorSection = ActiveSection == WorkspaceWorkbenchSection.Editor;
+            ShowFilesSection = ActiveSection == WorkspaceWorkbenchSection.Files;
+            ShowReviewSplitter = false;
+            ShowEditorSplitter = false;
+        }
+        else
+        {
+            ShowReviewSection = IsReviewVisible;
+            ShowEditorSection = IsEditorVisible;
+            ShowFilesSection = true;
+            ShowReviewSplitter = ShowReviewSection && (ShowEditorSection || ShowFilesSection);
+            ShowEditorSplitter = ShowEditorSection && ShowFilesSection;
+        }
+    }
+
+    private void ApplyReviewSubLayout()
+    {
+        if (ReviewRootGrid == null || ReviewListColumn == null || ReviewWideDivider == null || ReviewInlineDiffHost == null)
+            return;
+
+        var isUnifiedReview = ActiveSection == WorkspaceWorkbenchSection.Review;
+        if (!isUnifiedReview)
+        {
+            IsReviewWideLayout = false;
+            ReviewRootGrid.ColumnDefinitions[0].Width = GridLength.Star;
+            ReviewRootGrid.ColumnDefinitions[1].Width = new GridLength(0);
+            ReviewRootGrid.ColumnDefinitions[2].Width = new GridLength(0);
+            ReviewListColumn.IsVisible = true;
+            ReviewWideDivider.IsVisible = false;
+            ReviewInlineDiffHost.IsVisible = false;
+            return;
+        }
+
+        var wide = Bounds.Width >= ReviewWideLayoutThreshold;
+        IsReviewWideLayout = wide;
+        var hasInlineDiff = _viewModel?.HasReviewDiffTab == true;
+
+        if (wide)
+        {
+            // 宽栏/放大态：左侧 268px 变更列表+提交框，右侧实时 Diff 对比
+            ReviewRootGrid.ColumnDefinitions[0].Width = new GridLength(268);
+            ReviewRootGrid.ColumnDefinitions[1].Width = new GridLength(1);
+            ReviewRootGrid.ColumnDefinitions[2].Width = GridLength.Star;
+            ReviewListColumn.IsVisible = true;
+            ReviewWideDivider.IsVisible = true;
+            ReviewInlineDiffHost.IsVisible = true;
+        }
+        else if (hasInlineDiff)
+        {
+            // 窄栏选中变更文件：切入全宽内嵌 Diff 查看（头部提供「← 返回变更列表」与「新标签打开」）
+            ReviewRootGrid.ColumnDefinitions[0].Width = new GridLength(0);
+            ReviewRootGrid.ColumnDefinitions[1].Width = new GridLength(0);
+            ReviewRootGrid.ColumnDefinitions[2].Width = GridLength.Star;
+            ReviewListColumn.IsVisible = false;
+            ReviewWideDivider.IsVisible = false;
+            ReviewInlineDiffHost.IsVisible = true;
+        }
+        else
+        {
+            // 窄栏默认：全宽变更列表 + 提交框
+            ReviewRootGrid.ColumnDefinitions[0].Width = GridLength.Star;
+            ReviewRootGrid.ColumnDefinitions[1].Width = new GridLength(0);
+            ReviewRootGrid.ColumnDefinitions[2].Width = new GridLength(0);
+            ReviewListColumn.IsVisible = true;
+            ReviewWideDivider.IsVisible = false;
+            ReviewInlineDiffHost.IsVisible = false;
+        }
     }
 
     private void QueuePaneLayoutFromPreferences()
@@ -154,6 +351,9 @@ public partial class WorkspaceWorkbenchView : UserControl
 
     private void OnWorkbenchSizeChanged(object? sender, SizeChangedEventArgs e)
     {
+        ApplyReviewSubLayout();
+        if (ActiveSection != WorkspaceWorkbenchSection.Auto)
+            return;
         if (_isApplyingLayout || e.NewSize.Width <= 0) return;
         if (_lastWorkbenchWidth <= 0)
         {
@@ -179,7 +379,20 @@ public partial class WorkspaceWorkbenchView : UserControl
             return;
         }
 
-        // 全局对话（无工作区）：不参与窗格宽度分配，直接走无工作区列布局。
+        if (ActiveSection != WorkspaceWorkbenchSection.Auto)
+        {
+            _isApplyingLayout = true;
+            try
+            {
+                SetSingleActiveColumn(ActiveSection);
+            }
+            finally
+            {
+                _isApplyingLayout = false;
+            }
+            return;
+        }
+
         if (_viewModel?.HasWorkspace == false)
         {
             ApplyColumns();
@@ -202,11 +415,32 @@ public partial class WorkspaceWorkbenchView : UserControl
             GrowInnerToOuter(paneSpace - requested);
 
         ApplyColumns();
-        // When a newly opened pane temporarily needs more room than the host
-        // currently owns, the columns can be wider than Bounds until the shell
-        // completes its own resize. Track the allocated total, otherwise that
-        // later host growth would be counted a second time.
         _lastWorkbenchWidth = GetActualPaneWidth() + GetVisibleSplitterWidth();
+    }
+
+    private void SetSingleActiveColumn(WorkspaceWorkbenchSection section)
+    {
+        SetColumn(_reviewColumn!, 0, 0);
+        SetColumn(_reviewSplitterColumn!, 0, 0);
+        SetColumn(_editorColumn!, 0, 0);
+        SetColumn(_editorSplitterColumn!, 0, 0);
+        SetColumn(_fileTreeColumn!, 0, 0);
+
+        switch (section)
+        {
+            case WorkspaceWorkbenchSection.Review:
+                _reviewColumn!.MinWidth = 0;
+                _reviewColumn.Width = GridLength.Star;
+                break;
+            case WorkspaceWorkbenchSection.Editor:
+                _editorColumn!.MinWidth = 0;
+                _editorColumn.Width = GridLength.Star;
+                break;
+            case WorkspaceWorkbenchSection.Files:
+                _fileTreeColumn!.MinWidth = 0;
+                _fileTreeColumn.Width = GridLength.Star;
+                break;
+        }
     }
 
     private void ResizeForOuterDelta(double delta)
@@ -260,8 +494,6 @@ public partial class WorkspaceWorkbenchView : UserControl
         {
             if (_viewModel?.HasWorkspace == false)
             {
-                // 全局对话：无文件树列；review 面板按自身可见性布局（与工作区模式一致），
-                // 编辑区打开时占满剩余内容区。
                 SetColumn(_reviewColumn, IsReviewVisible ? _actualReviewWidth : 0, IsReviewVisible ? ReviewPaneMinWidth : 0);
                 SetColumn(_reviewSplitterColumn, IsReviewVisible ? SplitterWidth : 0, IsReviewVisible ? SplitterWidth : 0);
                 SetColumn(_fileTreeColumn, 0, 0);
@@ -289,12 +521,9 @@ public partial class WorkspaceWorkbenchView : UserControl
             }
             else
             {
-                // The browser spans columns 2–4 while the editor is hidden. Keeping
-                // its width in column 2 also makes the review splitter resize the
-                // review and file tree as true adjacent panes.
-                SetColumn(_editorColumn, _actualFileTreeWidth, FileTreePaneMinWidth);
+                SetColumn(_editorColumn, 0, 0);
                 SetColumn(_editorSplitterColumn, 0, 0);
-                SetColumn(_fileTreeColumn, 0, 0);
+                SetColumn(_fileTreeColumn, _actualFileTreeWidth, FileTreePaneMinWidth);
             }
         }
         finally
@@ -349,7 +578,7 @@ public partial class WorkspaceWorkbenchView : UserControl
         else
         {
             _actualEditorWidth = 0;
-            _actualFileTreeWidth = _editorColumn.ActualWidth;
+            _actualFileTreeWidth = _fileTreeColumn.ActualWidth;
         }
     }
 
@@ -370,6 +599,27 @@ public partial class WorkspaceWorkbenchView : UserControl
         }
     }
 
+    private void OnGitChangeTapped(object? sender, TappedEventArgs e)
+    {
+        if (ActiveSection != WorkspaceWorkbenchSection.Review
+            || DataContext is not WorkspaceWorkbenchViewModel viewModel
+            || e.Source is not StyledElement source)
+        {
+            return;
+        }
+
+        // 单击变更文件行在差异审查标签页内直接呈现 Diff（忽略行内 Stage/Unstage/Restore 按钮）。
+        for (var element = source; element != null; element = element.Parent as StyledElement)
+        {
+            if (element is Button) return;
+            if (element is ListBoxItem { DataContext: GitChangeFileViewModel change })
+            {
+                viewModel.SelectReviewGitChangeCommand.Execute(change);
+                return;
+            }
+        }
+    }
+
     private void OnGitChangeDoubleTapped(object? sender, TappedEventArgs e)
     {
         if (DataContext is not WorkspaceWorkbenchViewModel viewModel
@@ -378,8 +628,7 @@ public partial class WorkspaceWorkbenchView : UserControl
             return;
         }
 
-        // 差异文件改为双击才在文件编辑区切换 diff 视图；
-        // 单击仅更新选中高亮。双击行内操作按钮时不触发切换。
+        // 双击变更文件行：弹出为顶部统一标签栏中的独立文件 Diff 标签页。
         for (var element = source; element != null; element = element.Parent as StyledElement)
         {
             if (element is Button) return;
@@ -543,9 +792,6 @@ public partial class WorkspaceWorkbenchView : UserControl
         double firstMinWidth,
         double secondMinWidth)
     {
-        // ActualWidth is a floating-point layout result. At the exact minimum it can
-        // undershoot the mathematical sum by one ULP, which would make Clamp's max
-        // smaller than its min and turn an ordinary splitter drag into a fatal exception.
         var constrainedPairWidth = Math.Max(pairWidth, firstMinWidth + secondMinWidth);
         var firstWidth = Math.Clamp(
             desiredFirstWidth,

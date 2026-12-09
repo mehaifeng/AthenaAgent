@@ -248,6 +248,8 @@ internal static class ThemeContrastTests
         workbench.SelectedEditorTab = tab;
         workbench.IsEditorVisible = true;
         workbench.Files.Add(new WorkspaceFileNodeViewModel { Name = "theme.cs", RelativePath = "theme.cs", FullPath = "/example/theme.cs" });
+        var unifiedEditorTab = vm.RightPane.Tabs.First(t => ReferenceEquals(t.EditorTab, tab));
+        vm.RightPane.SelectTab(unifiedEditorTab);
         Settle();
         var editor = window.GetVisualDescendants().OfType<TextBox>().Single(x => x.Text?.Contains("Theme resources", StringComparison.Ordinal) == true);
         Check(editor.Bounds.Height > 200 && editor.VerticalContentAlignment == Avalonia.Layout.VerticalAlignment.Top,
@@ -265,7 +267,7 @@ internal static class ThemeContrastTests
                 Application.Current!.RequestedThemeVariant = variant;
                 foreach (var layout in new[] { 0, 1, 2 })
                 {
-                    if (vm.IsSidePanelsSwapped != (layout == 1)) vm.ToggleSidePanelsCommand.Execute(null);
+                    if (vm.IsLeftPanelCollapsed != (layout == 1)) vm.ToggleLeftPanelCommand.Execute(null);
                     if (vm.IsRightPanelCollapsed != (layout == 2)) vm.ToggleRightPanelCommand.Execute(null);
                     config.MainLayout.PanelGlassEnabled = layout == 1;
                     config.MainLayout.PanelTransparency = layout == 2 ? 0.8 : 0;
@@ -287,7 +289,10 @@ internal static class ThemeContrastTests
                                 $"{scheme}/{variant.Key}: code token '{run.Text}' has insufficient contrast ({Colour(run.Foreground)})");
                     }
                     foreach (var border in window.GetVisualDescendants().OfType<Border>().Where(b => b.Classes.Contains("shell-panel")))
-                        Check(Colour(border.Background) == Colour(dict["SemiColorBackground0"]), $"{scheme}/{layout}: shell colour stale");
+                    {
+                        var expectedKey = border.Classes.Contains("sidebar-panel") ? "App.SurfaceBackground" : "SemiColorBackground0";
+                        Check(Colour(border.Background) == Colour(dict[expectedKey]), $"{scheme}/{layout}: shell colour stale");
+                    }
                     // Capture actual controls at full width, swapped with glass and collapsed at minimum width.
                     if (scheme is "Nord" or "Forest" or "Rose" or "Sandstone")
                     {

@@ -3,10 +3,10 @@
              xmlns:chrome="using:Avalonia.Controls.Chrome"
              xmlns:loc="using:Athena.UI.Markup"
              x:Class="Athena.UI.Controls.AppTitleBar"
-             Height="36">
+             Height="38">
     <UserControl.Styles>
         <Style Selector="Button.window-caption-btn">
-            <Setter Property="Width" Value="34"/>
+            <Setter Property="Width" Value="32"/>
             <Setter Property="Height" Value="28"/>
             <Setter Property="CornerRadius" Value="6"/>
             <Setter Property="Padding" Value="0"/>
@@ -52,16 +52,14 @@
     <!-- Outer Panel keeps full Height for exact vertical centering; bottom hairline is overlaid rather than reducing content height -->
     <Panel x:Name="TitleBarRoot"
            Background="{DynamicResource App.TitleBarBackground}">
-        <!-- Full-bar drag hit area behind controls (macOS & Windows/Linux) -->
+        <!-- Full-bar drag & double-click maximize hit area behind controls (configured per-platform by WindowTitleBarDragHelper) -->
         <Border x:Name="TitleBarDragArea"
-                Background="Transparent"
-                PointerPressed="OnDragAreaPointerPressed"
-                chrome:WindowDecorationProperties.ElementRole="TitleBar"/>
+                Background="Transparent"/>
 
         <!-- Title: left-aligned on Windows/Linux, centered with traffic-light clearance on macOS -->
         <StackPanel x:Name="TitleBarBrandPanel"
                     Orientation="Horizontal"
-                    Margin="12,0,126,0"
+                    Margin="12,0,120,0"
                     HorizontalAlignment="Left"
                     VerticalAlignment="Center"
                     IsHitTestVisible="False">
@@ -73,9 +71,7 @@
                        TextTrimming="CharacterEllipsis"/>
         </StackPanel>
 
-        <!-- Windows & Linux caption buttons (hidden on macOS where native traffic lights appear on the left).
-             All three buttons sit inside the full-height title bar with VerticalAlignment="Center" and
-             vertically centered CoreUI glyphs (CoreIconMinus / WindowMaximize / WindowRestore / X). -->
+        <!-- Windows & Linux caption buttons (hidden on macOS where native traffic lights appear on the left). -->
         <StackPanel x:Name="TitleBarCaptionButtons"
                     Orientation="Horizontal"
                     Spacing="2"

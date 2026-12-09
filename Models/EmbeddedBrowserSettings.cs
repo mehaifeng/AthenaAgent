@@ -1,7 +1,16 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using System;
+using System.Text.Json.Serialization;
 
 namespace Athena.UI.Models;
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum BrowserSearchEngine
+{
+    Bing = 0,
+    Baidu = 1,
+    Google = 2
+}
 
 public partial class EmbeddedBrowserSettings : ObservableObject
 {
@@ -14,6 +23,7 @@ public partial class EmbeddedBrowserSettings : ObservableObject
 
     [ObservableProperty] private string _homePage = string.Empty;
     [ObservableProperty] private string _downloadDirectory = string.Empty;
+    [ObservableProperty] private BrowserSearchEngine _searchEngine = BrowserSearchEngine.Bing;
 
     private int _taskTimeoutMinutes = DefaultTaskTimeoutMinutes;
     private int _actionRetryCount = DefaultActionRetryCount;

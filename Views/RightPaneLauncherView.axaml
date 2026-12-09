@@ -1,0 +1,345 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Athena.UI.ViewModels"
+             xmlns:loc="using:Athena.UI.Markup"
+             x:Class="Athena.UI.Views.RightPaneLauncherView"
+             x:DataType="vm:RightPaneViewModel">
+    <UserControl.Styles>
+        <Style Selector="Button.launcher-entry">
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Background" Value="{DynamicResource App.HoverOverlayFaded}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Padding" Value="10,7"/>
+            <Setter Property="MinHeight" Value="34"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" Easing="CubicEaseOut"/>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.launcher-entry:pointerover">
+            <Setter Property="Background" Value="{DynamicResource App.HoverOverlay}"/>
+        </Style>
+        <Style Selector="Button.launcher-entry:pressed">
+            <Setter Property="Background" Value="{DynamicResource App.PressOverlay}"/>
+        </Style>
+        <Style Selector="Button.launcher-entry:disabled">
+            <Setter Property="Opacity" Value="0.52"/>
+        </Style>
+        <Style Selector="Button.launcher-link">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="10,4"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.TextMuted}"/>
+            <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Caption}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style Selector="Button.launcher-link:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource App.TextPrimary}"/>
+        </Style>
+    </UserControl.Styles>
+
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled"
+                  VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="20,18,20,24" Spacing="16" MaxWidth="680" HorizontalAlignment="Stretch">
+            <!-- 顶部：URL 或直接搜索输入框 + 搜索引擎快捷切换菜单 -->
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                <Border Grid.Column="0"
+                        CornerRadius="18"
+                        BorderThickness="1"
+                        BorderBrush="{DynamicResource App.SurfaceBorder}"
+                        Background="{DynamicResource App.SectionBg}"
+                        Padding="12,0,10,0"
+                        Height="36">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                        <PathIcon Grid.Column="0"
+                                  Width="14" Height="14"
+                                  VerticalAlignment="Center"
+                                  Data="{StaticResource AthenaIconSearch}"
+                                  Foreground="{DynamicResource App.IconMutedForeground}"/>
+                        <TextBox x:Name="LauncherSearchBox"
+                                 Grid.Column="1"
+                                 Text="{Binding LauncherSearchText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                 PlaceholderText="{loc:Loc RightPane.Launcher.SearchPlaceholder}"
+                                 VerticalAlignment="Center"
+                                 VerticalContentAlignment="Center"
+                                 Background="Transparent"
+                                 BorderThickness="0"
+                                 Padding="0"
+                                 KeyDown="OnSearchBoxKeyDown"
+                                 AutomationProperties.Name="{loc:Loc RightPane.Launcher.SearchPlaceholder}">
+                            <TextBox.Resources>
+                                <SolidColorBrush x:Key="TextBoxDefaultBackground" Color="Transparent"/>
+                                <SolidColorBrush x:Key="TextBoxDefaultBorderBrush" Color="Transparent"/>
+                                <SolidColorBrush x:Key="TextBoxPointeroverBackground" Color="Transparent"/>
+                                <SolidColorBrush x:Key="TextBoxPointeroverBorderBrush" Color="Transparent"/>
+                                <SolidColorBrush x:Key="TextBoxFocusBorderBrush" Color="Transparent"/>
+                                <SolidColorBrush x:Key="TextBoxPressedBackground" Color="Transparent"/>
+                                <Thickness x:Key="TextBoxBorderThickness">0</Thickness>
+                            </TextBox.Resources>
+                        </TextBox>
+                        <TextBlock Grid.Column="2"
+                                   Text="{Binding CurrentSearchEngineLabel}"
+                                   FontSize="{DynamicResource App.FontSize.Caption}"
+                                   Foreground="{DynamicResource App.TextMuted}"
+                                   VerticalAlignment="Center"
+                                   Margin="4,0,2,0"/>
+                    </Grid>
+                </Border>
+                <Button x:Name="LauncherSearchEngineMenuButton"
+                        Grid.Column="1"
+                        Classes="icon-plain"
+                        Width="32" Height="32"
+                        CornerRadius="16"
+                        ToolTip.Tip="{loc:Loc RightPane.Launcher.SearchEngineMenu}"
+                        AutomationProperties.Name="{loc:Loc RightPane.Launcher.SearchEngineMenu}">
+                    <PathIcon Width="14" Height="14"
+                              Data="{StaticResource AthenaIconOverflowMenu}"
+                              Foreground="{DynamicResource App.IconMutedForeground}"/>
+                    <Button.Flyout>
+                        <MenuFlyout Placement="BottomEdgeAlignedRight">
+                            <MenuItem Header="{loc:Loc Settings.Browser.SearchEngine.Baidu}"
+                                      Command="{Binding SetSearchEngineCommand}"
+                                      CommandParameter="Baidu">
+                                <MenuItem.Icon>
+                                    <PathIcon Width="12" Height="12"
+                                              Data="{StaticResource AthenaIconConfirm}"
+                                              IsVisible="{Binding IsBaiduSelected}"
+                                              Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                </MenuItem.Icon>
+                            </MenuItem>
+                            <MenuItem Header="{loc:Loc Settings.Browser.SearchEngine.Bing}"
+                                      Command="{Binding SetSearchEngineCommand}"
+                                      CommandParameter="Bing">
+                                <MenuItem.Icon>
+                                    <PathIcon Width="12" Height="12"
+                                              Data="{StaticResource AthenaIconConfirm}"
+                                              IsVisible="{Binding IsBingSelected}"
+                                              Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                </MenuItem.Icon>
+                            </MenuItem>
+                            <MenuItem Header="{loc:Loc Settings.Browser.SearchEngine.Google}"
+                                      Command="{Binding SetSearchEngineCommand}"
+                                      CommandParameter="Google">
+                                <MenuItem.Icon>
+                                    <PathIcon Width="12" Height="12"
+                                              Data="{StaticResource AthenaIconConfirm}"
+                                              IsVisible="{Binding IsGoogleSelected}"
+                                              Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                </MenuItem.Icon>
+                            </MenuItem>
+                        </MenuFlyout>
+                    </Button.Flyout>
+                </Button>
+            </Grid>
+
+            <!-- 温和提示条（如侧边询问敬请期待、无效协议、文件已移除） -->
+            <Border x:Name="LauncherNoticeBanner"
+                    IsVisible="{Binding LauncherNotice, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                    CornerRadius="6"
+                    Padding="10,7"
+                    BorderThickness="1"
+                    BorderBrush="{DynamicResource App.SurfaceBorder}"
+                    Background="{DynamicResource App.SectionBg}">
+                <TextBlock Text="{Binding LauncherNotice}"
+                           FontSize="{DynamicResource App.FontSize.Caption}"
+                           Foreground="{DynamicResource App.TextSecondary}"
+                           TextWrapping="Wrap"/>
+            </Border>
+
+            <!-- 中部：右侧布局功能入口 -->
+            <StackPanel Spacing="2">
+                <Button x:Name="LauncherReviewButton"
+                        Classes="launcher-entry"
+                        Command="{Binding OpenReviewTabCommand}"
+                        IsEnabled="{Binding HasGitRepository}">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                        <PathIcon Grid.Column="0" Width="15" Height="15"
+                                  VerticalAlignment="Center"
+                                  Data="{StaticResource AthenaIconBranch}"
+                                  Foreground="{DynamicResource App.IconForeground}"/>
+                        <TextBlock Grid.Column="1"
+                                   Text="{loc:Loc RightPane.Launcher.Review}"
+                                   FontSize="{DynamicResource App.FontSize.Body}"
+                                   Foreground="{DynamicResource App.TextPrimary}"
+                                   VerticalAlignment="Center"/>
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Border CornerRadius="8" Padding="6,1" Background="{DynamicResource SemiGrey1}"
+                                    IsVisible="{Binding HasGitChanges}">
+                                <TextBlock Text="{Binding GitChangeCount}"
+                                           FontSize="{DynamicResource App.FontSize.Caption}"
+                                           Foreground="{DynamicResource App.TextSecondary}"/>
+                            </Border>
+                            <TextBlock Text="{loc:Loc RightPane.Launcher.ReviewUnavailable}"
+                                       FontSize="{DynamicResource App.FontSize.Caption}"
+                                       Foreground="{DynamicResource App.TextMuted}"
+                                       IsVisible="{Binding !HasGitRepository}"/>
+                        </StackPanel>
+                    </Grid>
+                </Button>
+
+                <Button x:Name="LauncherFilesButton"
+                        Classes="launcher-entry"
+                        Command="{Binding OpenFilesTabCommand}"
+                        IsEnabled="{Binding HasWorkspace}">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                        <PathIcon Grid.Column="0" Width="15" Height="15"
+                                  VerticalAlignment="Center"
+                                  Data="{StaticResource AthenaIconFolder}"
+                                  Foreground="{DynamicResource App.IconForeground}"/>
+                        <TextBlock Grid.Column="1"
+                                   Text="{loc:Loc RightPane.Launcher.Files}"
+                                   FontSize="{DynamicResource App.FontSize.Body}"
+                                   Foreground="{DynamicResource App.TextPrimary}"
+                                   VerticalAlignment="Center"/>
+                        <TextBlock Grid.Column="2"
+                                   Text="{Binding WorkspaceSubtitle}"
+                                   FontSize="{DynamicResource App.FontSize.Caption}"
+                                   Foreground="{DynamicResource App.TextMuted}"
+                                   VerticalAlignment="Center"
+                                   MaxWidth="160"
+                                   TextTrimming="CharacterEllipsis"/>
+                    </Grid>
+                </Button>
+
+                <Button x:Name="LauncherTerminalButton"
+                        Classes="launcher-entry"
+                        Command="{Binding OpenTerminalTabCommand}">
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                        <PathIcon Grid.Column="0" Width="15" Height="15"
+                                  VerticalAlignment="Center"
+                                  Data="{StaticResource AthenaIconTerminal}"
+                                  Foreground="{DynamicResource App.IconForeground}"/>
+                        <TextBlock Grid.Column="1"
+                                   Text="{loc:Loc RightPane.Launcher.Terminal}"
+                                   FontSize="{DynamicResource App.FontSize.Body}"
+                                   Foreground="{DynamicResource App.TextPrimary}"
+                                   VerticalAlignment="Center"/>
+                    </Grid>
+                </Button>
+
+                <Button x:Name="LauncherLogsButton"
+                        Classes="launcher-entry"
+                        Command="{Binding OpenLogsTabCommand}">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                        <PathIcon Grid.Column="0" Width="15" Height="15"
+                                  VerticalAlignment="Center"
+                                  Data="{StaticResource AthenaIconLogs}"
+                                  Foreground="{DynamicResource App.IconForeground}"/>
+                        <TextBlock Grid.Column="1"
+                                   Text="{loc:Loc RightPane.Launcher.Logs}"
+                                   FontSize="{DynamicResource App.FontSize.Body}"
+                                   Foreground="{DynamicResource App.TextPrimary}"
+                                   VerticalAlignment="Center"/>
+                        <Border Grid.Column="2" CornerRadius="8" Padding="6,1" Background="{DynamicResource SemiGrey1}"
+                                IsVisible="{Binding HasErrors}">
+                            <TextBlock Text="{Binding ErrorCount}"
+                                       FontSize="{DynamicResource App.FontSize.Caption}"
+                                       Foreground="{DynamicResource SemiRed5}"/>
+                        </Border>
+                    </Grid>
+                </Button>
+
+                <Button x:Name="LauncherSideQuestionButton"
+                        Classes="launcher-entry"
+                        Command="{Binding OpenSideQuestionPlaceholderCommand}">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                        <PathIcon Grid.Column="0" Width="15" Height="15"
+                                  VerticalAlignment="Center"
+                                  Data="{StaticResource AthenaIconConversationAdd}"
+                                  Foreground="{DynamicResource App.IconMutedForeground}"/>
+                        <TextBlock Grid.Column="1"
+                                   Text="{loc:Loc RightPane.Launcher.SideQuestion}"
+                                   FontSize="{DynamicResource App.FontSize.Body}"
+                                   Foreground="{DynamicResource App.TextSecondary}"
+                                   VerticalAlignment="Center"/>
+                        <Border Grid.Column="2" CornerRadius="8" Padding="6,1" Background="{DynamicResource SemiGrey1}">
+                            <TextBlock Text="{loc:Loc RightPane.Launcher.ComingSoon}"
+                                       FontSize="{DynamicResource App.FontSize.Micro}"
+                                       Foreground="{DynamicResource App.TextMuted}"/>
+                        </Border>
+                    </Grid>
+                </Button>
+            </StackPanel>
+
+            <!-- 下方：当前会话工件栏 -->
+            <StackPanel Spacing="6" Margin="0,4,0,0">
+                <StackPanel Orientation="Horizontal" Spacing="6" Margin="10,0,0,2">
+                    <TextBlock Text="{loc:Loc RightPane.Launcher.Artifacts}"
+                               FontSize="{DynamicResource App.FontSize.Caption}"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource App.TextMuted}"
+                               VerticalAlignment="Center"/>
+                    <Border CornerRadius="8" Padding="6,1" Background="{DynamicResource SemiGrey1}">
+                        <TextBlock Text="{Binding TotalArtifactCount}"
+                                   FontSize="{DynamicResource App.FontSize.Micro}"
+                                   Foreground="{DynamicResource App.TextMuted}"
+                                   VerticalAlignment="Center"/>
+                    </Border>
+                </StackPanel>
+
+                <TextBlock x:Name="ArtifactsEmptyText"
+                           Margin="10,2,0,0"
+                           Text="{loc:Loc RightPane.Launcher.ArtifactsEmpty}"
+                           FontSize="{DynamicResource App.FontSize.Caption}"
+                           Foreground="{DynamicResource App.TextMuted}"
+                           IsVisible="{Binding !HasArtifacts}"/>
+
+                <ItemsControl x:Name="ArtifactsItemsControl"
+                              ItemsSource="{Binding VisibleArtifacts}"
+                              IsVisible="{Binding HasArtifacts}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Spacing="2"/>
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:SessionArtifactViewModel">
+                            <Button Classes="launcher-entry"
+                                    Command="{Binding OpenCommand}"
+                                    ToolTip.Tip="{Binding ToolTipText}">
+                                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                                    <PathIcon Grid.Column="0" Width="15" Height="15"
+                                              VerticalAlignment="Center"
+                                              Data="{Binding IconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"
+                                              Foreground="{DynamicResource App.IconForeground}"/>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                        <TextBlock Text="{Binding DisplayName}"
+                                                   FontSize="{DynamicResource App.FontSize.Body}"
+                                                   Foreground="{DynamicResource App.TextPrimary}"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding Subtitle}"
+                                                   FontSize="{DynamicResource App.FontSize.Micro}"
+                                                   Foreground="{DynamicResource App.TextMuted}"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   IsVisible="{Binding HasSubtitle}"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                        <TextBlock Text="{loc:Loc RightPane.Artifact.Missing}"
+                                                   FontSize="{DynamicResource App.FontSize.Micro}"
+                                                   Foreground="{DynamicResource SemiRed5}"
+                                                   IsVisible="{Binding !ExistsOnDisk}"/>
+                                        <Border CornerRadius="6" Padding="6,1" Background="{DynamicResource SemiGrey1}">
+                                            <TextBlock Text="{Binding SourceLabel}"
+                                                       FontSize="{DynamicResource App.FontSize.Micro}"
+                                                       Foreground="{DynamicResource App.TextMuted}"/>
+                                        </Border>
+                                    </StackPanel>
+                                </Grid>
+                            </Button>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <Button Classes="launcher-link"
+                        HorizontalAlignment="Left"
+                        IsVisible="{Binding CanToggleAllArtifacts}"
+                        Command="{Binding ToggleShowAllArtifactsCommand}"
+                        Content="{Binding ArtifactsToggleLabel}"/>
+            </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

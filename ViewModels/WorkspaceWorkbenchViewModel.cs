@@ -243,6 +243,13 @@ public partial class WorkspaceEditorTabViewModel : ViewModelBase, IDisposable
     };
 }
 
+public enum WorkbenchRevealTarget
+{
+    Files,
+    Review,
+    FileEditor
+}
+
 public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
 {
     private readonly WorkspaceOperationCoordinator _operations;
@@ -358,6 +365,12 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
     private GitChangeFileViewModel? _selectedGitChange;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasReviewDiffTab))]
+    private WorkspaceEditorTabViewModel? _reviewDiffTab;
+
+    public bool HasReviewDiffTab => ReviewDiffTab != null;
+
+    [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(CommitCommand))]
     [NotifyCanExecuteChangedFor(nameof(CommitAndPushCommand))]
     [NotifyCanExecuteChangedFor(nameof(GenerateCommitMessageCommand))]
@@ -402,6 +415,7 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
     private string _gitStatusText = string.Empty;
 
     public bool HasWorkspace => _workspace != null;
+    public string? WorkspaceRootDirectory => _workspaceRoot;
 
     /// <summary>右侧栏是否显示工作台面板：有工作区，或无工作区但编辑区已打开（全局对话中打开本地文件）。</summary>
     public bool ShowWorkbenchPane => HasWorkspace || IsEditorVisible;
@@ -456,6 +470,7 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
         CancelScheduledRefresh();
         CancelRenameFile(_renamingFile);
         _previewHost?.ReleaseAll();
+        ReplaceReviewDiffTab(null);
         foreach (var tab in EditorTabs) tab.Dispose();
         EditorTabs.Clear();
         SelectedEditorTab = null;
@@ -474,6 +489,7 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
         CurrentBranchName = string.Empty;
         IsReviewVisible = false;
         SelectedGitChange = null;
+        ReplaceReviewDiffTab(null);
         CommitMessage = string.Empty;
         HasStagedChanges = false;
         GitStatusText = string.Empty;
@@ -508,13 +524,119 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
     /// </summary>
     public event EventHandler? RevealRequested;
 
+    /// <summary>指明工作台请求展开后的目标统一标签类型（Files / Review / FileEditor）。</summary>
+    public event EventHandler<WorkbenchRevealTarget>? RevealTargetRequested;
+
+    private void RaiseReveal(WorkbenchRevealTarget target)
+    {
+        RevealTargetRequested?.Invoke(this, target);
+        RevealRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void ReplaceReviewDiffTab(WorkspaceEditorTabViewModel? next)
+    {
+        var previous = ReviewDiffTab;
+        if (ReferenceEquals(previous, next)) return;
+        ReviewDiffTab = next;
+        if (previous != null)
+        {
+            if (previous.PreviewSessionId != null) _previewHost?.ReleaseSession(previous.PreviewSessionId);
+            previous.Dispose();
+        }
+    }
+
+    [RelayCommand]
+    private void ClearReviewDiff()
+    {
+        ReplaceReviewDiffTab(null);
+        SelectedGitChange = null;
+    }
+
+    [RelayCommand]
+    private async Task SelectReviewGitChangeAsync(GitChangeFileViewModel? change)
+    {
+        if (change == null)
+        {
+            ReplaceReviewDiffTab(null);
+            return;
+        }
+        SelectedGitChange = change;
+        var selectionVersion = ++_gitChangeSelectionVersion;
+        var previous = Interlocked.Exchange(ref _gitChangeOpenCts, null);
+        previous?.Cancel();
+        var cts = new CancellationTokenSource();
+        _gitChangeOpenCts = cts;
+        try
+        {
+            var previewTab = await BuildGitChangeTabAsync(change, selectionVersion, cts.Token);
+            if (previewTab == null) return;
+            if (!IsCurrentGitChangeSelection(change, selectionVersion, cts.Token))
+            {
+                if (previewTab.PreviewSessionId != null) _previewHost?.ReleaseSession(previewTab.PreviewSessionId);
+                previewTab.Dispose();
+                return;
+            }
+            ReplaceReviewDiffTab(previewTab);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(ex, "Failed to preview git change diff for {Path}", change.RelativePath);
+        }
+        finally
+        {
+            if (ReferenceEquals(_gitChangeOpenCts, cts))
+                _gitChangeOpenCts = null;
+            cts.Dispose();
+        }
+    }
+
+    [RelayCommand]
+    private async Task OpenReviewDiffInTabAsync()
+    {
+        if (SelectedGitChange != null)
+            await OpenGitChangeAsync(SelectedGitChange);
+        else if (ReviewDiffTab is { FullPath.Length: > 0 } tab)
+            await OpenFileByPathAsync(tab.FullPath);
+    }
+
+    public async Task CopyTabPathAsync(WorkspaceEditorTabViewModel? tab)
+    {
+        if (tab != null) await CopyToClipboardAsync(tab.FullPath);
+    }
+
+    public void RevealTabInFolder(WorkspaceEditorTabViewModel? tab)
+    {
+        if (tab == null || string.IsNullOrWhiteSpace(tab.FullPath)) return;
+        try
+        {
+            var dir = Path.GetDirectoryName(tab.FullPath);
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return;
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = dir,
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(ex, "Failed to reveal file in folder: {Path}", tab.FullPath);
+        }
+    }
+
     [RelayCommand]
     private async Task ToggleReviewAsync()
     {
         if (!HasGitRepository) return;
         IsReviewVisible = !IsReviewVisible;
-        if (!IsReviewVisible) return;
-        RevealRequested?.Invoke(this, EventArgs.Empty);
+        if (!IsReviewVisible)
+        {
+            ReplaceReviewDiffTab(null);
+            return;
+        }
+        RaiseReveal(WorkbenchRevealTarget.Review);
         await RefreshRepositoryStateAsync();
     }
 
@@ -560,7 +682,7 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private async Task RefreshRepositoryStateAsync()
+    internal async Task RefreshRepositoryStateAsync()
     {
         await _repositoryRefreshGate.WaitAsync();
         try
@@ -1147,8 +1269,89 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
         if (!IsCurrentGitChangeSelection(change, selectionVersion, cancellationToken)) return;
         SelectedEditorTab = tab;
         IsEditorVisible = true;
-        RevealRequested?.Invoke(this, EventArgs.Empty);
+        RaiseReveal(WorkbenchRevealTarget.FileEditor);
         await PersistStateAsync();
+    }
+
+    private async Task<WorkspaceEditorTabViewModel?> BuildGitChangeTabAsync(
+        GitChangeFileViewModel change,
+        int selectionVersion,
+        CancellationToken cancellationToken)
+    {
+        var tab = new WorkspaceEditorTabViewModel
+        {
+            FullPath = change.FullPath,
+            RelativePath = change.RelativePath
+        };
+        if (tab.IsImage && File.Exists(change.FullPath))
+        {
+            tab.Image = new Bitmap(change.FullPath);
+            tab.Mode = WorkspaceEditorMode.Image;
+            tab.CanDiff = true;
+            return tab;
+        }
+        if (tab.IsOffice && File.Exists(change.FullPath))
+        {
+            if (!OpenOfficePreview(tab))
+            {
+                tab.Dispose();
+                return null;
+            }
+            return tab;
+        }
+
+        var currentExists = File.Exists(change.FullPath);
+        if (currentExists && new FileInfo(change.FullPath).Length > MaxEditableFileSize)
+        {
+            tab.Dispose();
+            StatusText = L("Workspace.Status.FileTooLarge", "File exceeds 5 MB, not opened in built-in editor");
+            return null;
+        }
+
+        if ((currentExists && IsProbablyBinary(change.FullPath))
+            || await IsHeadBlobOversizedAsync(change.RelativePath))
+        {
+            if (!IsCurrentGitChangeSelection(change, selectionVersion, cancellationToken))
+            {
+                tab.Dispose();
+                return null;
+            }
+            tab.IsBinary = true;
+            tab.Mode = WorkspaceEditorMode.Binary;
+            return tab;
+        }
+
+        var current = currentExists
+            ? await File.ReadAllTextAsync(change.FullPath, cancellationToken)
+            : string.Empty;
+        var changedAt = currentExists
+            ? File.GetLastWriteTimeUtc(change.FullPath)
+            : DateTime.UtcNow;
+        if (!IsCurrentGitChangeSelection(change, selectionVersion, cancellationToken))
+        {
+            tab.Dispose();
+            return null;
+        }
+        tab.ReplaceFromDisk(current, changedAt);
+
+        var head = await ReadHeadVersionAsync(change.RelativePath);
+        if (!IsCurrentGitChangeSelection(change, selectionVersion, cancellationToken))
+        {
+            tab.Dispose();
+            return null;
+        }
+        if (IsProbablyBinaryText(head))
+        {
+            tab.IsBinary = true;
+            tab.Mode = WorkspaceEditorMode.Binary;
+        }
+        else
+        {
+            tab.CanDiff = true;
+            tab.SetDiff(WorkspaceDiffBuilder.Build(head ?? string.Empty, current));
+            tab.Mode = WorkspaceEditorMode.Diff;
+        }
+        return tab;
     }
 
     private bool IsCurrentGitChangeSelection(
@@ -1161,10 +1364,10 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
         && string.Equals(SelectedGitChange.RelativePath, change.RelativePath, PathComparison);
 
     /// <summary>
-    /// 按绝对路径把文件打开到右侧编辑区（Markdown 本地文件链接点击入口）。
+    /// 按绝对路径把文件打开到右侧编辑区（Markdown 本地文件链接、工件栏预览入口）。
     /// 无需激活工作区：全局对话中也可直接打开预览；文件不存在时无操作。
     /// </summary>
-    public async Task OpenFileByPathAsync(string fullPath)
+    public async Task OpenFileByPathAsync(string fullPath, bool preferMarkdownPreview = false)
     {
         if (string.IsNullOrWhiteSpace(fullPath) || !File.Exists(fullPath)) return;
         var node = new WorkspaceFileNodeViewModel
@@ -1176,19 +1379,20 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
                 ? Path.GetRelativePath(_workspace.DirectoryPath, fullPath)
                 : fullPath
         };
-        await OpenFileAsync(node, activate: true, persist: true);
+        await OpenFileAsync(node, activate: true, persist: true, preferMarkdownPreview: preferMarkdownPreview);
     }
 
     [RelayCommand]
     private async Task OpenFileAsync(WorkspaceFileNodeViewModel? node)
     {
-        await OpenFileAsync(node, activate: true, persist: true);
+        await OpenFileAsync(node, activate: true, persist: true, preferMarkdownPreview: false);
     }
 
     private async Task OpenFileAsync(
         WorkspaceFileNodeViewModel? node,
         bool activate,
-        bool persist)
+        bool persist,
+        bool preferMarkdownPreview = false)
     {
         node ??= SelectedFile;
         // 无工作区（全局对话）也可打开编辑区；HasUncommittedChangesAsync / PersistStateAsync 内部已判空。
@@ -1196,11 +1400,13 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
         var existing = EditorTabs.FirstOrDefault(tab => string.Equals(tab.FullPath, node.FullPath, StringComparison.Ordinal));
         if (existing != null)
         {
+            if (preferMarkdownPreview && existing.CanPreview && !existing.IsDirty)
+                existing.Mode = WorkspaceEditorMode.Preview;
             if (activate)
             {
                 SelectedEditorTab = existing;
                 IsEditorVisible = true;
-                RevealRequested?.Invoke(this, EventArgs.Empty);
+                RaiseReveal(WorkbenchRevealTarget.FileEditor);
             }
             return;
         }
@@ -1250,7 +1456,7 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
         {
             SelectedEditorTab = tab;
             IsEditorVisible = true;
-            RevealRequested?.Invoke(this, EventArgs.Empty);
+            RaiseReveal(WorkbenchRevealTarget.FileEditor);
         }
         OnPropertyChanged(nameof(HasEditorTabs));
         if (persist) await PersistStateAsync();
@@ -2183,6 +2389,7 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
         _watcherService.Changed -= OnExternalFileChanged;
         _watcherService.ErrorsDropped -= OnWatcherErrorsDropped;
         _previewHost?.ReleaseAll();
+        ReplaceReviewDiffTab(null);
         foreach (var tab in EditorTabs) tab.Dispose();
         CancelScheduledRefresh();
         var gitChangeOpen = Interlocked.Exchange(ref _gitChangeOpenCts, null);

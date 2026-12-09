@@ -242,6 +242,14 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "prompt-queue"
     PromptQueueHeadlessTests.Run(args.Length == 0 ? null : outputPath);
     Environment.Exit(0);
 }
+if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "shell")
+{
+    Application.Current!.RequestedThemeVariant = ThemeVariant.Light;
+    TestRightPanelAutoExpand();
+    TestRightPaneArtifactsAndReviewInlineDiff();
+    TestMainShellLayoutAndMenus(outputPath);
+    Environment.Exit(0);
+}
 if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "agent-loop")
 {
     AgentLoopHeadlessTests.Run();
@@ -400,6 +408,7 @@ TestConversationSwitchVeil();
 TestDesktopPerformance();
 TestConversationSwitchScrollsToBottom();
 TestRightPanelAutoExpand();
+TestRightPaneArtifactsAndReviewInlineDiff();
 GtkWebViewFocusBridgeTests.Run();
 TestGameModeSwitchAndFailures();
 TestGameModeCityLifecycle();
@@ -539,66 +548,90 @@ partial class Program
             throw new InvalidOperationException("Shell splitters must resize adjacent columns live without preview.");
         var rightPanelGrid = window.FindControl<Grid>("RightPanelGrid")
                              ?? throw new InvalidOperationException("The right panel grid was not created.");
-        var logSplitter = rightPanelGrid.Children.OfType<GridSplitter>().SingleOrDefault();
-        if (logSplitter == null
-            || logSplitter.ShowsPreview
-            || logSplitter.ResizeDirection != GridResizeDirection.Rows
-            || logSplitter.ResizeBehavior != GridResizeBehavior.PreviousAndNext)
-            throw new InvalidOperationException("The log splitter must resize adjacent rows live without preview.");
-        PumpForCompletion(mainViewModel.ToggleSidePanelsCommand.ExecuteAsync(null), "mainViewModel.ToggleSidePanelsCommand.ExecuteAsync");
-        Dispatcher.UIThread.RunJobs();
-        if (shell.ColumnDefinitions[0].MinWidth < 360 || shell.ColumnDefinitions[4].MinWidth < 260)
-            throw new InvalidOperationException("Swapping side panels did not swap their physical column minimum widths.");
-        PumpForCompletion(mainViewModel.ToggleSidePanelsCommand.ExecuteAsync(null), "mainViewModel.ToggleSidePanelsCommand.ExecuteAsync");
-        Dispatcher.UIThread.RunJobs();
-        // 右栏整体收起：语义右栏与它那条分隔线一起归零，状态写进 MainLayout 并落盘。
+        var leftPanelBorder = window.FindControl<Border>("LeftPanel")
+                              ?? throw new InvalidOperationException("The left panel border was not created.");
+        var conversationPanelBorder = window.FindControl<Border>("ConversationPanel")
+                                      ?? throw new InvalidOperationException("The conversation panel border was not created.");
+        var windowFrameBorder = window.FindControl<Border>("WindowFrameBorder")
+                                ?? throw new InvalidOperationException("WindowFrameBorder was not created.");
+        if (windowFrameBorder.CornerRadius != new CornerRadius(5))
+            throw new InvalidOperationException($"Normal window must have 5px rounded outer corners, got {windowFrameBorder.CornerRadius}.");
+        if (shell.Margin != new Thickness(0))
+            throw new InvalidOperationException($"Seamless three-column shell must have 0 outer margin, got {shell.Margin}.");
+        if (leftPanelBorder.CornerRadius != new CornerRadius(0) || conversationPanelBorder.CornerRadius != new CornerRadius(0))
+            throw new InvalidOperationException("Interior three-column shell panels must use zero corner radius.");
+        if (Math.Abs(shell.ColumnDefinitions[1].Width.Value - 1) > 0.01 || Math.Abs(shell.ColumnDefinitions[3].Width.Value - 1) > 0.01)
+            throw new InvalidOperationException("Seamless three-column shell must use 1px dividers between columns.");
+        if (rightPanelGrid.Children.OfType<GridSplitter>().Any())
+            throw new InvalidOperationException("Right panel must not contain the retired bottom utility splitter.");
+
+        // 左栏整体收起与展开：收起后归零列 0/1、落盘 LeftPanelCollapsed，并由中间标题栏接管 AthenaAgent 与展开按钮。
         var shellLayout = mainViewModel.Config!.MainLayout;
         var rightWidthBeforeCollapse = shellLayout.RightWidth;
         var leftWidthBeforeCollapse = shellLayout.LeftWidth;
-        var savesBeforeCollapse = shellConfigService.SaveCount;
-        // 工作台收起/展开在对话标题栏右端：中间对话永远在，右栏收起后它仍然可点。
+        var savesBeforeLeftCollapse = shellConfigService.SaveCount;
+        var leftBrandTitle = window.FindControl<TextBlock>("LeftBrandTitle")
+                             ?? throw new InvalidOperationException("LeftBrandTitle was not created.");
+        if (leftBrandTitle.Text != "AthenaAgent")
+            throw new InvalidOperationException($"Left title bar brand must read 'AthenaAgent', got '{leftBrandTitle.Text}'.");
+        var leftPanelToggleButton = window.FindControl<Button>("LeftPanelToggleButton")
+                                    ?? throw new InvalidOperationException("LeftPanelToggleButton was not created.");
+        if (!ReferenceEquals(leftPanelToggleButton.Command, mainViewModel.ToggleLeftPanelCommand) || !leftPanelToggleButton.IsVisible)
+            throw new InvalidOperationException("LeftPanelToggleButton must be visible and bound to ToggleLeftPanelCommand.");
         var rightPanelHostView = window.FindControl<MainConversationView>("MainConversationView")
                                  ?? throw new InvalidOperationException("Chat view is not mounted.");
-        var rightPanelToggleButton = rightPanelHostView.FindControl<Button>("RightPanelToggleButton")
-                                     ?? throw new InvalidOperationException("The right panel toggle was not created in the conversation header.");
+        var collapsedLeftBrandInCenter = rightPanelHostView.FindControl<StackPanel>("CollapsedLeftBrandInCenter")
+                                         ?? throw new InvalidOperationException("CollapsedLeftBrandInCenter was not created.");
+        if (collapsedLeftBrandInCenter.IsVisible)
+            throw new InvalidOperationException("CollapsedLeftBrandInCenter must stay hidden while the left sidebar is open.");
+        var minWidthWithBothSidebars = window.MinWidth;
+        PumpForCompletion(mainViewModel.ToggleLeftPanelCommand.ExecuteAsync(null), "mainViewModel.ToggleLeftPanelCommand.ExecuteAsync");
+        Dispatcher.UIThread.RunJobs();
+        if (!shellLayout.LeftPanelCollapsed || !mainViewModel.IsLeftPanelCollapsed || shellConfigService.SaveCount <= savesBeforeLeftCollapse)
+            throw new InvalidOperationException("Collapsing the left panel must flip MainLayout.LeftPanelCollapsed and save it.");
+        if (shell.ColumnDefinitions[0].Width.Value != 0 || shell.ColumnDefinitions[0].MinWidth != 0
+            || shell.ColumnDefinitions[1].Width.Value != 0 || shell.ColumnDefinitions[1].MinWidth != 0
+            || leftPanelBorder.IsVisible || leftSideSplitter.IsVisible
+            || !collapsedLeftBrandInCenter.IsVisible || window.MinWidth >= minWidthWithBothSidebars)
+            throw new InvalidOperationException("Collapsing the left sidebar must zero columns 0/1, shrink MinWidth, and move AthenaAgent + expand button into the center title bar.");
+        PumpForCompletion(mainViewModel.ToggleLeftPanelCommand.ExecuteAsync(null), "mainViewModel.ToggleLeftPanelCommand.ExecuteAsync");
+        Dispatcher.UIThread.RunJobs();
+        if (shellLayout.LeftPanelCollapsed || !leftPanelBorder.IsVisible || !leftSideSplitter.IsVisible
+            || collapsedLeftBrandInCenter.IsVisible || shell.ColumnDefinitions[0].MinWidth < 260
+            || Math.Abs(shell.ColumnDefinitions[1].Width.Value - 1) > 0.01)
+            throw new InvalidOperationException("Expanding the left sidebar did not restore its column, splitter and brand placement.");
+
+        // 右栏整体收起：右上角常驻开关与放大按钮；右栏可见时始终提供放大按钮，收起后放大按钮隐藏。
+        var savesBeforeCollapse = shellConfigService.SaveCount;
+        var rightPanelToggleButton = window.FindControl<Button>("RightPanelToggleButton")
+                                     ?? throw new InvalidOperationException("RightPanelToggleButton was not created in TopRightChromeCluster.");
+        var rightPanelExpandButton = window.FindControl<Button>("RightPanelExpandButton")
+                                     ?? throw new InvalidOperationException("RightPanelExpandButton was not created in TopRightChromeCluster.");
         if (!ReferenceEquals(rightPanelToggleButton.Command, mainViewModel.ToggleRightPanelCommand) || !rightPanelToggleButton.IsVisible)
-            throw new InvalidOperationException("The conversation header's right panel button must be visible and wired to ToggleRightPanelCommand.");
-        if (rightPanelToggleButton.FindAncestorOfType<Grid>()?.Parent is not Border { CornerRadius.TopLeft: 10 })
-            throw new InvalidOperationException("The right panel toggle must sit in the conversation header row.");
-        if (mainViewModel.RightPanelToggleIconKey != "AthenaIconPanelTowardRight")
-            throw new InvalidOperationException("An expanded right-hand panel must offer to push toward the right.");
+            throw new InvalidOperationException("RightPanelToggleButton must be visible and wired to ToggleRightPanelCommand.");
+        if (!ReferenceEquals(rightPanelExpandButton.Command, mainViewModel.ToggleRightPanelExpandedCommand) || !rightPanelExpandButton.IsVisible)
+            throw new InvalidOperationException("RightPanelExpandButton must be visible whenever the right workspace is open.");
         PumpForCompletion(mainViewModel.ToggleRightPanelCommand.ExecuteAsync(null), "mainViewModel.ToggleRightPanelCommand.ExecuteAsync");
         Dispatcher.UIThread.RunJobs();
         if (!shellLayout.RightPanelCollapsed || !mainViewModel.IsRightPanelCollapsed || shellConfigService.SaveCount <= savesBeforeCollapse)
             throw new InvalidOperationException("Collapsing the right panel must flip MainLayout.RightPanelCollapsed and save it.");
         if (shell.ColumnDefinitions[4].Width.Value != 0 || shell.ColumnDefinitions[4].MinWidth != 0
             || shell.ColumnDefinitions[3].Width.Value != 0 || shell.ColumnDefinitions[3].MinWidth != 0
-            || shell.ColumnDefinitions[1].Width.Value != 5)
+            || Math.Abs(shell.ColumnDefinitions[1].Width.Value - 1) > 0.01)
             throw new InvalidOperationException("Collapsing must zero the right panel column and its splitter column, and leave the left splitter alone.");
-        if (rightPanelGrid.IsVisible || rightSideSplitter.IsVisible)
-            throw new InvalidOperationException("A collapsed right panel and its splitter must not stay visible.");
-        if (mainViewModel.RightPanelToggleIconKey != "AthenaIconPanelTowardLeft")
-            throw new InvalidOperationException("A collapsed right-hand panel must offer to pull back toward the left.");
+        if (rightPanelGrid.IsVisible || rightSideSplitter.IsVisible || rightPanelExpandButton.IsVisible)
+            throw new InvalidOperationException("A collapsed right panel must hide the panel, its splitter, and the right-pane expand button.");
         // 收起态拖另一条分隔线：右栏列宽此刻是 0，写回去就把用户调好的宽度换成了最小宽度。
         leftSideSplitter.RaiseEvent(new VectorEventArgs { RoutedEvent = Avalonia.Controls.Primitives.Thumb.DragCompletedEvent });
         Dispatcher.UIThread.RunJobs();
         if (shellLayout.RightWidth != rightWidthBeforeCollapse)
             throw new InvalidOperationException($"Saving the other splitter while collapsed overwrote RightWidth ({rightWidthBeforeCollapse} -> {shellLayout.RightWidth}).");
         shellLayout.LeftWidth = leftWidthBeforeCollapse;
-        // 交换布局下收起作用在物理列 0/1，而不是左侧会话栏。
-        PumpForCompletion(mainViewModel.ToggleSidePanelsCommand.ExecuteAsync(null), "mainViewModel.ToggleSidePanelsCommand.ExecuteAsync");
-        Dispatcher.UIThread.RunJobs();
-        if (shell.ColumnDefinitions[0].Width.Value != 0 || shell.ColumnDefinitions[1].Width.Value != 0
-            || shell.ColumnDefinitions[4].Width.Value < 260 || shell.ColumnDefinitions[3].Width.Value != 5)
-            throw new InvalidOperationException("With swapped panels, collapsing must zero physical columns 0/1 and keep the session list.");
-        if (mainViewModel.RightPanelToggleIconKey != "AthenaIconPanelTowardRight")
-            throw new InvalidOperationException("A collapsed panel on the left must offer to pull back toward the right.");
-        PumpForCompletion(mainViewModel.ToggleSidePanelsCommand.ExecuteAsync(null), "mainViewModel.ToggleSidePanelsCommand.ExecuteAsync");
         PumpForCompletion(mainViewModel.ToggleRightPanelCommand.ExecuteAsync(null), "mainViewModel.ToggleRightPanelCommand.ExecuteAsync");
         Dispatcher.UIThread.RunJobs();
-        if (shellLayout.RightPanelCollapsed || !rightPanelGrid.IsVisible || !rightSideSplitter.IsVisible
+        if (shellLayout.RightPanelCollapsed || !rightPanelGrid.IsVisible || !rightSideSplitter.IsVisible || !rightPanelExpandButton.IsVisible
             || shell.ColumnDefinitions[4].MinWidth < 360 || shell.ColumnDefinitions[4].Width.Value < 360
-            || shell.ColumnDefinitions[3].Width.Value != 5)
+            || Math.Abs(shell.ColumnDefinitions[3].Width.Value - 1) > 0.01)
             throw new InvalidOperationException("Expanding the right panel did not restore its column, splitter and visibility.");
         // 输入框必须与消息列表共用左右 12px 的边：右栏收起、窗口最小宽度时对话列窄于 ContentMaxWidth，
         // 没有这条边输入框就顶到对话面板的边框上（在真实窗口里截图确认过）。
@@ -931,30 +964,97 @@ partial class Program
             .ToList();
         if (unnamedConversationIconButtons.Count != 0)
             throw new InvalidOperationException($"Main conversation contains {unnamedConversationIconButtons.Count} visible icon-only button(s) without accessible names.");
-        var utilityTabs = window.FindControl<TabControl>("UtilityTabControl")
-                          ?? throw new InvalidOperationException("The log and terminal utility tabs were not created.");
-        if (utilityTabs.ItemCount != 2)
-            throw new InvalidOperationException("The right utility panel must contain Log and Terminal tabs.");
-        mainViewModel.SelectedUtilityTabIndex = 1;
+        // 统一右侧工作台标签页：终端与系统日志合并进右侧顶部统一标签条，且终端直接全不透明挂载不带淡入。
+        PumpForCompletion(mainViewModel.RightPane.OpenTerminalTabCommand.ExecuteAsync(null), "opening unified terminal tab");
         Dispatcher.UIThread.RunJobs();
         var terminalPanel = window.GetVisualDescendants().OfType<TerminalPanelView>().SingleOrDefault();
         if (terminalPanel == null
+            || !terminalPanel.IsEffectivelyVisible
             || terminalPanel.FindControl<Button>("AddTerminalButton") == null)
-            throw new InvalidOperationException("The Terminal tab did not render its terminal host and add button.");
-        // 终端页刻意不参与淡入：它是一张活的等宽字符网格，动画会让字形重新栅格化，
-        // 实机上读起来就是"抽一下"。这条断言钉的是那个"故意不做"——
-        // 一旦有人为了"一致性"把 utility-tab-page 加回终端，这里就会失败。
-        if (window.GetVisualDescendants().OfType<Control>().Any(c => c.Classes.Contains("utility-tab-page")))
-            throw new InvalidOperationException("The terminal tab must not carry utility-tab-page: animating a live monospace grid re-rasterizes its glyphs and reads as a twitch.");
+            throw new InvalidOperationException("The unified Terminal tab did not render its terminal host and add button.");
         if (Math.Abs(terminalPanel.Opacity - 1.0) > 0.001)
-            throw new InvalidOperationException("The terminal tab must be fully opaque the moment it is shown; it opts out of the fade entirely.");
+            throw new InvalidOperationException("The terminal tab must be fully opaque the moment it is shown.");
 
-        mainViewModel.SelectedUtilityTabIndex = 0;
+        mainViewModel.RightPane.OpenLogsTabCommand.Execute(null);
         Dispatcher.UIThread.RunJobs();
-        // 日志页仍然淡入。两头都钉住：切换后必须从透明起步（证明 OnUtilityTabSelectionChanged
-        // 真的跑了），并且必须自己走到完全不透明。后半条不只是断言，也是让动画落定——
-        // 不 settle 的话这一页会在整个套件剩余时间里停在半透明上，后面截的 main-window.png 就是灰的。
-        SettleUtilityTabFade(window, "log");
+        var compactLogsList = window.FindControl<ListBox>("CompactLogsList")
+                              ?? throw new InvalidOperationException("CompactLogsList was not found in the unified Logs tab.");
+        if (!compactLogsList.IsEffectivelyVisible)
+            throw new InvalidOperationException("Opening the unified Logs tab must make CompactLogsList visible.");
+
+        // 通用右侧放大按钮：对非浏览器标签页（如日志/文件/Launcher）同样可放大至中+右全宽，再还原回分栏。
+        var rightWidthBeforeExpand = rightPanelGrid.Bounds.Width;
+        rightPanelExpandButton.Command!.Execute(null);
+        Dispatcher.UIThread.RunJobs();
+        using (window.CaptureRenderedFrame()) { }
+        if (!mainViewModel.IsRightPanelExpanded
+            || conversationPanelBorder.IsVisible
+            || Grid.GetColumn(rightPanelGrid) != 2
+            || rightPanelGrid.Bounds.Width <= rightWidthBeforeExpand + 250)
+            throw new InvalidOperationException("Generalized right-panel expand must expand non-browser tabs across center + right columns.");
+        // 左侧收起 + 右侧放大时，最左可见的右侧标题栏接管 AthenaAgent 与展开左栏按钮。
+        var collapsedLeftBrandInRight = window.FindControl<StackPanel>("CollapsedLeftBrandInRight")
+                                        ?? throw new InvalidOperationException("CollapsedLeftBrandInRight was not created.");
+        PumpForCompletion(mainViewModel.ToggleLeftPanelCommand.ExecuteAsync(null), "collapsing left while right expanded");
+        Dispatcher.UIThread.RunJobs();
+        if (!collapsedLeftBrandInRight.IsVisible)
+            throw new InvalidOperationException("When left sidebar is collapsed and right panel is expanded, RightTitleBar must show AthenaAgent + expand-left button.");
+        PumpForCompletion(mainViewModel.ToggleLeftPanelCommand.ExecuteAsync(null), "restoring left while right expanded");
+        rightPanelExpandButton.Command!.Execute(null);
+        Dispatcher.UIThread.RunJobs();
+        if (mainViewModel.IsRightPanelExpanded || !conversationPanelBorder.IsVisible || Grid.GetColumn(rightPanelGrid) != 4)
+            throw new InvalidOperationException("Restoring right-panel expand did not return to the 3-column split.");
+
+        // 自定义「+」功能页选择窗口：网址/搜索 + 搜索引擎切换 + 侧边询问占位提示。
+        var rightTabBar = window.FindControl<Athena.UI.Controls.RightPaneTabBar>("RightPaneTabBar")
+                          ?? throw new InvalidOperationException("RightPaneTabBar was not created in RightTitleBar.");
+        var openLauncherButton = rightTabBar.FindControl<Button>("OpenLauncherButton")
+                                 ?? throw new InvalidOperationException("OpenLauncherButton ('+') was not created in RightPaneTabBar.");
+        var launcherView = window.FindControl<RightPaneLauncherView>("RightPaneLauncher")
+                           ?? throw new InvalidOperationException("RightPaneLauncherView was not created.");
+        openLauncherButton.Command!.Execute(null);
+        Dispatcher.UIThread.RunJobs();
+        if (!launcherView.IsEffectivelyVisible || !openLauncherButton.Classes.Contains("active"))
+            throw new InvalidOperationException("Clicking '+' must display RightPaneLauncherView and highlight the '+' button.");
+        mainViewModel.RightPane.OpenSideQuestionPlaceholderCommand.Execute(null);
+        Dispatcher.UIThread.RunJobs();
+        if (string.IsNullOrWhiteSpace(mainViewModel.RightPane.LauncherNotice))
+            throw new InvalidOperationException("Clicking Side Question placeholder must show a coming-soon notice.");
+        PumpForCompletion(mainViewModel.RightPane.SetSearchEngineCommand.ExecuteAsync("Google"), "switching launcher search engine to Google");
+        if (mainViewModel.Config!.EmbeddedBrowser.SearchEngine != BrowserSearchEngine.Google)
+            throw new InvalidOperationException("Launcher quick engine switcher must persist BrowserSearchEngine.Google.");
+        PumpForCompletion(mainViewModel.RightPane.SetSearchEngineCommand.ExecuteAsync("Bing"), "restoring launcher search engine to Bing");
+        mainViewModel.RightPane.OpenLogsTabCommand.Execute(null);
+        Dispatcher.UIThread.RunJobs();
+
+        // 中间标题栏会话标题点击内联重命名：Escape 取消，Enter 提交。
+        var conversationTitleButton = mainConversationView.FindControl<Button>("ConversationTitleButton")
+                                      ?? throw new InvalidOperationException("ConversationTitleButton was not created in CenterTitleBar.");
+        var conversationTitleRenameBox = mainConversationView.FindControl<TextBox>("ConversationTitleRenameBox")
+                                         ?? throw new InvalidOperationException("ConversationTitleRenameBox was not created in CenterTitleBar.");
+        var originalSessionTitle = mainViewModel.ActiveConversationTitle;
+        conversationTitleButton.Command!.Execute(null);
+        Dispatcher.UIThread.RunJobs();
+        if (!mainViewModel.IsHeaderRenamingConversation || !conversationTitleRenameBox.IsVisible)
+            throw new InvalidOperationException("Clicking the center title bar session title must enter inline rename mode.");
+        mainViewModel.HeaderRenameText = "临时取消的名称";
+        conversationTitleRenameBox.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape });
+        Dispatcher.UIThread.RunJobs();
+        if (mainViewModel.IsHeaderRenamingConversation || mainViewModel.ActiveConversationTitle != originalSessionTitle)
+            throw new InvalidOperationException("Pressing Escape during title rename must cancel without modifying the session title.");
+        conversationTitleButton.Command!.Execute(null);
+        Dispatcher.UIThread.RunJobs();
+        mainViewModel.HeaderRenameText = "发布说明 V2";
+        mainViewModel.CommitHeaderRenameCommand.Execute(null);
+        Dispatcher.UIThread.RunJobs();
+        if (mainViewModel.IsHeaderRenamingConversation || mainViewModel.ActiveConversationTitle != "发布说明 V2")
+            throw new InvalidOperationException("Committing inline title rename must update ActiveConversationTitle.");
+        activeSession.Title = originalSessionTitle;
+        mainViewModel.BeginHeaderRenameCommand.Execute(null);
+        mainViewModel.HeaderRenameText = originalSessionTitle;
+        mainViewModel.CommitHeaderRenameCommand.Execute(null);
+        Dispatcher.UIThread.RunJobs();
+
         var launcherButtons = window.GetVisualDescendants().OfType<Button>()
             .Where(button => button.Classes.Contains("launcher"))
             .ToList();
@@ -969,54 +1069,99 @@ partial class Program
             throw new InvalidOperationException("The compact log toolbar must not expose a pause command.");
         if (window.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text is "工作区文件" or "编辑区"))
             throw new InvalidOperationException("The workspace file header must not expose redundant section labels or editor buttons.");
-        // 自定义应用标题栏：跟随主题与全部配色方案，三端窗口按钮在标题栏内竖直居中。
+
+        // 集成三区自定义标题栏（38px）、5px 窗体圆角、三端窗口按钮竖直居中与空白区双击最大化/还原。
         if (window.WindowDecorations != WindowDecorations.Full || !window.ExtendClientAreaToDecorationsHint)
             throw new InvalidOperationException("The main window must use the custom application title bar (WindowDecorations.Full + ExtendClientAreaToDecorationsHint).");
-        var appTitleBar = window.FindControl<Athena.UI.Controls.AppTitleBar>("AppTitleBar")
-                          ?? throw new InvalidOperationException("Custom AppTitleBar control was not found on MainWindow.");
-        var titleBarRoot = appTitleBar.FindControl<Panel>("TitleBarRoot")
-                           ?? throw new InvalidOperationException("AppTitleBar TitleBarRoot panel was not found.");
-        var titleBarMinBtn = appTitleBar.FindControl<Button>("TitleBarMinimizeButton")
-                             ?? throw new InvalidOperationException("AppTitleBar TitleBarMinimizeButton was not found.");
-        var titleBarMaxBtn = appTitleBar.FindControl<Button>("TitleBarMaximizeButton")
-                             ?? throw new InvalidOperationException("AppTitleBar TitleBarMaximizeButton was not found.");
-        var titleBarCloseBtn = appTitleBar.FindControl<Button>("TitleBarCloseButton")
-                               ?? throw new InvalidOperationException("AppTitleBar TitleBarCloseButton was not found.");
-        var titleBarMaxIcon = appTitleBar.FindControl<PathIcon>("TitleBarMaximizeIcon")!;
-        var titleBarRestoreIcon = appTitleBar.FindControl<PathIcon>("TitleBarRestoreIcon")!;
-        if (!appTitleBar.IsEffectivelyVisible || Math.Abs(appTitleBar.Bounds.Height - Athena.UI.Controls.AppTitleBar.StandardHeight) > 0.5)
-            throw new InvalidOperationException($"AppTitleBar must be visible with standard height {Athena.UI.Controls.AppTitleBar.StandardHeight}px, got {appTitleBar.Bounds.Height:F1}px.");
-        if (appTitleBar.GetVisualDescendants().OfType<Image>().Any())
-            throw new InvalidOperationException("AppTitleBar must not render a title bar icon.");
-        // 验证最小化、最大化/还原、关闭按钮及其内部图标在标题栏竖直居中。
-        var titleBarCenterY = appTitleBar.Bounds.Height / 2.0;
+        var leftTitleBar = window.FindControl<Border>("LeftTitleBar")
+                           ?? throw new InvalidOperationException("LeftTitleBar was not found on MainWindow.");
+        var centerTitleBar = mainConversationView.FindControl<Border>("CenterTitleBar")
+                             ?? throw new InvalidOperationException("CenterTitleBar was not found on MainConversationView.");
+        var rightTitleBar = window.FindControl<Border>("RightTitleBar")
+                            ?? throw new InvalidOperationException("RightTitleBar was not found on MainWindow.");
+        var topRightChrome = window.FindControl<StackPanel>("TopRightChromeCluster")
+                             ?? throw new InvalidOperationException("TopRightChromeCluster was not found on MainWindow.");
+        var modalTitleBarShield = window.FindControl<Border>("ModalTitleBarShield")
+                                  ?? throw new InvalidOperationException("ModalTitleBarShield was not found on MainWindow.");
+        var titleBarMinBtn = window.FindControl<Button>("TitleBarMinimizeButton")
+                             ?? throw new InvalidOperationException("TitleBarMinimizeButton was not found.");
+        var titleBarMaxBtn = window.FindControl<Button>("TitleBarMaximizeButton")
+                             ?? throw new InvalidOperationException("TitleBarMaximizeButton was not found.");
+        var titleBarCloseBtn = window.FindControl<Button>("TitleBarCloseButton")
+                               ?? throw new InvalidOperationException("TitleBarCloseButton was not found.");
+        var titleBarMaxIcon = window.FindControl<PathIcon>("TitleBarMaximizeIcon")!;
+        var titleBarRestoreIcon = window.FindControl<PathIcon>("TitleBarRestoreIcon")!;
+        foreach (var (zoneName, zoneBar) in new[] { ("LeftTitleBar", leftTitleBar), ("CenterTitleBar", centerTitleBar), ("RightTitleBar", rightTitleBar) })
+        {
+            if (!zoneBar.IsEffectivelyVisible || Math.Abs(zoneBar.Bounds.Height - Athena.UI.Controls.AppTitleBar.StandardHeight) > 0.5)
+                throw new InvalidOperationException($"{zoneName} must be visible with standard height {Athena.UI.Controls.AppTitleBar.StandardHeight}px, got {zoneBar.Bounds.Height:F1}px.");
+            if (zoneBar.GetVisualDescendants().OfType<Image>().Any())
+                throw new InvalidOperationException($"{zoneName} must not render the retired legacy title bar icon.");
+        }
+        // 验证右上角最小化、最大化/还原、关闭按钮及其内部图标在 38px 标题栏内竖直居中，且与右侧标签区零重叠。
+        var titleBarCenterY = rightTitleBar.Bounds.Height / 2.0;
         foreach (var (btnName, btn) in new[] { ("Minimize", titleBarMinBtn), ("Maximize", titleBarMaxBtn), ("Close", titleBarCloseBtn) })
         {
             if (!btn.IsEffectivelyVisible)
                 throw new InvalidOperationException($"Title bar {btnName} button must be visible on Windows/Linux layout.");
-            var btnOrigin = btn.TranslatePoint(default, appTitleBar)
-                            ?? throw new InvalidOperationException($"Cannot project {btnName} button bounds into AppTitleBar.");
+            var btnOrigin = btn.TranslatePoint(default, window)
+                            ?? throw new InvalidOperationException($"Cannot project {btnName} button bounds into MainWindow.");
             var btnCenterY = btnOrigin.Y + btn.Bounds.Height / 2.0;
             if (Math.Abs(btnCenterY - titleBarCenterY) > 0.5)
                 throw new InvalidOperationException($"Title bar {btnName} button must be vertically centered (titleBarCenterY={titleBarCenterY:F2}, btnCenterY={btnCenterY:F2}).");
             var visibleIcon = btn.GetVisualDescendants().OfType<PathIcon>().Single(icon => icon.IsEffectivelyVisible);
             if (visibleIcon.Data is null)
                 throw new InvalidOperationException($"Title bar {btnName} button icon geometry did not resolve.");
-            var iconOrigin = visibleIcon.TranslatePoint(default, appTitleBar)!.Value;
+            var iconOrigin = visibleIcon.TranslatePoint(default, window)!.Value;
             var iconCenterY = iconOrigin.Y + visibleIcon.Bounds.Height / 2.0;
             if (Math.Abs(iconCenterY - titleBarCenterY) > 0.5)
                 throw new InvalidOperationException($"Title bar {btnName} icon must be vertically centered (titleBarCenterY={titleBarCenterY:F2}, iconCenterY={iconCenterY:F2}).");
         }
-        // 最大化/还原图标随 WindowState 切换。
-        window.WindowState = WindowState.Maximized;
-        Dispatcher.UIThread.RunJobs();
-        if (titleBarMaxIcon.IsVisible || !titleBarRestoreIcon.IsVisible)
-            throw new InvalidOperationException("Maximized window must show the restore icon instead of the maximize icon.");
+        var plusRect = new Rect(openLauncherButton.TranslatePoint(default, window)!.Value, openLauncherButton.Bounds.Size);
+        var chromeRect = new Rect(topRightChrome.TranslatePoint(default, window)!.Value, topRightChrome.Bounds.Size);
+        if (plusRect.Right > chromeRect.Left + 0.5)
+            throw new InvalidOperationException($"RightPaneTabBar '+' button ({plusRect.Right:F1}) must not overlap TopRightChromeCluster ({chromeRect.Left:F1}).");
+        var expandedApprovalBtn = window.FindControl<Button>("ExpandedApprovalStatusButton")!;
+        var expandedClarificationBtn = window.FindControl<Button>("ExpandedClarificationStatusButton")!;
+        if (expandedApprovalBtn.IsVisible || expandedClarificationBtn.IsVisible)
+            throw new InvalidOperationException("Expanded approval/clarification attention pills must stay hidden when no pending items exist.");
+
+        // 双击左/中/右标题栏空白区域可最大化与还原窗口，双击交互按钮不触发最大化。
+        void DoubleClickWindowPoint(Point pt)
+        {
+            window.MouseMove(pt);
+            window.MouseDown(pt, MouseButton.Left);
+            window.MouseUp(pt, MouseButton.Left);
+            window.MouseDown(pt, MouseButton.Left);
+            window.MouseUp(pt, MouseButton.Left);
+            Dispatcher.UIThread.RunJobs();
+        }
+        var centerBlankPt = centerTitleBar.TranslatePoint(new Point(centerTitleBar.Bounds.Width * 0.55, centerTitleBar.Bounds.Height / 2.0), window)!.Value;
+        DoubleClickWindowPoint(centerBlankPt);
+        if (window.WindowState != WindowState.Maximized
+            || titleBarMaxIcon.IsVisible || !titleBarRestoreIcon.IsVisible
+            || windowFrameBorder.CornerRadius != new CornerRadius(0))
+            throw new InvalidOperationException("Double-clicking CenterTitleBar blank area must maximize the window, swap to restore icon, and clear 5px outer corners.");
+        var leftBlankPt = leftTitleBar.TranslatePoint(new Point(leftTitleBar.Bounds.Width * 0.65, leftTitleBar.Bounds.Height / 2.0), window)!.Value;
+        var leftHit = window.InputHitTest(leftBlankPt);
+        DoubleClickWindowPoint(leftBlankPt);
+        if (window.WindowState != WindowState.Normal
+            || !titleBarMaxIcon.IsVisible || titleBarRestoreIcon.IsVisible
+            || windowFrameBorder.CornerRadius != new CornerRadius(5))
+            throw new InvalidOperationException($"Double-clicking LeftTitleBar blank area must restore the window (state={window.WindowState}, maxVis={titleBarMaxIcon.IsVisible}, restVis={titleBarRestoreIcon.IsVisible}, radius={windowFrameBorder.CornerRadius}, pt={leftBlankPt}, hit={leftHit?.GetType().Name}/{(leftHit as Control)?.Name}).");
+        var rightBlankPt = rightTitleBar.TranslatePoint(new Point(Math.Min(plusRect.Right + 24, chromeRect.Left - 8) - rightTitleBar.TranslatePoint(default, window)!.Value.X, rightTitleBar.Bounds.Height / 2.0), window)!.Value;
+        DoubleClickWindowPoint(rightBlankPt);
+        if (window.WindowState != WindowState.Maximized)
+            throw new InvalidOperationException("Double-clicking RightTitleBar trailing blank area must maximize the window.");
         window.WindowState = WindowState.Normal;
         Dispatcher.UIThread.RunJobs();
-        if (!titleBarMaxIcon.IsVisible || titleBarRestoreIcon.IsVisible)
-            throw new InvalidOperationException("Normal window must show the maximize icon instead of the restore icon.");
-        // 标题栏背景必须同时跟随浅/深色主题与配色方案切换。
+        // 双击交互按钮不得触发最大化。
+        var plusCenterPt = new Point(plusRect.Center.X, plusRect.Center.Y);
+        DoubleClickWindowPoint(plusCenterPt);
+        if (window.WindowState != WindowState.Normal)
+            throw new InvalidOperationException("Double-clicking the interactive '+' button must NOT maximize the window.");
+
+        // 标题栏主题色与配色方案切换校验（主窗体罩层 + 次级窗体 AppTitleBar）。
         var savedScheme = App.CurrentColorScheme;
         var savedTheme = Application.Current!.RequestedThemeVariant;
         try
@@ -1024,16 +1169,16 @@ partial class Program
             Application.Current.RequestedThemeVariant = ThemeVariant.Dark;
             App.SetColorScheme("Default");
             Dispatcher.UIThread.RunJobs();
-            var defaultDarkBg = (titleBarRoot.Background as ISolidColorBrush)?.Color;
+            var defaultDarkBg = (modalTitleBarShield.Background as ISolidColorBrush)?.Color;
             App.SetColorScheme("Tokyo");
             Dispatcher.UIThread.RunJobs();
-            var tokyoDarkBg = (titleBarRoot.Background as ISolidColorBrush)?.Color;
+            var tokyoDarkBg = (modalTitleBarShield.Background as ISolidColorBrush)?.Color;
             Application.Current.RequestedThemeVariant = ThemeVariant.Light;
             Dispatcher.UIThread.RunJobs();
-            var tokyoLightBg = (titleBarRoot.Background as ISolidColorBrush)?.Color;
+            var tokyoLightBg = (modalTitleBarShield.Background as ISolidColorBrush)?.Color;
             if (defaultDarkBg is null || tokyoDarkBg is null || tokyoLightBg is null
                 || defaultDarkBg == tokyoDarkBg || tokyoDarkBg == tokyoLightBg)
-                throw new InvalidOperationException($"AppTitleBar background must follow both theme and color palette switches (DefaultDark={defaultDarkBg}, TokyoDark={tokyoDarkBg}, TokyoLight={tokyoLightBg}).");
+                throw new InvalidOperationException($"Title bar background must follow both theme and color palette switches (DefaultDark={defaultDarkBg}, TokyoDark={tokyoDarkBg}, TokyoLight={tokyoLightBg}).");
         }
         finally
         {
@@ -1041,24 +1186,45 @@ partial class Program
             Application.Current.RequestedThemeVariant = savedTheme;
             Dispatcher.UIThread.RunJobs();
         }
-        // macOS 布局校验：隐藏右侧自绘按钮，保留系统默认标题栏高度（-1）与居中标题，确保原生红绿灯竖直居中且不与标题重叠。
+        // macOS 布局校验：隐藏右侧自绘按钮，保留系统默认标题栏高度（-1）并在最左端预留红绿灯避让区。
         try
         {
-            appTitleBar.IsMacOSLayoutOverride = true;
+            window.IsMacOSLayoutOverride = true;
             Dispatcher.UIThread.RunJobs();
-            var captionPanel = appTitleBar.FindControl<StackPanel>("TitleBarCaptionButtons")!;
-            var brandPanel = appTitleBar.FindControl<StackPanel>("TitleBarBrandPanel")!;
+            var captionPanel = window.FindControl<StackPanel>("TitleBarCaptionButtons")!;
+            var leftContentGrid = window.FindControl<Grid>("LeftTitleBarContentGrid")!;
             if (captionPanel.IsVisible
                 || Math.Abs(window.ExtendClientAreaTitleBarHeightHint - (-1)) > 0.01
-                || Math.Abs(appTitleBar.Height - Athena.UI.Controls.AppTitleBar.MacFallbackHeight) > 0.5
-                || brandPanel.HorizontalAlignment != Avalonia.Layout.HorizontalAlignment.Center
-                || brandPanel.Margin.Left < 70)
-                throw new InvalidOperationException("macOS layout must hide right caption buttons, use native titlebar height (-1), and center the title with traffic-light clearance.");
+                || leftContentGrid.Margin.Left < 70)
+                throw new InvalidOperationException("MainWindow macOS layout must hide right caption buttons, use native titlebar height (-1), and reserve traffic-light clearance.");
         }
         finally
         {
-            appTitleBar.IsMacOSLayoutOverride = null;
+            window.IsMacOSLayoutOverride = null;
             Dispatcher.UIThread.RunJobs();
+        }
+        // 次级窗口 AppTitleBar 校验（5px 圆角 + 双击最大化 + macOS 居中标题）。
+        {
+            var secondary = new Athena.UI.Views.ConfirmDialog();
+            secondary.Show();
+            Dispatcher.UIThread.RunJobs();
+            var dialogFrame = secondary.FindControl<Border>("WindowFrameBorder")!;
+            var dialogBar = secondary.GetVisualDescendants().OfType<Athena.UI.Controls.AppTitleBar>().Single();
+            if (dialogFrame.CornerRadius != new CornerRadius(5)
+                || !dialogBar.IsEffectivelyVisible
+                || Math.Abs(dialogBar.Bounds.Height - Athena.UI.Controls.AppTitleBar.StandardHeight) > 0.5
+                || dialogBar.GetVisualDescendants().OfType<Image>().Any())
+                throw new InvalidOperationException("Secondary windows must use 5px rounded WindowFrameBorder and 38px icon-free AppTitleBar.");
+            dialogBar.IsMacOSLayoutOverride = true;
+            Dispatcher.UIThread.RunJobs();
+            var secCaption = dialogBar.FindControl<StackPanel>("TitleBarCaptionButtons")!;
+            var secBrand = dialogBar.FindControl<StackPanel>("TitleBarBrandPanel")!;
+            if (secCaption.IsVisible
+                || Math.Abs(secondary.ExtendClientAreaTitleBarHeightHint - (-1)) > 0.01
+                || secBrand.HorizontalAlignment != Avalonia.Layout.HorizontalAlignment.Center
+                || secBrand.Margin.Left < 70)
+                throw new InvalidOperationException("Secondary AppTitleBar macOS layout must hide right caption buttons and center the title with traffic-light clearance.");
+            secondary.Close();
         }
         var themeToggleButton = window.FindControl<Button>("ThemeToggleButton")
                                 ?? throw new InvalidOperationException("The theme command was not moved into the shell footer.");
@@ -1073,13 +1239,13 @@ partial class Program
             throw new InvalidOperationException("Theme and settings must share the shell footer row with the global conversation button.");
         Button globalConversationButtonForFooter() => window.FindControl<Button>("GlobalConversationButton")
                                                      ?? throw new InvalidOperationException("Global conversation command was not created.");
-        // 没有宿主注入命令（设计器、单独挂载）时按钮必须隐藏，而不是留一个点了没反应的按钮。
+        // 没有宿主注入命令（设计器、单独挂载）时，折叠态左栏展开按钮必须隐藏。
         var standaloneConversationView = new MainConversationView();
         var standaloneWindow = new Window { Content = standaloneConversationView, Width = 600, Height = 400 };
         standaloneWindow.Show();
         Dispatcher.UIThread.RunJobs();
-        if (standaloneConversationView.FindControl<Button>("RightPanelToggleButton") is { IsVisible: true })
-            throw new InvalidOperationException("Without an injected command the right panel toggle must be hidden.");
+        if (standaloneConversationView.FindControl<StackPanel>("CollapsedLeftBrandInCenter") is { IsVisible: true })
+            throw new InvalidOperationException("Without ShowCollapsedLeftBrand, the center title bar collapsed brand slot must stay hidden.");
         standaloneWindow.Close();
         // Linux 系统标题栏跟随主题：Avalonia 的 X11 SetFrameThemeVariant 是空函数，_GTK_THEME_VARIANT 由我们写。
         if (Athena.UI.Services.Platform.LinuxWindowFrameTheme.ToGtkThemeVariant(ThemeVariant.Dark) != "dark"
@@ -2630,22 +2796,6 @@ partial class Program
         return baseValue.HasValue ? baseValue.Value : visual.Opacity;
     }
 
-    // 断言切页淡入真的跑了，并把它推到落定。
-    // 谓词里显式推帧：无头平台的渲染计时器不会自己走针，不推就永远停在第一个关键帧。
-    static void SettleUtilityTabFade(Window window, string tabName)
-    {
-        var page = window.GetVisualDescendants().OfType<Control>()
-            .FirstOrDefault(c => c.Classes.Contains("utility-tab-page"));
-        if (page == null)
-            throw new InvalidOperationException($"The {tabName} tab content must carry the utility-tab-page class that the fade-in targets.");
-        if (page.Opacity > 0.95)
-            throw new InvalidOperationException($"Switching to the {tabName} tab must start a fade from transparent; opacity was already {page.Opacity:F2}, so OnUtilityTabSelectionChanged never ran.");
-        PumpUntil(
-            () => { AvaloniaHeadlessPlatform.ForceRenderTimerTick(); return page.Opacity >= 0.99; },
-            5000,
-            $"The {tabName} tab fade never reached full opacity; the panel would stay dimmed.");
-    }
-
     // 游戏模式的关系账本（第三轮）：每个用例自己的根下一份，不碰真的 AthenaData。
     static PolisRelationStore HeadlessRelations(string root) => new(Path.Combine(root, "AthenaData", "Game", "relations.json"), Log.Logger);
 
@@ -2900,8 +3050,10 @@ partial class Program
         {
             var pane = window.FindControl<EmbeddedBrowserView>("EmbeddedBrowserPane")!;
             var conversationView = window.FindControl<MainConversationView>("MainConversationView")!;
-            var opener = conversationView.FindControl<Button>("RevealBrowserButton")!;
-            var close = pane.FindControl<Button>("CloseBrowserButton")!;
+            var rightTabBar = window.FindControl<Athena.UI.Controls.RightPaneTabBar>("RightPaneTabBar")!;
+            var launcherView = window.FindControl<RightPaneLauncherView>("RightPaneLauncher")!;
+            var expandRightBtn = window.FindControl<Button>("RightPanelExpandButton")!;
+            var rightToggleBtn = window.FindControl<Button>("RightPanelToggleButton")!;
             var surface = pane.FindControl<Border>("BrowserSurface")!;
             var cefHost = pane.FindControl<CefBrowserHostControl>("CefHost")!;
             var notice = pane.FindControl<Border>("BrowserNotice")!;
@@ -2938,20 +3090,20 @@ partial class Program
             var linkedPage = new Uri("https://example.org/");
             chat.OpenMarkdownLinkInSystemBrowserCommand.Execute(linkedPage);
             chat.OpenMarkdownLinkInSystemBrowserCommand.Execute(new Uri("file:///tmp/athena-browser-test"));
-            if (external.LastAddress != linkedPage.AbsoluteUri || shell.ShowEmbeddedBrowser)
+            if (external.LastAddress != linkedPage.AbsoluteUri || shell.RightPane.ShowBrowserContent)
                 throw new InvalidOperationException("Only the explicit HTTP(S) action should open a system browser.");
-            opener.Command!.Execute(null);
+            browser.RevealCommand.Execute(null);
             PumpUntil(() => pane.IsVisible && pane.PreviewEnabled && !config.MainLayout.RightPanelCollapsed);
             // Initial reveal with no custom homepage must select a blank new tab immediately (never an empty tab strip)
             PumpUntil(() => browser.Tabs.Count == 1 && browser.Tabs[0].IsActive && !browser.Tabs[0].HasNavigableUrl
                 && !browser.HasLivePage && !cefHost.IsVisible);
-            close.Command!.Execute(null);
+            browser.CloseCommand.Execute(null);
             PumpUntil(() => !pane.IsVisible && !pane.PreviewEnabled && !config.MainLayout.RightPanelCollapsed);
-            Console.WriteLine("[PASS] The conversation opens the browser tool and closing it restores the right tools");
+            Console.WriteLine("[PASS] The conversation opens the browser tool and closing it parks the browser surface");
 
             // === Phase 2 UI regression suite (runs on every headless test pass without launching CEF) ===
             {
-                // 0. User address normalization (omitted scheme -> https://, local/loopback/private IP -> http://, unsafe schemes rejected)
+                // 0. User address normalization & search-engine resolution
                 (string Input, string? Expected)[] addressCases =
                 [
                     ("github.com", "https://github.com/"),
@@ -2994,44 +3146,54 @@ partial class Program
                             throw new InvalidOperationException($"Address '{raw}' expected '{expected}', got ok={ok}, '{normalized?.AbsoluteUri}'.");
                     }
                 }
+                if (!EmbeddedBrowser.TryResolveAddressOrSearch("avalonia 12", BrowserSearchEngine.Bing, out var bingUri, out var isSearchBing)
+                    || !isSearchBing || !bingUri.AbsoluteUri.StartsWith("https://www.bing.com/search?q=", StringComparison.Ordinal)
+                    || !EmbeddedBrowser.TryResolveAddressOrSearch("avalonia 12", BrowserSearchEngine.Baidu, out var baiduUri, out _)
+                    || !baiduUri.AbsoluteUri.StartsWith("https://www.baidu.com/s?wd=", StringComparison.Ordinal)
+                    || !EmbeddedBrowser.TryResolveAddressOrSearch("avalonia 12", BrowserSearchEngine.Google, out var googleUri, out _)
+                    || !googleUri.AbsoluteUri.StartsWith("https://www.google.com/search?q=", StringComparison.Ordinal)
+                    || EmbeddedBrowser.TryResolveAddressOrSearch("javascript:alert(1)", BrowserSearchEngine.Bing, out _, out _))
+                    throw new InvalidOperationException("TryResolveAddressOrSearch did not produce the expected search URLs or reject unsafe schemes.");
 
-                var tabsControl = pane.FindControl<ItemsControl>("BrowserTabsControl")!;
-                var tabScroller = pane.FindControl<ScrollViewer>("TabStripScrollViewer")!;
-                var newTabBtn = pane.FindControl<Button>("NewTabButton")!;
-                var toggleFullViewBtn = pane.FindControl<Button>("ToggleFullViewButton")!;
-                var fullViewLeading = pane.FindControl<StackPanel>("FullViewLeadingTabs")!;
-                var mainChatTabBtn = pane.FindControl<Button>("MainConversationTabButton")!;
-                var restoreSplitBtn = pane.FindControl<Button>("RestoreSplitViewButton")!;
+                var tabsControl = rightTabBar.FindControl<ItemsControl>("UnifiedTabsControl")!;
+                var tabScroller = rightTabBar.FindControl<ScrollViewer>("TabStripScrollViewer")!;
+                var openLauncherBtn = rightTabBar.FindControl<Button>("OpenLauncherButton")!;
                 var conversationPanel = window.FindControl<Border>("ConversationPanel")!;
                 var rightPanelGrid = window.FindControl<Grid>("RightPanelGrid")!;
                 var rightSplitter = window.FindControl<GridSplitter>("RightSideSplitter")!;
                 var shellGrid = window.FindControl<Grid>("MainShellGrid")!;
 
                 config.MainLayout.RightWidth = 420;
-                opener.Command!.Execute(null);
+                browser.RevealCommand.Execute(null);
                 PumpUntil(() => pane.IsVisible && pane.PreviewEnabled && !config.MainLayout.RightPanelCollapsed);
                 AssertEveryIconResolved(window);
 
-                // Clicking '+' without a custom homepage opens a second blank tab immediately; closing all tabs via the real ContextMenu closes the browser pane
-                newTabBtn.Command!.Execute(null);
+                // Clicking '+' in unified right tab bar opens the custom Launcher view (highlighting '+') and parks CEF
+                openLauncherBtn.Command!.Execute(null);
+                PumpUntil(() => launcherView.IsVisible && !pane.IsVisible && !pane.PreviewEnabled && openLauncherBtn.Classes.Contains("active"));
+
+                // Adding a second blank browser tab and closing all via the unified tab ContextMenu closes all browser tabs and returns to Launcher
+                browser.RevealCommand.Execute(null);
+                PumpUntil(() => pane.IsVisible && browser.Tabs.Count == 1);
+                browser.NewTabCommand.Execute(null);
                 PumpUntil(() => browser.Tabs.Count == 2 && browser.Tabs[1].IsActive && !browser.HasLivePage);
                 using (window.CaptureRenderedFrame()) { }
                 var initialBlankBorders = tabsControl.GetVisualDescendants().OfType<Border>()
-                    .Where(b => b.Classes.Contains("browser-tab")).ToArray();
+                    .Where(b => b.Classes.Contains("right-pane-tab")).ToArray();
                 if (initialBlankBorders.Length != 2)
-                    throw new InvalidOperationException($"Expected 2 blank tab borders, found {initialBlankBorders.Length}.");
+                    throw new InvalidOperationException($"Expected 2 blank tab borders in RightPaneTabBar, found {initialBlankBorders.Length}.");
                 var blankMenu = initialBlankBorders[0].ContextMenu
-                    ?? throw new InvalidOperationException("Blank browser tab must define a ContextMenu.");
+                    ?? throw new InvalidOperationException("Unified right-pane tab must define a ContextMenu.");
                 blankMenu.Open(initialBlankBorders[0]);
                 Dispatcher.UIThread.RunJobs();
                 if (!blankMenu.IsOpen)
-                    throw new InvalidOperationException("Blank browser tab ContextMenu failed to open.");
-                var blankMenuItems = blankMenu.Items.OfType<MenuItem>().ToArray();
+                    throw new InvalidOperationException("Unified browser tab ContextMenu failed to open.");
+                var blankMenuItems = blankMenu.Items.OfType<MenuItem>().Where(i => i.IsVisible).ToArray();
                 if (blankMenuItems.Length != 7 || blankMenuItems.Any(item => item.Command is null))
-                    throw new InvalidOperationException("All 7 browser tab ContextMenu items must resolve non-null Commands when opened.");
-                var closeAllHeader = localization.GetString("Browser.Tab.CloseAll", "Close all tabs");
+                    throw new InvalidOperationException($"All 7 visible browser tab ContextMenu items must resolve non-null Commands, got {blankMenuItems.Length}.");
+                var closeAllHeader = localization.GetString("RightPane.Tab.CloseAll", "Close all tabs");
                 var closeAllItem = blankMenuItems.FirstOrDefault(item => string.Equals(item.Header?.ToString(), closeAllHeader, StringComparison.Ordinal))
-                    ?? throw new InvalidOperationException("Could not find 'Close all tabs' item in blank tab ContextMenu.");
+                    ?? throw new InvalidOperationException("Could not find 'Close all tabs' item in unified tab ContextMenu.");
                 var closeAllTop = TopLevel.GetTopLevel(closeAllItem)
                     ?? throw new InvalidOperationException("Opened ContextMenu item must belong to a TopLevel.");
                 using (window.CaptureRenderedFrame()) { }
@@ -3041,11 +3203,10 @@ partial class Program
                 closeAllTop.MouseDown(closeAllPt, MouseButton.Left);
                 closeAllTop.MouseUp(closeAllPt, MouseButton.Left);
                 Dispatcher.UIThread.RunJobs();
-                PumpUntil(() => browser.Tabs.Count == 0 && !browser.IsOpen && !pane.IsVisible && !browser.IsFullView,
-                    5000, "Clicking 'Close all tabs' in a blank tab's ContextMenu must close all tabs and hide the browser pane.");
+                PumpUntil(() => browser.Tabs.Count == 0 && !browser.IsOpen && !pane.IsVisible && launcherView.IsVisible,
+                    5000, "Clicking 'Close all tabs' in a unified browser tab's ContextMenu must close all tabs and return to the Launcher view.");
 
                 // Reopening after closing with a custom bare-domain homepage selects a tab targeting that homepage
-                // (use an isolated unstaged browser instance so no background CEF launch races with the synthetic tab suite)
                 var homeConfig = new AppConfig();
                 homeConfig.EmbeddedBrowser.HomePage = "example.org";
                 var homeConfigService = new HeadlessConfigService(homeConfig);
@@ -3056,19 +3217,19 @@ partial class Program
                 PumpUntil(() => homeBrowser.IsOpen && homeBrowser.Tabs.Count == 1 && homeBrowser.Tabs[0].IsActive
                     && homeBrowser.Address == "https://example.org/");
                 PumpForCompletion(homeHost.DisposeAsync().AsTask(), "disposing isolated homepage test host");
-                Console.WriteLine("[PASS] Initial browser open selects a blank or custom-homepage tab, and user address normalization supports omitted schemes");
+                Console.WriteLine("[PASS] Unified '+' launcher, blank/custom homepage reveal, and address/search resolution work cleanly");
 
-                // 1. Unified horizontal tabs (normal + task badge), only single close button on tab body
+                // 1. Unified horizontal tabs in RightTitleBar (normal + task badge), only single close button on tab body
                 var t1 = host.AddTestTab("t1", new Uri("https://one.example/docs"), "Docs");
                 var t2 = host.AddTestTab("t2", new Uri("https://two.example/task"), "Task Runner", task: true);
                 var t3 = host.AddTestTab("t3", new Uri("https://three.example/news"), "News");
                 var t4 = host.AddTestTab("t4", EmbeddedBrowser.Blank, "");
-                opener.Command!.Execute(null);
-                PumpUntil(() => pane.IsVisible && browser.Tabs.Count == 4);
+                browser.RevealCommand.Execute(null);
+                PumpUntil(() => pane.IsVisible && browser.Tabs.Count == 4 && shell.RightPane.Tabs.Count == 4);
                 using (window.CaptureRenderedFrame()) { }
 
                 Border[] GetTabBorders() => tabsControl.GetVisualDescendants().OfType<Border>()
-                    .Where(b => b.Classes.Contains("browser-tab")).ToArray();
+                    .Where(b => b.Classes.Contains("right-pane-tab")).ToArray();
 
                 var tabBorders = GetTabBorders();
                 if (tabBorders.Length != 4)
@@ -3076,25 +3237,29 @@ partial class Program
                 for (var i = 0; i < tabBorders.Length; i++)
                 {
                     var btns = tabBorders[i].GetVisualDescendants().OfType<Button>().ToArray();
-                    if (btns.Length != 1 || !btns[0].Classes.Contains("browser-tab-close"))
-                        throw new InvalidOperationException("Each browser tab body must expose only the single close button.");
+                    if (btns.Length != 1 || !btns[0].Classes.Contains("right-tab-close"))
+                        throw new InvalidOperationException("Each unified tab body must expose only the single close button.");
                     if (i > 0)
                     {
-                        var prevPt = tabBorders[i - 1].TranslatePoint(new Point(0, 0), pane)!.Value;
-                        var currPt = tabBorders[i].TranslatePoint(new Point(0, 0), pane)!.Value;
+                        var prevPt = tabBorders[i - 1].TranslatePoint(new Point(0, 0), rightTabBar)!.Value;
+                        var currPt = tabBorders[i].TranslatePoint(new Point(0, 0), rightTabBar)!.Value;
                         if (currPt.X <= prevPt.X)
-                            throw new InvalidOperationException("Browser tabs must be laid out side-by-side horizontally.");
+                            throw new InvalidOperationException("Unified tabs must be laid out side-by-side horizontally.");
                     }
                 }
                 if (browser.Tabs[1].TabIconKey != "AthenaIconComputerUse" || browser.Tabs[0].TabIconKey != "AthenaIconFileWeb")
                     throw new InvalidOperationException("Task tabs must display the dedicated Computer Use badge icon.");
 
-                // 2. ContextMenu 7 actions: mute/unmute, open external, copy URL, close right, close others, close all
+                // 2. ContextMenu 7 visible browser actions: mute/unmute, open external, copy URL, close right, close others, close all
                 var firstMenu = tabBorders[0].ContextMenu
-                    ?? throw new InvalidOperationException("Browser tab must define a ContextMenu.");
-                var menuItems = firstMenu.Items.OfType<MenuItem>().ToArray();
+                    ?? throw new InvalidOperationException("Unified tab must define a ContextMenu.");
+                firstMenu.Open(tabBorders[0]);
+                Dispatcher.UIThread.RunJobs();
+                var menuItems = firstMenu.Items.OfType<MenuItem>().Where(i => i.IsVisible).ToArray();
+                firstMenu.Close();
+                Dispatcher.UIThread.RunJobs();
                 if (menuItems.Length != 7)
-                    throw new InvalidOperationException($"Expected 7 context menu actions on a tab, found {menuItems.Length}.");
+                    throw new InvalidOperationException($"Expected 7 visible browser context menu actions on a tab, found {menuItems.Length}.");
 
                 var vmTab1 = browser.Tabs[0];
                 var vmTab4 = browser.Tabs[3];
@@ -3114,7 +3279,7 @@ partial class Program
                 if (copiedUrl != t1.Address.AbsoluteUri)
                     throw new InvalidOperationException("Tab context menu Copy URL must write the tab URL to the clipboard.");
 
-                // 3. Pointer drag-reorder across tabs (ensure t1 is visible inside the tab viewport first)
+                // 3. Pointer drag-reorder across unified tabs (ensure t1 is visible inside the tab viewport first)
                 host.Select(t1);
                 PumpUntil(() => browser.ActivePage?.Id == "t1");
                 tabScroller.Offset = new Vector(0, 0);
@@ -3149,102 +3314,78 @@ partial class Program
 
                 PumpForCompletion(browser.Tabs[0].CloseAllCommand.ExecuteAsync(null), "closing all tabs");
                 PumpUntil(() => browser.Tabs.Count == 0 && !browser.IsOpen && !pane.IsVisible && !browser.HasPage);
-                Console.WriteLine("[PASS] Horizontal tab bar supports task badges, 7-item context menu, mute, copy URL, drag reorder, and batch close");
+                Console.WriteLine("[PASS] Unified RightTitleBar tab strip supports task badges, 7-item context menu, mute, copy URL, drag reorder, and batch close");
 
-                // 4. Overflow right-edge fade + wheel horizontal scrolling + always-visible chrome buttons
+                // 4. Overflow right-edge fade + wheel horizontal scrolling + always-visible chrome buttons at narrow width (360px)
+                config.MainLayout.RightWidth = 360;
                 for (var i = 1; i <= 7; i++)
                     host.AddTestTab($"o{i}", new Uri($"https://site{i}.example/"), $"Long Tab Title Number {i}");
-                opener.Command!.Execute(null);
+                browser.RevealCommand.Execute(null);
                 PumpUntil(() => pane.IsVisible && browser.Tabs.Count == 7);
                 host.Select(host.AllTabs()[0]);
                 PumpUntil(() => browser.ActivePage?.Id == "o1");
                 tabScroller.Offset = new Vector(0, 0);
                 using (window.CaptureRenderedFrame()) { }
-                PumpUntil(() => tabScroller.Extent.Width > tabScroller.Viewport.Width + 1 && pane.IsRightTabEdgeFaded,
+                PumpUntil(() => tabScroller.Extent.Width > tabScroller.Viewport.Width + 1 && rightTabBar.IsRightTabEdgeFaded,
                     5000, "Narrow right pane with overflowing tabs must activate right-edge opacity fade.");
                 if (tabScroller.OpacityMask is not LinearGradientBrush)
                     throw new InvalidOperationException("Overflow fade must use a LinearGradientBrush OpacityMask.");
 
-                var newTabRect = new Rect(newTabBtn.TranslatePoint(new Point(0, 0), pane)!.Value, newTabBtn.Bounds.Size);
-                var fullBtnRect = new Rect(toggleFullViewBtn.TranslatePoint(new Point(0, 0), pane)!.Value, toggleFullViewBtn.Bounds.Size);
-                var closeBtnRect = new Rect(close.TranslatePoint(new Point(0, 0), pane)!.Value, close.Bounds.Size);
-                if (newTabRect.Right > pane.Bounds.Width || fullBtnRect.Right > pane.Bounds.Width || closeBtnRect.Right > pane.Bounds.Width)
-                    throw new InvalidOperationException("New tab, full-view toggle, and close buttons must remain visible when tabs overflow.");
+                var plusBtnRect = new Rect(openLauncherBtn.TranslatePoint(default, window)!.Value, openLauncherBtn.Bounds.Size);
+                var expandBtnRect = new Rect(expandRightBtn.TranslatePoint(default, window)!.Value, expandRightBtn.Bounds.Size);
+                var toggleRightRect = new Rect(rightToggleBtn.TranslatePoint(default, window)!.Value, rightToggleBtn.Bounds.Size);
+                if (plusBtnRect.Right > expandBtnRect.Left + 0.5 || expandBtnRect.Right > toggleRightRect.Left + 0.5 || toggleRightRect.Right > window.Bounds.Width)
+                    throw new InvalidOperationException("Overflowing right title bar tabs must keep '+', expand, and right-sidebar toggle cleanly separated with zero overlap.");
 
                 var scrollerCenter = tabScroller.TranslatePoint(new Point(tabScroller.Bounds.Width / 2, tabScroller.Bounds.Height / 2), window)!.Value;
                 window.MouseWheel(scrollerCenter, new Vector(0, -3));
-                PumpUntil(() => tabScroller.Offset.X > 0 && pane.IsLeftTabEdgeFaded,
+                PumpUntil(() => tabScroller.Offset.X > 0 && rightTabBar.IsLeftTabEdgeFaded,
                     5000, "Vertical mouse wheel over the tab strip must scroll tabs horizontally and fade the left edge.");
                 tabScroller.Offset = new Vector(Math.Max(0, tabScroller.Extent.Width - tabScroller.Viewport.Width), 0);
                 using (window.CaptureRenderedFrame()) { }
-                PumpUntil(() => !pane.IsRightTabEdgeFaded && pane.IsLeftTabEdgeFaded,
+                PumpUntil(() => !rightTabBar.IsRightTabEdgeFaded && rightTabBar.IsLeftTabEdgeFaded,
                     5000, "Scrolling to the rightmost tab must clear the right-edge fade.");
-                Console.WriteLine("[PASS] Narrow tab strip keeps chrome visible, applies OpacityMask edge fade, and scrolls horizontally on wheel");
+                Console.WriteLine("[PASS] Narrow unified tab strip keeps '+' and top-right chrome visible, applies OpacityMask edge fade, and scrolls horizontally on wheel");
 
-                // 5. Full view, fixed Main Conversation tab, and '>' split restore button
+                // 5. Generalized right-pane expand (center + right) + switching to non-browser tab parks CEF
                 var splitRightWidth = rightPanelGrid.Bounds.Width;
-                var splitChatWidth = conversationPanel.Bounds.Width;
-                toggleFullViewBtn.Command!.Execute(null);
-                PumpUntil(() => browser.IsFullView && shell.IsBrowserFullView && !rightSplitter.IsVisible && !conversationPanel.IsVisible
-                    && Grid.GetColumn(rightPanelGrid) == 2 && fullViewLeading.IsVisible && mainChatTabBtn.IsVisible && restoreSplitBtn.IsVisible);
+                expandRightBtn.Command!.Execute(null);
+                PumpUntil(() => shell.IsRightPanelExpanded && !rightSplitter.IsVisible && !conversationPanel.IsVisible
+                    && Grid.GetColumn(rightPanelGrid) == 2);
                 using (window.CaptureRenderedFrame()) { }
-                if (browser.FullViewToggleIconKey != "AthenaIconBrowserExitFullView"
+                if (shell.RightPanelExpandIconKey != "AthenaIconBrowserExitFullView"
                     || rightPanelGrid.Bounds.Width <= splitRightWidth + 250)
-                    throw new InvalidOperationException("Full view must expand the browser across the center + right columns.");
-                var mainTabPos = mainChatTabBtn.TranslatePoint(new Point(0, 0), pane)!.Value;
-                var restorePos = restoreSplitBtn.TranslatePoint(new Point(0, 0), pane)!.Value;
-                var firstWebTabPos = tabScroller.TranslatePoint(new Point(0, 0), pane)!.Value;
-                if (!(mainTabPos.X < restorePos.X && restorePos.X < firstWebTabPos.X))
-                    throw new InvalidOperationException("Restore split (>) button must sit between the fixed Main Conversation tab and web tabs.");
+                    throw new InvalidOperationException("Expanding the right workspace must widen it across the center + right columns.");
 
-                // Click fixed Main Conversation tab
-                mainChatTabBtn.Command!.Execute(null);
-                PumpUntil(() => browser.IsConversationTabSelected && shell.IsFullViewConversationSelected
-                    && !pane.PreviewEnabled && conversationPanel.IsVisible
-                    && Grid.GetRow(conversationPanel) == 1 && Grid.GetRowSpan(rightPanelGrid) == 1);
+                // Switch to Logs tab while expanded -> CEF parks cleanly (!PreviewEnabled) while staying expanded
+                shell.RightPane.OpenLogsTabCommand.Execute(null);
+                PumpUntil(() => shell.RightPane.ShowLogsContent && !pane.PreviewEnabled && shell.IsRightPanelExpanded);
+
+                // Click a visible web tab to return to expanded browser view
                 using (window.CaptureRenderedFrame()) { }
-                if (pane.Bounds.Height > 80 || conversationPanel.Bounds.Width <= splitChatWidth + 200)
-                    throw new InvalidOperationException("Selecting the Main Conversation tab in full view must keep only the top tab bar and expand chat full-width.");
-
-                // Click a visible web tab to return to full-width browser view
                 tabScroller.Offset = new Vector(0, 0);
                 using (window.CaptureRenderedFrame()) { }
                 var visibleTab = GetTabBorders()[0];
                 var tabClickPt = visibleTab.TranslatePoint(new Point(visibleTab.Bounds.Width * 0.4, visibleTab.Bounds.Height / 2), window)!.Value;
                 window.MouseDown(tabClickPt, MouseButton.Left);
                 window.MouseUp(tabClickPt, MouseButton.Left);
-                PumpUntil(() => !browser.IsConversationTabSelected && pane.PreviewEnabled && !conversationPanel.IsVisible);
+                PumpUntil(() => shell.RightPane.ShowBrowserContent && pane.PreviewEnabled && !conversationPanel.IsVisible);
 
-                // Click '>' restore split button
-                restoreSplitBtn.Command!.Execute(null);
-                PumpUntil(() => !browser.IsFullView && rightSplitter.IsVisible && conversationPanel.IsVisible
+                // Restore split via top-right expand/restore button
+                expandRightBtn.Command!.Execute(null);
+                PumpUntil(() => !shell.IsRightPanelExpanded && rightSplitter.IsVisible && conversationPanel.IsVisible
                     && Grid.GetColumn(rightPanelGrid) == 4 && pane.PreviewEnabled);
 
-                // Closing all tabs while in Full View (web active) must exit full view and close the browser pane
-                toggleFullViewBtn.Command!.Execute(null);
-                PumpUntil(() => shell.IsBrowserFullView && !rightSplitter.IsVisible && !conversationPanel.IsVisible);
-                PumpForCompletion(browser.CloseAllTabsAsync(), "closing all tabs in full view (web)");
-                PumpUntil(() => browser.Tabs.Count == 0 && !browser.IsOpen && !browser.IsFullView
-                    && !shell.IsBrowserFullView && !pane.IsVisible && rightSplitter.IsVisible
-                    && conversationPanel.IsVisible && Grid.GetColumn(rightPanelGrid) == 4);
-
-                // Closing the last tab while on the Full View Main Conversation tab must also exit full view and restore split
-                host.AddTestTab("fv-last", new Uri("https://last.example/"), "Last Tab");
-                opener.Command!.Execute(null);
-                PumpUntil(() => pane.IsVisible && browser.Tabs.Count == 1);
-                toggleFullViewBtn.Command!.Execute(null);
-                PumpUntil(() => shell.IsBrowserFullView);
-                mainChatTabBtn.Command!.Execute(null);
-                PumpUntil(() => shell.IsFullViewConversationSelected && Grid.GetRow(conversationPanel) == 1);
-                PumpForCompletion(browser.Tabs[0].CloseCommand.ExecuteAsync(null), "closing last tab while viewing Main Conversation in full view");
-                PumpUntil(() => browser.Tabs.Count == 0 && !browser.IsOpen && !browser.IsFullView
-                    && !browser.IsConversationTabSelected && !pane.IsVisible && rightSplitter.IsVisible
-                    && conversationPanel.IsVisible && Grid.GetRow(conversationPanel) == 0 && Grid.GetRowSpan(conversationPanel) == 2);
+                // Clean Logs tab & test zoom controls
+                var logsTab = shell.RightPane.Tabs.Single(t => t.Kind == RightPaneTabKind.Logs);
+                PumpForCompletion(shell.RightPane.CloseTabAsync(logsTab), "closing temporary logs tab");
+                PumpForCompletion(browser.CloseAllTabsAsync(), "closing overflow tabs before zoom check");
+                PumpUntil(() => browser.Tabs.Count == 0 && !browser.IsOpen);
 
                 // Re-open with two live test tabs for zoom indicator assertions, then leave one blank tab for splitter overscroll
                 var z1 = host.AddTestTab("z1", new Uri("https://zoom-a.example/"), "Zoom A");
                 var z2 = host.AddTestTab("z2", new Uri("https://zoom-b.example/"), "Zoom B");
-                opener.Command!.Execute(null);
+                browser.RevealCommand.Execute(null);
                 PumpUntil(() => pane.IsVisible && browser.Tabs.Count == 2);
                 host.Select(z1);
                 PumpUntil(() => browser.ActivePage?.Id == "z1");
@@ -3277,64 +3418,42 @@ partial class Program
                 Console.WriteLine("[PASS] Browser zoom indicator displays exact Chromium percentage, tracks per-tab zoom, and supports +/-/reset");
 
                 // Re-open with a tab for the splitter overscroll assertions below
-                opener.Command!.Execute(null);
+                browser.RevealCommand.Execute(null);
                 PumpUntil(() => pane.IsVisible && browser.Tabs.Count == 1);
-                Console.WriteLine("[PASS] Full view expands across center+right columns with fixed Main Conversation tab, '>' restore, and auto-close on empty tabs");
+                Console.WriteLine("[PASS] Generalized right-pane expand widens center+right columns and cleanly parks CEF on tab switch");
 
-                // 6. Splitter overscroll trigger (standard left-drag & swapped mirror right-drag) preserving RightWidth
+                // 6. Splitter overscroll trigger (>= 200 DIP left of 540px floor) enters generalized expanded state without corrupting saved RightWidth
                 config.MainLayout.RightWidth = 420;
                 using (window.CaptureRenderedFrame()) { }
                 var savedBeforeDrag = config.MainLayout.RightWidth;
                 var splitterPt = rightSplitter.TranslatePoint(new Point(rightSplitter.Bounds.Width / 2, rightSplitter.Bounds.Height / 2), window)!.Value;
                 var leftColWidth = shellGrid.ColumnDefinitions[0].ActualWidth;
                 var shellOriginX = shellGrid.TranslatePoint(new Point(0, 0), window)!.Value.X;
-                var belowThresholdLeftX = shellOriginX + leftColWidth + 5 + 540 - 72;
-                var triggerLeftX = shellOriginX + leftColWidth + 5 + 540 - (MainWindow.FullViewSplitterOverscrollThreshold + 16);
+                var belowThresholdLeftX = shellOriginX + leftColWidth + 1 + 540 - 72;
+                var triggerLeftX = shellOriginX + leftColWidth + 1 + 540 - (MainWindow.FullViewSplitterOverscrollThreshold + 16);
                 window.MouseDown(splitterPt, MouseButton.Left);
                 window.MouseMove(new Point(belowThresholdLeftX, splitterPt.Y), RawInputModifiers.LeftMouseButton);
                 using (window.CaptureRenderedFrame()) { }
-                if (shell.IsBrowserFullView)
-                    throw new InvalidOperationException("Dragging the right splitter only 72 DIP past the 540px floor must NOT trigger full view.");
+                if (shell.IsRightPanelExpanded)
+                    throw new InvalidOperationException("Dragging the right splitter only 72 DIP past the 540px floor must NOT trigger right-panel expand.");
                 window.MouseMove(new Point(triggerLeftX, splitterPt.Y), RawInputModifiers.LeftMouseButton);
-                PumpUntil(() => shell.IsBrowserFullView && !rightSplitter.IsVisible,
-                    5000, $"Dragging the right splitter >= {MainWindow.FullViewSplitterOverscrollThreshold} DIP past the 540px conversation floor must trigger full view.");
-                // Dragging back right must NOT exit full view
+                PumpUntil(() => shell.IsRightPanelExpanded && !rightSplitter.IsVisible,
+                    5000, $"Dragging the right splitter >= {MainWindow.FullViewSplitterOverscrollThreshold} DIP past the 540px conversation floor must trigger right-panel expand.");
+                // Dragging back right must NOT exit expanded state
                 window.MouseMove(new Point(splitterPt.X + 80, splitterPt.Y), RawInputModifiers.LeftMouseButton);
                 window.MouseUp(new Point(splitterPt.X + 80, splitterPt.Y), MouseButton.Left);
                 using (window.CaptureRenderedFrame()) { }
-                if (!shell.IsBrowserFullView)
-                    throw new InvalidOperationException("Dragging back right after full-view trigger must not restore split view.");
-                toggleFullViewBtn.Command!.Execute(null);
-                PumpUntil(() => !shell.IsBrowserFullView && rightSplitter.IsVisible);
+                if (!shell.IsRightPanelExpanded)
+                    throw new InvalidOperationException("Dragging back right after overscroll expand must not restore split view.");
+                expandRightBtn.Command!.Execute(null);
+                PumpUntil(() => !shell.IsRightPanelExpanded && rightSplitter.IsVisible);
                 if (Math.Abs(config.MainLayout.RightWidth - savedBeforeDrag) > 1)
-                    throw new InvalidOperationException($"Overscroll full-view trigger must preserve saved RightWidth ({savedBeforeDrag}), got {config.MainLayout.RightWidth}.");
+                    throw new InvalidOperationException($"Overscroll expand trigger must preserve saved RightWidth ({savedBeforeDrag}), got {config.MainLayout.RightWidth}.");
 
-                // Swapped mirror layout: overscroll to the right triggers full view
-                PumpForCompletion(shell.ToggleSidePanelsCommand.ExecuteAsync(null), "swapping side panels for mirror overscroll test");
-                PumpUntil(() => shell.IsSidePanelsSwapped && Grid.GetColumn(rightPanelGrid) == 0);
-                using (window.CaptureRenderedFrame()) { }
-                var mirrorSplitterPt = rightSplitter.TranslatePoint(new Point(rightSplitter.Bounds.Width / 2, rightSplitter.Bounds.Height / 2), window)!.Value;
-                var mirrorLeftSessionWidth = shellGrid.ColumnDefinitions[4].ActualWidth;
-                var belowThresholdRightX = shellOriginX + shellGrid.Bounds.Width - mirrorLeftSessionWidth - 5 - 540 + 72;
-                var triggerRightX = shellOriginX + shellGrid.Bounds.Width - mirrorLeftSessionWidth - 5 - 540 + (MainWindow.FullViewSplitterOverscrollThreshold + 16);
-                window.MouseDown(mirrorSplitterPt, MouseButton.Left);
-                window.MouseMove(new Point(belowThresholdRightX, mirrorSplitterPt.Y), RawInputModifiers.LeftMouseButton);
-                using (window.CaptureRenderedFrame()) { }
-                if (shell.IsBrowserFullView)
-                    throw new InvalidOperationException("Swapped mirror layout must NOT trigger full view at only 72 DIP overscroll.");
-                window.MouseMove(new Point(triggerRightX, mirrorSplitterPt.Y), RawInputModifiers.LeftMouseButton);
-                PumpUntil(() => shell.IsBrowserFullView && !rightSplitter.IsVisible,
-                    5000, $"Swapped mirror layout must trigger full view when dragging the browser splitter >= {MainWindow.FullViewSplitterOverscrollThreshold} DIP to the right.");
-                window.MouseUp(new Point(triggerRightX, mirrorSplitterPt.Y), MouseButton.Left);
-                restoreSplitBtn.Command!.Execute(null);
-                PumpUntil(() => !shell.IsBrowserFullView && rightSplitter.IsVisible);
-                PumpForCompletion(shell.ToggleSidePanelsCommand.ExecuteAsync(null), "restoring default side panel layout");
-                PumpUntil(() => !shell.IsSidePanelsSwapped && Grid.GetColumn(rightPanelGrid) == 4);
-
-                // Clean up synthetic tabs (automatically closes browser pane) before optional live CEF smoke
+                // Clean up synthetic tabs before optional live CEF smoke
                 PumpForCompletion(browser.CloseAllTabsAsync(), "cleaning synthetic browser tabs");
-                PumpUntil(() => browser.Tabs.Count == 0 && !pane.IsVisible && !browser.IsFullView);
-                Console.WriteLine("[PASS] Right splitter overscroll triggers full view in standard and swapped layouts without corrupting saved width");
+                PumpUntil(() => browser.Tabs.Count == 0 && !pane.IsVisible && !shell.IsRightPanelExpanded);
+                Console.WriteLine("[PASS] Right splitter overscroll triggers generalized expand without corrupting saved width");
             }
 
             if (!runChrome) return;
@@ -3354,7 +3473,7 @@ partial class Program
             models.Destination = destination.AbsoluteUri;
             // 1) Custom homepage (omitting http://) opens directly on initial reveal with real CEF
             config.EmbeddedBrowser.HomePage = $"127.0.0.1:{site.Port}/browse";
-            opener.Command!.Execute(null);
+            browser.RevealCommand.Execute(null);
             PumpUntil(() => pane.IsVisible && browser.Tabs.Count == 1 && browser.HasLivePage
                 && browser.Address == manualPage.AbsoluteUri,
                 15000, "Initial browser reveal with a custom homepage must open it directly in place.");
@@ -3364,7 +3483,7 @@ partial class Program
             PumpUntil(() => browser.Tabs.Count == 0 && !browser.IsOpen && !pane.IsVisible);
 
             // 2) Bare address (without http://) in address bar promotes the initial blank tab in place on real CEF
-            opener.Command!.Execute(null);
+            browser.RevealCommand.Execute(null);
             PumpUntil(() => pane.IsVisible && browser.Tabs.Count == 1 && !browser.HasLivePage);
             browser.Address = $"127.0.0.1:{site.Port}/browse";
             PumpForCompletion(browser.NavigateCommand.ExecuteAsync(null), "navigating bare address without scheme on real CEF");
@@ -3490,9 +3609,9 @@ partial class Program
             }
             config.MainLayout.RightPanelCollapsed = true;
             PumpUntil(() => !pane.PreviewEnabled);
-            opener.Command!.Execute(null);
+            browser.RevealCommand.Execute(null);
             _ = WaitForFilledViewport();
-            close.Command!.Execute(null);
+            browser.CloseCommand.Execute(null);
             PumpUntil(() => !pane.PreviewEnabled);
             window.Width = 1440;
             window.Height = 850;
@@ -3510,29 +3629,27 @@ partial class Program
             Console.WriteLine("[PASS] Browser decisions use the configured retry count and accept usable action variants");
             Console.WriteLine("[PASS] Chrome sends sequential Chinese key events, selects the autocomplete choice, and retains it on blur");
 
-            opener.Command!.Execute(null);
+            browser.RevealCommand.Execute(null);
             PumpUntil(() => pane.PreviewEnabled && cefHost.IsVisible);
             browser.ActivePage = browser.Pages.Single(page => page.Id == browsing.Id);
             PumpUntil(() => ReferenceEquals(browser.CurrentPage, browsing));
             if (browsing.Id == taskPage.Id || browsing.Address != manualPage)
                 throw new InvalidOperationException("A task must keep its page separate from the user's browsing tab.");
 
-            // Live CEF full-view viewport resize -> Main Conversation tab pause -> web tab resume -> '>' split restore
+            // Live CEF generalized right-panel expand -> non-browser tab parks CEF -> web tab resume -> restore split
             var liveSplitSize = WaitForFilledViewport();
-            var liveToggleFullView = pane.FindControl<Button>("ToggleFullViewButton")!;
-            var liveMainChatTab = pane.FindControl<Button>("MainConversationTabButton")!;
-            var liveRestoreSplit = pane.FindControl<Button>("RestoreSplitViewButton")!;
-            liveToggleFullView.Command!.Execute(null);
-            PumpUntil(() => shell.IsBrowserFullView && surface.Bounds.Width > liveSplitSize.Width + 200);
+            expandRightBtn.Command!.Execute(null);
+            PumpUntil(() => shell.IsRightPanelExpanded && surface.Bounds.Width > liveSplitSize.Width + 200);
             var liveFullSize = WaitForFilledViewport();
             if (liveFullSize.Width <= liveSplitSize.Width + 200)
-                throw new InvalidOperationException($"Full view must widen the live CEF viewport ({liveSplitSize} -> {liveFullSize}).");
-            liveMainChatTab.Command!.Execute(null);
-            PumpUntil(() => shell.IsFullViewConversationSelected && !pane.PreviewEnabled);
-            browser.SelectTab(browser.Tabs.Single(t => t.Id == browsing.Id));
-            PumpUntil(() => !shell.IsFullViewConversationSelected && pane.PreviewEnabled);
-            liveRestoreSplit.Command!.Execute(null);
-            PumpUntil(() => !shell.IsBrowserFullView && surface.Bounds.Width < liveFullSize.Width - 200);
+                throw new InvalidOperationException($"Expanding right pane must widen the live CEF viewport ({liveSplitSize} -> {liveFullSize}).");
+            shell.RightPane.OpenLauncherCommand.Execute(null);
+            PumpUntil(() => shell.RightPane.ShowLauncherContent && !pane.PreviewEnabled);
+            var browsingUnifiedTab = shell.RightPane.Tabs.Single(t => t.BrowserTab?.Id == browsing.Id);
+            shell.RightPane.SelectTab(browsingUnifiedTab);
+            PumpUntil(() => shell.RightPane.ShowBrowserContent && pane.PreviewEnabled);
+            expandRightBtn.Command!.Execute(null);
+            PumpUntil(() => !shell.IsRightPanelExpanded && surface.Bounds.Width < liveFullSize.Width - 200);
             _ = WaitForFilledViewport();
             Console.WriteLine($"[PASS] CEF fills both tabs, re-observes after resizing {taskSize} to {resizedTask}, and completes in the hidden pane");
 
@@ -4697,8 +4814,9 @@ partial class Program
         {
             if (panel.Background is not ISolidColorBrush solid)
                 throw new InvalidOperationException("Shell panel background must be a SolidColorBrush.");
-            if (solid.Color != Color.Parse("#16161A"))
-                throw new InvalidOperationException($"Shell panel must use the dark background in Dark theme, got {solid.Color}.");
+            var expectedColor = panel.Classes.Contains("sidebar-panel") ? Color.Parse("#232429") : Color.Parse("#16161A");
+            if (solid.Color != expectedColor)
+                throw new InvalidOperationException($"Shell panel must use the dark background ({expectedColor}) in Dark theme, got {solid.Color}.");
         }
 
         // 透明度开启后颜色仍为深色，只是画笔透明度变化。
@@ -4707,9 +4825,10 @@ partial class Program
         foreach (var panel in panels)
         {
             var solid = (ISolidColorBrush)panel.Background!;
+            var expectedColor = panel.Classes.Contains("sidebar-panel") ? Color.Parse("#232429") : Color.Parse("#16161A");
             if (Math.Abs(solid.Opacity - 0.5) > 0.001)
                 throw new InvalidOperationException($"Dark panel background brush opacity must be 0.5, got {solid.Opacity}.");
-            if (solid.Color != Color.Parse("#16161A"))
+            if (solid.Color != expectedColor)
                 throw new InvalidOperationException($"Dark panel background color changed after transparency edit, got {solid.Color}.");
         }
         // 会话切换幕布用同一份底色，但不跟随透明度滑块——它的职责是挡住旧会话，
@@ -4894,16 +5013,18 @@ partial class Program
             Dispatcher.UIThread.RunJobs();
             foreach (var panel in panels)
             {
-                if (panel.Background is not ISolidColorBrush solid || solid.Color != Color.Parse("#FF151126"))
-                    throw new InvalidOperationException($"Shell panel must repaint to Cyberpunk dark after scheme switch, got {panel.Background}.");
+                var expected = panel.Classes.Contains("sidebar-panel") ? Color.Parse("#FF211936") : Color.Parse("#FF151126");
+                if (panel.Background is not ISolidColorBrush solid || solid.Color != expected)
+                    throw new InvalidOperationException($"Shell panel must repaint to Cyberpunk dark ({expected}) after scheme switch, got {panel.Background}.");
             }
 
             App.SetColorScheme("Default");
             Dispatcher.UIThread.RunJobs();
             foreach (var panel in panels)
             {
-                if (panel.Background is not ISolidColorBrush solid || solid.Color != Color.Parse("#FF16161A"))
-                    throw new InvalidOperationException($"Shell panel must restore the built-in dark background, got {panel.Background}.");
+                var expected = panel.Classes.Contains("sidebar-panel") ? Color.Parse("#FF232429") : Color.Parse("#FF16161A");
+                if (panel.Background is not ISolidColorBrush solid || solid.Color != expected)
+                    throw new InvalidOperationException($"Shell panel must restore the built-in dark background ({expected}), got {panel.Background}.");
             }
         }
         finally
@@ -5553,8 +5674,8 @@ partial class Program
             var composer = chatView.FindControl<Border>("ComposerHost")!;
             var composerCard = (Border)composer.Child!;
             var composerBottom = composerCard.TranslatePoint(new Point(0, composerCard.Bounds.Height), window);
-            if (composerBottom is not { } bottom || window.ClientSize.Height - bottom.Y < 15)
-                throw new InvalidOperationException("输入卡片和窗体底部之间应保留至少 15 DIP。");
+            if (composerBottom is not { } bottom || window.ClientSize.Height - bottom.Y < 9.5)
+                throw new InvalidOperationException("输入卡片和窗体底部之间应保留至少 10 DIP。");
             var modeButton = chatView.FindControl<Button>("ToolApprovalModeButton")!;
             var modeLabel = chatView.FindControl<TextBlock>("ToolApprovalModeLabel")!;
             if (!modeButton.IsEffectivelyVisible || modeLabel.Text != "均衡")
@@ -5611,12 +5732,14 @@ partial class Program
                     throw new InvalidOperationException($"主窗体弹窗 {expectedTitle} 必须保留可见背景并显示居中弹窗与右上角关闭按钮。");
                 if (backdropLayer.Effect is not BlurEffect blur || Math.Abs(blur.Radius - ShellMaterial.ModalBackdropBlurRadius) > 0.01)
                     throw new InvalidOperationException($"弹窗打开时主界面外围必须施加虚化（期望半径 {ShellMaterial.ModalBackdropBlurRadius}，实际 {backdropLayer.Effect}）。");
-                var titleBar = window.FindControl<Athena.UI.Controls.AppTitleBar>("AppTitleBar")
-                               ?? throw new InvalidOperationException("主窗体缺少自定义应用标题栏 AppTitleBar。");
+                var titleBar = window.FindControl<Border>("ModalTitleBarShield")
+                               ?? throw new InvalidOperationException("主窗体缺少模态顶部清晰标题栏罩层 ModalTitleBarShield。");
+                var topRightChrome = window.FindControl<StackPanel>("TopRightChromeCluster")
+                                     ?? throw new InvalidOperationException("主窗体缺少右上角窗口控制区 TopRightChromeCluster。");
                 var overlayOrigin = pageOverlay.TranslatePoint(default, window)
                                     ?? throw new InvalidOperationException("无法计算弹窗遮罩在主窗体内的位置。");
-                if (titleBar.Bounds.Bottom > overlayOrigin.Y + 0.5)
-                    throw new InvalidOperationException($"自定义标题栏必须位于弹窗遮罩上方且不被遮挡（titleBarBottom={titleBar.Bounds.Bottom:F1}, overlayY={overlayOrigin.Y:F1}）。");
+                if (!titleBar.IsEffectivelyVisible || !topRightChrome.IsEffectivelyVisible || titleBar.Bounds.Bottom > overlayOrigin.Y + 0.5)
+                    throw new InvalidOperationException($"顶部清晰标题栏必须位于弹窗遮罩上方且不被遮挡（titleBarBottom={titleBar.Bounds.Bottom:F1}, overlayY={overlayOrigin.Y:F1}）。");
                 var hostOrigin = pageHost.TranslatePoint(default, window)
                     ?? throw new InvalidOperationException("无法计算弹窗在主窗体内的位置。");
                 var leftGap = hostOrigin.X - overlayOrigin.X;
@@ -8133,6 +8256,160 @@ partial class Program
             File.Delete(path);
         }
         Console.WriteLine("[PASS] right panel auto-expands on file open / review open and persists; closing review leaves it collapsed");
+    }
+
+    static void TestRightPaneArtifactsAndReviewInlineDiff()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"athena-rightpane-artifacts-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var mdPath = Path.Combine(tempDir, "plan.md");
+            var imgPath = Path.Combine(tempDir, "diagram.png");
+            File.WriteAllText(mdPath, "# Implementation Plan\n- Unified right pane");
+            File.WriteAllBytes(imgPath, Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="));
+
+            var config = new AppConfig();
+            config.EmbeddedBrowser.SearchEngine = BrowserSearchEngine.Baidu;
+            var configService = new HeadlessConfigService(config);
+            using var session = new AppConfigurationSession(configService);
+            using var watcher = new WorkspaceWatcherService();
+            using var workbench = new WorkspaceWorkbenchViewModel(
+                new WorkspaceOperationCoordinator(),
+                new HeadlessPathService(),
+                new HeadlessInteractionService(),
+                watcher,
+                new GitBranchService(new RepositoryActivityGate()));
+            using var vm = new MainWindowViewModel(
+                null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+                configurationSession: session,
+                workbench: workbench);
+
+            // 1. Seed artifacts into active conversation and open launcher
+            vm.DisplayedConversation.Messages.Add(new ChatMessage
+            {
+                Role = "assistant",
+                Segments = new System.Collections.ObjectModel.ObservableCollection<ChatMessageSegment>
+                {
+                    new()
+                    {
+                        Kind = ChatMessageSegmentKind.ToolCallGroup,
+                        ToolCalls = new System.Collections.ObjectModel.ObservableCollection<ToolCallEntry>
+                        {
+                            new()
+                            {
+                                Name = "write_system_file",
+                                Status = ToolCallStatus.Success,
+                                Arguments = JsonSerializer.Serialize(new { path = mdPath })
+                            }
+                        }
+                    },
+                    new()
+                    {
+                        Kind = ChatMessageSegmentKind.GeneratedImage,
+                        Attachment = new ChatAttachment
+                        {
+                            FileName = "diagram.png",
+                            StoredPath = imgPath,
+                            Kind = AttachmentKind.Image
+                        }
+                    }
+                }
+            });
+            vm.RightPane.OpenLauncherCommand.Execute(null);
+            Dispatcher.UIThread.RunJobs();
+            if (vm.RightPane.VisibleArtifacts.Count != 2)
+                throw new InvalidOperationException($"Expected 2 session artifacts in launcher, got {vm.RightPane.VisibleArtifacts.Count}.");
+
+            // Clicking .md artifact opens a unified FileEditor tab in Markdown Preview mode
+            var mdArtifact = vm.RightPane.VisibleArtifacts.Single(a => a.FullPath == mdPath);
+            PumpForCompletion(mdArtifact.OpenCommand.ExecuteAsync(null), "opening markdown artifact preview");
+            Dispatcher.UIThread.RunJobs();
+            if (!vm.RightPane.ShowEditorContent
+                || vm.RightPane.ActiveTab?.EditorTab?.FullPath != mdPath
+                || vm.RightPane.ActiveTab?.EditorTab?.Mode != WorkspaceEditorMode.Preview)
+                throw new InvalidOperationException("Clicking a Markdown artifact must open a unified FileEditor tab defaulting to Preview mode.");
+
+            // Clicking .png artifact opens an Image preview tab
+            var imgArtifact = vm.RightPane.VisibleArtifacts.Single(a => a.FullPath == imgPath);
+            PumpForCompletion(imgArtifact.OpenCommand.ExecuteAsync(null), "opening image artifact preview");
+            Dispatcher.UIThread.RunJobs();
+            if (!vm.RightPane.ShowEditorContent
+                || vm.RightPane.ActiveTab?.EditorTab?.FullPath != imgPath
+                || vm.RightPane.ActiveTab?.EditorTab?.Mode != WorkspaceEditorMode.Image)
+                throw new InvalidOperationException("Clicking an image artifact must open a unified FileEditor tab in Image mode.");
+
+            // 2. EmbeddedBrowserSettingsView exposes search engine selector bound to config.EmbeddedBrowser.SearchEngine
+            using var settingsState = new AppSettingsState(session);
+            using var browserSettingsVm = new EmbeddedBrowserSettingsViewModel(
+                settingsState, null, null, null, null, null, new ModelRoleProbeService(null, null));
+            var browserSettingsView = new EmbeddedBrowserSettingsView { DataContext = browserSettingsVm };
+            var settingsHost = new Window { Content = browserSettingsView, Width = 680, Height = 520 };
+            settingsHost.Show();
+            Dispatcher.UIThread.RunJobs();
+            var enginePicker = browserSettingsView.FindControl<ComboBox>("BrowserSearchEnginePicker")
+                               ?? throw new InvalidOperationException("BrowserSearchEnginePicker was not found in EmbeddedBrowserSettingsView.");
+            if (!enginePicker.IsEffectivelyVisible || enginePicker.ItemCount != 3 || browserSettingsVm.SelectedSearchEngine?.Engine != BrowserSearchEngine.Baidu)
+                throw new InvalidOperationException("BrowserSearchEnginePicker must display 3 engines and reflect persisted Baidu selection.");
+            browserSettingsVm.SelectedSearchEngine = browserSettingsVm.SearchEngineOptions.Single(o => o.Engine == BrowserSearchEngine.Google);
+            Dispatcher.UIThread.RunJobs();
+            if (config.EmbeddedBrowser.SearchEngine != BrowserSearchEngine.Google)
+                throw new InvalidOperationException("Changing BrowserSearchEnginePicker must update AppConfig.EmbeddedBrowser.SearchEngine.");
+            settingsHost.Close();
+
+            // 3. Unified Review section adaptive inline diff (narrow < 660px drill-down vs wide >= 660px side-by-side)
+            workbench.HasGitRepository = true;
+            workbench.GitChanges.Add(new GitChangeFileViewModel
+            {
+                RelativePath = "src/app.cs",
+                FullPath = Path.Combine(tempDir, "app.cs"),
+                StatusCode = " M"
+            });
+            var reviewDiff = new WorkspaceEditorTabViewModel
+            {
+                FullPath = Path.Combine(tempDir, "app.cs"),
+                RelativePath = "src/app.cs",
+                Mode = WorkspaceEditorMode.Diff
+            };
+            reviewDiff.SetDiff([new WorkspaceDiffLine(WorkspaceDiffLineKind.Removed, 1, null, "old"), new WorkspaceDiffLine(WorkspaceDiffLineKind.Added, null, 1, "new")]);
+            workbench.ReviewDiffTab = reviewDiff;
+            var reviewHost = new Window
+            {
+                Width = 460,
+                Height = 640,
+                Content = new WorkspaceWorkbenchView
+                {
+                    DataContext = workbench,
+                    ActiveSection = WorkspaceWorkbenchSection.Review
+                }
+            };
+            reviewHost.Show();
+            Dispatcher.UIThread.RunJobs();
+            using (reviewHost.CaptureRenderedFrame()) { }
+            var wbView = (WorkspaceWorkbenchView)reviewHost.Content;
+            var reviewListCol = wbView.FindControl<Grid>("ReviewListColumn")!;
+            var reviewDivider = wbView.FindControl<Border>("ReviewWideDivider")!;
+            var reviewDiffHost = wbView.FindControl<Grid>("ReviewInlineDiffHost")!;
+            if (wbView.IsReviewWideLayout || reviewListCol.IsVisible || reviewDivider.IsVisible || !reviewDiffHost.IsVisible)
+                throw new InvalidOperationException("Narrow Review view (< 660px) with an active diff must drill down into the inline diff view.");
+            workbench.ClearReviewDiffCommand.Execute(null);
+            Dispatcher.UIThread.RunJobs();
+            if (!reviewListCol.IsVisible || reviewDiffHost.IsVisible)
+                throw new InvalidOperationException("Clearing narrow Review diff must return to the git change list.");
+            workbench.ReviewDiffTab = reviewDiff;
+            reviewHost.Width = 760;
+            Dispatcher.UIThread.RunJobs();
+            using (reviewHost.CaptureRenderedFrame()) { }
+            if (!wbView.IsReviewWideLayout || !reviewListCol.IsVisible || !reviewDivider.IsVisible || !reviewDiffHost.IsVisible)
+                throw new InvalidOperationException("Wide Review view (>= 660px) must show the git list and inline diff side-by-side.");
+            reviewHost.Close();
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+        Console.WriteLine("[PASS] right pane artifacts open preview tabs, browser settings expose search engine picker, and unified Review adapts narrow/wide inline diff");
     }
 
     static void TestWorkspaceInlineRenameVisual()

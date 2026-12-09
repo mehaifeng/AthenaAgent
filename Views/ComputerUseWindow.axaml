@@ -10,9 +10,15 @@
         Width="950" Height="650" MinWidth="600" MinHeight="440"
         WindowDecorations="Full"
         ExtendClientAreaToDecorationsHint="True"
-        ExtendClientAreaTitleBarHeightHint="36"
+        ExtendClientAreaTitleBarHeightHint="38"
+        TransparencyLevelHint="Transparent, None"
+        Background="Transparent"
         Padding="{Binding $self.OffScreenMargin}"
         WindowStartupLocation="CenterScreen">
+    <Border x:Name="WindowFrameBorder"
+            Background="{DynamicResource SemiColorBackground0}"
+            CornerRadius="5"
+            ClipToBounds="True">
     <Grid RowDefinitions="Auto,*">
         <controls:AppTitleBar Grid.Row="0"/>
         <Grid Grid.Row="1" Margin="22" RowDefinitions="Auto,Auto,Auto,Auto,*,Auto" RowSpacing="12">
@@ -89,4 +95,5 @@
         </StackPanel>
         </Grid>
     </Grid>
+    </Border>
 </Window>

@@ -1,4 +1,4 @@
-﻿#pragma warning disable OPENAI001 // Responses API is experimental in OpenAI SDK 2.x.
+#pragma warning disable OPENAI001 // Responses API is experimental in OpenAI SDK 2.x.
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -281,7 +281,8 @@ var tests = new (string Name, Func<Task> Run)[]
     ("agent-loop: AgentLoopEngine idle !hasToolCalls suspends reactively, preserves IsUserAuthored=false, and cancels cleanly", TestAgentLoopIdleReactiveWakeupAndCancellationAsync),
     ("agent-shell: ShellCommandFraming POSIX/PowerShell split sentinels, heredoc wrap, 1-byte streaming parse, and spoof immunity", TestShellCommandFramingAndStreamingParserAsync),
     ("agent-shell: persistent shell live cwd sensitive detection, shell_working_directory evidence, and state-mutation classification", TestPersistentShellRiskClassificationAndEvidenceAsync),
-    ("agent-shell: real Linux bash PTY persistence, resetSession, long payload, Ctrl+C, background detach + send_input + stop, and sub-agent cleanup", TestPersistentPtyShellRealLinuxIntegrationAsync)
+    ("agent-shell: real Linux bash PTY persistence, resetSession, long payload, Ctrl+C, background detach + send_input + stop, and sub-agent cleanup", TestPersistentPtyShellRealLinuxIntegrationAsync),
+    ("right-pane: SessionArtifactExtractor derives deduplicated artifacts newest-first with invoke_tool unwrap, audio skip, markdown preview, and App.Title parity", TestSessionArtifactExtractorAndBrandingAsync)
 };
 
 var failures = new List<string>();
@@ -308,6 +309,146 @@ return failures.Count == 0 ? 0 : 1;
 
 partial class Program
 {
+    static Task TestSessionArtifactExtractorAndBrandingAsync()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"athena-artifacts-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var wsFile = Path.Combine(tempDir, "notes.md");
+            var genImg = Path.Combine(tempDir, "poster.png");
+            var pdfFile = Path.Combine(tempDir, "report.pdf");
+            var audioFile = Path.Combine(tempDir, "voice.mp3");
+            var missingFile = Path.Combine(tempDir, "deleted.txt");
+            File.WriteAllText(wsFile, "# Plan\nHello");
+            File.WriteAllBytes(genImg, [137, 80, 78, 71]);
+            File.WriteAllText(pdfFile, "pdf-bytes");
+            File.WriteAllText(audioFile, "mp3-bytes");
+
+            var t0 = new DateTime(2026, 12, 9, 10, 0, 0, DateTimeKind.Utc);
+            var messages = new List<ChatMessage>
+            {
+                new()
+                {
+                    Role = "user",
+                    Content = "attached",
+                    Timestamp = t0,
+                    Attachments = new System.Collections.ObjectModel.ObservableCollection<ChatAttachment>
+                    {
+                        new() { FileName = "report.pdf", StoredPath = pdfFile, Kind = AttachmentKind.Document, CreatedAt = t0 },
+                        new() { FileName = "voice.mp3", StoredPath = audioFile, Kind = AttachmentKind.Audio, CreatedAt = t0 }
+                    }
+                },
+                new()
+                {
+                    Role = "assistant",
+                    Timestamp = t0.AddSeconds(10),
+                    Segments = new System.Collections.ObjectModel.ObservableCollection<ChatMessageSegment>
+                    {
+                        new()
+                        {
+                            Kind = ChatMessageSegmentKind.ToolCallGroup,
+                            ToolCalls = new System.Collections.ObjectModel.ObservableCollection<ToolCallEntry>
+                            {
+                                new()
+                                {
+                                    Name = "invoke_tool",
+                                    Status = ToolCallStatus.Success,
+                                    Arguments = JsonSerializer.Serialize(new
+                                    {
+                                        tool_name = "write_system_file",
+                                        arguments = new { path = wsFile }
+                                    })
+                                },
+                                new()
+                                {
+                                    Name = "write_system_file",
+                                    Status = ToolCallStatus.Success,
+                                    Arguments = JsonSerializer.Serialize(new { path = missingFile })
+                                },
+                                new()
+                                {
+                                    Name = "write_system_file",
+                                    Status = ToolCallStatus.Failed,
+                                    Arguments = JsonSerializer.Serialize(new { path = Path.Combine(tempDir, "failed.txt") })
+                                }
+                            }
+                        }
+                    }
+                },
+                new()
+                {
+                    Role = "assistant",
+                    Content = "done",
+                    Timestamp = t0.AddSeconds(20),
+                    Segments = new System.Collections.ObjectModel.ObservableCollection<ChatMessageSegment>
+                    {
+                        new()
+                        {
+                            Kind = ChatMessageSegmentKind.GeneratedImage,
+                            Attachment = new ChatAttachment
+                            {
+                                FileName = "poster.png",
+                                StoredPath = genImg,
+                                Kind = AttachmentKind.Image,
+                                CreatedAt = t0.AddSeconds(20)
+                            }
+                        }
+                    }
+                },
+                // Re-editing notes.md later should bubble notes.md to the top via newest-first deduplication.
+                new()
+                {
+                    Role = "assistant",
+                    Timestamp = t0.AddSeconds(30),
+                    Segments = new System.Collections.ObjectModel.ObservableCollection<ChatMessageSegment>
+                    {
+                        new()
+                        {
+                            Kind = ChatMessageSegmentKind.ToolCallGroup,
+                            ToolCalls = new System.Collections.ObjectModel.ObservableCollection<ToolCallEntry>
+                            {
+                                new()
+                                {
+                                    Name = "modify_system_file",
+                                    Status = ToolCallStatus.Success,
+                                    Arguments = JsonSerializer.Serialize(new { path = wsFile })
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+
+            var extracted = SessionArtifactExtractor.Extract(messages, tempDir, null);
+            AssertTrue(extracted.Count == 4, $"Expected 4 deduplicated non-audio artifacts, got {extracted.Count}.");
+            AssertTrue(extracted[0].FullPath == wsFile && extracted[0].PreferMarkdownPreview && extracted[0].ExistsOnDisk && extracted[0].Source == SessionArtifactSource.ToolOutput,
+                "Newest edit to notes.md should be first with PreferMarkdownPreview=true.");
+            AssertTrue(extracted[1].FullPath == genImg && extracted[1].IsImage && extracted[1].Source == SessionArtifactSource.GeneratedImage,
+                "Generated image should be extracted with IsImage=true.");
+            AssertTrue(extracted[2].FullPath == missingFile && !extracted[2].ExistsOnDisk,
+                "Removed file should still appear with ExistsOnDisk=false.");
+            AssertTrue(extracted[3].FullPath == pdfFile && extracted[3].Source == SessionArtifactSource.ConversationAttachment,
+                "Non-audio user attachment should be extracted and audio attachments skipped.");
+            AssertTrue(extracted.All(a => a.FullPath != audioFile), "Audio attachments must not appear in the artifacts list.");
+
+            // Verify App.Title == "AthenaAgent" in both zh-CN and en-US locales.
+            var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
+            foreach (var localeFile in new[] { "Locale.zh-CN.axaml", "Locale.en-US.axaml" })
+            {
+                var xml = File.ReadAllText(Path.Combine(repoRoot, "Assets", "Locales", localeFile));
+                AssertTrue(xml.Contains("x:Key=\"App.Title\">AthenaAgent<", StringComparison.Ordinal),
+                    $"{localeFile} must define App.Title as 'AthenaAgent'.");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+        return Task.CompletedTask;
+    }
+
     static Task TestVectorIndexRebuildResultAsync()
     {
         var complete = new VectorIndexRebuildResult

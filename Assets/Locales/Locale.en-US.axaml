@@ -3,7 +3,7 @@
                     xmlns:system="clr-namespace:System;assembly=netstandard">
 
     <!-- Main Window -->
-    <system:String x:Key="App.Title">Athena</system:String>
+    <system:String x:Key="App.Title">AthenaAgent</system:String>
     <system:String x:Key="MainWindow.Minimize">Minimize</system:String>
     <system:String x:Key="MainWindow.MaximizeRestore">Maximize/restore</system:String>
     <system:String x:Key="MainWindow.Close">Close</system:String>
@@ -1062,8 +1062,14 @@
     <system:String x:Key="MainWindow.Tip.RevealInFolder">Reveal in folder</system:String>
     <system:String x:Key="MainWindow.Tip.CopyPath">Copy path</system:String>
     <system:String x:Key="MainWindow.Tip.SwapLayout">Swap left/right layout</system:String>
-    <system:String x:Key="MainWindow.Tip.CollapseRightPanel">Collapse right tools</system:String>
-    <system:String x:Key="MainWindow.Tip.ExpandRightPanel">Expand right tools</system:String>
+    <system:String x:Key="MainWindow.Tip.CollapseLeftPanel">Collapse sidebar</system:String>
+    <system:String x:Key="MainWindow.Tip.ExpandLeftPanel">Expand sidebar</system:String>
+    <system:String x:Key="MainWindow.Tip.CollapseRightPanel">Collapse right workspace</system:String>
+    <system:String x:Key="MainWindow.Tip.ExpandRightPanel">Expand right workspace</system:String>
+    <system:String x:Key="MainWindow.Tip.MaximizeRightPanel">Expand right workspace</system:String>
+    <system:String x:Key="MainWindow.Tip.RestoreRightPanel">Restore split view</system:String>
+    <system:String x:Key="MainWindow.Tip.RenameConversation">Click to rename conversation</system:String>
+    <system:String x:Key="MainWindow.RenameConversation.Placeholder">Conversation name</system:String>
     <system:String x:Key="MainWindow.Section.Pinned">Pinned chats</system:String>
 
     <!-- Approval queue -->
@@ -1949,6 +1955,37 @@
     <system:String x:Key="Settings.Browser.RuntimeMissing">Runtime package missing</system:String>
     <system:String x:Key="Settings.Browser.HomePage">Start page</system:String>
     <system:String x:Key="Settings.Browser.BlankPage">Leave empty for a blank page</system:String>
+    <system:String x:Key="Settings.Browser.SearchEngine">Default search engine</system:String>
+    <system:String x:Key="Settings.Browser.SearchEngine.Baidu">Baidu</system:String>
+    <system:String x:Key="Settings.Browser.SearchEngine.Bing">Bing</system:String>
+    <system:String x:Key="Settings.Browser.SearchEngine.Google">Google</system:String>
+    <system:String x:Key="RightPane.Launcher.Tip">New tab / Workspace launcher</system:String>
+    <system:String x:Key="RightPane.Launcher.SearchPlaceholder">Search or enter a URL…</system:String>
+    <system:String x:Key="RightPane.Launcher.SearchEngineMenu">Switch search engine</system:String>
+    <system:String x:Key="RightPane.Launcher.Review">Review</system:String>
+    <system:String x:Key="RightPane.Launcher.ReviewUnavailable">No Git repo</system:String>
+    <system:String x:Key="RightPane.Launcher.Files">Workspace Files</system:String>
+    <system:String x:Key="RightPane.Launcher.FilesUnavailable">No workspace</system:String>
+    <system:String x:Key="RightPane.Launcher.Terminal">Terminal</system:String>
+    <system:String x:Key="RightPane.Launcher.Logs">System Logs</system:String>
+    <system:String x:Key="RightPane.Launcher.SideQuestion">Side Question</system:String>
+    <system:String x:Key="RightPane.Launcher.ComingSoon">Coming soon</system:String>
+    <system:String x:Key="RightPane.Launcher.SideQuestionNotice">Side Question is coming soon.</system:String>
+    <system:String x:Key="RightPane.Launcher.Artifacts">Artifacts</system:String>
+    <system:String x:Key="RightPane.Launcher.ArtifactsEmpty">No artifacts produced in this conversation yet</system:String>
+    <system:String x:Key="RightPane.Launcher.ArtifactsSeeAll">See all</system:String>
+    <system:String x:Key="RightPane.Launcher.ArtifactsCollapse">Show less</system:String>
+    <system:String x:Key="RightPane.Artifact.GeneratedImage">Generated</system:String>
+    <system:String x:Key="RightPane.Artifact.ToolOutput">Created</system:String>
+    <system:String x:Key="RightPane.Artifact.Attachment">Attachment</system:String>
+    <system:String x:Key="RightPane.Artifact.Missing">File removed</system:String>
+    <system:String x:Key="RightPane.Tab.Close">Close tab</system:String>
+    <system:String x:Key="RightPane.Tab.CloseOthers">Close other tabs</system:String>
+    <system:String x:Key="RightPane.Tab.CloseRight">Close tabs to the right</system:String>
+    <system:String x:Key="RightPane.Tab.CloseAll">Close all tabs</system:String>
+    <system:String x:Key="RightPane.Review.BackToList">Back to changes</system:String>
+    <system:String x:Key="RightPane.Review.OpenInTab">Open in tab</system:String>
+    <system:String x:Key="RightPane.Review.SelectFileHint">Select a changed file on the left to inspect its diff</system:String>
     <system:String x:Key="Settings.Browser.DownloadDirectory">Download folder</system:String>
     <system:String x:Key="Settings.Browser.DownloadDefault">System Downloads folder</system:String>
     <system:String x:Key="Settings.Browser.ChooseFolder">Choose folder</system:String>

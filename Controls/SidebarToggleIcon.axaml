@@ -1,0 +1,29 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="Athena.UI.Controls.SidebarToggleIcon"
+             Width="16"
+             Height="16"
+             IsHitTestVisible="False">
+    <Viewbox Width="16" Height="16" Stretch="Uniform">
+        <Canvas Width="16" Height="16">
+            <!-- Libadwaita symbolic sidebar icon (Jakub Steiner, CC0):
+                 path4 = 0.2 opacity sidebar strip (shown when panel is open; outline-only when collapsed) -->
+            <Path x:Name="PanelFillPath"
+                  Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                  Opacity="0.22"/>
+            <!-- path5 = vertical divider -->
+            <Path x:Name="DividerPath"
+                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                  StrokeThickness="1"
+                  StrokeLineCap="Flat"
+                  StrokeJoin="Round"/>
+            <!-- path3 = rounded outer frame -->
+            <Path x:Name="FramePath"
+                  Data="M 15 4 L 15 12 C 15 13.1046, 14.1046 14, 13 14 L 3 14 C 1.89543 14, 1 13.1046, 1 12 L 1 4 C 1 2.89543, 1.89543 2, 3 2 L 13 2 C 14.1046 2, 15 2.89543, 15 4 Z"
+                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                  StrokeThickness="1.65"
+                  StrokeLineCap="Round"
+                  StrokeJoin="Round"/>
+        </Canvas>
+    </Viewbox>
+</UserControl>

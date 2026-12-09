@@ -3,16 +3,16 @@
                     xmlns:chrome="using:Avalonia.Controls.Chrome">
     <!--
       自定义窗口装饰主题（Avalonia 12 WindowDrawnDecorations）：
-      - 标题栏外观与三端竖直居中的最小化/最大化/关闭按钮统一由 Controls/AppTitleBar 负责绘制，
+      - 标题栏外观与三端竖直居中的最小化/最大化/关闭按钮统一由主窗体集成标题栏与 Controls/AppTitleBar 绘制，
         因此这里刻意不在 Overlay 里再画一套重复的标题栏或系统按钮。
       - Windows：Win32 仅请求 TitleBar（原生 DWM 负责阴影、圆角与缩放边缘），本主题只保持
-        DefaultTitleBarHeight=36 与 AppTitleBar 对齐，不额外绘制边框或重复按钮。
-      - Linux (X11/XWayland + EnableDrawnDecorations=true)：绘制 1px 主题边框（Underlay）与
-        宽裕的外围缩放抓手（Overlay，6px 边条 + 10px 角落，最大化/全屏时 HasBorder=false 自动隐藏）。
+        DefaultTitleBarHeight=38 与应用标题栏对齐，不额外绘制边框或重复按钮。
+      - Linux (X11/XWayland + EnableDrawnDecorations=true)：绘制 1px 5px 圆角主题边框（Overlay）与
+        外围缩放抓手（4px 顶边 / 5px 侧底边 / 8px 角落，最大化/全屏时 HasBorder=false 自动隐藏）。
       - macOS：Avalonia.Native 不挂载 WindowDrawnDecorations，由 AppKit 原生呈现交通灯。
     -->
     <ControlTheme x:Key="AthenaWindowDecorationsTheme" TargetType="chrome:WindowDrawnDecorations">
-        <Setter Property="DefaultTitleBarHeight" Value="36"/>
+        <Setter Property="DefaultTitleBarHeight" Value="38"/>
         <Setter Property="DefaultFrameThickness" Value="1"/>
         <Setter Property="DefaultShadowThickness" Value="0"/>
         <Setter Property="Template">
@@ -23,38 +23,39 @@
                     </WindowDrawnDecorationsContent.Underlay>
                     <WindowDrawnDecorationsContent.Overlay>
                         <!-- Root Grid has no Background so interior hit-testing passes straight through to window content.
-                             Only the 1px themed border (hit-test transparent) and outer resize strips are active when X11 drawn border is enabled (Normal state). -->
+                             Only the 1px themed 5px-rounded border (hit-test transparent) and outer resize strips are active in Normal state. -->
                         <Grid IsVisible="{TemplateBinding HasBorder}">
                             <Border BorderBrush="{DynamicResource App.TitleBarBorderBrush}"
                                     BorderThickness="{TemplateBinding FrameThickness}"
+                                    CornerRadius="5"
                                     IsHitTestVisible="False"/>
-                            <!-- Top / Bottom / Left / Right resize edges (6px side/bottom fits inside 1px frame + 5px shell margin) -->
+                            <!-- Top / Bottom / Left / Right resize edges -->
                             <Border Height="4"
-                                    Margin="10,0,10,0"
+                                    Margin="8,0,8,0"
                                     VerticalAlignment="Top"
                                     Background="Transparent"
                                     Cursor="TopSide"
                                     chrome:WindowDecorationProperties.ElementRole="ResizeN"/>
-                            <Border Height="6"
-                                    Margin="10,0,10,0"
+                            <Border Height="5"
+                                    Margin="8,0,8,0"
                                     VerticalAlignment="Bottom"
                                     Background="Transparent"
                                     Cursor="BottomSide"
                                     chrome:WindowDecorationProperties.ElementRole="ResizeS"/>
-                            <Border Width="6"
-                                    Margin="0,10,0,10"
+                            <Border Width="5"
+                                    Margin="0,8,0,8"
                                     HorizontalAlignment="Left"
                                     Background="Transparent"
                                     Cursor="LeftSide"
                                     chrome:WindowDecorationProperties.ElementRole="ResizeW"/>
-                            <Border Width="6"
-                                    Margin="0,10,0,10"
+                            <Border Width="5"
+                                    Margin="0,8,0,8"
                                     HorizontalAlignment="Right"
                                     Background="Transparent"
                                     Cursor="RightSide"
                                     chrome:WindowDecorationProperties.ElementRole="ResizeE"/>
                             <!-- Corners (NE kept compact 5x5 so it never steals clicks from the top-right Close button) -->
-                            <Border Width="10" Height="10"
+                            <Border Width="8" Height="8"
                                     HorizontalAlignment="Left"
                                     VerticalAlignment="Top"
                                     Background="Transparent"
@@ -66,13 +67,13 @@
                                     Background="Transparent"
                                     Cursor="TopRightCorner"
                                     chrome:WindowDecorationProperties.ElementRole="ResizeNE"/>
-                            <Border Width="10" Height="10"
+                            <Border Width="8" Height="8"
                                     HorizontalAlignment="Left"
                                     VerticalAlignment="Bottom"
                                     Background="Transparent"
                                     Cursor="BottomLeftCorner"
                                     chrome:WindowDecorationProperties.ElementRole="ResizeSW"/>
-                            <Border Width="10" Height="10"
+                            <Border Width="8" Height="8"
                                     HorizontalAlignment="Right"
                                     VerticalAlignment="Bottom"
                                     Background="Transparent"
@@ -85,9 +86,9 @@
         </Setter>
     </ControlTheme>
 
-    <!-- 不可缩放对话窗（如 ConfirmDialog）：仅保留 1px 主题边框，不挂载缩放抓手。 -->
+    <!-- 不可缩放对话窗（如 ConfirmDialog）：仅保留 1px 5px 圆角主题边框，不挂载缩放抓手。 -->
     <ControlTheme x:Key="AthenaFixedWindowDecorationsTheme" TargetType="chrome:WindowDrawnDecorations">
-        <Setter Property="DefaultTitleBarHeight" Value="36"/>
+        <Setter Property="DefaultTitleBarHeight" Value="38"/>
         <Setter Property="DefaultFrameThickness" Value="1"/>
         <Setter Property="DefaultShadowThickness" Value="0"/>
         <Setter Property="Template">
@@ -99,6 +100,7 @@
                     <WindowDrawnDecorationsContent.Overlay>
                         <Border BorderBrush="{DynamicResource App.TitleBarBorderBrush}"
                                 BorderThickness="{TemplateBinding FrameThickness}"
+                                CornerRadius="5"
                                 IsVisible="{TemplateBinding HasBorder}"
                                 IsHitTestVisible="False"/>
                     </WindowDrawnDecorationsContent.Overlay>

@@ -8,9 +8,15 @@
         Title="{loc:Loc Timeline.Title}" Width="1080" Height="700" MinWidth="640" MinHeight="420"
         WindowDecorations="Full"
         ExtendClientAreaToDecorationsHint="True"
-        ExtendClientAreaTitleBarHeightHint="36"
+        ExtendClientAreaTitleBarHeightHint="38"
+        TransparencyLevelHint="Transparent, None"
+        Background="Transparent"
         Padding="{Binding $self.OffScreenMargin}"
         WindowStartupLocation="CenterOwner">
+    <Border x:Name="WindowFrameBorder"
+            Background="{DynamicResource SemiColorBackground0}"
+            CornerRadius="5"
+            ClipToBounds="True">
     <Grid RowDefinitions="Auto,*">
         <controls:AppTitleBar Grid.Row="0"/>
         <Grid Grid.Row="1" RowDefinitions="Auto,Auto,*,Auto,Auto" Margin="20" RowSpacing="10">
@@ -37,4 +43,5 @@
         <TextBlock Foreground="{DynamicResource App.TextMuted}" Grid.Row="4" Text="{loc:Loc Timeline.MeasurementHint}" TextWrapping="Wrap" FontSize="11"/>
         </Grid>
     </Grid>
+    </Border>
 </Window>

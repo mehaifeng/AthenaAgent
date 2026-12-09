@@ -285,9 +285,6 @@ public partial class MainLayoutSettings : ObservableObject
     private double _rightWidth = 470;
 
     [ObservableProperty]
-    private double _rightLogHeight = 190;
-
-    [ObservableProperty]
     private double _reviewWidth = 280;
 
     [ObservableProperty]
@@ -296,11 +293,12 @@ public partial class MainLayoutSettings : ObservableObject
     [ObservableProperty]
     private double _fileTreeWidth = 180;
 
+    // 语义左栏（会话树与导航栏）收起状态。收起后最左可见标题栏接管 AthenaAgent 与展开入口。
     [ObservableProperty]
-    private bool _sidePanelsSwapped;
+    private bool _leftPanelCollapsed;
 
-    // 语义右栏（工作台 + 日志/终端）整体收起。交换布局后它仍指同一块面板。
-    // 用户主动要看文件/diff 的路径（对话里点文件链接、打开 review）会自动展开并写回这里。
+    // 语义右栏（统一标签工作台）整体收起。
+    // 用户主动要看文件/diff/网页时会自动展开并写回这里。
     [ObservableProperty]
     private bool _rightPanelCollapsed;
 

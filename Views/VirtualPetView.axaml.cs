@@ -8,7 +8,6 @@ using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
-using Avalonia.VisualTree;
 using System;
 using System.Diagnostics;
 using System.Linq;
@@ -217,11 +216,24 @@ public partial class VirtualPetView : UserControl
         Control? target = roamArea switch
         {
             VirtualPetRoamArea.SessionListBottom => shellGrid.FindControl<Border>("LeftPanel"),
-            VirtualPetRoamArea.LogTerminalBottom => shellGrid.FindControl<TabControl>("UtilityTabControl")?.FindAncestorOfType<Border>(),
+            VirtualPetRoamArea.LogTerminalBottom => ResolveRightRoamPanel(shellGrid),
             _ => conversation
         };
-        // 右栏整体收起时日志面板不可见、宽度为 0：宠物回落到对话面板，而不是挤在一个看不见的角落里。
+        // 对应面板收起或不可见时：宠物回落到对话面板，而不是挤在一个看不见的角落里。
         return target is { IsEffectivelyVisible: true } ? target : conversation;
+    }
+
+    private static Control? ResolveRightRoamPanel(Grid shellGrid)
+    {
+        var rightGrid = shellGrid.FindControl<Grid>("RightPanelGrid");
+        if (rightGrid is not { IsEffectivelyVisible: true }) return null;
+        if (shellGrid.DataContext is MainWindowViewModel vm
+            && (vm.RightPane.ShowBrowserContent || vm.RightPane.IsOfficePreviewActive))
+        {
+            // 原生 CEF / Office 子窗口会盖住宠物，此时回落到中间对话区。
+            return null;
+        }
+        return rightGrid;
     }
 
     private void ApplyMotion()

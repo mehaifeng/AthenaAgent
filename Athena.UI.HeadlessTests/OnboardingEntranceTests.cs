@@ -20,14 +20,14 @@ internal static class OnboardingEntranceTests
         foreach (var theme in new[] { ThemeVariant.Dark, ThemeVariant.Light })
         {
             VerifyCardExit(directory, theme);
-            foreach (var (swapped, collapsed) in new[] { (false, false), (true, false), (false, true), (true, true) })
-                VerifyEntrance(directory, theme, swapped, collapsed);
+            foreach (var (leftCollapsed, rightCollapsed) in new[] { (false, false), (true, false), (false, true), (true, true) })
+                VerifyEntrance(directory, theme, leftCollapsed, rightCollapsed);
         }
         VerifyInterruptedEntrance(beforeFirstFrame: true);
         VerifyInterruptedEntrance(beforeFirstFrame: false);
         VerifyClosedOnboarding();
         Check(Application.Current.RequestedThemeVariant == initialTheme, "初始化交接不得修改全局主题。");
-        Console.WriteLine("[PASS] onboarding: fixed window bounds, first frame, staggered panels, swapped/collapsed layouts, themes and tray recovery");
+        Console.WriteLine("[PASS] onboarding: fixed window bounds, first frame, staggered panels, collapsed left/right layouts, themes and tray recovery");
     }
 
     private static void VerifyCardExit(string directory, ThemeVariant theme)
@@ -58,11 +58,11 @@ internal static class OnboardingEntranceTests
         onboarding.Close();
     }
 
-    private static void VerifyEntrance(string directory, ThemeVariant theme, bool swapped, bool collapsed)
+    private static void VerifyEntrance(string directory, ThemeVariant theme, bool leftCollapsed, bool rightCollapsed)
     {
         var config = new AppConfig();
-        config.MainLayout.SidePanelsSwapped = swapped;
-        config.MainLayout.RightPanelCollapsed = collapsed;
+        config.MainLayout.LeftPanelCollapsed = leftCollapsed;
+        config.MainLayout.RightPanelCollapsed = rightCollapsed;
         using var session = new AppConfigurationSession(new HeadlessConfigService(config));
         using var vm = new MainWindowViewModel(null, null, null, null, null, null, null, null,
             null, null, null, null, null, null, configurationSession: session);
@@ -78,15 +78,17 @@ internal static class OnboardingEntranceTests
         window.Show();
         var size = window.ClientSize;
         var position = window.Position;
-        var left = window.FindControl<Control>(swapped ? "RightPanelGrid" : "LeftPanel")!;
-        var right = window.FindControl<Control>(swapped ? "LeftPanel" : "RightPanelGrid")!;
+        var left = window.FindControl<Control>("LeftPanel")!;
+        var right = window.FindControl<Control>("RightPanelGrid")!;
         var centerLed = false;
         var leftMovedInward = !left.IsVisible;
         var rightMovedInward = !right.IsVisible;
         PumpUntil(() =>
         {
             Check(window.ClientSize == size && window.Position == position, "三栏入场期间窗口边界必须稳定。");
-            Check(window.FindControl<Grid>("RightPanelGrid")!.IsVisible == !collapsed,
+            Check(window.FindControl<Border>("LeftPanel")!.IsVisible == !leftCollapsed,
+                "入场不能展开已收起的左侧栏。");
+            Check(window.FindControl<Grid>("RightPanelGrid")!.IsVisible == !rightCollapsed,
                 "入场不能展开已收起的工作台。");
             if (center.Opacity > 0.01 && center.Opacity < 1)
             {
@@ -97,14 +99,14 @@ internal static class OnboardingEntranceTests
             rightMovedInward |= right.RenderTransform?.Value.M31 > 0;
             return shell.IsHitTestVisible;
         });
-        Check(centerLed, "中间对话区必须先于可见的两侧栏入场。");
-        Check(leftMovedInward && rightMovedInward, "交换布局后，左右侧栏仍须从物理外侧向内进入。");
+        Check(centerLed || (leftCollapsed && rightCollapsed), "中间对话区必须先于可见的两侧栏入场。");
+        Check(leftMovedInward && rightMovedInward, "可见的左右侧栏必须从物理外侧向内进入。");
         Check(shell.Children.Where(panel => Grid.GetColumnSpan(panel) == 1).All(panel => panel.Opacity == 1 && panel.RenderTransform == null),
             "入场结束必须清理透明度和位移，不能留下模糊、隐藏或偏移的内容。");
         Check(ReferenceEquals(pet.RenderTransform, petTransform) && pet.Opacity == 0,
             "入场不能覆盖宠物自己的移动变换或隐藏状态。");
         Check(window.ActualThemeVariant == theme, "入场必须保留当前主题。");
-        if (!swapped && !collapsed) Capture(window, Path.Combine(directory, $"entrance-complete-{theme.Key}.png"));
+        if (!leftCollapsed && !rightCollapsed) Capture(window, Path.Combine(directory, $"entrance-complete-{theme.Key}.png"));
 
         window.Hide();
         var nextTheme = theme == ThemeVariant.Dark ? ThemeVariant.Light : ThemeVariant.Dark;

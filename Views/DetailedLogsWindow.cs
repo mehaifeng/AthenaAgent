@@ -1,9 +1,12 @@
 using Athena.UI.Controls;
 using Athena.UI.Markup;
 using Athena.UI.Services.Interfaces;
+using Athena.UI.Services.Platform;
 using Athena.UI.ViewModels;
 using Avalonia.Controls;
 using Avalonia.Data;
+using Avalonia.Markup.Xaml.MarkupExtensions;
+using Avalonia.Media;
 
 namespace Athena.UI.Views;
 
@@ -19,6 +22,8 @@ public sealed class DetailedLogsWindow : Window
         WindowDecorations = WindowDecorations.Full;
         ExtendClientAreaToDecorationsHint = true;
         ExtendClientAreaTitleBarHeightHint = AppTitleBar.StandardHeight;
+        TransparencyLevelHint = [WindowTransparencyLevel.Transparent, WindowTransparencyLevel.None];
+        Background = Brushes.Transparent;
         this.Bind(PaddingProperty, new Binding(nameof(OffScreenMargin)) { Source = this });
 
         var layout = new Grid
@@ -31,7 +36,17 @@ public sealed class DetailedLogsWindow : Window
         Grid.SetRow(logsView, 1);
         layout.Children.Add(titleBar);
         layout.Children.Add(logsView);
-        Content = layout;
+
+        var frameBorder = new Border
+        {
+            Name = "WindowFrameBorder",
+            CornerRadius = WindowCornerRounding.NormalCornerRadius,
+            ClipToBounds = true,
+            Child = layout
+        };
+        frameBorder[!Border.BackgroundProperty] = new DynamicResourceExtension("SemiColorBackground0");
+        Content = frameBorder;
+        WindowCornerRounding.Attach(this, frameBorder);
 
         const string title = "Detailed logs";
         Title = title;

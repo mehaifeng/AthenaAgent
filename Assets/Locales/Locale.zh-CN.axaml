@@ -3,7 +3,7 @@
                     xmlns:system="clr-namespace:System;assembly=netstandard">
 
     <!-- Main Window -->
-    <system:String x:Key="App.Title">Athena</system:String>
+    <system:String x:Key="App.Title">AthenaAgent</system:String>
     <system:String x:Key="MainWindow.Minimize">最小化</system:String>
     <system:String x:Key="MainWindow.MaximizeRestore">最大化/还原</system:String>
     <system:String x:Key="MainWindow.Close">关闭</system:String>
@@ -1062,8 +1062,14 @@
     <system:String x:Key="MainWindow.Tip.RevealInFolder">在文件夹中显示</system:String>
     <system:String x:Key="MainWindow.Tip.CopyPath">复制路径</system:String>
     <system:String x:Key="MainWindow.Tip.SwapLayout">左右布局对调</system:String>
-    <system:String x:Key="MainWindow.Tip.CollapseRightPanel">收起右侧工具区</system:String>
-    <system:String x:Key="MainWindow.Tip.ExpandRightPanel">展开右侧工具区</system:String>
+    <system:String x:Key="MainWindow.Tip.CollapseLeftPanel">收起左侧会话栏</system:String>
+    <system:String x:Key="MainWindow.Tip.ExpandLeftPanel">展开左侧会话栏</system:String>
+    <system:String x:Key="MainWindow.Tip.CollapseRightPanel">收起右侧工作区</system:String>
+    <system:String x:Key="MainWindow.Tip.ExpandRightPanel">展开右侧工作区</system:String>
+    <system:String x:Key="MainWindow.Tip.MaximizeRightPanel">放大右侧工作区</system:String>
+    <system:String x:Key="MainWindow.Tip.RestoreRightPanel">恢复分屏视图</system:String>
+    <system:String x:Key="MainWindow.Tip.RenameConversation">点击编辑会话名称</system:String>
+    <system:String x:Key="MainWindow.RenameConversation.Placeholder">输入会话名称</system:String>
     <system:String x:Key="MainWindow.Section.Pinned">置顶对话</system:String>
 
     <!-- 审批队列 -->
@@ -1949,6 +1955,37 @@
     <system:String x:Key="Settings.Browser.RuntimeMissing">运行时包缺失</system:String>
     <system:String x:Key="Settings.Browser.HomePage">起始页</system:String>
     <system:String x:Key="Settings.Browser.BlankPage">留空则打开空白页</system:String>
+    <system:String x:Key="Settings.Browser.SearchEngine">默认搜索引擎</system:String>
+    <system:String x:Key="Settings.Browser.SearchEngine.Baidu">百度</system:String>
+    <system:String x:Key="Settings.Browser.SearchEngine.Bing">必应</system:String>
+    <system:String x:Key="Settings.Browser.SearchEngine.Google">Google</system:String>
+    <system:String x:Key="RightPane.Launcher.Tip">新建标签页 / 功能选择</system:String>
+    <system:String x:Key="RightPane.Launcher.SearchPlaceholder">搜索或输入网址…</system:String>
+    <system:String x:Key="RightPane.Launcher.SearchEngineMenu">切换搜索引擎</system:String>
+    <system:String x:Key="RightPane.Launcher.Review">差异审查</system:String>
+    <system:String x:Key="RightPane.Launcher.ReviewUnavailable">非 Git 仓库</system:String>
+    <system:String x:Key="RightPane.Launcher.Files">工作区文件树</system:String>
+    <system:String x:Key="RightPane.Launcher.FilesUnavailable">未绑定工作区</system:String>
+    <system:String x:Key="RightPane.Launcher.Terminal">终端</system:String>
+    <system:String x:Key="RightPane.Launcher.Logs">系统日志</system:String>
+    <system:String x:Key="RightPane.Launcher.SideQuestion">侧边询问</system:String>
+    <system:String x:Key="RightPane.Launcher.ComingSoon">即将推出</system:String>
+    <system:String x:Key="RightPane.Launcher.SideQuestionNotice">侧边询问功能即将推出。</system:String>
+    <system:String x:Key="RightPane.Launcher.Artifacts">工件</system:String>
+    <system:String x:Key="RightPane.Launcher.ArtifactsEmpty">当前会话暂无产出资料</system:String>
+    <system:String x:Key="RightPane.Launcher.ArtifactsSeeAll">查看全部</system:String>
+    <system:String x:Key="RightPane.Launcher.ArtifactsCollapse">收起</system:String>
+    <system:String x:Key="RightPane.Artifact.GeneratedImage">AI 生成</system:String>
+    <system:String x:Key="RightPane.Artifact.ToolOutput">工具产出</system:String>
+    <system:String x:Key="RightPane.Artifact.Attachment">对话附件</system:String>
+    <system:String x:Key="RightPane.Artifact.Missing">文件已不存在</system:String>
+    <system:String x:Key="RightPane.Tab.Close">关闭标签页</system:String>
+    <system:String x:Key="RightPane.Tab.CloseOthers">关闭其他标签页</system:String>
+    <system:String x:Key="RightPane.Tab.CloseRight">关闭右侧标签页</system:String>
+    <system:String x:Key="RightPane.Tab.CloseAll">关闭全部标签页</system:String>
+    <system:String x:Key="RightPane.Review.BackToList">返回变更列表</system:String>
+    <system:String x:Key="RightPane.Review.OpenInTab">新标签打开</system:String>
+    <system:String x:Key="RightPane.Review.SelectFileHint">点击左侧变更文件即可查看差异对比</system:String>
     <system:String x:Key="Settings.Browser.DownloadDirectory">下载目录</system:String>
     <system:String x:Key="Settings.Browser.DownloadDefault">系统下载目录</system:String>
     <system:String x:Key="Settings.Browser.ChooseFolder">选择目录</system:String>

@@ -34,9 +34,6 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
     private bool _disposed;
 
     [ObservableProperty] private bool _isOpen;
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(FullViewToggleIconKey)), NotifyPropertyChangedFor(nameof(FullViewToggleTip))]
-    private bool _isFullView;
-    [ObservableProperty] private bool _isConversationTabSelected;
     [ObservableProperty] private string _address = "";
     [ObservableProperty] private string _browseStatus = "";
     [ObservableProperty] private string _taskStatus = "";
@@ -96,10 +93,6 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
     public string PauseBannerDetail => string.IsNullOrWhiteSpace(_computerUse.BrowserPauseReason)
         ? T("Browser.PausedHint", "Complete your action in the page, then click Resume to continue (auto-stops if idle).")
         : _computerUse.BrowserPauseReason;
-    public string FullViewToggleIconKey => IsFullView ? "AthenaIconBrowserExitFullView" : "AthenaIconBrowserEnterFullView";
-    public string FullViewToggleTip => IsFullView
-        ? T("Browser.ExitFullView", "Exit full view")
-        : T("Browser.EnterFullView", "Enter full view");
     public string ZoomPercentText => $"{ZoomPercent}%";
     public string ZoomResetToolTip => string.Format(
         T("Browser.ZoomResetTip", "Zoom: {0}% (click to reset to 100%)"),
@@ -121,23 +114,6 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
         else RefreshPage();
     }
 
-    partial void OnIsFullViewChanged(bool value)
-    {
-        if (!value && IsConversationTabSelected)
-            IsConversationTabSelected = false;
-        SyncTabActiveStates();
-    }
-
-    partial void OnIsConversationTabSelectedChanged(bool value)
-    {
-        if (value && !IsFullView)
-        {
-            IsConversationTabSelected = false;
-            return;
-        }
-        SyncTabActiveStates();
-    }
-
     partial void OnActivePageChanged(BrowserTabItemViewModel? value)
     {
         if (value == null || _updatingTabs) return;
@@ -147,7 +123,6 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
     private void OnLanguageChanged(object? sender, EventArgs e) => Dispatcher.UIThread.Post(() =>
     {
         if (_disposed) return;
-        OnPropertyChanged(nameof(FullViewToggleTip));
         OnPropertyChanged(nameof(ZoomResetToolTip));
         RefreshPage();
     });
@@ -156,13 +131,6 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
     {
         if (!_disposed) RefreshPage();
     });
-
-    private void SyncTabActiveStates()
-    {
-        var selectedId = IsConversationTabSelected ? null : CurrentPage?.Id;
-        foreach (var tab in Tabs)
-            tab.IsActive = selectedId is not null && tab.Id == selectedId;
-    }
 
     private void RefreshPage()
     {
@@ -196,7 +164,7 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
                     ? T("Browser.Tab.Unmute", "Unmute tab")
                     : T("Browser.Tab.Mute", "Mute tab");
                 var muteIcon = page.IsMuted ? "AthenaIconBrowserUnmute" : "AthenaIconBrowserMute";
-                var isActive = !IsConversationTabSelected && ReferenceEquals(page, selected);
+                var isActive = ReferenceEquals(page, selected);
 
                 if (existingById.TryGetValue(page.Id, out var tab))
                 {
@@ -270,11 +238,6 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
     [RelayCommand]
     public void Reveal()
     {
-        if (IsFullView && IsConversationTabSelected)
-        {
-            IsConversationTabSelected = false;
-            return;
-        }
         ShowPane();
         if (!HasPage)
         {
@@ -295,43 +258,11 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
     [RelayCommand]
     private void Close()
     {
-        IsConversationTabSelected = false;
-        IsFullView = false;
         IsOpen = false;
-    }
-
-    [RelayCommand]
-    private void ToggleFullView()
-    {
-        if (IsFullView) ExitFullView();
-        else EnterFullView();
-    }
-
-    internal void EnterFullView()
-    {
-        IsFullView = true;
-        IsConversationTabSelected = false;
-        ShowPane();
-    }
-
-    [RelayCommand]
-    private void ExitFullView()
-    {
-        IsConversationTabSelected = false;
-        IsFullView = false;
-    }
-
-    [RelayCommand]
-    private void SelectConversationTab()
-    {
-        if (!IsFullView) return;
-        IsConversationTabSelected = true;
     }
 
     internal void SelectTab(BrowserTabItemViewModel tab)
     {
-        var wasConversation = IsConversationTabSelected;
-        IsConversationTabSelected = false;
         if (_browser.AllTabs().FirstOrDefault(page => page.Id == tab.Id) is { } page)
         {
             var switching = !ReferenceEquals(CurrentPage, page);
@@ -343,9 +274,8 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
                     _computerUse.BrowserTaskPageChanged();
                     WarnAboutManualInput();
                 }
-            }
-            if (switching || wasConversation)
                 RefreshPage();
+            }
         }
     }
 
@@ -360,21 +290,28 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
     public Task OpenLinkAsync(Uri address)
     {
         if (!EmbeddedBrowser.IsPageUri(address)) return Task.CompletedTask;
-        IsConversationTabSelected = false;
         Address = address.AbsoluteUri;
         ShowPane();
         return BrowseAsync(token => _browser.OpenAsync(address, token), inTask: false);
     }
 
+    /// <summary>从右侧自定义「+」功能页发起网址或搜索时，总是新开一个独立网页标签而不覆盖既有网页。</summary>
+    public Task OpenNewTabUriAsync(Uri address)
+    {
+        if (!EmbeddedBrowser.IsPageUri(address)) return Task.CompletedTask;
+        Address = address.AbsoluteUri;
+        ShowPane();
+        return BrowseAsync(token => _browser.NewTabAsync(address, token), inTask: false);
+    }
+
     [RelayCommand]
     private Task NavigateAsync()
     {
-        if (!EmbeddedBrowser.TryNormalizeUserAddress(Address, out var address))
+        if (!EmbeddedBrowser.TryResolveAddressOrSearch(Address, _browser.SearchEngine, out var address, out _))
         {
             SetStatus(IsTask, T("Browser.InvalidAddress", "Enter an HTTP or HTTPS address."));
             return Task.CompletedTask;
         }
-        IsConversationTabSelected = false;
         Address = address.AbsoluteUri;
         return CurrentPage is { IsTask: true }
             ? WithPageAsync((page, token) => page.NavigateAsync(address, token))
@@ -414,7 +351,6 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
     [RelayCommand]
     private Task NewTabAsync()
     {
-        IsConversationTabSelected = false;
         if (_browser.HomePage is { } home)
             return BrowseAsync(token => _browser.NewTabAsync(home, token), inTask: false);
         _browser.OpenBlankTab();
@@ -576,7 +512,6 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
             if (_disposed) return;
             if (progress is { Phase: ComputerUsePhase.Observing, Frame: null })
             {
-                IsConversationTabSelected = false;
                 if (_browser.TaskPage is { } taskPage)
                     _browser.Select(taskPage);
                 ShowPane();
@@ -585,7 +520,6 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
             if (progress.Phase == ComputerUsePhase.Paused)
             {
                 TaskStatus = progress.Detail ?? T("Browser.Paused", "Paused for your input");
-                IsConversationTabSelected = false;
                 if (_browser.TaskPage is { } taskPage)
                     _browser.Select(taskPage);
                 ShowPane();
@@ -665,7 +599,6 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
             {
                 if (DeclineRunningTaskPermission(request)) continue;
                 RefreshControl();
-                IsConversationTabSelected = false;
                 if (_browser.AllTabs().FirstOrDefault(page => page.Id == request.Tab) is { } tab)
                     _browser.Select(tab);
                 ShowPane();

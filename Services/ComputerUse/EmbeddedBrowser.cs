@@ -1,3 +1,4 @@
+using Athena.UI.Models;
 using Athena.UI.Services.Interfaces;
 using Serilog;
 using System;
@@ -60,6 +61,7 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
     internal string RuntimeDirectory => _runtime.RuntimeDirectory;
     internal Uri? HomePage => TryNormalizeUserAddress(_config?.Load().EmbeddedBrowser.HomePage, out var uri) ? uri : null;
     internal string? DownloadDirectory => _config?.Load().EmbeddedBrowser.DownloadDirectory;
+    internal BrowserSearchEngine SearchEngine => _config?.Load().EmbeddedBrowser.SearchEngine ?? BrowserSearchEngine.Bing;
     internal ChromeBrowserPage? BrowsingPage => Volatile.Read(ref _browsingPage);
     internal ChromeBrowserPage? TaskPage => Volatile.Read(ref _taskPage);
     internal ChromeBrowserPage? ActivePage => Volatile.Read(ref _activePage);
@@ -77,6 +79,75 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
 
     internal static bool IsPageUri(Uri address) => address.IsAbsoluteUri
         && address.Scheme is "https" or "http" && address.Host.Length != 0 && address.UserInfo.Length == 0;
+
+    /// <summary>
+    /// 将用户输入的网址或关键词解析为可打开的 HTTP(S) <see cref="Uri"/>：
+    /// 合法网址优先直达，拒绝非 Web 危险协议（file:/javascript:/data:/vbscript:/mailto:/ftp:），
+    /// 其余查询词按配置的搜索引擎拼接搜索链接。
+    /// </summary>
+    internal static bool TryResolveAddressOrSearch(
+        string? raw,
+        BrowserSearchEngine engine,
+        [NotNullWhen(true)] out Uri? address,
+        out bool isSearch)
+    {
+        isSearch = false;
+        address = null;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+
+        var text = raw.Trim();
+        if (TryNormalizeUserAddress(text, out address))
+            return true;
+
+        if (HasDisallowedExplicitScheme(text))
+            return false;
+
+        address = BuildSearchUri(text, engine);
+        isSearch = true;
+        return true;
+    }
+
+    internal static Uri BuildSearchUri(string query, BrowserSearchEngine engine)
+    {
+        var encoded = Uri.EscapeDataString(query.Trim());
+        var url = engine switch
+        {
+            BrowserSearchEngine.Baidu => $"https://www.baidu.com/s?wd={encoded}",
+            BrowserSearchEngine.Google => $"https://www.google.com/search?q={encoded}",
+            _ => $"https://www.bing.com/search?q={encoded}"
+        };
+        return new Uri(url, UriKind.Absolute);
+    }
+
+    private static bool HasDisallowedExplicitScheme(string text)
+    {
+        if (text.Any(char.IsWhiteSpace)) return false;
+        var colon = text.IndexOf(':');
+        if (colon <= 0) return false;
+        var prefix = text[..colon];
+        if (!char.IsAsciiLetter(prefix[0])) return false;
+        for (var i = 1; i < prefix.Length; i++)
+        {
+            var ch = prefix[i];
+            if (!char.IsAsciiLetterOrDigit(ch) && ch is not ('+' or '-' or '.'))
+                return false;
+        }
+
+        // 显式非 http/https 协议（如 javascript:、data:、file:、mailto:、ftp://、about:）绝不误当搜索词打开。
+        var isExplicitSchemeSyntax = text.Length > colon + 1 && (text[(colon + 1)..].StartsWith("//", StringComparison.Ordinal)
+            || prefix.Equals("javascript", StringComparison.OrdinalIgnoreCase)
+            || prefix.Equals("data", StringComparison.OrdinalIgnoreCase)
+            || prefix.Equals("vbscript", StringComparison.OrdinalIgnoreCase)
+            || prefix.Equals("file", StringComparison.OrdinalIgnoreCase)
+            || prefix.Equals("mailto", StringComparison.OrdinalIgnoreCase)
+            || prefix.Equals("about", StringComparison.OrdinalIgnoreCase)
+            || prefix.Equals("chrome", StringComparison.OrdinalIgnoreCase));
+        if (!isExplicitSchemeSyntax)
+            return false;
+
+        return !prefix.Equals("http", StringComparison.OrdinalIgnoreCase)
+            && !prefix.Equals("https", StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>
     /// Normalizes a user-entered address bar / home-page string into an HTTP(S) <see cref="Uri"/>.

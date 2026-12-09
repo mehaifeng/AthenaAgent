@@ -408,82 +408,109 @@
 
     </UserControl.Styles>
 
-    <Grid RowDefinitions="40,*,Auto,Auto">
+    <Grid RowDefinitions="Auto,*,Auto,Auto">
 
-        <!-- 聊天区域头部：左上/右上圆角与外围 shell-panel（CornerRadius=10）一致，避免直角背景顶出外框圆角；
-             左下/右下为直角与下方消息区衔接。 -->
-        <Border Grid.Row="0"
-                Background="{DynamicResource App.SectionBg}"
-                CornerRadius="10,10,0,0"
-                VerticalAlignment="Center"
-                Padding="12,8">
-            <Grid ColumnDefinitions="Auto,*">
-                <StackPanel Grid.Column="1"
-                            Orientation="Horizontal"
-                            Spacing="4"
-                            HorizontalAlignment="Right"
-                            VerticalAlignment="Center">
-                    <!-- 游戏 / 对话模式切换（设计稿 12.1）：和右栏折叠按钮在同一处。命令由外壳注入（GameMode），
-                         没有宿主或尚未通过本地输入指令启用时隐藏。一个 PathIcon 按 key 切换图标，不叠两个 IsVisible。 -->
-                    <Button x:Name="GameModeToggleButton"
-                            VerticalAlignment="Center"
-                            Padding="5"
-                            Command="{Binding #ConversationRoot.GameMode.ToggleModeCommand}"
-                            IsVisible="{Binding #ConversationRoot.GameMode.IsAvailable, FallbackValue=False}"
-                            ToolTip.Tip="{Binding #ConversationRoot.GameMode.ToggleTip}"
-                            AutomationProperties.Name="{Binding #ConversationRoot.GameMode.ToggleTip}">
-                        <PathIcon Width="16" Height="16"
-                                  Data="{Binding #ConversationRoot.GameMode.ToggleIconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"
-                                  Foreground="{DynamicResource App.IconAccentForeground}"/>
-                    </Button>
-                    <Button x:Name="RevealBrowserButton" VerticalAlignment="Center" Padding="5"
-                            Command="{Binding #ConversationRoot.RevealBrowserCommand}"
-                            IsVisible="{Binding #ConversationRoot.RevealBrowserCommand, Converter={x:Static ObjectConverters.IsNotNull}}"
-                            ToolTip.Tip="{loc:Loc Browser.Title}" AutomationProperties.Name="{loc:Loc Browser.Title}">
-                        <PathIcon Width="16" Height="16" Data="{StaticResource AthenaIconFileWeb}"
-                                  Foreground="{DynamicResource App.IconAccentForeground}"/>
-                    </Button>
-                    <!-- 工具区收起/展开：放在对话标题栏右端，紧挨着它要收起的那一栏。
-                         命令由外壳注入（见 RightPanelToggleCommand），没有宿主时隐藏。 -->
-                    <Button x:Name="RightPanelToggleButton"
-                            VerticalAlignment="Center"
-                            Padding="5"
-                            Command="{Binding #ConversationRoot.RightPanelToggleCommand}"
-                            IsVisible="{Binding #ConversationRoot.RightPanelToggleCommand, Converter={x:Static ObjectConverters.IsNotNull}}"
-                            ToolTip.Tip="{Binding #ConversationRoot.RightPanelToggleTip}"
-                            AutomationProperties.Name="{Binding #ConversationRoot.RightPanelToggleTip}">
-                        <PathIcon Width="16" Height="16"
-                                  Data="{Binding #ConversationRoot.RightPanelToggleIconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"
-                                  Foreground="{DynamicResource App.IconAccentForeground}"/>
-                    </Button>
-                </StackPanel>
+        <!-- 集成中间标题栏：与左右栏顶部标题栏齐平（0px 圆角、底边 1px 细线）。
+             左端按需承载收起态的 AthenaAgent + 展开左栏按钮，以及单击即可原地编辑的会话名称；
+             中间空白区支持拖动窗口与双击最大化/还原；右侧紧凑收纳子代理、上下文检查器与游戏模式切换。 -->
+        <Border x:Name="CenterTitleBar"
+                Grid.Row="0"
+                Height="{Binding #ConversationRoot.TitleBarHeight}"
+                Background="{DynamicResource App.PanelBackgroundBrush}"
+                BorderBrush="{DynamicResource App.TitleBarBorderBrush}"
+                BorderThickness="0,0,0,1"
+                CornerRadius="0">
+            <Grid x:Name="CenterTitleBarContentGrid"
+                  ColumnDefinitions="Auto,*,Auto"
+                  Margin="{Binding #ConversationRoot.CenterHeaderRightMargin}">
+                <!-- 左侧：左栏收起时接管的 AthenaAgent + 展开左栏按钮，以及单击可编辑的会话名称 -->
                 <StackPanel Grid.Column="0"
                             Orientation="Horizontal"
-                            Spacing="8"
+                            Spacing="6"
+                            Margin="10,0,8,0"
                             VerticalAlignment="Center">
-                    <TextBlock Text="{loc:Loc Chat.Header}"
-                               FontWeight="Bold"
-                               VerticalAlignment="Center"
-                               FontSize="{DynamicResource App.FontSize.Heading}"/>
+                    <StackPanel x:Name="CollapsedLeftBrandInCenter"
+                                Orientation="Horizontal"
+                                Spacing="6"
+                                Margin="{Binding #ConversationRoot.LeftBrandMacPadding}"
+                                VerticalAlignment="Center"
+                                IsVisible="{Binding #ConversationRoot.ShowCollapsedLeftBrand}">
+                        <TextBlock x:Name="CollapsedCenterBrandTitle"
+                                   Text="{loc:Loc App.Title}"
+                                   FontSize="{DynamicResource App.FontSize.Subheading}"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource App.TitleBarForeground}"
+                                   VerticalAlignment="Center"
+                                   IsHitTestVisible="False"/>
+                        <Button x:Name="CenterExpandLeftPanelButton"
+                                Classes="icon-plain titlebar-interactive"
+                                Width="26" Height="26"
+                                Padding="0"
+                                CornerRadius="6"
+                                Focusable="False"
+                                Command="{Binding #ConversationRoot.ToggleLeftPanelCommand}"
+                                ToolTip.Tip="{Binding #ConversationRoot.LeftPanelToggleTip}"
+                                AutomationProperties.Name="{Binding #ConversationRoot.LeftPanelToggleTip}">
+                            <controls:SidebarToggleIcon Side="Left"
+                                                        IsPanelOpen="False"
+                                                        Foreground="{DynamicResource App.TitleBarForeground}"/>
+                        </Button>
+                        <Border Width="1" Height="16"
+                                Margin="2,0"
+                                VerticalAlignment="Center"
+                                Background="{DynamicResource App.TitleBarBorderBrush}"
+                                IsHitTestVisible="False"/>
+                    </StackPanel>
 
-                    <!-- 上下文检查器与猫头鹰村是对话模式的细节：游戏模式里不出现（token 用量留给对话模式，黄金侍女取代猫头鹰村）。 -->
-                    <Button x:Name="ContextInspectorButton"
-                            IsVisible="{Binding !#ConversationRoot.IsGameModeActive}"
-                            Command="{Binding ToggleContextInspectorCommand}"
+                    <!-- 单击会话名称即原地进入行内重命名编辑框 -->
+                    <Button x:Name="ConversationTitleButton"
+                            Classes="icon-plain titlebar-interactive"
+                            Padding="6,3"
+                            MinHeight="26"
+                            MaxWidth="360"
+                            CornerRadius="6"
                             VerticalAlignment="Center"
-                            Padding="7,4"
-                            ToolTip.Tip="{loc:Loc ContextInspector.Open}"
-                            AutomationProperties.Name="{loc:Loc ContextInspector.Open}">
-                        <StackPanel Orientation="Horizontal" Spacing="5">
-                            <PathIcon Data="{StaticResource AthenaIconContextInspector}" Width="15" Height="15"
-                                  Foreground="{DynamicResource App.IconAccentForeground}"/>
-                            <TextBlock Text="{loc:Loc ContextInspector.Button}" VerticalAlignment="Center"/>
-                        </StackPanel>
+                            HorizontalContentAlignment="Left"
+                            Cursor="Hand"
+                            IsVisible="{Binding !#ConversationRoot.IsRenamingConversation}"
+                            Command="{Binding #ConversationRoot.BeginRenameConversationCommand}"
+                            ToolTip.Tip="{loc:Loc MainWindow.Tip.RenameConversation}"
+                            AutomationProperties.Name="{loc:Loc MainWindow.Tip.RenameConversation}">
+                        <TextBlock x:Name="ConversationTitleText"
+                                   Text="{Binding #ConversationRoot.ConversationTitle}"
+                                   FontWeight="SemiBold"
+                                   FontSize="{DynamicResource App.FontSize.Subheading}"
+                                   Foreground="{DynamicResource App.TitleBarForeground}"
+                                   TextTrimming="CharacterEllipsis"
+                                   VerticalAlignment="Center"/>
                     </Button>
+                    <TextBox x:Name="ConversationTitleRenameBox"
+                             Classes="titlebar-interactive"
+                             Width="240"
+                             MinHeight="26"
+                             Height="26"
+                             Padding="6,2"
+                             VerticalAlignment="Center"
+                             VerticalContentAlignment="Center"
+                             FontSize="{DynamicResource App.FontSize.Subheading}"
+                             PlaceholderText="{loc:Loc MainWindow.RenameConversation.Placeholder}"
+                             Text="{Binding #ConversationRoot.ConversationRenameText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                             IsVisible="{Binding #ConversationRoot.IsRenamingConversation}"
+                             KeyDown="OnConversationTitleRenameKeyDown"
+                             LostFocus="OnConversationTitleRenameLostFocus"/>
+                </StackPanel>
 
-                    <!-- 子代理入口：始终可用，居中弹出"猫头鹰小镇"。
-                         整体包在 Panel 里：底层涟漪光环（运行时循环）+ 按钮 + 右下角数量角标；
-                         Panel 挂 ScaleTransform，猫头鹰飞抵时由 code-behind 做弹跳脉冲。 -->
+                <!-- 中间空白区：透明穿透给 CenterTitleBar 拖拽/双击最大化 -->
+                <Border Grid.Column="1" Background="Transparent"/>
+
+                <!-- 右侧：子代理、上下文检查器与游戏模式切换 -->
+                <StackPanel Grid.Column="2"
+                            Orientation="Horizontal"
+                            Spacing="4"
+                            Margin="4,0,8,0"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Center">
+                    <!-- 子代理入口：保留在 MainConversationView 内以维持猫头鹰飞入落点坐标与脉冲动画 -->
                     <Panel x:Name="SubAgentsEntry"
                            IsVisible="{Binding !#ConversationRoot.IsGameModeActive}"
                            VerticalAlignment="Center"
@@ -494,8 +521,12 @@
                         <Border Classes="subagents-glow"
                                 Classes.active="{Binding HasRunningSubAgents}"/>
                         <Button x:Name="SubAgentsButton"
+                                Classes="icon-plain titlebar-interactive"
+                                Width="28" Height="28"
+                                Padding="0"
+                                CornerRadius="6"
+                                Focusable="False"
                                 VerticalAlignment="Center"
-                                Padding="5"
                                 Command="{Binding ToggleSubAgentPopupCommand}"
                                 ToolTip.Tip="{loc:Loc Chat.SubAgents.Toggle}"
                                 AutomationProperties.Name="{loc:Loc Chat.SubAgents.Toggle}">
@@ -512,8 +543,37 @@
                                        VerticalAlignment="Center"/>
                         </Border>
                     </Panel>
-                </StackPanel>
 
+                    <Button x:Name="ContextInspectorButton"
+                            Classes="icon-plain titlebar-interactive"
+                            Width="28" Height="28"
+                            Padding="0"
+                            CornerRadius="6"
+                            IsVisible="{Binding !#ConversationRoot.IsGameModeActive}"
+                            Command="{Binding ToggleContextInspectorCommand}"
+                            VerticalAlignment="Center"
+                            ToolTip.Tip="{loc:Loc ContextInspector.Open}"
+                            AutomationProperties.Name="{loc:Loc ContextInspector.Open}">
+                        <PathIcon Data="{StaticResource AthenaIconContextInspector}" Width="15" Height="15"
+                                  Foreground="{DynamicResource App.IconAccentForeground}"/>
+                    </Button>
+
+                    <Button x:Name="GameModeToggleButton"
+                            Classes="icon-plain titlebar-interactive"
+                            Width="28" Height="28"
+                            Padding="0"
+                            CornerRadius="6"
+                            Focusable="False"
+                            VerticalAlignment="Center"
+                            Command="{Binding #ConversationRoot.GameMode.ToggleModeCommand}"
+                            IsVisible="{Binding #ConversationRoot.GameMode.IsAvailable, FallbackValue=False}"
+                            ToolTip.Tip="{Binding #ConversationRoot.GameMode.ToggleTip}"
+                            AutomationProperties.Name="{Binding #ConversationRoot.GameMode.ToggleTip}">
+                        <PathIcon Width="15" Height="15"
+                                  Data="{Binding #ConversationRoot.GameMode.ToggleIconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"
+                                  Foreground="{DynamicResource App.IconAccentForeground}"/>
+                    </Button>
+                </StackPanel>
             </Grid>
         </Border>
 

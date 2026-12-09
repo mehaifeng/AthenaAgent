@@ -121,46 +121,117 @@ public partial class MainConversationView : UserControl
         set => SetValue(IsSwitchingProperty, value);
     }
 
-    public static readonly StyledProperty<ICommand?> RevealBrowserCommandProperty =
-        AvaloniaProperty.Register<MainConversationView, ICommand?>(nameof(RevealBrowserCommand));
+    public static readonly StyledProperty<double> TitleBarHeightProperty =
+        AvaloniaProperty.Register<MainConversationView, double>(nameof(TitleBarHeight), AppTitleBar.StandardHeight);
 
-    public ICommand? RevealBrowserCommand
+    public double TitleBarHeight
     {
-        get => GetValue(RevealBrowserCommandProperty);
-        set => SetValue(RevealBrowserCommandProperty, value);
+        get => GetValue(TitleBarHeightProperty);
+        set => SetValue(TitleBarHeightProperty, value);
     }
 
-    /// <summary>
-    /// 标题栏右端的工作台（语义右栏）收起/展开按钮，由外壳注入命令、图标 key 与提示。
-    /// 与 <see cref="Workbench"/> / <see cref="IsSwitching"/> 同一形状：视图不认识 MainWindowViewModel；
-    /// 没有宿主注入命令时（设计器、单独挂载的测试窗口）按钮隐藏，而不是留一个点了没反应的按钮。
-    /// </summary>
-    public static readonly StyledProperty<ICommand?> RightPanelToggleCommandProperty =
-        AvaloniaProperty.Register<MainConversationView, ICommand?>(nameof(RightPanelToggleCommand));
+    public static readonly StyledProperty<string?> ConversationTitleProperty =
+        AvaloniaProperty.Register<MainConversationView, string?>(nameof(ConversationTitle), "AthenaAgent");
 
-    public ICommand? RightPanelToggleCommand
+    public string? ConversationTitle
     {
-        get => GetValue(RightPanelToggleCommandProperty);
-        set => SetValue(RightPanelToggleCommandProperty, value);
+        get => GetValue(ConversationTitleProperty);
+        set => SetValue(ConversationTitleProperty, value);
     }
 
-    public static readonly StyledProperty<string?> RightPanelToggleIconKeyProperty =
-        AvaloniaProperty.Register<MainConversationView, string?>(nameof(RightPanelToggleIconKey));
+    public static readonly StyledProperty<bool> IsRenamingConversationProperty =
+        AvaloniaProperty.Register<MainConversationView, bool>(nameof(IsRenamingConversation));
 
-    public string? RightPanelToggleIconKey
+    public bool IsRenamingConversation
     {
-        get => GetValue(RightPanelToggleIconKeyProperty);
-        set => SetValue(RightPanelToggleIconKeyProperty, value);
+        get => GetValue(IsRenamingConversationProperty);
+        set => SetValue(IsRenamingConversationProperty, value);
     }
 
-    public static readonly StyledProperty<string?> RightPanelToggleTipProperty =
-        AvaloniaProperty.Register<MainConversationView, string?>(nameof(RightPanelToggleTip));
+    public static readonly StyledProperty<string?> ConversationRenameTextProperty =
+        AvaloniaProperty.Register<MainConversationView, string?>(
+            nameof(ConversationRenameText),
+            defaultBindingMode: Avalonia.Data.BindingMode.TwoWay);
 
-    public string? RightPanelToggleTip
+    public string? ConversationRenameText
     {
-        get => GetValue(RightPanelToggleTipProperty);
-        set => SetValue(RightPanelToggleTipProperty, value);
+        get => GetValue(ConversationRenameTextProperty);
+        set => SetValue(ConversationRenameTextProperty, value);
     }
+
+    public static readonly StyledProperty<ICommand?> BeginRenameConversationCommandProperty =
+        AvaloniaProperty.Register<MainConversationView, ICommand?>(nameof(BeginRenameConversationCommand));
+
+    public ICommand? BeginRenameConversationCommand
+    {
+        get => GetValue(BeginRenameConversationCommandProperty);
+        set => SetValue(BeginRenameConversationCommandProperty, value);
+    }
+
+    public static readonly StyledProperty<ICommand?> CommitRenameConversationCommandProperty =
+        AvaloniaProperty.Register<MainConversationView, ICommand?>(nameof(CommitRenameConversationCommand));
+
+    public ICommand? CommitRenameConversationCommand
+    {
+        get => GetValue(CommitRenameConversationCommandProperty);
+        set => SetValue(CommitRenameConversationCommandProperty, value);
+    }
+
+    public static readonly StyledProperty<ICommand?> CancelRenameConversationCommandProperty =
+        AvaloniaProperty.Register<MainConversationView, ICommand?>(nameof(CancelRenameConversationCommand));
+
+    public ICommand? CancelRenameConversationCommand
+    {
+        get => GetValue(CancelRenameConversationCommandProperty);
+        set => SetValue(CancelRenameConversationCommandProperty, value);
+    }
+
+    public static readonly StyledProperty<bool> ShowCollapsedLeftBrandProperty =
+        AvaloniaProperty.Register<MainConversationView, bool>(nameof(ShowCollapsedLeftBrand));
+
+    public bool ShowCollapsedLeftBrand
+    {
+        get => GetValue(ShowCollapsedLeftBrandProperty);
+        set => SetValue(ShowCollapsedLeftBrandProperty, value);
+    }
+
+    public static readonly StyledProperty<Thickness> LeftBrandMacPaddingProperty =
+        AvaloniaProperty.Register<MainConversationView, Thickness>(nameof(LeftBrandMacPadding));
+
+    public Thickness LeftBrandMacPadding
+    {
+        get => GetValue(LeftBrandMacPaddingProperty);
+        set => SetValue(LeftBrandMacPaddingProperty, value);
+    }
+
+    public static readonly StyledProperty<ICommand?> ToggleLeftPanelCommandProperty =
+        AvaloniaProperty.Register<MainConversationView, ICommand?>(nameof(ToggleLeftPanelCommand));
+
+    public ICommand? ToggleLeftPanelCommand
+    {
+        get => GetValue(ToggleLeftPanelCommandProperty);
+        set => SetValue(ToggleLeftPanelCommandProperty, value);
+    }
+
+    public static readonly StyledProperty<string?> LeftPanelToggleTipProperty =
+        AvaloniaProperty.Register<MainConversationView, string?>(nameof(LeftPanelToggleTip));
+
+    public string? LeftPanelToggleTip
+    {
+        get => GetValue(LeftPanelToggleTipProperty);
+        set => SetValue(LeftPanelToggleTipProperty, value);
+    }
+
+    public static readonly StyledProperty<Thickness> CenterHeaderRightMarginProperty =
+        AvaloniaProperty.Register<MainConversationView, Thickness>(nameof(CenterHeaderRightMargin));
+
+    public Thickness CenterHeaderRightMargin
+    {
+        get => GetValue(CenterHeaderRightMarginProperty);
+        set => SetValue(CenterHeaderRightMarginProperty, value);
+    }
+
+    private WindowTitleBarDragHelper? _centerTitleBarDragHelper;
 
     /// <summary>
     /// 游戏模式（中间区域的另一种呈现），由外壳注入；与 <see cref="Workbench"/> 同一形状。为空时（设计器、单独挂载的
@@ -216,6 +287,22 @@ public partial class MainConversationView : UserControl
             if (_viewModel is not null) _viewModel.IsGameModeActive = active;
             OnGameModeActiveChanged(active);
             UpdateVeil();
+            return;
+        }
+        if (change.Property == IsRenamingConversationProperty)
+        {
+            if (change.GetNewValue<bool>())
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    var renameBox = this.FindControl<TextBox>("ConversationTitleRenameBox");
+                    if (renameBox is { IsVisible: true })
+                    {
+                        renameBox.Focus();
+                        renameBox.SelectAll();
+                    }
+                }, DispatcherPriority.Input);
+            }
             return;
         }
         if (change.Property == IsSwitchingProperty)
@@ -384,6 +471,10 @@ public partial class MainConversationView : UserControl
     public MainConversationView()
     {
         InitializeComponent();
+        if (this.FindControl<Border>("CenterTitleBar") is { } centerTitleBar)
+        {
+            _centerTitleBarDragHelper = WindowTitleBarDragHelper.Attach(centerTitleBar, centerTitleBar);
+        }
         var messages = this.FindControl<ItemsControl>("MessagesItemsControl")!;
         messages.ContainerPrepared += (_, e) => AcquirePreviews(e.Container, messages.ItemsView[e.Index]);
         messages.ContainerClearing += (_, e) =>
@@ -449,6 +540,13 @@ public partial class MainConversationView : UserControl
             }
             return;
         }
+        if (IsRenamingConversation)
+        {
+            _viewModel.DisarmStopEscape();
+            CancelRenameConversationCommand?.Execute(null);
+            e.Handled = true;
+            return;
+        }
         if (_viewModel.ComposerCommands.IsPopupOpen)
         {
             _viewModel.DisarmStopEscape();
@@ -477,6 +575,26 @@ public partial class MainConversationView : UserControl
                 e.Handled = true;
             }
         }
+    }
+
+    private void OnConversationTitleRenameKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            CommitRenameConversationCommand?.Execute(null);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            CancelRenameConversationCommand?.Execute(null);
+            e.Handled = true;
+        }
+    }
+
+    private void OnConversationTitleRenameLostFocus(object? sender, RoutedEventArgs e)
+    {
+        if (IsRenamingConversation)
+            CommitRenameConversationCommand?.Execute(null);
     }
 
     private static bool IsModifierOnlyKey(Key key) => key is

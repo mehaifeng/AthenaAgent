@@ -1,0 +1,259 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Athena.UI.ViewModels"
+             xmlns:loc="using:Athena.UI.Markup"
+             x:Class="Athena.UI.Controls.RightPaneTabBar"
+             x:DataType="vm:RightPaneViewModel"
+             VerticalAlignment="Center">
+    <UserControl.Styles>
+        <Style Selector="Border.right-pane-tab">
+            <Setter Property="Background" Value="{DynamicResource App.HoverOverlayFaded}"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Height" Value="28"/>
+            <Setter Property="MinWidth" Value="64"/>
+            <Setter Property="MaxWidth" Value="168"/>
+            <Setter Property="Padding" Value="8,0,6,0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" Easing="CubicEaseOut"/>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.right-pane-tab:pointerover">
+            <Setter Property="Background" Value="{DynamicResource App.HoverOverlay}"/>
+        </Style>
+        <Style Selector="Border.right-pane-tab.active">
+            <Setter Property="Background" Value="{DynamicResource App.SelectedBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.SurfaceBorder}"/>
+        </Style>
+        <Style Selector="Button.right-tab-close">
+            <Setter Property="Width" Value="16"/>
+            <Setter Property="Height" Value="16"/>
+            <Setter Property="MinWidth" Value="16"/>
+            <Setter Property="MinHeight" Value="16"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="CornerRadius" Value="4"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Background" Value="{DynamicResource App.HoverOverlayFaded}"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Focusable" Value="False"/>
+        </Style>
+        <Style Selector="Button.right-tab-close:pointerover">
+            <Setter Property="Background" Value="{DynamicResource App.HoverOverlay}"/>
+        </Style>
+        <Style Selector="Button.right-tab-close:pressed">
+            <Setter Property="Background" Value="{DynamicResource App.PressOverlay}"/>
+        </Style>
+        <Style Selector="Button.right-launcher-btn">
+            <Setter Property="Width" Value="26"/>
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="MinWidth" Value="26"/>
+            <Setter Property="MinHeight" Value="26"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="CornerRadius" Value="13"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="Background" Value="{DynamicResource App.HoverOverlayFaded}"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" Easing="CubicEaseOut"/>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.right-launcher-btn:pointerover">
+            <Setter Property="Background" Value="{DynamicResource App.HoverOverlay}"/>
+        </Style>
+        <Style Selector="Button.right-launcher-btn:pressed">
+            <Setter Property="Background" Value="{DynamicResource App.PressOverlay}"/>
+        </Style>
+        <Style Selector="Button.right-launcher-btn.active">
+            <Setter Property="Background" Value="{DynamicResource App.SelectedBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.SurfaceBorder}"/>
+        </Style>
+    </UserControl.Styles>
+
+    <!-- HorizontalAlignment="Left" + (*, Auto): shrinks snugly to wrap tabs + '+' leaving trailing titlebar blank area draggable/double-clickable;
+         clamps automatically when overflowing so '+' and right window chrome buttons are never pushed off-screen. -->
+    <Grid x:Name="TabStripContainer"
+          HorizontalAlignment="Left"
+          VerticalAlignment="Center"
+          ColumnDefinitions="*,Auto"
+          ColumnSpacing="4">
+        <ScrollViewer x:Name="TabStripScrollViewer"
+                      Grid.Column="0"
+                      HorizontalScrollBarVisibility="Hidden"
+                      VerticalScrollBarVisibility="Disabled">
+            <ItemsControl x:Name="UnifiedTabsControl" ItemsSource="{Binding Tabs}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <StackPanel Orientation="Horizontal" Spacing="2"/>
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:RightPaneTabItemViewModel">
+                        <Border Classes="right-pane-tab"
+                                Classes.active="{Binding IsActive}"
+                                ToolTip.Tip="{Binding ToolTipText}">
+                            <Border.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem Header="{loc:Loc RightPane.Tab.Close}"
+                                              Command="{Binding CloseCommand}">
+                                        <MenuItem.Icon>
+                                            <PathIcon Width="12" Height="12"
+                                                      Data="{StaticResource AthenaIconClose}"
+                                                      Foreground="{DynamicResource App.IconForeground}"/>
+                                        </MenuItem.Icon>
+                                    </MenuItem>
+                                    <MenuItem Header="{loc:Loc RightPane.Tab.CloseOthers}"
+                                              Command="{Binding CloseOthersCommand}"
+                                              IsEnabled="{Binding CanCloseOthers}"/>
+                                    <MenuItem Header="{loc:Loc RightPane.Tab.CloseRight}"
+                                              Command="{Binding CloseToRightCommand}"
+                                              IsEnabled="{Binding CanCloseToRight}"/>
+                                    <MenuItem Header="{loc:Loc RightPane.Tab.CloseAll}"
+                                              Command="{Binding CloseAllCommand}"/>
+                                    <Separator IsVisible="{Binding IsBrowserTab}"/>
+                                    <MenuItem Header="{Binding MuteMenuHeader}"
+                                              Command="{Binding ToggleMuteCommand}"
+                                              IsVisible="{Binding IsBrowserTab}">
+                                        <MenuItem.Icon>
+                                            <PathIcon Width="13" Height="13"
+                                                      Data="{Binding MuteIconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"
+                                                      Foreground="{DynamicResource App.IconForeground}"/>
+                                        </MenuItem.Icon>
+                                    </MenuItem>
+                                    <MenuItem Header="{loc:Loc Browser.OpenExternal}"
+                                              Command="{Binding OpenExternalCommand}"
+                                              IsVisible="{Binding IsBrowserTab}"
+                                              IsEnabled="{Binding HasNavigableUrl}">
+                                        <MenuItem.Icon>
+                                            <PathIcon Width="13" Height="13"
+                                                      Data="{StaticResource AthenaIconOpenExternal}"
+                                                      Foreground="{DynamicResource App.IconForeground}"/>
+                                        </MenuItem.Icon>
+                                    </MenuItem>
+                                    <MenuItem Header="{loc:Loc Browser.Tab.CopyUrl}"
+                                              Command="{Binding CopyUrlCommand}"
+                                              IsVisible="{Binding IsBrowserTab}"
+                                              IsEnabled="{Binding HasNavigableUrl}">
+                                        <MenuItem.Icon>
+                                            <PathIcon Width="13" Height="13"
+                                                      Data="{StaticResource AthenaIconCopy}"
+                                                      Foreground="{DynamicResource App.IconForeground}"/>
+                                        </MenuItem.Icon>
+                                    </MenuItem>
+                                    <Separator IsVisible="{Binding IsFileTab}"/>
+                                    <MenuItem Header="{loc:Loc Workspace.Editor.Save}"
+                                              Command="{Binding SaveFileCommand}"
+                                              IsVisible="{Binding IsFileTab}"
+                                              IsEnabled="{Binding CanSaveFile}">
+                                        <MenuItem.Icon>
+                                            <PathIcon Width="13" Height="13"
+                                                      Data="{StaticResource AthenaIconSave}"
+                                                      Foreground="{DynamicResource App.IconForeground}"/>
+                                        </MenuItem.Icon>
+                                    </MenuItem>
+                                    <MenuItem Header="{loc:Loc MainWindow.Tip.CopyPath}"
+                                              Command="{Binding CopyFilePathCommand}"
+                                              IsVisible="{Binding IsFileTab}">
+                                        <MenuItem.Icon>
+                                            <PathIcon Width="13" Height="13"
+                                                      Data="{StaticResource AthenaIconCopy}"
+                                                      Foreground="{DynamicResource App.IconForeground}"/>
+                                        </MenuItem.Icon>
+                                    </MenuItem>
+                                    <MenuItem Header="{loc:Loc MainWindow.Tip.RevealInFolder}"
+                                              Command="{Binding RevealFileInFolderCommand}"
+                                              IsVisible="{Binding IsFileTab}">
+                                        <MenuItem.Icon>
+                                            <PathIcon Width="13" Height="13"
+                                                      Data="{StaticResource AthenaIconFolderReveal}"
+                                                      Foreground="{DynamicResource App.IconForeground}"/>
+                                        </MenuItem.Icon>
+                                    </MenuItem>
+                                </ContextMenu>
+                            </Border.ContextMenu>
+                            <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="5" VerticalAlignment="Center">
+                                <PathIcon Grid.Column="0" Width="13" Height="13" VerticalAlignment="Center"
+                                          Data="{Binding IconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"
+                                          Foreground="{DynamicResource App.TitleBarForeground}"/>
+                                <PathIcon Grid.Column="1" Width="11" Height="11" VerticalAlignment="Center"
+                                          IsVisible="{Binding IsMuted}"
+                                          IsHitTestVisible="False"
+                                          Data="{StaticResource AthenaIconBrowserMute}"
+                                          Foreground="{DynamicResource App.IconMutedForeground}"/>
+                                <TextBlock Grid.Column="2"
+                                           Text="{Binding Title}"
+                                           FontSize="{DynamicResource App.FontSize.Caption}"
+                                           Foreground="{DynamicResource App.TitleBarForeground}"
+                                           VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis"
+                                           TextWrapping="NoWrap"/>
+                                <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                    <TextBlock Text="●"
+                                               FontSize="9"
+                                               Foreground="{DynamicResource SemiOrange5}"
+                                               VerticalAlignment="Center"
+                                               IsVisible="{Binding IsDirty}"/>
+                                    <Border CornerRadius="7"
+                                            Padding="4,0"
+                                            MinWidth="15"
+                                            Height="15"
+                                            Background="{DynamicResource SemiGrey1}"
+                                            VerticalAlignment="Center"
+                                            IsVisible="{Binding HasBadge}">
+                                        <Panel>
+                                            <TextBlock Text="{Binding BadgeText}"
+                                                       FontSize="10"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource SemiRed5}"
+                                                       HorizontalAlignment="Center"
+                                                       VerticalAlignment="Center"
+                                                       IsVisible="{Binding IsErrorBadge}"/>
+                                            <TextBlock Text="{Binding BadgeText}"
+                                                       FontSize="10"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource App.TextSecondary}"
+                                                       HorizontalAlignment="Center"
+                                                       VerticalAlignment="Center"
+                                                       IsVisible="{Binding !IsErrorBadge}"/>
+                                        </Panel>
+                                    </Border>
+                                </StackPanel>
+                                <Button Grid.Column="4"
+                                        Classes="right-tab-close"
+                                        IsVisible="{Binding IsActive}"
+                                        Command="{Binding CloseCommand}"
+                                        ToolTip.Tip="{loc:Loc RightPane.Tab.Close}"
+                                        AutomationProperties.Name="{loc:Loc RightPane.Tab.Close}">
+                                    <PathIcon Width="9" Height="9"
+                                              Data="{StaticResource AthenaIconClose}"
+                                              Foreground="{DynamicResource App.IconMutedForeground}"/>
+                                </Button>
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+
+        <Button x:Name="OpenLauncherButton"
+                Grid.Column="1"
+                Classes="right-launcher-btn titlebar-interactive"
+                Classes.active="{Binding ShowLauncherContent}"
+                Command="{Binding OpenLauncherCommand}"
+                ToolTip.Tip="{loc:Loc RightPane.Launcher.Tip}"
+                AutomationProperties.Name="{loc:Loc RightPane.Launcher.Tip}">
+            <PathIcon Width="12" Height="12"
+                      Data="{StaticResource AthenaIconAdd}"
+                      Foreground="{DynamicResource App.TitleBarForeground}"/>
+        </Button>
+    </Grid>
+</UserControl>

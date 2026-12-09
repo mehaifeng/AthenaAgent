@@ -55,18 +55,71 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
 
     public WorkspaceWorkbenchViewModel? Workbench { get; }
     public EmbeddedBrowserViewModel? Browser { get; }
-    public bool ShowEmbeddedBrowser => Browser?.IsOpen == true;
-    public bool IsBrowserFullView => ShowEmbeddedBrowser && Browser?.IsFullView == true;
-    public bool IsFullViewConversationSelected => IsBrowserFullView && Browser?.IsConversationTabSelected == true;
-    public bool IsBrowserFullViewWebActive => IsBrowserFullView && !IsFullViewConversationSelected;
-    public bool IsBrowserPreviewActive => ShowEmbeddedBrowser && !IsRightPanelCollapsed && IsConversationPageActive && !IsFullViewConversationSelected;
-    public bool ShowRightSideSplitter => !IsRightPanelCollapsed && !IsBrowserFullView;
-    public bool ShowRightPanelGrid => !IsRightPanelCollapsed || IsBrowserFullView;
-    public bool IsConversationPanelVisible => !IsBrowserFullView || IsFullViewConversationSelected;
-    public int RightPanelGridColumn => IsBrowserFullView ? 2 : (IsSidePanelsSwapped ? 0 : 4);
-    public int RightPanelGridRowSpan => IsFullViewConversationSelected ? 1 : 2;
-    public int ConversationPanelRow => IsFullViewConversationSelected ? 1 : 0;
-    public int ConversationPanelRowSpan => IsFullViewConversationSelected ? 1 : 2;
+    public RightPaneViewModel RightPane { get; }
+
+    [ObservableProperty]
+    private bool _isRightPanelExpanded;
+
+    public bool IsLeftPanelCollapsed => Config?.MainLayout.LeftPanelCollapsed == true;
+    public bool ShowLeftPanel => !IsLeftPanelCollapsed;
+    public bool ShowLeftSideSplitter => !IsLeftPanelCollapsed;
+
+    /// <summary>语义右栏（统一标签工作台）是否整体收起。</summary>
+    public bool IsRightPanelCollapsed => Config?.MainLayout.RightPanelCollapsed == true;
+    public bool ShowRightPanelGrid => !IsRightPanelCollapsed;
+    public bool ShowRightExpandButton => !IsRightPanelCollapsed;
+    public bool ShowRightSideSplitter => !IsRightPanelCollapsed && !IsRightPanelExpanded;
+    public bool IsConversationPanelVisible => !IsRightPanelExpanded;
+    public int RightPanelGridColumn => IsRightPanelExpanded ? 2 : 4;
+    public bool ShowCollapsedLeftBrandInCenter => IsLeftPanelCollapsed && IsConversationPanelVisible;
+    public bool ShowCollapsedLeftBrandInRight => IsLeftPanelCollapsed && !IsConversationPanelVisible;
+    public bool ShowExpandedApprovalPill => IsRightPanelExpanded && _approvalQueue?.HasPending == true;
+    public bool ShowExpandedClarificationPill => IsRightPanelExpanded && _clarificationQueue?.HasPending == true;
+
+    public bool IsBrowserPreviewActive => !IsRightPanelCollapsed && IsConversationPageActive && RightPane.ShowBrowserContent;
+    public bool IsNativeOfficePreviewSuppressed =>
+        !IsConversationPageActive
+        || IsRightPanelCollapsed
+        || (Workbench?.SelectedEditorTab?.Mode == WorkspaceEditorMode.Office && !RightPane.ShowEditorContent);
+    public bool IsPetSuppressedByExpandedRight => IsRightPanelExpanded && (RightPane.ShowBrowserContent || RightPane.IsOfficePreviewActive);
+
+    public string LeftPanelToggleTip => IsLeftPanelCollapsed
+        ? L("MainWindow.Tip.ExpandLeftPanel", "Expand sidebar")
+        : L("MainWindow.Tip.CollapseLeftPanel", "Collapse sidebar");
+
+    public string RightPanelToggleTip => IsRightPanelCollapsed
+        ? L("MainWindow.Tip.ExpandRightPanel", "Expand right workspace")
+        : L("MainWindow.Tip.CollapseRightPanel", "Collapse right workspace");
+
+    public string RightPanelExpandIconKey => IsRightPanelExpanded
+        ? "AthenaIconBrowserExitFullView"
+        : "AthenaIconBrowserEnterFullView";
+
+    public string RightPanelExpandTip => IsRightPanelExpanded
+        ? L("MainWindow.Tip.RestoreRightPanel", "Restore split view")
+        : L("MainWindow.Tip.MaximizeRightPanel", "Expand right workspace");
+
+    /// <summary>主窗口中间标题栏展示的当前会话名（跟随选中会话标题实时刷新）。</summary>
+    public string ActiveConversationTitle =>
+        !string.IsNullOrWhiteSpace(SelectedConversation?.Title)
+            ? SelectedConversation.Title
+            : L("Chat.Header", "Current conversation");
+
+    [ObservableProperty]
+    private bool _isHeaderRenamingConversation;
+
+    [ObservableProperty]
+    private string _headerRenameText = string.Empty;
+
+    partial void OnIsRightPanelExpandedChanged(bool value)
+    {
+        if (value && IsRightPanelCollapsed)
+        {
+            IsRightPanelExpanded = false;
+            return;
+        }
+        RaiseShellLayoutPropertiesChanged();
+    }
 
     /// <summary>
     /// 游戏模式（中间区域的另一种呈现）。设计器与单独挂载的测试外壳里为空：标题栏不出现切换按钮。
@@ -82,22 +135,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     }
 
     public AppConfig? Config => _configurationSession?.Current;
-
-    public bool IsSidePanelsSwapped => Config?.MainLayout.SidePanelsSwapped == true;
-
-    /// <summary>语义右栏（工作台 + 日志/终端）是否整体收起。交换布局后指的仍是同一块面板。</summary>
-    public bool IsRightPanelCollapsed => Config?.MainLayout.RightPanelCollapsed == true;
-
-    /// <summary>
-    /// 标题栏切换按钮的图标 key：箭头指向点击后面板"去的方向"。面板在右时展开态向右收、收起态向左拉；
-    /// 交换布局时镜像。一个 key 走 ToolIconKeyToGeometryConverter，不叠两个 IsVisible 的 PathIcon。
-    /// </summary>
-    public string RightPanelToggleIconKey =>
-        IsRightPanelCollapsed == IsSidePanelsSwapped ? "AthenaIconPanelTowardRight" : "AthenaIconPanelTowardLeft";
-
-    public string RightPanelToggleTip => IsRightPanelCollapsed
-        ? L("MainWindow.Tip.ExpandRightPanel", "Expand right tools")
-        : L("MainWindow.Tip.CollapseRightPanel", "Collapse right tools");
 
     private string L(string key, string fallback) => _localizationService?.GetString(key, fallback) ?? fallback;
 
@@ -137,9 +174,15 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         {
             OnPropertyChanged(nameof(PanelGlassEnabled));
         }
+        else if (e.PropertyName == nameof(MainLayoutSettings.LeftPanelCollapsed))
+        {
+            RaiseShellLayoutPropertiesChanged();
+        }
         else if (e.PropertyName == nameof(MainLayoutSettings.RightPanelCollapsed))
         {
-            RaiseRightPanelStateChanged();
+            if (IsRightPanelCollapsed && IsRightPanelExpanded)
+                IsRightPanelExpanded = false;
+            RaiseShellLayoutPropertiesChanged();
         }
     }
 
@@ -280,8 +323,19 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     ///
     /// 判断一件事该不该留在这一拍，标准只有一个：它是不是"这一行被选中了"本身。
     /// </summary>
+    private ConversationSessionItemViewModel? _observedSelectedConversation;
+
     partial void OnSelectedConversationChanged(ConversationSessionItemViewModel? oldValue, ConversationSessionItemViewModel? newValue)
     {
+        if (IsHeaderRenamingConversation)
+            CancelHeaderRename();
+        if (_observedSelectedConversation != null)
+            _observedSelectedConversation.PropertyChanged -= OnSelectedConversationPropertyChanged;
+        _observedSelectedConversation = newValue;
+        if (_observedSelectedConversation != null)
+            _observedSelectedConversation.PropertyChanged += OnSelectedConversationPropertyChanged;
+        OnPropertyChanged(nameof(ActiveConversationTitle));
+
         if (oldValue != null) oldValue.IsSelected = false;
         if (newValue == null) return;
         newValue.IsSelected = true;
@@ -337,12 +391,18 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     /// （SetWorkspaceAsync 要销毁编辑器标签页、丢弃文件监视器、清空文件与 Git 集合），
     /// 所以和换绑同一拍执行——那一拍屏幕上已经是幕布，卡在哪里都看不见。
     /// </summary>
+    private void OnSelectedConversationPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(ConversationSessionItemViewModel.Title))
+            OnPropertyChanged(nameof(ActiveConversationTitle));
+    }
+
     private void ActivateConversationScope(ConversationSessionItemViewModel session)
     {
         _workspaceService?.SetActiveWorkspace(session.Workspace);
         if (Workbench != null) _ = Workbench.SetWorkspaceAsync(session.Workspace);
         TerminalPanelViewModel.ActivateScope(session.Workspace?.Id, session.Workspace?.DirectoryPath);
-        if (SelectedUtilityTabIndex == 1)
+        if (RightPane.ShowTerminalContent)
             _ = TerminalPanelViewModel.EnsureTerminalAsync();
     }
 
@@ -417,6 +477,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
                 previousConversation.Dispose();
             }
             ActivateConversationScope(target);
+            RightPane.AttachConversation(target.Chat);
             // 游戏模式的第二拍：换城（同城不换）、雅典娜转向这份委托。气泡树在游戏模式里根本不建，所以这一拍不冻。
             GameMode?.OnSurfaceSwapDue(target);
         }
@@ -487,8 +548,12 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             .Select(ConversationPersistenceHelper.CloneMessage)
             .ToList();
 
-    private void OnAllTerminalsClosed(object? sender, EventArgs e) =>
-        SelectedUtilityTabIndex = 0;
+    private void OnAllTerminalsClosed(object? sender, EventArgs e)
+    {
+        var terminalTab = RightPane.Tabs.FirstOrDefault(t => t.Id == RightPaneViewModel.TerminalTabId);
+        if (terminalTab != null)
+            _ = RightPane.CloseTabAsync(terminalTab);
+    }
 
     #region Feature ViewModels
 
@@ -505,15 +570,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     private LogsViewModel _logsViewModel;
 
     public TerminalPanelViewModel TerminalPanelViewModel { get; }
-
-    [ObservableProperty]
-    private int _selectedUtilityTabIndex;
-
-    partial void OnSelectedUtilityTabIndexChanged(int value)
-    {
-        if (value == 1)
-            _ = TerminalPanelViewModel.EnsureTerminalAsync();
-    }
 
     #endregion
 
@@ -535,6 +591,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         _knowledgeBaseViewModel = new KnowledgeBaseViewModel();
         _logsViewModel = new LogsViewModel();
         TerminalPanelViewModel = new TerminalPanelViewModel();
+        RightPane = CreateRightPaneViewModel();
     }
 
     /// <summary>
@@ -612,13 +669,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         _cronSessionLauncher = cronSessionLauncher;
         _conversationNavigator = conversationNavigator;
         Workbench = workbench;
-        if (Workbench != null) Workbench.RevealRequested += OnWorkbenchRevealRequested;
         Browser = browser;
-        if (Browser != null)
-        {
-            Browser.RevealRequested += OnBrowserRevealRequested;
-            Browser.PropertyChanged += OnBrowserPropertyChanged;
-        }
         _configurationSession = configurationSession;
         _approvalQueue = approvalQueue;
         _clarificationQueue = clarificationQueue;
@@ -664,6 +715,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         TerminalPanelViewModel = terminalPanelViewModel ?? new TerminalPanelViewModel();
         TerminalPanelViewModel.ActivateScope(null, null);
         TerminalPanelViewModel.AllTerminalsClosed += OnAllTerminalsClosed;
+        RightPane = CreateRightPaneViewModel();
+        RightPane.SurfaceVisibilityChanged += OnRightPaneSurfaceVisibilityChanged;
 
         if (archiveService != null)
         {
@@ -688,7 +741,33 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
 
     private void OnClarificationQueueChanged(object? sender, NotifyCollectionChangedEventArgs e) => RefreshApprovalStates();
 
-    private void OnLanguageChanged(object? sender, EventArgs e) => OnPropertyChanged(nameof(ActivePageTitle));
+    private RightPaneViewModel CreateRightPaneViewModel() => new(
+        Workbench,
+        Browser,
+        TerminalPanelViewModel,
+        () => Config,
+        SaveConfigurationNowAsync,
+        () => DisplayedConversation,
+        () => _platformPathService?.GetKnowledgeBaseDirectory(),
+        () => GlobalErrorCount,
+        _localizationService,
+        reason => AsyncEventGuard.Run(() => ExpandRightPanelAsync(reason), nameof(ExpandRightPanelAsync)));
+
+    private void OnRightPaneSurfaceVisibilityChanged(object? sender, EventArgs e)
+    {
+        OnPropertyChanged(nameof(IsBrowserPreviewActive));
+        OnPropertyChanged(nameof(IsNativeOfficePreviewSuppressed));
+        OnPropertyChanged(nameof(IsPetSuppressedByExpandedRight));
+    }
+
+    private void OnLanguageChanged(object? sender, EventArgs e)
+    {
+        OnPropertyChanged(nameof(ActivePageTitle));
+        OnPropertyChanged(nameof(ActiveConversationTitle));
+        OnPropertyChanged(nameof(LeftPanelToggleTip));
+        OnPropertyChanged(nameof(RightPanelToggleTip));
+        OnPropertyChanged(nameof(RightPanelExpandTip));
+    }
 
     private void OnLogsChanged()
     {
@@ -1157,7 +1236,37 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     [RelayCommand]
     private void SelectConversation(ConversationSessionItemViewModel? session)
     {
-        if (session != null) SelectedConversation = session;
+        if (session == null) return;
+        if (IsRightPanelExpanded)
+            IsRightPanelExpanded = false;
+        SelectedConversation = session;
+    }
+
+    [RelayCommand]
+    private void BeginHeaderRename()
+    {
+        if (SelectedConversation == null) return;
+        HeaderRenameText = SelectedConversation.Title;
+        IsHeaderRenamingConversation = true;
+    }
+
+    [RelayCommand]
+    private void CommitHeaderRename()
+    {
+        if (!IsHeaderRenamingConversation) return;
+        IsHeaderRenamingConversation = false;
+        if (SelectedConversation != null && !string.IsNullOrWhiteSpace(HeaderRenameText))
+        {
+            SelectedConversation.RenameCommand.Execute(HeaderRenameText);
+            OnPropertyChanged(nameof(ActiveConversationTitle));
+        }
+    }
+
+    [RelayCommand]
+    private void CancelHeaderRename()
+    {
+        IsHeaderRenamingConversation = false;
+        HeaderRenameText = SelectedConversation?.Title ?? string.Empty;
     }
 
     [RelayCommand]
@@ -1257,6 +1366,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     [RelayCommand]
     private void JumpToPendingApproval()
     {
+        IsRightPanelExpanded = false;
         if (_approvalQueue is { HasVisiblePending: false }
             && _approvalQueue.Pending.FirstOrDefault(item => !string.IsNullOrWhiteSpace(item.ConversationId)) is { } pending
             && TryNavigateToConversationCore(null, pending.ConversationId))
@@ -1270,6 +1380,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     [RelayCommand]
     private void JumpToPendingClarification()
     {
+        IsRightPanelExpanded = false;
         if (_clarificationQueue is { HasVisiblePending: false }
             && _clarificationQueue.Pending.FirstOrDefault(item => !string.IsNullOrWhiteSpace(item.ConversationId)) is { } pending
             && TryNavigateToConversationCore(null, pending.ConversationId))
@@ -1301,6 +1412,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         OnPropertyChanged(nameof(ActivePageIconKey));
         OnPropertyChanged(nameof(IsConversationPageActive));
         OnPropertyChanged(nameof(IsBrowserPreviewActive));
+        OnPropertyChanged(nameof(IsNativeOfficePreviewSuppressed));
 
         if (previousPage is IDisposable disposable
             && !ReferenceEquals(previousPage, TasksViewModel)
@@ -1318,14 +1430,11 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     }
 
     [RelayCommand]
-    private async Task ToggleSidePanelsAsync()
+    private async Task ToggleLeftPanelAsync()
     {
         if (Config == null || _configurationSession == null) return;
-        Config.MainLayout.SidePanelsSwapped = !Config.MainLayout.SidePanelsSwapped;
-        _logger.Information("MainWindow toggled side panels: NewValue={Value}", Config.MainLayout.SidePanelsSwapped);
-        OnPropertyChanged(nameof(IsSidePanelsSwapped));
-        OnPropertyChanged(nameof(RightPanelToggleIconKey));
-        RaiseBrowserLayoutPropertiesChanged();
+        Config.MainLayout.LeftPanelCollapsed = !Config.MainLayout.LeftPanelCollapsed;
+        _logger.Information("MainWindow toggled left panel: Collapsed={Value}", Config.MainLayout.LeftPanelCollapsed);
         await _configurationSession.SaveNowAsync();
     }
 
@@ -1333,19 +1442,30 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     private async Task ToggleRightPanelAsync()
     {
         if (Config == null || _configurationSession == null) return;
-        if (IsBrowserFullView)
-            Browser?.ExitFullViewCommand.Execute(null);
+        if (IsRightPanelExpanded)
+            IsRightPanelExpanded = false;
         // 通知由 OnMainLayoutPropertyChanged 统一抛出，这里只改值和落盘。
         Config.MainLayout.RightPanelCollapsed = !Config.MainLayout.RightPanelCollapsed;
         _logger.Information("MainWindow toggled right panel: Collapsed={Value}", Config.MainLayout.RightPanelCollapsed);
         await _configurationSession.SaveNowAsync();
     }
 
-    internal void EnterBrowserFullView() => Browser?.EnterFullView();
+    [RelayCommand]
+    private void ToggleRightPanelExpanded()
+    {
+        if (IsRightPanelCollapsed) return;
+        IsRightPanelExpanded = !IsRightPanelExpanded;
+    }
+
+    internal void EnterRightPanelExpanded()
+    {
+        if (IsRightPanelCollapsed)
+            AsyncEventGuard.Run(() => ExpandRightPanelAsync("right panel expand"), nameof(EnterRightPanelExpanded));
+        IsRightPanelExpanded = true;
+    }
 
     /// <summary>
-    /// 自动展开：工作台在用户主动要看文件/diff 时请求可见。展开同样写回持久化配置——
-    /// 用户是为了看东西才点的，下次启动还收着反而违背刚才的意图。
+    /// 自动展开：工作台/浏览器/新建页在用户主动打开内容时请求可见，并同步持久化配置。
     /// </summary>
     private async Task ExpandRightPanelAsync(string reason)
     {
@@ -1355,46 +1475,28 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         await _configurationSession.SaveNowAsync();
     }
 
-    private void OnWorkbenchRevealRequested(object? sender, EventArgs e)
+    private void RaiseShellLayoutPropertiesChanged()
     {
-        Browser?.CloseCommand.Execute(null);
-        AsyncEventGuard.Run(() => ExpandRightPanelAsync("workbench reveal"), nameof(OnWorkbenchRevealRequested));
-    }
-
-    private void OnBrowserRevealRequested(object? sender, EventArgs e) =>
-        AsyncEventGuard.Run(() => ExpandRightPanelAsync("browser reveal"), nameof(OnBrowserRevealRequested));
-
-    private void OnBrowserPropertyChanged(object? sender, PropertyChangedEventArgs e)
-    {
-        if (e.PropertyName is not (nameof(EmbeddedBrowserViewModel.IsOpen)
-            or nameof(EmbeddedBrowserViewModel.IsFullView)
-            or nameof(EmbeddedBrowserViewModel.IsConversationTabSelected)))
-            return;
-        RaiseBrowserLayoutPropertiesChanged();
-    }
-
-    private void RaiseBrowserLayoutPropertiesChanged()
-    {
-        OnPropertyChanged(nameof(ShowEmbeddedBrowser));
-        OnPropertyChanged(nameof(IsBrowserFullView));
-        OnPropertyChanged(nameof(IsFullViewConversationSelected));
-        OnPropertyChanged(nameof(IsBrowserFullViewWebActive));
-        OnPropertyChanged(nameof(IsBrowserPreviewActive));
-        OnPropertyChanged(nameof(ShowRightSideSplitter));
+        OnPropertyChanged(nameof(IsLeftPanelCollapsed));
+        OnPropertyChanged(nameof(ShowLeftPanel));
+        OnPropertyChanged(nameof(ShowLeftSideSplitter));
+        OnPropertyChanged(nameof(LeftPanelToggleTip));
+        OnPropertyChanged(nameof(IsRightPanelCollapsed));
         OnPropertyChanged(nameof(ShowRightPanelGrid));
+        OnPropertyChanged(nameof(ShowRightExpandButton));
+        OnPropertyChanged(nameof(ShowRightSideSplitter));
         OnPropertyChanged(nameof(IsConversationPanelVisible));
         OnPropertyChanged(nameof(RightPanelGridColumn));
-        OnPropertyChanged(nameof(RightPanelGridRowSpan));
-        OnPropertyChanged(nameof(ConversationPanelRow));
-        OnPropertyChanged(nameof(ConversationPanelRowSpan));
-    }
-
-    private void RaiseRightPanelStateChanged()
-    {
-        OnPropertyChanged(nameof(IsRightPanelCollapsed));
-        OnPropertyChanged(nameof(RightPanelToggleIconKey));
+        OnPropertyChanged(nameof(ShowCollapsedLeftBrandInCenter));
+        OnPropertyChanged(nameof(ShowCollapsedLeftBrandInRight));
+        OnPropertyChanged(nameof(ShowExpandedApprovalPill));
+        OnPropertyChanged(nameof(ShowExpandedClarificationPill));
         OnPropertyChanged(nameof(RightPanelToggleTip));
-        RaiseBrowserLayoutPropertiesChanged();
+        OnPropertyChanged(nameof(RightPanelExpandIconKey));
+        OnPropertyChanged(nameof(RightPanelExpandTip));
+        OnPropertyChanged(nameof(IsBrowserPreviewActive));
+        OnPropertyChanged(nameof(IsNativeOfficePreviewSuppressed));
+        OnPropertyChanged(nameof(IsPetSuppressedByExpandedRight));
     }
 
     public Task SaveConfigurationNowAsync() =>
@@ -1403,11 +1505,11 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     private void OnCurrentConfigChanged(object? sender, AppConfig config)
     {
         OnPropertyChanged(nameof(Config));
-        OnPropertyChanged(nameof(IsSidePanelsSwapped));
         OnPropertyChanged(nameof(PanelTransparency));
         OnPropertyChanged(nameof(ShellPanelOpacity));
         OnPropertyChanged(nameof(PanelGlassEnabled));
-        RaiseRightPanelStateChanged();
+        RaiseShellLayoutPropertiesChanged();
+        RightPane.NotifyConfigChanged();
         TrackMainLayout(config.MainLayout);
     }
 
@@ -1424,6 +1526,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         var entries = result.Entries.Select(entry => new LogEntryViewModel(entry)).ToList();
         GlobalErrorCount = entries.Count(entry => entry.Level is "ERROR" or "FATAL");
         CompactLogEntries.ReplaceAll(entries);
+        RightPane.NotifyLogsErrorCountChanged(GlobalErrorCount);
     }
 
     [RelayCommand]
@@ -1864,6 +1967,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
                 loadedChat.IsWaitingForUserInteraction = session.IsWaitingForApproval || session.IsWaitingForClarification;
             }
         }
+        OnPropertyChanged(nameof(ShowExpandedApprovalPill));
+        OnPropertyChanged(nameof(ShowExpandedClarificationPill));
     }
 
     public void Dispose()
@@ -1894,12 +1999,13 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         if (_configurationSession != null)
             _configurationSession.CurrentChanged -= OnCurrentConfigChanged;
         TrackMainLayout(null);
-        if (Workbench != null) Workbench.RevealRequested -= OnWorkbenchRevealRequested;
-        if (Browser != null)
+        if (_observedSelectedConversation != null)
         {
-            Browser.RevealRequested -= OnBrowserRevealRequested;
-            Browser.PropertyChanged -= OnBrowserPropertyChanged;
+            _observedSelectedConversation.PropertyChanged -= OnSelectedConversationPropertyChanged;
+            _observedSelectedConversation = null;
         }
+        RightPane.SurfaceVisibilityChanged -= OnRightPaneSurfaceVisibilityChanged;
+        RightPane.Dispose();
         if (_logService != null)
             _logService.LogsChanged -= OnLogsChanged;
 

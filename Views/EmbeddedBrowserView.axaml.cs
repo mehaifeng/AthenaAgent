@@ -6,17 +6,13 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
-using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
-using Avalonia.VisualTree;
 using Serilog;
 using System;
-using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -26,12 +22,6 @@ namespace Athena.UI.Views;
     Justification = "The cursor overlay and headless resize token are disposed when the view detaches from the visual tree.")]
 public sealed partial class EmbeddedBrowserView : UserControl
 {
-    private const double TabWheelStepDip = 48d;
-    private const double TabDragThresholdDip = 6d;
-    private const double TabSpacingDip = 4d;
-    private const double TabEdgeAutoScrollZoneDip = 24d;
-    private const double TabEdgeAutoScrollStepDip = 18d;
-
     public static readonly StyledProperty<bool> PreviewEnabledProperty =
         AvaloniaProperty.Register<EmbeddedBrowserView, bool>(nameof(PreviewEnabled));
 
@@ -48,17 +38,7 @@ public sealed partial class EmbeddedBrowserView : UserControl
     private DispatcherTimer? _zoomPollTimer;
     private bool _attached;
 
-    // Tab edge fade state
-    private double _lastFadeViewportWidth = -1;
-
-    // Intra-strip tab drag reorder state
-    private BrowserTabItemViewModel? _dragTab;
-    private Border? _dragTabBorder;
-    private double _dragStartX;
-    private bool _isDraggingTab;
-
     private bool CanShowSurface => _attached && PreviewEnabled && IsEffectivelyVisible
-        && _model?.IsConversationTabSelected != true
         && _owner is not { WindowState: WindowState.Minimized } && _owner is not { IsVisible: false };
 
     public bool PreviewEnabled
@@ -70,8 +50,6 @@ public sealed partial class EmbeddedBrowserView : UserControl
     internal ComputerUseCursor? ActiveCursor { get; private set; }
     internal bool IsInteractionShieldActive { get; private set; }
     internal bool HasFrozenPreview => FrozenPreviewImage.IsVisible && FrozenPreviewImage.Source is not null;
-    internal bool IsRightTabEdgeFaded { get; private set; }
-    internal bool IsLeftTabEdgeFaded { get; private set; }
 
     public EmbeddedBrowserView()
     {
@@ -82,16 +60,6 @@ public sealed partial class EmbeddedBrowserView : UserControl
         CefHost.NativeHandleChanged += _ => SyncSurfaceAndCursor();
         AddressBox.GotFocus += (_, _) => _model?.SetAddressEditing(true);
         AddressBox.LostFocus += (_, _) => _model?.SetAddressEditing(false);
-
-        TabStripScrollViewer.ScrollChanged += (_, _) => UpdateTabStripEdgeFade();
-        TabStripScrollViewer.SizeChanged += (_, _) => UpdateTabStripEdgeFade();
-        BrowserTabsControl.SizeChanged += (_, _) => UpdateTabStripEdgeFade();
-        TabStripScrollViewer.AddHandler(PointerWheelChangedEvent, OnTabStripPointerWheelChanged, RoutingStrategies.Tunnel);
-
-        BrowserTabsControl.AddHandler(PointerPressedEvent, OnTabsPointerPressed, RoutingStrategies.Tunnel);
-        BrowserTabsControl.AddHandler(PointerMovedEvent, OnTabsPointerMoved, RoutingStrategies.Tunnel);
-        BrowserTabsControl.AddHandler(PointerReleasedEvent, OnTabsPointerReleased, RoutingStrategies.Tunnel, handledEventsToo: true);
-        BrowserTabsControl.AddHandler(PointerCaptureLostEvent, OnTabsPointerCaptureLost, RoutingStrategies.Bubble, handledEventsToo: true);
         AddHandler(KeyDownEvent, OnBrowserKeyDown, RoutingStrategies.Tunnel);
     }
 
@@ -107,13 +75,11 @@ public sealed partial class EmbeddedBrowserView : UserControl
             owner.PositionChanged += OnOwnerPositionChanged;
         }
         BindModel();
-        UpdateTabStripEdgeFade();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         _attached = false;
-        ResetTabDrag();
         if (_owner is not null)
         {
             _owner.PropertyChanged -= OnOwnerPropertyChanged;
@@ -151,7 +117,6 @@ public sealed partial class EmbeddedBrowserView : UserControl
         if (e.Property == Window.WindowStateProperty || e.Property == IsVisibleProperty)
         {
             SyncSurfaceAndCursor();
-            // Window maximize/restore/fullscreen transitions finalize native bounds on the next render pass.
             Dispatcher.UIThread.Post(SyncSurfaceAndCursor, DispatcherPriority.Render);
         }
     }
@@ -165,7 +130,6 @@ public sealed partial class EmbeddedBrowserView : UserControl
         if (_model is not null)
         {
             _model.PropertyChanged -= OnModelPropertyChanged;
-            _model.Tabs.CollectionChanged -= OnTabsCollectionChanged;
             _model.TaskFrameCaptured -= OnTaskFrameCaptured;
             _model.SetClipboardHandler(null);
         }
@@ -173,13 +137,11 @@ public sealed partial class EmbeddedBrowserView : UserControl
         if (_model is not null)
         {
             _model.PropertyChanged += OnModelPropertyChanged;
-            _model.Tabs.CollectionChanged += OnTabsCollectionChanged;
             _model.TaskFrameCaptured += OnTaskFrameCaptured;
             _model.SetClipboardHandler(CopyTextToTopLevelClipboardAsync);
             CefHost.SetRuntimeDirectory(_model.RuntimeDirectory);
         }
         SyncSurfaceAndCursor();
-        UpdateTabStripEdgeFade();
     }
 
     private Task CopyTextToTopLevelClipboardAsync(string text)
@@ -188,36 +150,12 @@ public sealed partial class EmbeddedBrowserView : UserControl
         return clipboard is not null ? clipboard.SetTextAsync(text) : Task.CompletedTask;
     }
 
-    private void OnTabsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
-    {
-        Dispatcher.UIThread.Post(() =>
-        {
-            if (!_attached) return;
-            UpdateTabStripEdgeFade();
-            if (!_isDraggingTab && e.Action == NotifyCollectionChangedAction.Add)
-                BringActiveTabIntoView();
-        }, DispatcherPriority.Render);
-    }
-
     private void OnModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(EmbeddedBrowserViewModel.CurrentPage) or nameof(EmbeddedBrowserViewModel.HasPage)
             or nameof(EmbeddedBrowserViewModel.HasLivePage) or nameof(EmbeddedBrowserViewModel.ActivePage))
         {
             SyncSurfaceAndCursor();
-            if (!_isDraggingTab)
-                Dispatcher.UIThread.Post(BringActiveTabIntoView, DispatcherPriority.Render);
-        }
-        else if (e.PropertyName is nameof(EmbeddedBrowserViewModel.IsFullView)
-                 or nameof(EmbeddedBrowserViewModel.IsConversationTabSelected))
-        {
-            SyncSurfaceAndCursor();
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (!_attached) return;
-                SyncSurfaceAndCursor();
-                UpdateTabStripEdgeFade();
-            }, DispatcherPriority.Render);
         }
         else if (e.PropertyName is nameof(EmbeddedBrowserViewModel.CanTakeOver)
                  or nameof(EmbeddedBrowserViewModel.CanResume)
@@ -225,270 +163,6 @@ public sealed partial class EmbeddedBrowserView : UserControl
         {
             RefreshCursor();
         }
-    }
-
-    private void OnTabStripPointerWheelChanged(object? sender, PointerWheelEventArgs e)
-    {
-        var extent = TabStripScrollViewer.Extent.Width;
-        var viewport = TabStripScrollViewer.Viewport.Width;
-        var maxOffset = Math.Max(0d, extent - viewport);
-        if (maxOffset <= 0.5)
-            return;
-
-        var rawDelta = Math.Abs(e.Delta.X) > Math.Abs(e.Delta.Y) ? -e.Delta.X : -e.Delta.Y;
-        if (Math.Abs(rawDelta) < 0.0001)
-            return;
-
-        var nextX = Math.Clamp(TabStripScrollViewer.Offset.X + rawDelta * TabWheelStepDip, 0d, maxOffset);
-        TabStripScrollViewer.Offset = new Vector(nextX, 0d);
-        e.Handled = true;
-        UpdateTabStripEdgeFade();
-    }
-
-    private void UpdateTabStripEdgeFade()
-    {
-        var viewport = TabStripScrollViewer.Viewport.Width;
-        var extent = TabStripScrollViewer.Extent.Width;
-        var offset = TabStripScrollViewer.Offset.X;
-        var hasOverflow = extent > viewport + 1d && viewport > 1d;
-        var hasLeft = hasOverflow && offset > 1d;
-        var hasRight = hasOverflow && (offset + viewport) < extent - 1d;
-
-        if (hasLeft == IsLeftTabEdgeFaded && hasRight == IsRightTabEdgeFaded
-            && (!hasOverflow || Math.Abs(viewport - _lastFadeViewportWidth) <= 2d))
-            return;
-
-        IsLeftTabEdgeFaded = hasLeft;
-        IsRightTabEdgeFaded = hasRight;
-        _lastFadeViewportWidth = viewport;
-
-        if (!hasLeft && !hasRight)
-        {
-            TabStripScrollViewer.OpacityMask = null;
-            return;
-        }
-
-        var fadeWidth = Math.Min(36d, viewport * 0.28);
-        var fadeFraction = Math.Clamp(fadeWidth / Math.Max(1d, viewport), 0.04, 0.45);
-        var opaque = Colors.Black;
-        var transparent = Color.FromArgb(0, 0, 0, 0);
-        var stops = new GradientStops();
-        if (hasLeft)
-        {
-            stops.Add(new GradientStop(transparent, 0d));
-            stops.Add(new GradientStop(opaque, fadeFraction));
-        }
-        else
-        {
-            stops.Add(new GradientStop(opaque, 0d));
-        }
-
-        if (hasRight)
-        {
-            stops.Add(new GradientStop(opaque, 1d - fadeFraction));
-            stops.Add(new GradientStop(transparent, 1d));
-        }
-        else
-        {
-            stops.Add(new GradientStop(opaque, 1d));
-        }
-
-        TabStripScrollViewer.OpacityMask = new LinearGradientBrush
-        {
-            StartPoint = new RelativePoint(0d, 0.5, RelativeUnit.Relative),
-            EndPoint = new RelativePoint(1d, 0.5, RelativeUnit.Relative),
-            GradientStops = stops
-        };
-    }
-
-    private void BringActiveTabIntoView()
-    {
-        if (!_attached || _model is null || _model.IsConversationTabSelected || _model.ActivePage is null)
-            return;
-        var index = _model.Tabs.IndexOf(_model.ActivePage);
-        if (index < 0) return;
-        if (BrowserTabsControl.ContainerFromIndex(index) is not Control container) return;
-
-        var viewport = TabStripScrollViewer.Viewport.Width;
-        var extent = TabStripScrollViewer.Extent.Width;
-        var maxOffset = Math.Max(0d, extent - viewport);
-        if (maxOffset <= 0.5)
-        {
-            UpdateTabStripEdgeFade();
-            return;
-        }
-
-        var left = container.Bounds.Left;
-        var right = container.Bounds.Right;
-        var current = TabStripScrollViewer.Offset.X;
-        var next = current;
-        if (left < current)
-            next = left;
-        else if (right > current + viewport)
-            next = right - viewport;
-
-        next = Math.Clamp(next, 0d, maxOffset);
-        if (Math.Abs(next - current) > 0.5)
-            TabStripScrollViewer.Offset = new Vector(next, 0d);
-        UpdateTabStripEdgeFade();
-    }
-
-    private void OnTabsPointerPressed(object? sender, PointerPressedEventArgs e)
-    {
-        if (_model is null) return;
-        if (!e.GetCurrentPoint(BrowserTabsControl).Properties.IsLeftButtonPressed)
-            return;
-
-        if (e.Source is not Visual sourceVisual) return;
-        var tabBorder = FindTabBorderFromSource(sourceVisual, out var hitCloseButton);
-        if (tabBorder is null || hitCloseButton || tabBorder.DataContext is not BrowserTabItemViewModel tab)
-            return;
-
-        _model.SelectTab(tab);
-        _dragTab = tab;
-        _dragTabBorder = tabBorder;
-        _dragStartX = e.GetPosition(BrowserTabsControl).X;
-        _isDraggingTab = false;
-        e.Pointer.Capture(BrowserTabsControl);
-    }
-
-    private void OnTabsPointerMoved(object? sender, PointerEventArgs e)
-    {
-        if (_dragTab is null || _model is null) return;
-        if (!e.GetCurrentPoint(BrowserTabsControl).Properties.IsLeftButtonPressed)
-        {
-            ResetTabDrag();
-            return;
-        }
-
-        var currentX = e.GetPosition(BrowserTabsControl).X;
-        var deltaX = currentX - _dragStartX;
-        if (!_isDraggingTab)
-        {
-            if (Math.Abs(deltaX) < TabDragThresholdDip) return;
-            _isDraggingTab = true;
-            if (_dragTabBorder is not null)
-                _dragTabBorder.ZIndex = 10;
-        }
-
-        // Auto-scroll when dragging near left/right edge of the tab viewport
-        var scrollPos = e.GetPosition(TabStripScrollViewer).X;
-        var viewport = TabStripScrollViewer.Viewport.Width;
-        var maxOffset = Math.Max(0d, TabStripScrollViewer.Extent.Width - viewport);
-        if (maxOffset > 0.5)
-        {
-            if (scrollPos < TabEdgeAutoScrollZoneDip && TabStripScrollViewer.Offset.X > 0d)
-            {
-                var nextOffset = Math.Max(0d, TabStripScrollViewer.Offset.X - TabEdgeAutoScrollStepDip);
-                TabStripScrollViewer.Offset = new Vector(nextOffset, 0d);
-                UpdateTabStripEdgeFade();
-            }
-            else if (scrollPos > viewport - TabEdgeAutoScrollZoneDip && TabStripScrollViewer.Offset.X < maxOffset)
-            {
-                var nextOffset = Math.Min(maxOffset, TabStripScrollViewer.Offset.X + TabEdgeAutoScrollStepDip);
-                TabStripScrollViewer.Offset = new Vector(nextOffset, 0d);
-                UpdateTabStripEdgeFade();
-            }
-        }
-
-        var currentIndex = _model.Tabs.IndexOf(_dragTab);
-        if (currentIndex < 0)
-        {
-            ResetTabDrag();
-            return;
-        }
-
-        // Handle single-step and fast-flick multi-tab swaps smoothly within one pointer move.
-        while (BrowserTabsControl.ContainerFromIndex(currentIndex) is Control currentContainer)
-        {
-            var draggedCenter = currentContainer.Bounds.Center.X + deltaX;
-            if (deltaX > 0 && currentIndex < _model.Tabs.Count - 1
-                && BrowserTabsControl.ContainerFromIndex(currentIndex + 1) is Control nextContainer
-                && draggedCenter > nextContainer.Bounds.Center.X)
-            {
-                var shift = nextContainer.Bounds.Width + TabSpacingDip;
-                ClearDraggedBorderTransform();
-                if (!_model.MoveTab(_dragTab.Id, currentIndex + 1)) break;
-                _dragStartX += shift;
-                deltaX = currentX - _dragStartX;
-                currentIndex++;
-                BrowserTabsControl.UpdateLayout();
-                RebindDraggedBorder(_dragTab);
-                continue;
-            }
-            if (deltaX < 0 && currentIndex > 0
-                && BrowserTabsControl.ContainerFromIndex(currentIndex - 1) is Control prevContainer
-                && draggedCenter < prevContainer.Bounds.Center.X)
-            {
-                var shift = prevContainer.Bounds.Width + TabSpacingDip;
-                ClearDraggedBorderTransform();
-                if (!_model.MoveTab(_dragTab.Id, currentIndex - 1)) break;
-                _dragStartX -= shift;
-                deltaX = currentX - _dragStartX;
-                currentIndex--;
-                BrowserTabsControl.UpdateLayout();
-                RebindDraggedBorder(_dragTab);
-                continue;
-            }
-            break;
-        }
-
-        if (_dragTabBorder is not null)
-            _dragTabBorder.RenderTransform = new TranslateTransform(deltaX, 0d);
-        e.Handled = true;
-    }
-
-    private void OnTabsPointerReleased(object? sender, PointerReleasedEventArgs e)
-    {
-        if (_dragTab is null) return;
-        if (Equals(e.Pointer.Captured, BrowserTabsControl))
-            e.Pointer.Capture(null);
-        ResetTabDrag();
-    }
-
-    private void OnTabsPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e) => ResetTabDrag();
-
-    private void ClearDraggedBorderTransform()
-    {
-        if (_dragTabBorder is null) return;
-        _dragTabBorder.RenderTransform = null;
-        _dragTabBorder.ZIndex = 0;
-    }
-
-    private void RebindDraggedBorder(BrowserTabItemViewModel tab)
-    {
-        if (_model is null) return;
-        var index = _model.Tabs.IndexOf(tab);
-        if (index < 0) return;
-        if (BrowserTabsControl.ContainerFromIndex(index) is Control container)
-        {
-            _dragTabBorder = container.GetVisualDescendants()
-                .OfType<Border>()
-                .FirstOrDefault(b => b.Classes.Contains("browser-tab"));
-            if (_dragTabBorder is not null)
-                _dragTabBorder.ZIndex = 10;
-        }
-    }
-
-    private void ResetTabDrag()
-    {
-        ClearDraggedBorderTransform();
-        _dragTab = null;
-        _dragTabBorder = null;
-        _isDraggingTab = false;
-    }
-
-    private static Border? FindTabBorderFromSource(Visual source, out bool hitCloseButton)
-    {
-        hitCloseButton = false;
-        for (Visual? current = source; current is not null; current = current.GetVisualParent())
-        {
-            if (current is Button button && button.Classes.Contains("browser-tab-close"))
-                hitCloseButton = true;
-            if (current is Border border && border.Classes.Contains("browser-tab"))
-                return border;
-        }
-        return null;
     }
 
     private void SyncSurfaceAndCursor()
@@ -602,7 +276,7 @@ public sealed partial class EmbeddedBrowserView : UserControl
         livePage = null;
         if (CanShowSurface || !_attached || !IsEffectivelyVisible || PreviewEnabled)
             return false;
-        if (_model is null || _model.IsConversationTabSelected
+        if (_model is null
             || _owner is { WindowState: WindowState.Minimized } || _owner is { IsVisible: false })
             return false;
         if (_model.CurrentPage is not { IsPlaceholder: false } current || current.Address == EmbeddedBrowser.Blank)
@@ -629,7 +303,6 @@ public sealed partial class EmbeddedBrowserView : UserControl
         _frozenPreviewPage = livePage;
         var version = Interlocked.Increment(ref _frozenPreviewVersion);
 
-        // If an AI browser task already has a fresh observation frame, show it immediately (0 ms) while refreshing via CDP.
         if (livePage.IsTask && _model?.LatestTaskFrameImage is { Length: > 0 } cachedFrame)
             _ = DecodeAndApplyFrozenBitmapAsync(cachedFrame, livePage, version, cts.Token);
 
@@ -724,7 +397,6 @@ public sealed partial class EmbeddedBrowserView : UserControl
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
-            // Superseded by a newer layout pass or view detach.
         }
         catch (Exception ex)
         {
@@ -750,7 +422,6 @@ public sealed partial class EmbeddedBrowserView : UserControl
         IsInteractionShieldActive = lockInteraction;
         ActiveCursor = cursor;
 
-        // Release native CEF keyboard focus immediately when locking the page for AI execution.
         if (lockInteraction && !wasLocked)
             _model?.SetSurfaceFocus(false);
 

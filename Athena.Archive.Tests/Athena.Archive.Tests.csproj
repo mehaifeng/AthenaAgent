@@ -244,6 +244,7 @@
     <Compile Include="../Services/Mcp/IMcpPromptAndResourceHost.cs" Link="Source/Services/Mcp/IMcpPromptAndResourceHost.cs" />
     <Compile Include="../Services/Mcp/McpPromptResourceRegistry.cs" Link="Source/Services/Mcp/McpPromptResourceRegistry.cs" />
     <Compile Include="../Services/Composer/*.cs" Link="Source/Services/Composer/%(Filename)%(Extension)" />
+    <Compile Include="../Services/SessionArtifactExtractor.cs" Link="Source/Services/SessionArtifactExtractor.cs" />
     <Compile Include="../ViewModels/PendingPromptQueueViewModel.cs" Link="Source/ViewModels/PendingPromptQueueViewModel.cs" />
   </ItemGroup>
 </Project>

@@ -22,10 +22,6 @@
     <StaticResource x:Key="AthenaIconThemeLight" ResourceKey="CoreIconSun"/>
     <StaticResource x:Key="AthenaIconSettings" ResourceKey="CoreIconSettings"/>
     <StaticResource x:Key="AthenaIconOverflowMenu" ResourceKey="CoreIconOptions"/>
-    <StaticResource x:Key="AthenaIconLayoutSwap" ResourceKey="CoreIconSidebar"/>
-    <!-- 右栏收起/展开按钮：按"往哪边推"命名，因为方向随 SidePanelsSwapped 镜像。 -->
-    <StaticResource x:Key="AthenaIconPanelTowardLeft" ResourceKey="CoreIconChevronDoubleLeft"/>
-    <StaticResource x:Key="AthenaIconPanelTowardRight" ResourceKey="CoreIconChevronDoubleRight"/>
     <StaticResource x:Key="AthenaIconOpenExternal" ResourceKey="CoreIconExternalLink"/>
     <StaticResource x:Key="AthenaIconBrowserMute" ResourceKey="CoreIconVolumeOff"/>
     <StaticResource x:Key="AthenaIconBrowserUnmute" ResourceKey="CoreIconVolumeHigh"/>

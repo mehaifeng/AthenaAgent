@@ -11,12 +11,17 @@
         CanResize="True"
         WindowDecorations="Full"
         ExtendClientAreaToDecorationsHint="True"
-        ExtendClientAreaTitleBarHeightHint="36"
+        ExtendClientAreaTitleBarHeightHint="38"
+        TransparencyLevelHint="Transparent, None"
+        Background="Transparent"
         Padding="{Binding $self.OffScreenMargin}"
         WindowStartupLocation="CenterOwner"
-        Background="{DynamicResource App.SectionBg}"
         Title="{Binding DisplayName}">
 
+    <Border x:Name="WindowFrameBorder"
+            Background="{DynamicResource App.SectionBg}"
+            CornerRadius="5"
+            ClipToBounds="True">
     <Grid RowDefinitions="Auto,*">
         <controls:AppTitleBar Grid.Row="0"/>
         <Grid Grid.Row="1" RowDefinitions="Auto,*">
@@ -60,4 +65,5 @@
         </Border>
         </Grid>
     </Grid>
+    </Border>
 </Window>

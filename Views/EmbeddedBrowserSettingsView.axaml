@@ -48,6 +48,21 @@
                              AutomationProperties.Name="{loc:Loc Settings.Browser.HomePage}"/>
                     <TextBlock Text="{Binding HomePageError}" IsVisible="{Binding HomePageError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
                                Foreground="{DynamicResource App.ErrorForeground}" TextWrapping="Wrap"/>
+                    <Grid ColumnDefinitions="*,180" ColumnSpacing="8" Margin="0,6,0,0">
+                        <TextBlock Text="{loc:Loc Settings.Browser.SearchEngine}" VerticalAlignment="Center"/>
+                        <ComboBox x:Name="BrowserSearchEnginePicker"
+                                  Grid.Column="1"
+                                  HorizontalAlignment="Stretch"
+                                  ItemsSource="{Binding SearchEngineOptions}"
+                                  SelectedItem="{Binding SelectedSearchEngine}"
+                                  AutomationProperties.Name="{loc:Loc Settings.Browser.SearchEngine}">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate x:DataType="vm:EmbeddedBrowserSettingsViewModel+SearchEngineOption">
+                                    <TextBlock Text="{Binding DisplayName}"/>
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+                    </Grid>
                     <TextBlock Text="{loc:Loc Settings.Browser.DownloadDirectory}" Margin="0,6,0,0"/>
                     <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
                         <TextBlock Text="{Binding DownloadDirectory}" VerticalAlignment="Center"

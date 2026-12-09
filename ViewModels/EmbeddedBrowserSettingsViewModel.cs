@@ -37,6 +37,8 @@ public sealed partial class EmbeddedBrowserSettingsViewModel : ViewModelBase, ID
         _localization = localization;
         _roleProbes = roleProbes;
         _homePage = State.Config.EmbeddedBrowser.HomePage;
+        SearchEngineOptions = BuildSearchEngineOptions();
+        _selectedSearchEngine = FindSearchEngineOption(State.Config.EmbeddedBrowser.SearchEngine);
         ModelSelection = CreateModelSelection();
         State.PropertyChanged += OnConfigChanged;
         if (_browser != null)
@@ -61,9 +63,19 @@ public sealed partial class EmbeddedBrowserSettingsViewModel : ViewModelBase, ID
 
     [ObservableProperty] private string _homePage;
     [ObservableProperty] private string? _homePageError;
+    [ObservableProperty] private IReadOnlyList<SearchEngineOption> _searchEngineOptions = [];
+    [ObservableProperty] private SearchEngineOption? _selectedSearchEngine;
     [ObservableProperty] private string _historyQuery = "";
     [ObservableProperty] private IReadOnlyList<BrowserHistoryEntry> _history = [];
     [ObservableProperty] private string? _status;
+
+    private bool _syncingSearchEngine;
+
+    partial void OnSelectedSearchEngineChanged(SearchEngineOption? value)
+    {
+        if (_syncingSearchEngine || value == null) return;
+        State.Config.EmbeddedBrowser.SearchEngine = value.Engine;
+    }
 
     internal void Show(bool shown)
     {
@@ -177,6 +189,7 @@ public sealed partial class EmbeddedBrowserSettingsViewModel : ViewModelBase, ID
     {
         RefreshModelSelection();
         HomePage = State.Config.EmbeddedBrowser.HomePage;
+        SyncSearchEngineSelection();
         OnPropertyChanged(nameof(DownloadDirectory));
     }
 
@@ -190,8 +203,44 @@ public sealed partial class EmbeddedBrowserSettingsViewModel : ViewModelBase, ID
     private void OnLanguageChanged(object? sender, EventArgs e)
     {
         RefreshModelSelection();
+        SearchEngineOptions = BuildSearchEngineOptions();
+        SyncSearchEngineSelection();
         OnPropertyChanged(nameof(RuntimeStatus));
         OnPropertyChanged(nameof(DownloadDirectory));
+    }
+
+    private void SyncSearchEngineSelection()
+    {
+        _syncingSearchEngine = true;
+        try
+        {
+            SelectedSearchEngine = FindSearchEngineOption(State.Config.EmbeddedBrowser.SearchEngine);
+        }
+        finally
+        {
+            _syncingSearchEngine = false;
+        }
+    }
+
+    private IReadOnlyList<SearchEngineOption> BuildSearchEngineOptions() =>
+    [
+        new(BrowserSearchEngine.Baidu, T("Settings.Browser.SearchEngine.Baidu", "Baidu")),
+        new(BrowserSearchEngine.Bing, T("Settings.Browser.SearchEngine.Bing", "Bing")),
+        new(BrowserSearchEngine.Google, T("Settings.Browser.SearchEngine.Google", "Google"))
+    ];
+
+    private SearchEngineOption FindSearchEngineOption(BrowserSearchEngine engine)
+    {
+        foreach (var option in SearchEngineOptions)
+            if (option.Engine == engine) return option;
+        return SearchEngineOptions.Count > 0
+            ? SearchEngineOptions[0]
+            : new SearchEngineOption(BrowserSearchEngine.Bing, "Bing");
+    }
+
+    public sealed record SearchEngineOption(BrowserSearchEngine Engine, string DisplayName)
+    {
+        public override string ToString() => DisplayName;
     }
 
     private ProviderRoleSelectionViewModel CreateModelSelection() =>

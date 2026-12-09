@@ -249,6 +249,7 @@ public partial class App : Application, IAsyncDisposable
 
         // Linux 上 Avalonia 不替 X11 窗口切换系统标题栏的浅/深色，这里补上（其他平台为空操作）。
         Athena.UI.Services.Platform.LinuxWindowFrameTheme.Register();
+        Athena.UI.Services.Platform.WindowCornerRounding.Register();
 
         // CEF 原生桥接：macOS 要求 cef_initialize / do_message_loop_work / cef_shutdown 运行在主线程；
         // 无头环境（Avalonia.Headless）自动启用 Windowless 模式。

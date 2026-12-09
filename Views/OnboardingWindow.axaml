@@ -17,9 +17,10 @@
         WindowStartupLocation="CenterScreen"
         WindowDecorations="Full"
         ExtendClientAreaToDecorationsHint="True"
-        ExtendClientAreaTitleBarHeightHint="36"
+        ExtendClientAreaTitleBarHeightHint="38"
+        TransparencyLevelHint="Transparent, None"
+        Background="Transparent"
         Padding="{Binding $self.OffScreenMargin}"
-        Background="{DynamicResource SemiColorBackground0}"
         CanResize="True">
 
     <Window.Styles>
@@ -145,6 +146,10 @@
         </Style>
     </Window.Styles>
 
+    <Border x:Name="WindowFrameBorder"
+            Background="{DynamicResource SemiColorBackground0}"
+            CornerRadius="5"
+            ClipToBounds="True">
     <Grid RowDefinitions="Auto,*">
     <controls:AppTitleBar Grid.Row="0"/>
     <Panel Grid.Row="1">
@@ -364,4 +369,5 @@
     </Border>
     </Panel>
     </Grid>
+    </Border>
 </Window>

@@ -48,42 +48,6 @@ public class EnumEqualsConverter : IValueConverter
         => throw new NotImplementedException();
 }
 
-public class SidePanelColumnConverter : IValueConverter
-{
-    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
-    {
-        var swapped = value is true;
-        return parameter?.ToString() switch
-        {
-            "LeftPanel" => swapped ? 4 : 0,
-            "LeftSplitter" => swapped ? 3 : 1,
-            "RightSplitter" => swapped ? 1 : 3,
-            "RightPanel" => swapped ? 0 : 4,
-            _ => 0
-        };
-    }
-
-    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
-        => throw new NotSupportedException();
-}
-
-public class EditorPaneGridConverter : IValueConverter
-{
-    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
-    {
-        var visible = value is true;
-        return parameter?.ToString() switch
-        {
-            "BrowserColumn" => visible ? 4 : 2,
-            "BrowserSpan" => visible ? 1 : 3,
-            _ => 0
-        };
-    }
-
-    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
-        => throw new NotSupportedException();
-}
-
 public class RoleToTitleConverter : IValueConverter
 {
     public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)

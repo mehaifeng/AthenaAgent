@@ -1,7 +1,7 @@
 using System;
+using Athena.UI.Services.Platform;
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Styling;
@@ -10,16 +10,17 @@ using Avalonia.VisualTree;
 namespace Athena.UI.Controls;
 
 /// <summary>
-/// 自定义应用标题栏：跟随主题（浅/深）与全部配色方案，并按三端平台惯例呈现竖直居中的窗口按钮：
-/// - Windows / Linux：固定 36px 高度，右侧渲染竖直居中的最小化、最大化/还原、关闭按钮，
+/// 次级窗口共用的自定义应用标题栏：跟随主题（浅/深）与全部配色方案，支持空白区拖动与双击最大化/还原，
+/// 并按三端平台惯例呈现竖直居中的窗口按钮：
+/// - Windows / Linux：固定 38px 高度，右侧渲染竖直居中的最小化、最大化/还原、关闭按钮，
 ///   同时标注 <see cref="Avalonia.Controls.Chrome.WindowDecorationProperties.ElementRoleProperty"/> 以保留
-///   Win11 Snap Layouts 与原生命中语义；Linux X11 配合 <c>AthenaWindowDecorationsTheme</c> 提供 1px 主题边框与缩放抓手。
+///   Win11 Snap Layouts 与原生命中语义；Linux X11 配合 <c>AthenaWindowDecorationsTheme</c> 提供 1px 5px 圆角边框与缩放抓手。
 /// - macOS：启用系统默认扩展标题栏高度（<c>-1</c>），隐藏右侧自绘按钮，保留左上角原生红绿灯，
 ///   并将标题栏高度同步到 <see cref="Window.WindowDecorationMargin"/>.Top，确保原生红绿灯与标题在同一竖直中线上居中。
 /// </summary>
 public partial class AppTitleBar : UserControl
 {
-    public const double StandardHeight = 36;
+    public const double StandardHeight = 38;
     public const double MacFallbackHeight = 28;
     public const double MacFullScreenHeight = 32;
     private const double InactiveContentOpacity = 0.65;
@@ -28,11 +29,13 @@ public partial class AppTitleBar : UserControl
         AvaloniaProperty.Register<AppTitleBar, string?>(nameof(TitleText));
 
     private Window? _hostWindow;
+    private WindowTitleBarDragHelper? _dragHelper;
     private bool? _isMacOSLayoutOverride;
 
     public AppTitleBar()
     {
         InitializeComponent();
+        _dragHelper = WindowTitleBarDragHelper.Attach(TitleBarRoot, TitleBarDragArea);
         ApplyPlatformLayout();
     }
 
@@ -87,6 +90,7 @@ public partial class AppTitleBar : UserControl
         if (_hostWindow == null) return;
 
         ConfigureHostWindowChrome();
+        WindowCornerRounding.Attach(_hostWindow);
         _hostWindow.PropertyChanged += OnHostWindowPropertyChanged;
         ApplyPlatformLayout();
         SyncFromHostWindow();
@@ -102,19 +106,24 @@ public partial class AppTitleBar : UserControl
     private void ConfigureHostWindowChrome()
     {
         if (_hostWindow == null) return;
+        ConfigureWindowDecorations(_hostWindow, IsMacOSLayout);
+    }
 
-        _hostWindow.WindowDecorations = WindowDecorations.Full;
-        _hostWindow.ExtendClientAreaToDecorationsHint = true;
-        _hostWindow.ExtendClientAreaTitleBarHeightHint = IsMacOSLayout ? -1 : StandardHeight;
+    /// <summary>统一配置窗口扩展客户区、标题栏高度与 Avalonia 12 X11 自绘边框主题。</summary>
+    internal static void ConfigureWindowDecorations(Window window, bool isMacOSLayout)
+    {
+        window.WindowDecorations = WindowDecorations.Full;
+        window.ExtendClientAreaToDecorationsHint = true;
+        window.ExtendClientAreaTitleBarHeightHint = isMacOSLayout ? -1 : StandardHeight;
 
-        var themeKey = _hostWindow.CanResize
+        var themeKey = window.CanResize
             ? "AthenaWindowDecorationsTheme"
             : "AthenaFixedWindowDecorationsTheme";
         if (Application.Current?.TryFindResource(themeKey, out var resource) == true
             && resource is ControlTheme theme
-            && !ReferenceEquals(_hostWindow.WindowDecorationsTheme, theme))
+            && !ReferenceEquals(window.WindowDecorationsTheme, theme))
         {
-            _hostWindow.WindowDecorationsTheme = theme;
+            window.WindowDecorationsTheme = theme;
         }
     }
 
@@ -156,7 +165,7 @@ public partial class AppTitleBar : UserControl
             else
             {
                 TitleBarBrandPanel.HorizontalAlignment = HorizontalAlignment.Left;
-                TitleBarBrandPanel.Margin = new Thickness(12, 0, 126, 0);
+                TitleBarBrandPanel.Margin = new Thickness(12, 0, 120, 0);
             }
         }
 
@@ -204,24 +213,6 @@ public partial class AppTitleBar : UserControl
         return nativeTop > 0 ? nativeTop : MacFallbackHeight;
     }
 
-    private void OnDragAreaPointerPressed(object? sender, PointerPressedEventArgs e)
-    {
-        if (_hostWindow == null) return;
-        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
-
-        if (e.ClickCount == 2)
-        {
-            if (_hostWindow.CanResize && _hostWindow.CanMaximize)
-                ToggleMaximizeRestore();
-        }
-        else
-        {
-            _hostWindow.BeginMoveDrag(e);
-        }
-
-        e.Handled = true;
-    }
-
     private void OnMinimizeClick(object? sender, RoutedEventArgs e)
     {
         if (_hostWindow == null || !_hostWindow.CanMinimize) return;
@@ -231,9 +222,8 @@ public partial class AppTitleBar : UserControl
 
     private void OnMaximizeRestoreClick(object? sender, RoutedEventArgs e)
     {
-        if (_hostWindow == null || !_hostWindow.CanResize || !_hostWindow.CanMaximize) return;
-        ToggleMaximizeRestore();
-        e.Handled = true;
+        if (WindowTitleBarDragHelper.ToggleMaximizeRestore(_hostWindow))
+            e.Handled = true;
     }
 
     private void OnCloseClick(object? sender, RoutedEventArgs e)
@@ -241,13 +231,5 @@ public partial class AppTitleBar : UserControl
         if (_hostWindow == null) return;
         _hostWindow.Close();
         e.Handled = true;
-    }
-
-    private void ToggleMaximizeRestore()
-    {
-        if (_hostWindow == null) return;
-        _hostWindow.WindowState = _hostWindow.WindowState == WindowState.Maximized
-            ? WindowState.Normal
-            : WindowState.Maximized;
     }
 }
