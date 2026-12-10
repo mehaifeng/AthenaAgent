@@ -1,0 +1,168 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Athena.UI.ViewModels"
+             xmlns:loc="using:Athena.UI.Markup"
+             x:Class="Athena.UI.Views.BackgroundJobBarView"
+             x:DataType="vm:BackgroundJobBarViewModel">
+    <UserControl.Styles>
+        <Style Selector="Border.bgjob-card">
+            <Setter Property="Background" Value="{DynamicResource App.PanelVeilBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.SurfaceBorder}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="ClipToBounds" Value="True"/>
+        </Style>
+        <Style Selector="Border.bgjob-card.waiting">
+            <Setter Property="BorderBrush" Value="{DynamicResource SemiOrange5}"/>
+        </Style>
+        <Style Selector="Button.bgjob-header-btn">
+            <Setter Property="Background" Value="{DynamicResource App.SectionBg}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.SurfaceBorder}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="5"/>
+            <Setter Property="Padding" Value="8,2"/>
+            <Setter Property="MinHeight" Value="24"/>
+            <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Caption}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style Selector="Button.bgjob-row-stop-btn">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="4"/>
+            <Setter Property="MinWidth" Value="24"/>
+            <Setter Property="MinHeight" Value="24"/>
+            <Setter Property="CornerRadius" Value="4"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style Selector="Button.bgjob-row-stop-btn:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SemiGrey0}"/>
+        </Style>
+        <Style Selector="Button.bgjob-row-stop-btn:disabled">
+            <Setter Property="Opacity" Value="0.32"/>
+        </Style>
+        <Style Selector="Border.bgjob-row">
+            <Setter Property="Padding" Value="10,5"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.SurfaceBorder}"/>
+            <Setter Property="BorderThickness" Value="0,1,0,0"/>
+            <Setter Property="Background" Value="Transparent"/>
+        </Style>
+        <Style Selector="Border.bgjob-row:pointerover">
+            <Setter Property="Background" Value="{DynamicResource SemiGrey0}"/>
+        </Style>
+        <Style Selector="Border.bgjob-daemon-pill">
+            <Setter Property="Background" Value="{DynamicResource SemiGrey0}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.SurfaceBorder}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="Padding" Value="6,1"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+    </UserControl.Styles>
+
+    <Border x:Name="BackgroundJobBarCard"
+            Classes="bgjob-card"
+            Classes.waiting="{Binding IsWaitingForWakeup}">
+        <Border CornerRadius="7" ClipToBounds="True">
+            <Grid RowDefinitions="Auto,*">
+                <!-- 顶栏：运行态 / 被动等待唤醒态说明与全部停止按钮 -->
+                <Border Grid.Row="0"
+                        CornerRadius="7,7,0,0"
+                        Background="{DynamicResource App.SectionBg}"
+                        Padding="10,5">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                        <PathIcon Grid.Column="0"
+                                  Data="{StaticResource AthenaIconTerminal}"
+                                  IsVisible="{Binding !IsWaitingForWakeup}"
+                                  Width="13" Height="13"
+                                  VerticalAlignment="Center"
+                                  Foreground="{DynamicResource App.IconAccentForeground}"/>
+                        <PathIcon Grid.Column="0"
+                                  Data="{StaticResource AthenaIconLoading}"
+                                  IsVisible="{Binding IsWaitingForWakeup}"
+                                  Width="13" Height="13"
+                                  VerticalAlignment="Center"
+                                  Foreground="{DynamicResource SemiOrange5}"/>
+                        <TextBlock Grid.Column="1"
+                                   x:Name="BackgroundJobHeaderText"
+                                   Text="{Binding HeaderStatusText}"
+                                   FontSize="{DynamicResource App.FontSize.Caption}"
+                                   FontWeight="SemiBold"
+                                   TextTrimming="CharacterEllipsis"
+                                   VerticalAlignment="Center"/>
+                        <Button Grid.Column="2"
+                                x:Name="StopAllBackgroundJobsButton"
+                                Classes="bgjob-header-btn"
+                                IsVisible="{Binding ShowStopAllButton}"
+                                Command="{Binding StopAllCommand}">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                <PathIcon Data="{StaticResource AthenaIconStop}"
+                                          Width="10" Height="10"
+                                          VerticalAlignment="Center"
+                                          Foreground="{DynamicResource SemiRed6}"/>
+                                <TextBlock Text="{loc:Loc Chat.BackgroundJobs.StopAll}" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+                </Border>
+
+                <!-- 活动后台任务列表 -->
+                <ScrollViewer Grid.Row="1"
+                              MaxHeight="144"
+                              HorizontalScrollBarVisibility="Disabled"
+                              VerticalScrollBarVisibility="Auto">
+                    <ItemsControl x:Name="BackgroundJobsItemsControl"
+                                  ItemsSource="{Binding ActiveJobs}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:BackgroundJobItemViewModel">
+                                <Border Classes="bgjob-row">
+                                    <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="8">
+                                        <Panel Grid.Column="0" VerticalAlignment="Center">
+                                            <PathIcon Data="{StaticResource AthenaIconTerminal}"
+                                                      IsVisible="{Binding IsShellCommand}"
+                                                      Width="12" Height="12"
+                                                      Foreground="{DynamicResource App.IconMutedForeground}"/>
+                                            <PathIcon Data="{StaticResource AthenaIconAgentRuntime}"
+                                                      IsVisible="{Binding IsSubAgentBatch}"
+                                                      Width="12" Height="12"
+                                                      Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                        </Panel>
+                                        <TextBlock Grid.Column="1"
+                                                   Text="{Binding Title}"
+                                                   ToolTip.Tip="{Binding Title}"
+                                                   FontSize="{DynamicResource App.FontSize.Body}"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center"/>
+                                        <Border Grid.Column="2"
+                                                Classes="bgjob-daemon-pill"
+                                                IsVisible="{Binding IsDaemon}">
+                                            <TextBlock Text="{loc:Loc Chat.BackgroundJobs.DaemonBadge}"
+                                                       FontSize="{DynamicResource App.FontSize.Caption}"
+                                                       Foreground="{DynamicResource App.TextMuted}"
+                                                       VerticalAlignment="Center"/>
+                                        </Border>
+                                        <TextBlock Grid.Column="3"
+                                                   Text="{Binding ElapsedText}"
+                                                   FontFamily="Consolas, 'Courier New', monospace"
+                                                   FontSize="{DynamicResource App.FontSize.Caption}"
+                                                   Foreground="{DynamicResource App.TextMuted}"
+                                                   VerticalAlignment="Center"/>
+                                        <Button Grid.Column="4"
+                                                Classes="bgjob-row-stop-btn"
+                                                IsEnabled="{Binding !IsStopping}"
+                                                Command="{Binding StopCommand}"
+                                                ToolTip.Tip="{loc:Loc Chat.BackgroundJobs.StopJob}"
+                                                AutomationProperties.Name="{loc:Loc Chat.BackgroundJobs.StopJob}">
+                                            <PathIcon Data="{StaticResource AthenaIconStop}"
+                                                      Width="11" Height="11"
+                                                      Foreground="{DynamicResource SemiRed6}"/>
+                                        </Button>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </Grid>
+        </Border>
+    </Border>
+</UserControl>

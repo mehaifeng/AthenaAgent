@@ -132,7 +132,7 @@ public sealed record ResolvedContextPolicy(
     ///
     /// 下界永远是 <see cref="OutputReserveTokens"/>：输入预算保证了输入不会超过
     /// <see cref="AvailableInputBudgetTokens"/>，所以余量天然不低于保留额，既有保证一分不少。
-    /// 元数据没给出模型输出上限时（Ceiling=0）退回保留额，即改动前的行为。
+    /// 无放宽上限（Ceiling=0，如窄输出辅助角色）时退回保留额。
     /// </summary>
     public long ResolveRequestOutputTokens(long requestInputTokens)
     {
@@ -143,8 +143,8 @@ public sealed record ResolvedContextPolicy(
 
     /// <summary>
     /// 预算摘要（三处诊断面板共用，别再各写一份）：W 窗口 · R 输出保留额 · O 单次输出上限
-    /// （元数据给出时才显示——R 与 O 不是一回事，看不到 O 的话「元数据写着 384K 为什么只能写 16K」
-    /// 就无从解释）· S 安全余量 · B 输入预算 · T 压缩阈值。
+    /// （高于 0 时显示——R 与 O 不是一回事，看不到 O 的话「为什么能写 64K / 384K」就无从解释）
+    /// · S 安全余量 · B 输入预算 · T 压缩阈值。
     /// </summary>
     public string BudgetSummary =>
         $"W {ContextWindowTokens:N0} · R {OutputReserveTokens:N0} · "

@@ -90,7 +90,8 @@ public interface IChatService
         Action<IReadOnlyList<string>>? onToolResultsCleared = null,
         Action<PtcProgress>? onPtcProgress = null,
         ExecutionTimelineCollector? executionTimeline = null,
-        ChatTurnSteerHooks? steerHooks = null);
+        ChatTurnSteerHooks? steerHooks = null,
+        Action<bool>? onBackgroundJobWaitChanged = null);
 
     /// <summary>
     /// 测试 API 连接

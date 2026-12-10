@@ -529,15 +529,18 @@ public class FileSystemService : IFileSystemService
         return true;
     }
 
-    public async Task<FileUpdateResult> ModifyFileWithDiffAsync(string absolutePath, string diffContent, bool fuzzyMatch = true, bool replaceAll = false)
+    public async Task<FileUpdateResult> ModifyFileAsync(
+        string absolutePath,
+        IReadOnlyList<TextEditOperation> edits,
+        bool fuzzyMatch = true,
+        bool replaceAll = false)
     {
         var fullPath = Path.GetFullPath(ExpandPath(absolutePath));
-        _logger.Information("FileSystem ModifyFile started: Path={Path}", fullPath);
+        _logger.Information("FileSystem ModifyFile started: Path={Path}, Edits={Count}", fullPath, edits?.Count ?? 0);
         ValidatePathAndSecurity(fullPath, true);
         if (!File.Exists(fullPath)) return new FileUpdateResult { Success = false, Message = "文件不存在。" };
-
-        var parse = DiffApplier.Parse(diffContent);
-        if (parse.Error != null) return new FileUpdateResult { Success = false, Message = parse.Error };
+        if (edits == null || edits.Count == 0)
+            return new FileUpdateResult { Success = false, Message = "至少需要提供一个编辑项。" };
 
         // 读原始字节 → 探测编码/换行风格 → 在按 \n 规范化的字符空间内匹配。
         byte[] raw = await File.ReadAllBytesAsync(fullPath);
@@ -546,7 +549,7 @@ public class FileSystemService : IFileSystemService
 
         var normalized = text.Replace("\r\n", "\n").Replace("\r", "\n");
 
-        var applyResult = DiffApplier.Apply(normalized, parse.Blocks, fuzzyMatch, replaceAll);
+        var applyResult = DiffApplier.Apply(normalized, edits, fuzzyMatch, replaceAll);
         if (!applyResult.Success) return applyResult;
 
         // 按原换行风格与 BOM 还原落盘，避免污染文件。

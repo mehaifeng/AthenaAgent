@@ -43,7 +43,13 @@ public class DuplicateFileCluster
 }
 
 /// <summary>
-/// SEARCH/REPLACE 块的命中层级（由严到松），用于日志与可观测性。
+/// 单条结构化文本替换操作：将文件中唯一匹配（或 replaceAll=true 时的全部匹配）的 <see cref="OldText"/>
+/// 替换为 <see cref="NewText"/>（空串表示删除）。
+/// </summary>
+public sealed record TextEditOperation(string OldText, string NewText, bool? ReplaceAll = null);
+
+/// <summary>
+/// 文本编辑的命中层级（由严到松），用于日志与可观测性。
 /// </summary>
 public enum DiffMatchTier
 {
@@ -90,12 +96,12 @@ public class FileUpdateResult
     public List<string>? MultipleMatches { get; set; }
 
     /// <summary>
-    /// 成功应用的修改块（SEARCH/REPLACE 块）数量
+    /// 成功应用的编辑项数量
     /// </summary>
     public int AppliedBlocks { get; set; }
 
     /// <summary>
-    /// 多块编辑时失败块的序号（1-based）；成功时为 null。
+    /// 批量编辑时失败项的序号（1-based）；成功时为 null。
     /// </summary>
     public int? FailedBlockIndex { get; set; }
 

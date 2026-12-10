@@ -501,9 +501,9 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
                 barrier.MarkNoPromptNeeded();
                 _executionTimeline?.RejectQueuedOuterTool(timelineTool);
                 Log.Warning(
-                    "Tool {Name} blocked after {Count} identical consecutive failures | args: {Args}",
+                    "Tool {Name} blocked after {Count} consecutive failures | args: {Args}",
                     call.FunctionName,
-                    _repeatedToolFailures.FailureCount(call.FunctionName, call.Arguments),
+                    _repeatedToolFailures.GetBlockingFailureCount(call.FunctionName, call.Arguments),
                     call.Arguments);
                 var blocked = FunctionResult.FailureResult(
                     _repeatedToolFailures.BuildBlockedMessage(call.FunctionName, call.Arguments));

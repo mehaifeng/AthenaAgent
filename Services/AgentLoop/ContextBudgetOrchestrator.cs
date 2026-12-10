@@ -328,14 +328,16 @@ public sealed class ContextBudgetOrchestrator
             : request.PrepareRequest?.Invoke(messages, apiRequestId);
         var sentPrefixCount = context.Messages.Count;
 
+        var latestAnchorTokens = context.Anchors is { Count: > 0 }
+            ? Math.Max(0L, context.Anchors[^1].InputTokens + context.Anchors[^1].OutputTokens)
+            : 0L;
+        var outputInputBasis = state.MeasuredTokens ?? latestAnchorTokens;
         var requestOutputTokens = ClampToInt32(
-            state.MeasuredTokens is { } known
-                ? runtime.ContextPolicy.ResolveRequestOutputTokens(known)
-                : runtime.ContextPolicy.OutputReserveTokens);
+            runtime.ContextPolicy.ResolveRequestOutputTokens(outputInputBasis));
         Log.Debug(
             "RequestOutputBudget RequestId={RequestId} MaxOutputTokens={MaxOutput} Reserve={Reserve} Ceiling={Ceiling} InputBasis={InputBasis}",
             apiRequestId, requestOutputTokens, runtime.ContextPolicy.OutputReserveTokens,
-            runtime.ContextPolicy.MaxOutputCeilingTokens, currentTokens);
+            runtime.ContextPolicy.MaxOutputCeilingTokens, outputInputBasis);
 
         return new RoundBudgetResult(messages, prepared, sentPrefixCount, requestOutputTokens, requestWasRebuilt, UnresolvedOverflow: false);
     }

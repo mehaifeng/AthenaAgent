@@ -327,38 +327,55 @@ public sealed class AgentLoopEngine
                     && request.BoundaryInjector is not null)
                 {
                     var wakeupMessages = request.BoundaryInjector.DequeueBoundaryMessages();
-                    while (wakeupMessages.Count == 0
-                           && !cancellationToken.IsCancellationRequested
-                           && request.HasPendingIdleWakeup?.Invoke() == true
-                           && request.WaitForIdleWakeupAsync is not null)
+                    var waitingNotified = false;
+                    try
                     {
-                        RecordAssistantReplyOnce();
-                        var waitSpan = executionTimeline?.Begin(
-                            ExecutionTimelineLane.System,
-                            ExecutionTimelineKind.ToolQueue,
-                            "background_job_wait",
-                            round: iteration) ?? 0;
-                        bool woke;
-                        try
+                        while (wakeupMessages.Count == 0
+                               && !cancellationToken.IsCancellationRequested
+                               && request.HasPendingIdleWakeup?.Invoke() == true
+                               && request.WaitForIdleWakeupAsync is not null)
                         {
-                            woke = await request.WaitForIdleWakeupAsync(cancellationToken);
-                            executionTimeline?.End(waitSpan, ExecutionTimelineState.Succeeded);
-                        }
-                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                        {
-                            executionTimeline?.End(waitSpan, ExecutionTimelineState.Cancelled);
-                            throw;
-                        }
-                        catch
-                        {
-                            executionTimeline?.End(waitSpan, ExecutionTimelineState.Failed);
-                            throw;
-                        }
+                            RecordAssistantReplyOnce();
+                            if (!waitingNotified)
+                            {
+                                waitingNotified = true;
+                                observer?.OnBackgroundJobWaitChanged(true);
+                            }
 
-                        wakeupMessages = request.BoundaryInjector.DequeueBoundaryMessages();
-                        if (!woke && wakeupMessages.Count == 0)
+                            var waitSpan = executionTimeline?.Begin(
+                                ExecutionTimelineLane.System,
+                                ExecutionTimelineKind.ToolQueue,
+                                "background_job_wait",
+                                round: iteration) ?? 0;
+                            bool woke;
+                            try
+                            {
+                                woke = await request.WaitForIdleWakeupAsync(cancellationToken);
+                                executionTimeline?.End(waitSpan, ExecutionTimelineState.Succeeded);
+                            }
+                            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                            {
+                                executionTimeline?.End(waitSpan, ExecutionTimelineState.Cancelled);
+                                throw;
+                            }
+                            catch
+                            {
+                                executionTimeline?.End(waitSpan, ExecutionTimelineState.Failed);
+                                throw;
+                            }
+
+                            wakeupMessages = request.BoundaryInjector.DequeueBoundaryMessages();
+                            if (!woke && wakeupMessages.Count == 0)
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        if (waitingNotified)
                         {
-                            break;
+                            observer?.OnBackgroundJobWaitChanged(false);
                         }
                     }
 

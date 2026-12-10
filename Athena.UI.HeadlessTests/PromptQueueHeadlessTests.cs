@@ -830,7 +830,8 @@ internal static class PromptQueueHeadlessTests
             Action<IReadOnlyList<string>>? onToolResultsCleared = null,
             Action<PtcProgress>? onPtcProgress = null,
             ExecutionTimelineCollector? executionTimeline = null,
-            ChatTurnSteerHooks? steerHooks = null)
+            ChatTurnSteerHooks? steerHooks = null,
+            Action<bool>? onBackgroundJobWaitChanged = null)
         {
             StartedInputs.Add(userMessage);
             StartedPolicies.Add(context.TurnToolPolicy);

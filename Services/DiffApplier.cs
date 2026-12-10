@@ -7,24 +7,6 @@ using System.Text;
 namespace Athena.UI.Services;
 
 /// <summary>
-/// 单个 SEARCH/REPLACE 块。SEARCH 是一段字面文本，可以是若干完整行，也可以是某一行内的片段。
-/// </summary>
-internal sealed class DiffBlock
-{
-    public string SearchText { get; set; } = string.Empty;
-    public string ReplaceText { get; set; } = string.Empty;
-}
-
-/// <summary>
-/// 解析 diffContent 的结果。
-/// </summary>
-internal sealed class DiffParseResult
-{
-    public List<DiffBlock> Blocks { get; } = new();
-    public string? Error { get; set; }
-}
-
-/// <summary>
 /// 探测并复刻文件的编码特征（BOM / 主导换行风格），用于修改后保真落盘。
 /// </summary>
 internal sealed class FileEncodingProfile
@@ -58,7 +40,7 @@ internal sealed class FileEncodingProfile
 }
 
 /// <summary>
-/// 纯函数式的 SEARCH/REPLACE 编辑引擎：解析、分级匹配、按字符跨度替换。不接触 IO，便于单测。
+/// 纯函数式的结构化文本编辑引擎：分级匹配、按字符跨度原子替换。不接触 IO，便于单测。
 ///
 /// 匹配单位是「字符跨度」而不是「整行」：整行编辑只是其中起止恰好落在行边界的特例。
 /// 这样机器生成的单行文件（压缩 JSON、minified 资源）才可编辑——那类文件整个文件就是一行，
@@ -67,17 +49,13 @@ internal sealed class FileEncodingProfile
 /// 分级顺序（命中即停）：
 ///   1. Exact              整行对齐 + 逐字符相等
 ///   2. TrailingWhitespace 整行对齐 + 容忍行尾空白
-///   3. Trimmed            整行对齐 + 容忍首尾空白（命中后对 REPLACE 重缩进）
+///   3. Trimmed            整行对齐 + 容忍首尾空白（命中后对 newString 重缩进）
 ///   4. Span               任意位置的逐字符相等（行内片段）
 /// 前三层保持与行时代完全一致的语义；Span 只在前三层全部落空时兜底，且拒绝「整行仅差首尾空白」
 /// 的候选——那类目标属于第 2/3 层，让它落到 Span 会把整行编辑悄悄降级成半行编辑。
 /// </summary>
 internal static class DiffApplier
 {
-    private const string SearchStart = "<<<<<<< SEARCH";
-    private const string Separator = "=======";
-    private const string ReplaceEnd = ">>>>>>> REPLACE";
-
     private const int MaxMatchPreviews = 5;
     private const int RegionContextLines = 2;   // 行预览中落点前后的上下文行数
     private const int RegionMaxInsertedLines = 25;
@@ -87,108 +65,56 @@ internal static class DiffApplier
     private const int RegionMaxInsertedChars = 200;
     private const int DiagnosticSampleChars = 40;
 
-    #region 解析
-
-    /// <summary>
-    /// 将 diffContent 解析为 SEARCH/REPLACE 块。换行符无关；遇到结构错误时返回带 Error 的结果。
-    /// 标记行按「Trim 后完全相等」识别——早期实现用的是 StartsWith，会让文件里任何以 7 个及以上
-    /// 等号开头的行（markdown setext 标题下划线、纯等号分隔条）冒充分隔符，把 SEARCH 提前截断，
-    /// 最终静默写坏文件却报告成功。
-    /// </summary>
-    public static DiffParseResult Parse(string diffContent)
-    {
-        var result = new DiffParseResult();
-        if (string.IsNullOrEmpty(diffContent))
-        {
-            result.Error = "diffContent 为空。";
-            return result;
-        }
-
-        var lines = diffContent.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
-        int i = 0, blockNo = 0;
-
-        while (i < lines.Length)
-        {
-            if (!IsMarker(lines[i], SearchStart)) { i++; continue; }
-            blockNo++;
-            i++; // 跳过 SEARCH 标记
-
-            var search = new List<string>();
-            while (i < lines.Length && !IsMarker(lines[i], Separator))
-                search.Add(lines[i++]);
-            if (i >= lines.Length)
-            {
-                result.Error = $"块 #{blockNo} 格式不完整：缺少分隔符 '======='。";
-                return result;
-            }
-            i++; // 跳过分隔符
-
-            var replace = new List<string>();
-            while (i < lines.Length && !IsMarker(lines[i], ReplaceEnd))
-                replace.Add(lines[i++]);
-            if (i >= lines.Length)
-            {
-                result.Error = $"块 #{blockNo} 格式不完整：缺少结束标记 '>>>>>>> REPLACE'。";
-                return result;
-            }
-            i++; // 跳过 REPLACE 结束标记
-
-            TrimFenceArtifacts(search);
-            TrimFenceArtifacts(replace);
-
-            if (search.Count == 0)
-            {
-                result.Error = $"块 #{blockNo} 的 SEARCH 内容为空；如需创建或追加文件，请改用 write_system_file。";
-                return result;
-            }
-
-            result.Blocks.Add(new DiffBlock
-            {
-                SearchText = string.Join("\n", search),
-                ReplaceText = string.Join("\n", replace)
-            });
-        }
-
-        if (result.Blocks.Count == 0)
-            result.Error = "未找到有效的 SEARCH/REPLACE 块。";
-
-        return result;
-    }
-
-    private static bool IsMarker(string line, string marker) =>
-        line.AsSpan().Trim().SequenceEqual(marker.AsSpan());
-
-    /// <summary>移除栅栏排版产生的单层首/尾空行。</summary>
-    private static void TrimFenceArtifacts(List<string> list)
-    {
-        if (list.Count > 0 && list[0].Length == 0) list.RemoveAt(0);
-        if (list.Count > 0 && list[^1].Length == 0) list.RemoveAt(list.Count - 1);
-    }
-
-    #endregion
-
     #region 应用
 
     /// <summary>
-    /// 依次应用所有块。全有全无：任一块失败即返回结构化错误，且不产出任何内容。
-    /// 成功时新内容放在 <see cref="FileUpdateResult.ModifiedContent"/>（换行一律为 \n，由调用方还原风格）。
+    /// 依次应用所有结构化编辑项。全有全无：任一项失败即返回结构化错误，且不产出任何内容。
+    /// 输入文本及每个编辑项的换行符均在内存统一为 \n；成功时新内容放在 <see cref="FileUpdateResult.ModifiedContent"/>
+    /// （换行一律为 \n，由调用方按原文件风格与 BOM 还原落盘）。
     /// </summary>
-    public static FileUpdateResult Apply(string text, IReadOnlyList<DiffBlock> blocks, bool fuzzy, bool replaceAll)
+    public static FileUpdateResult Apply(
+        string text,
+        IReadOnlyList<TextEditOperation> edits,
+        bool fuzzy,
+        bool replaceAll)
     {
-        string working = text;
+        if (edits == null || edits.Count == 0)
+        {
+            return new FileUpdateResult
+            {
+                Success = false,
+                Message = "至少需要提供一个编辑项（oldString/newString 或 edits）。"
+            };
+        }
+
+        string working = NormalizeNewlines(text);
         int applied = 0;
         var bestTier = DiffMatchTier.None;
 
-        // 记录每个块的替换事件（起点、长度差）与最小起点处的最终插入文本，成功后据此生成落点预览。
-        var blockEvents = new List<List<(int Start, int Delta)>>(blocks.Count);
-        var firstStart = new List<int>(blocks.Count);
-        var firstInserted = new List<string>(blocks.Count);
-        var occurrenceCounts = new List<int>(blocks.Count);
+        // 记录每项的替换事件（起点、长度差）与最小起点处的最终插入文本，成功后据此生成落点预览。
+        var blockEvents = new List<List<(int Start, int Delta)>>(edits.Count);
+        var firstStart = new List<int>(edits.Count);
+        var firstInserted = new List<string>(edits.Count);
+        var occurrenceCounts = new List<int>(edits.Count);
 
-        for (int b = 0; b < blocks.Count; b++)
+        for (int b = 0; b < edits.Count; b++)
         {
-            var block = blocks[b];
-            var match = FindMatches(working, block.SearchText, fuzzy);
+            var rawEdit = edits[b];
+            var searchText = NormalizeNewlines(rawEdit.OldText ?? string.Empty);
+            var replaceText = NormalizeNewlines(rawEdit.NewText ?? string.Empty);
+            var effectiveReplaceAll = rawEdit.ReplaceAll ?? replaceAll;
+
+            if (searchText.Length == 0)
+            {
+                return new FileUpdateResult
+                {
+                    Success = false,
+                    FailedBlockIndex = b + 1,
+                    Message = $"编辑项 #{b + 1}: oldString 为空；如需创建或覆盖文件，请改用 write_system_file。"
+                };
+            }
+
+            var match = FindMatches(working, searchText, fuzzy);
 
             if (match.Tier == DiffMatchTier.None)
             {
@@ -196,19 +122,19 @@ internal static class DiffApplier
                 {
                     Success = false,
                     FailedBlockIndex = b + 1,
-                    Message = $"块 #{b + 1}: 未找到匹配的 SEARCH 内容。",
-                    NearestHint = DivergenceHint(working, block.SearchText)
+                    Message = $"编辑项 #{b + 1}: 未找到匹配的 oldString 内容。",
+                    NearestHint = DivergenceHint(working, searchText)
                 };
             }
 
-            if (match.Spans.Count > 1 && !replaceAll)
+            if (match.Spans.Count > 1 && !effectiveReplaceAll)
             {
                 return new FileUpdateResult
                 {
                     Success = false,
                     FailedBlockIndex = b + 1,
                     MatchTier = match.Tier,
-                    Message = $"块 #{b + 1}: SEARCH 内容匹配到 {match.Spans.Count} 处，无法确定唯一目标。",
+                    Message = $"编辑项 #{b + 1}: oldString 内容匹配到 {match.Spans.Count} 处，无法确定唯一目标。",
                     MultipleMatches = BuildMatchPreviews(working, match.Spans)
                 };
             }
@@ -222,7 +148,7 @@ internal static class DiffApplier
             // 走 StringBuilder 会先复制一遍原文再 ToString 复制一遍，在大文件上白白翻倍。
             if (match.Spans.Count == 1)
             {
-                var (start, length, replacement) = PrepareSpan(working, match.Spans[0], block, match.Tier);
+                var (start, length, replacement) = PrepareSpan(working, match.Spans[0], searchText, replaceText, match.Tier);
                 working = string.Concat(working.AsSpan(0, start), replacement, working.AsSpan(start + length));
                 events.Add((start, replacement.Length - length));
                 minStart = start;
@@ -230,10 +156,10 @@ internal static class DiffApplier
             }
             else
             {
-                var sb = new StringBuilder(working, working.Length + block.ReplaceText.Length * match.Spans.Count);
+                var sb = new StringBuilder(working, working.Length + replaceText.Length * match.Spans.Count);
                 foreach (var span in match.Spans.OrderByDescending(s => s.Start))
                 {
-                    var (start, length, replacement) = PrepareSpan(working, span, block, match.Tier);
+                    var (start, length, replacement) = PrepareSpan(working, span, searchText, replaceText, match.Tier);
                     sb.Remove(start, length).Insert(start, replacement);
                     events.Add((start, replacement.Length - length));
                     if (start < minStart) { minStart = start; smallestReplacement = replacement; }
@@ -249,12 +175,12 @@ internal static class DiffApplier
             if ((int)match.Tier > (int)bestTier) bestTier = match.Tier;
         }
 
-        // 把每个块的最小落点换算到最终文本的偏移：后应用的块若落点 ≤ 当前累计位置，其长度差就会平移该位置。
-        var finalPos = new int[blocks.Count];
-        for (int k = 0; k < blocks.Count; k++)
+        // 把每项的最小落点换算到最终文本的偏移：后应用的项若落点 ≤ 当前累计位置，其长度差就会平移该位置。
+        var finalPos = new int[edits.Count];
+        for (int k = 0; k < edits.Count; k++)
         {
             int pos = firstStart[k];
-            for (int j = k + 1; j < blocks.Count; j++)
+            for (int j = k + 1; j < edits.Count; j++)
                 foreach (var (s, d) in blockEvents[j])
                     if (s <= pos) pos += d;
             finalPos[k] = pos;
@@ -266,21 +192,26 @@ internal static class DiffApplier
             AppliedBlocks = applied,
             MatchTier = bestTier,
             ModifiedContent = working,
-            Message = $"已成功应用 {applied} 个修改块。",
+            Message = $"已成功应用 {applied} 处编辑。",
             RegionPreview = BuildRegionPreview(working, finalPos, firstInserted, occurrenceCounts)
         };
     }
 
+    private static string NormalizeNewlines(string value)
+        => value.Contains('\r', StringComparison.Ordinal)
+            ? value.Replace("\r\n", "\n").Replace("\r", "\n")
+            : value;
+
     /// <summary>
-    /// 解析出一处命中的实际替换参数：Trimmed 层需要重缩进；空 REPLACE 且整行命中时要连同行尾换行
+    /// 解析出一处命中的实际替换参数：Trimmed 层需要重缩进；空 newString 且整行命中时要连同行尾换行
     /// 一并删除，否则会留下一个空行（行时代 RemoveRange 的语义，必须保持）。
     /// </summary>
     private static (int Start, int Length, string Replacement) PrepareSpan(
-        string text, (int Start, int Length) span, DiffBlock block, DiffMatchTier tier)
+        string text, (int Start, int Length) span, string searchText, string replaceText, DiffMatchTier tier)
     {
         string replacement = tier == DiffMatchTier.Trimmed
-            ? Reindent(block.ReplaceText, block.SearchText, text, span.Start)
-            : block.ReplaceText;
+            ? Reindent(replaceText, searchText, text, span.Start)
+            : replaceText;
 
         int start = span.Start, length = span.Length;
         if (replacement.Length == 0 && IsLineAligned(text, start, length))

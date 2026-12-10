@@ -908,6 +908,8 @@ partial class Program
             "SECURITY INVARIANT: reactive wakeup notification must keep IsUserAuthored=false");
         AssertTrue(timeline.Snapshot().Spans.Any(s => s.Lane == ExecutionTimelineLane.System && s.Name == "background_job_wait" && s.State == ExecutionTimelineState.Succeeded),
             "timeline must record privacy-safe background_job_wait span on System lane");
+        AssertEqual("True,False", string.Join(",", observer.WaitStates),
+            "observer must receive OnBackgroundJobWaitChanged(true) on suspend and false on resume");
 
         // Cancellation (Stop / Double-Esc) during reactive wait must exit promptly without hanging.
         var stuckGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -940,24 +942,31 @@ partial class Program
                 return jobs.WaitForNextCompletionAsync("conv-cancel", null, TimeSpan.FromMilliseconds(20), ct);
             }
         };
+        var cancelObserver = new CaptureTextObserver(new System.Text.StringBuilder());
         using var cts = new CancellationTokenSource();
-        var cancelTask = engine.RunAsync(cancelReq, NullAgentLoopObserver.Instance, cts.Token);
+        var cancelTask = engine.RunAsync(cancelReq, cancelObserver, cts.Token);
         await cancelWaitStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
         cts.Cancel();
         var cancelled = false;
         try { await cancelTask.WaitAsync(TimeSpan.FromSeconds(2)); }
         catch (OperationCanceledException) { cancelled = true; }
         AssertTrue(cancelled, "cancelling during reactive idle wait must throw OperationCanceledException promptly");
+        AssertEqual("True,False", string.Join(",", cancelObserver.WaitStates),
+            "cancelling during background_job_wait must still emit OnBackgroundJobWaitChanged(false) in finally");
         await jobs.StopConversationJobsAsync("conv-cancel");
     }
 
     private sealed class CaptureTextObserver(System.Text.StringBuilder buffer) : IAgentLoopObserver
     {
+        public List<bool> WaitStates { get; } = [];
+
         public ValueTask OnTextDeltaAsync(string text, CancellationToken cancellationToken)
         {
             buffer.Append(text);
             return ValueTask.CompletedTask;
         }
+
+        public void OnBackgroundJobWaitChanged(bool isWaiting) => WaitStates.Add(isWaiting);
     }
 
     private sealed class StaticTestConfigService(AppConfig config) : IConfigService

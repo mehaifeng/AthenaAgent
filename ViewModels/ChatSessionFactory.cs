@@ -45,6 +45,7 @@ public sealed class ChatSessionFactory
     private readonly IMcpPromptHost _mcpPromptHost;
     private readonly AppConfigurationSession _configurationSession;
     private readonly ToolApprovalModePickerViewModel _approvalModePicker;
+    private readonly IBackgroundJobService _backgroundJobService;
 
     public ChatSessionFactory(
         IChatService chatService,
@@ -76,7 +77,8 @@ public sealed class ChatSessionFactory
         IComposerTurnResolver composerTurnResolver,
         IMcpPromptHost mcpPromptHost,
         AppConfigurationSession configurationSession,
-        ToolApprovalModePickerViewModel approvalModePicker)
+        ToolApprovalModePickerViewModel approvalModePicker,
+        IBackgroundJobService backgroundJobService)
     {
         _chatService = chatService;
         _configService = configService;
@@ -108,6 +110,7 @@ public sealed class ChatSessionFactory
         _mcpPromptHost = mcpPromptHost ?? throw new System.ArgumentNullException(nameof(mcpPromptHost));
         _configurationSession = configurationSession ?? throw new System.ArgumentNullException(nameof(configurationSession));
         _approvalModePicker = approvalModePicker ?? throw new System.ArgumentNullException(nameof(approvalModePicker));
+        _backgroundJobService = backgroundJobService ?? throw new System.ArgumentNullException(nameof(backgroundJobService));
     }
 
     public MainConversationViewModel Create()
@@ -144,6 +147,7 @@ public sealed class ChatSessionFactory
             _composerTurnResolver,
             _mcpPromptHost,
             _configurationSession,
-            _approvalModePicker);
+            _approvalModePicker,
+            _backgroundJobService);
     }
 }

@@ -27,13 +27,17 @@ public sealed class RepeatedToolFailureGuard
         _limit = Math.Max(1, limit);
     }
 
-    /// <summary>该调用是否已连续失败到上限、不应再执行（含同参数重复或同工具连续相同根因错误）。</summary>
+    /// <summary>该调用是否已连续失败到上限、不应再执行（含同参数重复或同工具连续相同底层错误）。</summary>
     public bool ShouldBlock(string functionName, string? argumentsJson)
         => FailureCount(functionName, argumentsJson) >= _limit
            || GetToolErrorStreak(functionName).Count >= _limit;
 
     public int FailureCount(string functionName, string? argumentsJson)
         => _failures.TryGetValue(BuildKey(functionName, argumentsJson), out var count) ? count : 0;
+
+    /// <summary>返回实际触发熔断的连续失败次数（精确同参计数与同工具错误连击取较大值），供日志准确汇报。</summary>
+    public int GetBlockingFailureCount(string functionName, string? argumentsJson)
+        => Math.Max(FailureCount(functionName, argumentsJson), GetToolErrorStreak(functionName).Count);
 
     /// <summary>记录一次真实执行的结果。被 <see cref="ShouldBlock"/> 拦下的调用不得调用此方法。</summary>
     public void Record(string functionName, string? argumentsJson, bool succeeded, string? errorMessage = null)
@@ -49,7 +53,7 @@ public sealed class RepeatedToolFailureGuard
         _failures.AddOrUpdate(key, 1, static (_, count) => count + 1);
 
         var normalizedError = NormalizeErrorSignature(errorMessage);
-        if (normalizedError.Length > 0)
+        if (normalizedError.Length > 0 && ShouldTrackToolErrorStreak(functionName, normalizedError))
         {
             _toolErrorStreaks.AddOrUpdate(
                 functionName,
@@ -58,6 +62,34 @@ public sealed class RepeatedToolFailureGuard
                     ? new ToolErrorStreak(normalizedError, prev.Count + 1)
                     : new ToolErrorStreak(normalizedError, 1));
         }
+        else
+        {
+            // 参数/格式/编辑匹配类错误可通过修改参数自救，不能因换文件/改参数仍命中同类错误而永久封杀该工具；
+            // 同参数一字未改的重试仍由上方 _failures 精确拦截。
+            _toolErrorStreaks.TryRemove(functionName, out _);
+        }
+    }
+
+    /// <summary>
+    /// 跨参数工具级连击熔断只面向供应商/网络/运行时/配置等“改参数也修不好”的底层故障，
+    /// 不得误伤本地文件编辑或参数 Schema 校验这类改参即可恢复的错误。
+    /// </summary>
+    private static bool ShouldTrackToolErrorStreak(string functionName, string normalizedError)
+    {
+        if (normalizedError.StartsWith("Arguments do not match the tool schema:", StringComparison.OrdinalIgnoreCase)
+            || normalizedError.StartsWith("Invalid JSON arguments:", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (string.Equals(functionName, "modify_system_file", StringComparison.OrdinalIgnoreCase)
+            && !normalizedError.StartsWith("Security blocked:", StringComparison.OrdinalIgnoreCase)
+            && !normalizedError.StartsWith("Operation denied:", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return true;
     }
 
     /// <summary>给模型的说明：说清没有执行、为什么重试没用、以及有哪些出路。</summary>

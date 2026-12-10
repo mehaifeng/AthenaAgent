@@ -143,23 +143,23 @@ var tests = new (string Name, Func<Task> Run)[]
     ("conversation queue releases its model slot while awaiting approval", TestConversationExecutionPauseAsync),
     ("workspace mutations serialize per workspace and parallelize across workspaces", TestWorkspaceOperationCoordinatorAsync),
     ("workspace diff aligns inserted and removed lines with visual metadata", TestWorkspaceDiffBuilderAsync),
-    ("diff: exact single-block apply", TestDiffExactApplyAsync),
+    ("diff: exact single-edit apply", TestDiffExactApplyAsync),
     ("diff: trailing-whitespace tolerance", TestDiffTrailingWhitespaceAsync),
     ("diff: indentation-tolerant match reindents replacement", TestDiffReindentAsync),
     ("diff: ambiguous match fails with previews and no mutation", TestDiffAmbiguousAsync),
     ("diff: replaceAll changes every occurrence", TestDiffReplaceAllAsync),
-    ("diff: empty SEARCH is a parse error", TestDiffEmptySearchAsync),
-    ("diff: unmatched block surfaces nearest hint", TestDiffNearestHintAsync),
-    ("diff: multi-block failure rolls back atomically", TestDiffMultiBlockAtomicAsync),
+    ("diff: empty oldString is rejected cleanly", TestDiffEmptySearchAsync),
+    ("diff: unmatched edit surfaces nearest hint", TestDiffNearestHintAsync),
+    ("diff: multi-edit failure rolls back atomically", TestDiffMultiBlockAtomicAsync),
     ("diff: strict mode rejects whitespace drift", TestDiffStrictModeAsync),
     ("diff: in-line fragment edits a single-line file", TestDiffSpanFragmentAsync),
     ("diff: ambiguous in-line fragment fails with line:column", TestDiffSpanAmbiguousAsync),
     ("diff: line-aligned match wins over incidental substring", TestDiffLineAlignedPreferredAsync),
-    ("diff: setext underline no longer hijacks the separator", TestDiffMarkerHijackAsync),
-    ("diff: empty REPLACE deletes the whole line", TestDiffDeleteLineAsync),
-    ("diff: unmatched block reports the divergence offset", TestDiffDivergenceHintAsync),
+    ("diff: setext underline and conflict markers edit without delimiter collision", TestDiffMarkerHijackAsync),
+    ("diff: empty newString deletes the whole line", TestDiffDeleteLineAsync),
+    ("diff: unmatched edit reports the divergence offset", TestDiffDivergenceHintAsync),
     ("diff: long-line edit previews a character window", TestDiffLongLinePreviewAsync),
-    ("diff: historical multi-block AXAML edits still apply exactly", TestDiffHistoricalMultiBlockAsync),
+    ("diff: historical multi-edit AXAML edits still apply exactly", TestDiffHistoricalMultiBlockAsync),
     ("approval: risk classifier tiers tools correctly", TestApprovalRiskClassifierAsync),
     ("approval: terminal command risk detects destructive patterns", TestApprovalTerminalRiskAsync),
     ("approval: terminal read-only excludes protected paths, secret output, find actions and non-sole probes", TestApprovalTerminalReadOnlyBoundaryAsync),
@@ -1621,22 +1621,30 @@ partial class Program
         AssertTrue(wide.ResolveRequestOutputTokens(wide.AvailableInputBudgetTokens) >= wide.OutputReserveTokens,
             "输入吃满预算时仍不得低于保留额——既有保证一分不少");
 
-        // 元数据没说模型能写多长时，维持改动前的行为：请求上限 = 保留额。
-        AssertEqual(0L, unknownPolicy.MaxOutputCeilingTokens, "输出上限未知时不得凭空造一个");
-        AssertEqual(unknownPolicy.OutputReserveTokens, unknownPolicy.ResolveRequestOutputTokens(10_000),
-            "上限未知时请求上限应退回保留额");
+        // 元数据没说模型能写多长时，保留额保持保守 16K，但主对话默认单次输出上限兜底为 64K，
+        // 避免高/最大思考强度下在 16K 处被提前截断；窄输出角色（Approval 等）仍不凭空放大。
+        AssertEqual(64_000L, unknownPolicy.MaxOutputCeilingTokens, "主对话未知输出上限时默认单次上限应为 64K");
+        AssertEqual(64_000L, unknownPolicy.ResolveRequestOutputTokens(10_000),
+            "窗口余量充足时，未知上限模型应可使用默认 64K 单次输出上限");
+        AssertEqual(1_000_000L - 32_768L - 950_000L, unknownPolicy.ResolveRequestOutputTokens(950_000),
+            "默认 64K 上限在窗口紧张时仍应自动收窄至余量（且不低于保留额）");
+        var unknownApproval = resolver.Resolve(unknown, new AppContextPolicy(), null, AiModelRole.Approval);
+        AssertEqual(0L, unknownApproval.MaxOutputCeilingTokens, "窄输出角色不应套用 64K 默认上限");
+        AssertEqual(unknownApproval.OutputReserveTokens, unknownApproval.ResolveRequestOutputTokens(10_000),
+            "窄输出角色上限未知时应退回其自身保留额");
 
-        // 元数据上限低于保留额时，请求上限必须听元数据的下界之上者——不能反过来把 8K 的模型顶到 16K。
+        // 元数据上限低于保留额时，请求上限必须听元数据的下界之上者——不能反过来把 8K 的模型顶到 16K/64K。
         var narrow = resolver.Resolve(
             CreateResolvedMetadata(128_000, MetadataValueSource.AutomaticOpenRouter, 8_000),
             new AppContextPolicy(), null, AiModelRole.MainConversation);
         AssertEqual(8_000L, narrow.OutputReserveTokens, "元数据上限低于角色意图时，保留额跟着降");
         AssertEqual(8_000L, narrow.ResolveRequestOutputTokens(1_000), "请求上限不得越过模型自己的输出上限");
 
-        // 诊断面板必须把 O 显示出来：只看到 R=16,000 而看不到 O=384,000，
-        // 「元数据写着 384K 为什么只能写 16K」这个疑问在界面上永远无解。
+        // 诊断面板必须把 O 显示出来：只看到 R=16,000 而看不到 O=384,000 / 64,000，
+        // 「为什么实际能写 64K / 384K」在界面上就无从解释。
         AssertTrue(wide.BudgetSummary.Contains(" · O ", StringComparison.Ordinal), "已知输出上限时预算摘要必须列出 O");
-        AssertFalse(unknownPolicy.BudgetSummary.Contains(" · O ", StringComparison.Ordinal), "未知输出上限时不应凭空多出一段 O");
+        AssertTrue(unknownPolicy.BudgetSummary.Contains(" · O 64,000 · ", StringComparison.Ordinal), "未知输出上限的主对话默认 64K 也应清晰列出 O");
+        AssertFalse(unknownApproval.BudgetSummary.Contains(" · O ", StringComparison.Ordinal), "无默认放宽上限的窄角色不应多出一段 O");
         return Task.CompletedTask;
     }
 
@@ -5893,20 +5901,29 @@ partial class Program
 
     static string DiffNormalize(string s) => s.Replace("\r\n", "\n").Replace("\r", "\n");
 
-    // 解析并应用一份 diff，返回结果与最终文本（失败时文本保持原样）。
-    static (FileUpdateResult Result, string Text) DiffRun(string text, string diff, bool fuzzy = true, bool replaceAll = false)
+    // 应用结构化编辑，返回结果与最终文本（失败时文本保持原样）。
+    static (FileUpdateResult Result, string Text) EditRun(
+        string text,
+        IReadOnlyList<TextEditOperation> edits,
+        bool fuzzy = true,
+        bool replaceAll = false)
     {
         var normalized = DiffNormalize(text);
-        var parse = DiffApplier.Parse(diff);
-        AssertTrue(parse.Error == null, $"diff should parse cleanly, got: {parse.Error}");
-        var result = DiffApplier.Apply(normalized, parse.Blocks, fuzzy, replaceAll);
+        var result = DiffApplier.Apply(normalized, edits, fuzzy, replaceAll);
         return (result, result.ModifiedContent ?? normalized);
     }
 
+    static (FileUpdateResult Result, string Text) EditRun(
+        string text,
+        string oldString,
+        string newString,
+        bool fuzzy = true,
+        bool replaceAll = false)
+        => EditRun(text, [new TextEditOperation(oldString, newString)], fuzzy, replaceAll);
+
     static Task TestDiffExactApplyAsync()
     {
-        var (result, text) = DiffRun("int a = 1;\nint b = 2;\nint c = 3;",
-            "<<<<<<< SEARCH\nint b = 2;\n=======\nint b = 20;\n>>>>>>> REPLACE");
+        var (result, text) = EditRun("int a = 1;\nint b = 2;\nint c = 3;", "int b = 2;", "int b = 20;");
         AssertTrue(result.Success, "exact match should apply");
         AssertEqual(DiffMatchTier.Exact, result.MatchTier, "exact match should report Exact tier");
         AssertEqual("int a = 1;\nint b = 20;\nint c = 3;", text, "only the target line should change");
@@ -5915,8 +5932,7 @@ partial class Program
 
     static Task TestDiffTrailingWhitespaceAsync()
     {
-        var (result, text) = DiffRun("foo   \nbar\nbaz",
-            "<<<<<<< SEARCH\nfoo\nbar\n=======\nFOO\nBAR\n>>>>>>> REPLACE");
+        var (result, text) = EditRun("foo   \nbar\nbaz", "foo\nbar", "FOO\nBAR");
         AssertTrue(result.Success, "trailing whitespace should be tolerated");
         AssertEqual(DiffMatchTier.TrailingWhitespace, result.MatchTier, "match should be at trailing-whitespace tier");
         AssertEqual("FOO\nBAR\nbaz", text, "replacement should land despite trailing spaces");
@@ -5925,8 +5941,10 @@ partial class Program
 
     static Task TestDiffReindentAsync()
     {
-        var diff = "<<<<<<< SEARCH\n    void M() {\n        X();\n    }\n=======\n    void M() {\n        Y();\n        Z();\n    }\n>>>>>>> REPLACE";
-        var (result, text) = DiffRun("class C {\n        void M() {\n            X();\n        }\n}", diff);
+        var (result, text) = EditRun(
+            "class C {\n        void M() {\n            X();\n        }\n}",
+            "    void M() {\n        X();\n    }",
+            "    void M() {\n        Y();\n        Z();\n    }");
         AssertTrue(result.Success, "indentation drift should be tolerated");
         AssertEqual(DiffMatchTier.Trimmed, result.MatchTier, "match should be at trimmed tier");
         AssertEqual("class C {\n        void M() {\n            Y();\n            Z();\n        }\n}", text, "replacement should be reindented to the file's indentation");
@@ -5935,9 +5953,8 @@ partial class Program
 
     static Task TestDiffAmbiguousAsync()
     {
-        var (result, text) = DiffRun("x();\ny();\nx();",
-            "<<<<<<< SEARCH\nx();\n=======\nz();\n>>>>>>> REPLACE");
-        AssertFalse(result.Success, "ambiguous SEARCH should fail");
+        var (result, text) = EditRun("x();\ny();\nx();", "x();", "z();");
+        AssertFalse(result.Success, "ambiguous oldString should fail");
         AssertEqual(2, result.MultipleMatches?.Count ?? 0, "both candidate locations should be reported");
         AssertEqual("x();\ny();\nx();", text, "an ambiguous failure must not mutate the file");
         return Task.CompletedTask;
@@ -5945,44 +5962,54 @@ partial class Program
 
     static Task TestDiffReplaceAllAsync()
     {
-        var (result, text) = DiffRun("x();\ny();\nx();",
-            "<<<<<<< SEARCH\nx();\n=======\nz();\n>>>>>>> REPLACE", replaceAll: true);
+        var (result, text) = EditRun("x();\ny();\nx();", "x();", "z();", replaceAll: true);
         AssertTrue(result.Success, "replaceAll should succeed despite multiple matches");
         AssertEqual("z();\ny();\nz();", text, "every occurrence should be replaced");
+
+        // 批量编辑支持单项独立的 replaceAll 覆盖，且兼容 CRLF 输入。
+        var (batchRes, batchText) = EditRun(
+            "a();\r\nb();\r\na();\r\n",
+            [
+                new TextEditOperation("a();", "A();", ReplaceAll: true),
+                new TextEditOperation("b();\r\n", "B();\r\n")
+            ],
+            replaceAll: false);
+        AssertTrue(batchRes.Success, "per-edit replaceAll override and CRLF normalization should succeed");
+        AssertEqual("A();\nB();\nA();\n", batchText, "batch edits should apply in sequence");
         return Task.CompletedTask;
     }
 
     static Task TestDiffEmptySearchAsync()
     {
-        var parse = DiffApplier.Parse("<<<<<<< SEARCH\n=======\nnew\n>>>>>>> REPLACE");
-        AssertTrue(parse.Error != null, "empty SEARCH should be a parse error");
-        AssertEqual(0, parse.Blocks.Count, "no blocks should be produced from an empty SEARCH");
+        var (result, _) = EditRun("alpha\nbeta", string.Empty, "new");
+        AssertFalse(result.Success, "empty oldString should be rejected");
+        AssertEqual(1, result.FailedBlockIndex ?? 0, "empty oldString should pinpoint the failing edit index");
         return Task.CompletedTask;
     }
 
     static Task TestDiffNearestHintAsync()
     {
-        var (result, _) = DiffRun("alpha\nbeta\ngamma\ndelta",
-            "<<<<<<< SEARCH\nbeta\nGAMMA_TYPO\n=======\nX\nY\n>>>>>>> REPLACE");
-        AssertFalse(result.Success, "a typo'd SEARCH should not match");
+        var (result, _) = EditRun("alpha\nbeta\ngamma\ndelta", "beta\nGAMMA_TYPO", "X\nY");
+        AssertFalse(result.Success, "a typo'd oldString should not match");
         AssertTrue(result.NearestHint != null && result.NearestHint.Contains("第 2 行"), "failure should point to the nearest window");
         return Task.CompletedTask;
     }
 
     static Task TestDiffMultiBlockAtomicAsync()
     {
-        var diff = "<<<<<<< SEARCH\na\n=======\nA\n>>>>>>> REPLACE\n<<<<<<< SEARCH\nNOPE\n=======\nX\n>>>>>>> REPLACE";
-        var (result, text) = DiffRun("a\nb\nc", diff);
-        AssertFalse(result.Success, "a failing second block should fail the whole edit");
-        AssertEqual(2, result.FailedBlockIndex ?? 0, "the failing block index should be reported");
-        AssertEqual("a\nb\nc", text, "a partial multi-block edit must roll back");
+        var (result, text) = EditRun("a\nb\nc", [
+            new TextEditOperation("a", "A"),
+            new TextEditOperation("NOPE", "X")
+        ]);
+        AssertFalse(result.Success, "a failing second edit should fail the whole batch");
+        AssertEqual(2, result.FailedBlockIndex ?? 0, "the failing edit index should be reported");
+        AssertEqual("a\nb\nc", text, "a partial multi-edit batch must roll back");
         return Task.CompletedTask;
     }
 
     static Task TestDiffStrictModeAsync()
     {
-        var (result, _) = DiffRun("foo   \nbar",
-            "<<<<<<< SEARCH\nfoo\n=======\nFOO\n>>>>>>> REPLACE", fuzzy: false);
+        var (result, _) = EditRun("foo   \nbar", "foo", "FOO", fuzzy: false);
         AssertFalse(result.Success, "strict mode should reject whitespace drift");
         AssertTrue(result.NearestHint != null && result.NearestHint.Contains("只差首尾空白"),
             "strict-mode whitespace rejection should say so instead of failing blindly");
@@ -5994,8 +6021,7 @@ partial class Program
     static Task TestDiffSpanFragmentAsync()
     {
         var file = "{\"a\":1,\"style\":\"integer-formula\"}]},{\"name\":\"预研预算\"}";
-        var diff = "<<<<<<< SEARCH\n\"integer-formula\"}]},\n=======\n\"integer-formula\"}]}]},\n>>>>>>> REPLACE";
-        var (result, text) = DiffRun(file, diff);
+        var (result, text) = EditRun(file, "\"integer-formula\"}]},", "\"integer-formula\"}]}]},");
         AssertTrue(result.Success, "a unique in-line fragment must be editable in a single-line file");
         AssertEqual(DiffMatchTier.Span, result.MatchTier, "an in-line fragment should report the Span tier");
         AssertEqual("{\"a\":1,\"style\":\"integer-formula\"}]}]},{\"name\":\"预研预算\"}", text, "only the fragment should change");
@@ -6004,8 +6030,7 @@ partial class Program
 
     static Task TestDiffSpanAmbiguousAsync()
     {
-        var (result, text) = DiffRun("{\"a\":\"x\",\"b\":\"x\"}",
-            "<<<<<<< SEARCH\n\"x\"\n=======\n\"y\"\n>>>>>>> REPLACE");
+        var (result, text) = EditRun("{\"a\":\"x\",\"b\":\"x\"}", "\"x\"", "\"y\"");
         AssertFalse(result.Success, "a fragment occurring twice must not be applied blindly");
         AssertEqual(2, result.MultipleMatches?.Count ?? 0, "both in-line occurrences should be reported");
         AssertTrue(result.MultipleMatches![0].Contains("列"), "in-line conflicts need a column, not just a line number");
@@ -6013,45 +6038,42 @@ partial class Program
         return Task.CompletedTask;
     }
 
-    // 片段匹配不得削弱整行编辑：SEARCH 恰好是某整行时，行内偶然出现的同样文本不构成歧义。
+    // 片段匹配不得削弱整行编辑：oldString 恰好是某整行时，行内偶然出现的同样文本不构成歧义。
     static Task TestDiffLineAlignedPreferredAsync()
     {
-        var (result, text) = DiffRun("abc\nb", "<<<<<<< SEARCH\nb\n=======\nB\n>>>>>>> REPLACE");
-        AssertTrue(result.Success, "a whole-line SEARCH should still resolve uniquely");
+        var (result, text) = EditRun("abc\nb", "b", "B");
+        AssertTrue(result.Success, "a whole-line oldString should still resolve uniquely");
         AssertEqual(DiffMatchTier.Exact, result.MatchTier, "the line-aligned match must win over the incidental substring");
         AssertEqual("abc\nB", text, "the substring inside another line must be left alone");
         return Task.CompletedTask;
     }
 
-    // 标记识别曾用 StartsWith，任何 7 个以上等号开头的行都会冒充分隔符，把 SEARCH 提前截断，
-    // 结果是静默写坏文件却报告成功。改成完全相等后，setext 下划线只是普通内容。
+    // 结构化 JSON 编辑天然无分隔符碰撞：setext 下划线与 git 冲突标记（<<<<<<< / ======= / >>>>>>>）均可原样安全编辑。
     static Task TestDiffMarkerHijackAsync()
     {
-        var diff = "<<<<<<< SEARCH\n标题\n==========\n正文\n=======\n新标题\n==========\n新正文\n>>>>>>> REPLACE";
-        var parse = DiffApplier.Parse(diff);
-        AssertTrue(parse.Error == null, "a setext underline inside SEARCH should not break parsing");
-        AssertEqual(1, parse.Blocks.Count, "exactly one block should be parsed");
-        var (result, text) = DiffRun("标题\n==========\n正文\n", diff);
-        AssertTrue(result.Success, "the block should apply");
-        AssertEqual("新标题\n==========\n新正文\n", text, "a '==========' line must be treated as content, not as the separator");
+        var (result, text) = EditRun(
+            "标题\n=======\n<<<<<<< HEAD\n正文\n>>>>>>> branch\n",
+            "标题\n=======\n<<<<<<< HEAD\n正文\n>>>>>>> branch",
+            "新标题\n=======\n新正文");
+        AssertTrue(result.Success, "structured edit should handle ======= and conflict markers cleanly");
+        AssertEqual("新标题\n=======\n新正文\n", text, "delimiter-like content must be edited verbatim without corruption");
         return Task.CompletedTask;
     }
 
     static Task TestDiffDeleteLineAsync()
     {
-        var (result, text) = DiffRun("a\nb\nc", "<<<<<<< SEARCH\nb\n=======\n>>>>>>> REPLACE");
-        AssertTrue(result.Success, "an empty REPLACE should delete");
+        var (result, text) = EditRun("a\nb\nc", "b", string.Empty);
+        AssertTrue(result.Success, "an empty newString should delete");
         AssertEqual("a\nc", text, "deleting a whole line must not leave a blank line behind");
         return Task.CompletedTask;
     }
 
-    // 失败必须可自救：行时代的单行 SEARCH 未命中时结构上永远拿不到提示，模型只能盲猜。
+    // 失败必须可自救：行时代的单行 oldString 未命中时结构上永远拿不到提示，模型只能盲猜。
     static Task TestDiffDivergenceHintAsync()
     {
-        var (result, _) = DiffRun("const value = 42;\n",
-            "<<<<<<< SEARCH\nconst value = 43;\n=======\nconst value = 44;\n>>>>>>> REPLACE");
+        var (result, _) = EditRun("const value = 42;\n", "const value = 43;", "const value = 44;");
         AssertFalse(result.Success, "a one-character drift should not match");
-        AssertTrue(result.NearestHint != null, "a single-line SEARCH failure must still produce a hint");
+        AssertTrue(result.NearestHint != null, "a single-line edit failure must still produce a hint");
         AssertTrue(result.NearestHint!.Contains("第 16 个字符"), $"the hint should pin the divergence offset, got: {result.NearestHint}");
         AssertTrue(result.NearestHint.Contains("文件实际是"), "the hint should show what the file actually contains");
         return Task.CompletedTask;
@@ -6061,14 +6083,14 @@ partial class Program
     static Task TestDiffLongLinePreviewAsync()
     {
         var longLine = "{\"pad\":\"" + new string('p', 900) + "\",\"target\":\"OLD\",\"tail\":\"" + new string('t', 900) + "\"}";
-        var (result, _) = DiffRun(longLine, "<<<<<<< SEARCH\n\"target\":\"OLD\"\n=======\n\"target\":\"NEW\"\n>>>>>>> REPLACE");
+        var (result, _) = EditRun(longLine, "\"target\":\"OLD\"", "\"target\":\"NEW\"");
         AssertTrue(result.Success, "the fragment edit should apply");
         AssertTrue(result.RegionPreview != null && result.RegionPreview.Contains("⟦"), "a long-line edit should preview a character window");
         AssertTrue(result.RegionPreview!.Length < 400, $"the preview must stay bounded, got {result.RegionPreview.Length} chars");
         return Task.CompletedTask;
     }
 
-    // 历史回归：日志中两次多块 AXAML 编辑（2 块 / 5 块）均为 Exact 一次命中，换引擎后必须保持。
+    // 历史回归：日志中两次多块 AXAML 编辑（2 块 / 5 块）均为 Exact 一次命中，换结构化接口后必须保持。
     static Task TestDiffHistoricalMultiBlockAsync()
     {
         var file = string.Join("\n", new[]
@@ -6089,17 +6111,16 @@ partial class Program
             "</Application>"
         });
 
-        var diff =
-            "<<<<<<< SEARCH\n                    <SolidColorBrush x:Key=\"Chat.ArchivedFg\" Color=\"#FFD33D\" />\n" +
-            "=======\n                    <SolidColorBrush x:Key=\"Chat.ArchivedFg\" Color=\"#FFD33D\" />\n" +
-            "                    <SolidColorBrush x:Key=\"Chat.LoadingDotBrush\" Color=\"#FFFFFF\" />\n>>>>>>> REPLACE\n\n" +
-            "<<<<<<< SEARCH\n                    <SolidColorBrush x:Key=\"Chat.ArchivedFg\" Color=\"#D29E00\" />\n" +
-            "=======\n                    <SolidColorBrush x:Key=\"Chat.ArchivedFg\" Color=\"#D29E00\" />\n" +
-            "                    <SolidColorBrush x:Key=\"Chat.LoadingDotBrush\" Color=\"#000000\" />\n>>>>>>> REPLACE";
-
-        var (result, text) = DiffRun(file, diff);
-        AssertTrue(result.Success, "the historical two-block AXAML edit must still apply");
-        AssertEqual(2, result.AppliedBlocks, "both blocks should apply");
+        var (result, text) = EditRun(file, [
+            new TextEditOperation(
+                "                    <SolidColorBrush x:Key=\"Chat.ArchivedFg\" Color=\"#FFD33D\" />",
+                "                    <SolidColorBrush x:Key=\"Chat.ArchivedFg\" Color=\"#FFD33D\" />\n                    <SolidColorBrush x:Key=\"Chat.LoadingDotBrush\" Color=\"#FFFFFF\" />"),
+            new TextEditOperation(
+                "                    <SolidColorBrush x:Key=\"Chat.ArchivedFg\" Color=\"#D29E00\" />",
+                "                    <SolidColorBrush x:Key=\"Chat.ArchivedFg\" Color=\"#D29E00\" />\n                    <SolidColorBrush x:Key=\"Chat.LoadingDotBrush\" Color=\"#000000\" />")
+        ]);
+        AssertTrue(result.Success, "the historical two-edit AXAML batch must still apply");
+        AssertEqual(2, result.AppliedBlocks, "both edits should apply");
         AssertEqual(DiffMatchTier.Exact, result.MatchTier, "indented XML lines should still match exactly");
         AssertTrue(text.Contains("Color=\"#FFFFFF\"") && text.Contains("Color=\"#000000\""), "both brushes should be inserted");
         AssertEqual(16, text.Split('\n').Length, "exactly two lines should be added");
@@ -7652,7 +7673,7 @@ partial class Program
                 await RefusedAsync("relative symlink pointing out: read", () => service.ReadFileAsync("relative.md"));
                 await RefusedAsync("symlink whose target passes through another symlink: read", () => service.ReadFileAsync("hop.md"));
                 await RefusedAsync("file symlink pointing out: modify",
-                    () => service.ModifyFileWithDiffAsync("link-file.md", "<<<<<<< SEARCH\nvictim\n=======\npwned\n>>>>>>> REPLACE"),
+                    () => service.ModifyFileAsync("link-file.md", [new TextEditOperation("victim", "pwned")]),
                     VictimIntact);
                 await RefusedAsync("directory symlink pointing out: delete through it", () => service.DeleteFileAsync("link-dir/victim.txt"),
                     VictimIntact);
@@ -7672,7 +7693,7 @@ partial class Program
             await AllowedAsync("in-KB read through the root's canonical spelling",
                 async () => await service.ReadFileAsync(Path.Combine(CanonicalizeForTest(kb), "topic", "c.md")) != null);
             await AllowedAsync("in-KB merge into the canonical file", async () =>
-                (await service.ModifyFileWithDiffAsync("a.md", "<<<<<<< SEARCH\nalpha fact\n=======\nalpha fact\nbeta fact\n>>>>>>> REPLACE")).Success
+                (await service.ModifyFileAsync("a.md", [new TextEditOperation("alpha fact", "alpha fact\nbeta fact")])).Success
                 && File.ReadAllText(Path.Combine(kb, "a.md")).Contains("beta fact", StringComparison.Ordinal));
             await AllowedAsync("in-KB write of a new file", async () =>
                 await service.WriteFileAsync("merged.md", "# merged") && File.Exists(Path.Combine(kb, "merged.md")));
@@ -8801,6 +8822,38 @@ partial class Program
         AssertEqual(0, recovering.FailureCount(name, args), "成功一次后失败计数必须清零");
         recovering.Record(name, args, succeeded: false);
         AssertFalse(recovering.ShouldBlock(name, args), "清零后应重新获得完整的重试预算");
+
+        // 外部/供应商类工具在不同参数下连续命中完全相同的底层错误，仍触发熔断，且 GetBlockingFailureCount 报出真实次数（不得报 0）。
+        var providerGuard = new RepeatedToolFailureGuard(limit: 3);
+        for (int i = 1; i <= 3; i++)
+        {
+            providerGuard.Record("fetch_webpage", $"{{\"url\":\"https://example.invalid/{i}\"}}", succeeded: false, errorMessage: "DNS resolution failed");
+        }
+        AssertTrue(providerGuard.ShouldBlock("fetch_webpage", "{\"url\":\"https://example.invalid/4\"}"),
+            "不同参数反复命中同一底层错误应熔断");
+        AssertEqual(3, providerGuard.GetBlockingFailureCount("fetch_webpage", "{\"url\":\"https://example.invalid/4\"}"),
+            "日志上报的熔断计数必须是实际触发次数（3），不得因精确同参计数为 0 而误报 0");
+
+        // 本地编辑与 Schema 校验类错误可通过修改参数自救：不同参数下不得因同报错文本永久封杀工具；
+        // 但完全相同参数一字未改连错 3 次仍应拦截。
+        var editGuard = new RepeatedToolFailureGuard(limit: 3);
+        for (int i = 1; i <= 3; i++)
+        {
+            editGuard.Record("modify_system_file", $"{{\"path\":\"f{i}.cs\",\"oldString\":\"x\",\"newString\":\"y\"}}", succeeded: false, errorMessage: "编辑项 #1: 未找到匹配的 oldString 内容。");
+        }
+        AssertFalse(editGuard.ShouldBlock("modify_system_file", "{\"path\":\"f4.cs\",\"oldString\":\"fixed\",\"newString\":\"y\"}"),
+            "modify_system_file 修改参数后不得被跨参数误熔断");
+        const string identicalEdit = "{\"path\":\"same.cs\",\"oldString\":\"bad\",\"newString\":\"y\"}";
+        for (int i = 1; i <= 3; i++)
+            editGuard.Record("modify_system_file", identicalEdit, succeeded: false, errorMessage: "编辑项 #1: 未找到匹配的 oldString 内容。");
+        AssertTrue(editGuard.ShouldBlock("modify_system_file", identicalEdit),
+            "完全相同参数的编辑空转 3 次后仍应拦截");
+
+        var schemaGuard = new RepeatedToolFailureGuard(limit: 3);
+        for (int i = 1; i <= 3; i++)
+            schemaGuard.Record("read_system_file", $"{{\"path\":\"a{i}.cs\",\"bad\":1}}", succeeded: false, errorMessage: "Arguments do not match the tool schema: unknown property 'bad'");
+        AssertFalse(schemaGuard.ShouldBlock("read_system_file", "{\"path\":\"a4.cs\"}"),
+            "Schema 校验错误不应永久封杀后续修正参数的调用");
         return Task.CompletedTask;
     }
 

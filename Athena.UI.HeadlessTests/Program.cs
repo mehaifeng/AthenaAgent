@@ -15710,7 +15710,8 @@ sealed class ReasoningStreamingChatService : HeadlessChatService
         Action<IReadOnlyList<string>>? onToolResultsCleared = null,
         Action<PtcProgress>? onPtcProgress = null,
         ExecutionTimelineCollector? executionTimeline = null,
-        ChatTurnSteerHooks? steerHooks = null)
+        ChatTurnSteerHooks? steerHooks = null,
+        Action<bool>? onBackgroundJobWaitChanged = null)
     {
         // 注意：迭代体保持全同步（不 Task.Yield）。夹具在池线程驱动，任何投递到 UI 同步
         // 上下文的续体都会在测试线程 RunJobs 泵执行时触发 Avalonia 线程所有权校验。
@@ -15771,7 +15772,8 @@ sealed class InterleavedReasoningChatService : HeadlessChatService
         Action<IReadOnlyList<string>>? onToolResultsCleared = null,
         Action<PtcProgress>? onPtcProgress = null,
         ExecutionTimelineCollector? executionTimeline = null,
-        ChatTurnSteerHooks? steerHooks = null)
+        ChatTurnSteerHooks? steerHooks = null,
+        Action<bool>? onBackgroundJobWaitChanged = null)
     {
         await Task.CompletedTask;
         onReasoningDelta?.Invoke(FirstThought);
@@ -16405,7 +16407,8 @@ sealed class GatedUsageChatService : HeadlessChatService
         Action<IReadOnlyList<string>>? onToolResultsCleared = null,
         Action<PtcProgress>? onPtcProgress = null,
         ExecutionTimelineCollector? executionTimeline = null,
-        ChatTurnSteerHooks? steerHooks = null)
+        ChatTurnSteerHooks? steerHooks = null,
+        Action<bool>? onBackgroundJobWaitChanged = null)
     {
         static TokenUsageSnapshot Usage(int input) => new(input, 0, 10, input + 10, "gated", "p", "m", DateTimeOffset.UtcNow);
         if (++_calls == 1)
@@ -16456,7 +16459,8 @@ sealed class UsageReportingChatService(IReadOnlyList<(int Input, int Output)> us
         Action<IReadOnlyList<string>>? onToolResultsCleared = null,
         Action<PtcProgress>? onPtcProgress = null,
         ExecutionTimelineCollector? executionTimeline = null,
-        ChatTurnSteerHooks? steerHooks = null)
+        ChatTurnSteerHooks? steerHooks = null,
+        Action<bool>? onBackgroundJobWaitChanged = null)
     {
         var usage = usages[Math.Min(_calls++, usages.Count - 1)];
         if (ClearedIdsToReport is { } cleared && _calls == 1) onToolResultsCleared?.Invoke(cleared);
@@ -16493,7 +16497,8 @@ class HeadlessChatService : IChatService
         Action<IReadOnlyList<string>>? onToolResultsCleared = null,
         Action<PtcProgress>? onPtcProgress = null,
         ExecutionTimelineCollector? executionTimeline = null,
-        ChatTurnSteerHooks? steerHooks = null)
+        ChatTurnSteerHooks? steerHooks = null,
+        Action<bool>? onBackgroundJobWaitChanged = null)
     {
         StreamCallCount++;
         await Task.CompletedTask;
@@ -16834,7 +16839,8 @@ sealed class ProviderFailureChatService : HeadlessChatService
         Action<IReadOnlyList<string>>? onToolResultsCleared = null,
         Action<PtcProgress>? onPtcProgress = null,
         ExecutionTimelineCollector? executionTimeline = null,
-        ChatTurnSteerHooks? steerHooks = null)
+        ChatTurnSteerHooks? steerHooks = null,
+        Action<bool>? onBackgroundJobWaitChanged = null)
     {
         await Task.CompletedTask;
         onProviderError?.Invoke(new ChatTurnFailure(FailureMessage, ProviderErrorCategory.ProviderRawError));
@@ -16867,7 +16873,8 @@ sealed class PlainReplyChatService : HeadlessChatService
         Action<IReadOnlyList<string>>? onToolResultsCleared = null,
         Action<PtcProgress>? onPtcProgress = null,
         ExecutionTimelineCollector? executionTimeline = null,
-        ChatTurnSteerHooks? steerHooks = null)
+        ChatTurnSteerHooks? steerHooks = null,
+        Action<bool>? onBackgroundJobWaitChanged = null)
     {
         LastContext = context;
         await Task.CompletedTask;

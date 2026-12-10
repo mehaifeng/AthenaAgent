@@ -2,6 +2,7 @@ using Porta.Pty;
 using Serilog;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -154,6 +155,28 @@ public sealed class TerminalSession : IAsyncDisposable
 
         if (IsRunning)
         {
+            // 先按进程树终止（跨平台 Linux/macOS/Windows），避免 bash -c "dotnet ..." 仅杀掉 shell 而留下孤儿子进程。
+            try
+            {
+                var pid = _connection.Pid;
+                if (pid > 0)
+                {
+                    using var proc = Process.GetProcessById(pid);
+                    if (!proc.HasExited)
+                    {
+                        proc.Kill(entireProcessTree: true);
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                _logger.Debug(ex, "Terminal process tree already exited or could not be enumerated");
+            }
+            catch (Exception ex)
+            {
+                _logger.Debug(ex, "Terminal process tree termination failed");
+            }
+
             try
             {
                 _connection.Kill();

@@ -1,3 +1,4 @@
+using Athena.UI.Models;
 using Athena.UI.Services.Interfaces;
 using Serilog;
 using System;
@@ -5,6 +6,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 
 namespace Athena.UI.Services.Functions;
@@ -307,35 +309,45 @@ public class FileSystemFunctions
         }
     }
 
-    public async Task<FunctionResult> ModifySystemFileAsync(string path, string diffContent, bool fuzzyMatch = true, bool replaceAll = false)
+    public async Task<FunctionResult> ModifySystemFileAsync(
+        string path,
+        string? oldString = null,
+        string? newString = null,
+        JsonElement? edits = null,
+        bool fuzzyMatch = true,
+        bool replaceAll = false)
     {
         try
         {
-            if (string.IsNullOrWhiteSpace(path) || string.IsNullOrWhiteSpace(diffContent))
-                return FunctionResult.FailureResult("Error: both 'path' and 'diffContent' parameters are required.");
+            if (string.IsNullOrWhiteSpace(path))
+                return FunctionResult.FailureResult("Error: the 'path' parameter is required.");
             if (IsBinaryDocument(path))
                 return FunctionResult.FailureResult("modify_system_file only edits text files and cannot modify binary Office/PDF files.");
 
-            var result = await _fileSystemService.ModifyFileWithDiffAsync(path, diffContent, fuzzyMatch, replaceAll);
+            if (!TryBuildEditOperations(oldString, newString, edits, out var operations, out var parseError))
+                return FunctionResult.FailureResult(parseError!);
+
+            var result = await _fileSystemService.ModifyFileAsync(path, operations, fuzzyMatch, replaceAll);
             if (result.Success)
             {
                 await TryUpdateKnowledgeBaseVectorsAsync(path);
                 return FunctionResult.SuccessResult(result.Message,
-                    new { path, appliedBlocks = result.AppliedBlocks, matchTier = result.MatchTier.ToString(), editedRegions = result.RegionPreview });
+                    new { path, appliedEdits = result.AppliedBlocks, matchTier = result.MatchTier.ToString(), editedRegions = result.RegionPreview });
             }
 
             var sb = new StringBuilder(result.Message);
-            if (result.FailedBlockIndex is int blockIndex)
+            if (result.FailedBlockIndex is int editIndex)
             {
-                sb.Append($"\nFailed block: #{blockIndex}");
-                // 多块编辑全有全无：失败块之前的块已全部匹配成功，只需重发失败块本身，勿整份重发。
-                sb.Append(blockIndex > 1
-                    ? $"\nRetry hint: blocks #1-#{blockIndex - 1} already matched — resend ONLY block #{blockIndex} with a corrected SEARCH (fix the text or add surrounding context). Do not resend the whole diff."
-                    : $"\nRetry hint: resend ONLY block #{blockIndex} with a corrected SEARCH (fix the text or add surrounding context). Do not resend the whole diff.");
+                sb.Append($"\nFailed edit: #{editIndex}");
+                if (operations.Count > 1)
+                {
+                    // 批量编辑全有全无：任何一项失败整个文件均未落盘，修正失败项后重发整个 edits 列表。
+                    sb.Append($"\nRetry hint: no edits were written (all-or-nothing). Fix edit #{editIndex}'s oldString (or add surrounding context) and retry.");
+                }
             }
             if (!string.IsNullOrEmpty(result.NearestHint)) sb.Append('\n').Append(result.NearestHint);
             if (result.MultipleMatches != null && result.MultipleMatches.Any())
-                sb.Append("\nConflicting matches (add more context to make SEARCH unique, or set replaceAll=true):\n")
+                sb.Append("\nConflicting matches (add more context to make oldString unique, or set replaceAll=true):\n")
                   .Append(string.Join("\n", result.MultipleMatches.Select(m => $"- {m}")));
 
             return FunctionResult.FailureResult(sb.ToString());
@@ -352,9 +364,106 @@ public class FileSystemFunctions
         }
         catch (Exception ex)
         {
-            _logger.Warning(ex, "Function ModifySystemFile failed: {Stage}", "apply diff");
-            return FunctionResult.FailureResult($"Failed to apply diff: {ex.Message}");
+            _logger.Warning(ex, "Function ModifySystemFile failed: {Stage}", "apply edits");
+            return FunctionResult.FailureResult($"Failed to modify file: {ex.Message}");
         }
+    }
+
+    private static bool TryBuildEditOperations(
+        string? oldString,
+        string? newString,
+        JsonElement? edits,
+        out List<TextEditOperation> operations,
+        out string? error)
+    {
+        operations = new List<TextEditOperation>();
+        error = null;
+
+        var hasSingle = oldString != null || newString != null;
+        var hasBatch = edits is { ValueKind: not JsonValueKind.Null and not JsonValueKind.Undefined };
+        if (hasSingle == hasBatch)
+        {
+            error = "Error: provide either ('oldString' and 'newString') or a non-empty 'edits' array, but not both.";
+            return false;
+        }
+
+        if (hasSingle)
+        {
+            if (string.IsNullOrEmpty(oldString) || newString == null)
+            {
+                error = "Error: single-edit mode requires non-empty 'oldString' and string 'newString' (use \"\" to delete).";
+                return false;
+            }
+            operations.Add(new TextEditOperation(oldString, newString));
+            return true;
+        }
+
+        var editsElement = edits!.Value;
+        if (editsElement.ValueKind != JsonValueKind.Array || editsElement.GetArrayLength() == 0)
+        {
+            error = "Error: 'edits' must be a non-empty JSON array of { oldString, newString } objects.";
+            return false;
+        }
+
+        int index = 0;
+        foreach (var item in editsElement.EnumerateArray())
+        {
+            index++;
+            if (item.ValueKind != JsonValueKind.Object)
+            {
+                error = $"Error: edits[{index}] must be an object with 'oldString' and 'newString'.";
+                return false;
+            }
+
+            string? itemOld = null;
+            string? itemNew = null;
+            bool? itemReplaceAll = null;
+
+            foreach (var prop in item.EnumerateObject())
+            {
+                var key = prop.Name.Replace("_", string.Empty, StringComparison.Ordinal).ToLowerInvariant();
+                switch (key)
+                {
+                    case "oldstring":
+                        if (prop.Value.ValueKind != JsonValueKind.String)
+                        {
+                            error = $"Error: edits[{index}].oldString must be a string.";
+                            return false;
+                        }
+                        itemOld = prop.Value.GetString();
+                        break;
+                    case "newstring":
+                        if (prop.Value.ValueKind != JsonValueKind.String)
+                        {
+                            error = $"Error: edits[{index}].newString must be a string.";
+                            return false;
+                        }
+                        itemNew = prop.Value.GetString();
+                        break;
+                    case "replaceall":
+                        if (prop.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            itemReplaceAll = prop.Value.GetBoolean();
+                        }
+                        else if (prop.Value.ValueKind != JsonValueKind.Null)
+                        {
+                            error = $"Error: edits[{index}].replaceAll must be a boolean.";
+                            return false;
+                        }
+                        break;
+                }
+            }
+
+            if (string.IsNullOrEmpty(itemOld) || itemNew == null)
+            {
+                error = $"Error: edits[{index}] requires non-empty 'oldString' and string 'newString'.";
+                return false;
+            }
+
+            operations.Add(new TextEditOperation(itemOld, itemNew, itemReplaceAll));
+        }
+
+        return true;
     }
 
     public async Task<FunctionResult> DeleteSystemFileAsync(string path, bool recursive = false)

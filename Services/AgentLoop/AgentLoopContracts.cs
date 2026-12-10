@@ -269,6 +269,8 @@ public interface IAgentLoopObserver
     void OnContextWarning(string warning) { }
     void OnProviderRetry(ProviderRetryNotice notice) { }
     void OnProviderError(ChatTurnFailure failure) { }
+    /// <summary>回合进入或离开事件驱动的后台任务被动等待（<c>background_job_wait</c>）状态时触发。</summary>
+    void OnBackgroundJobWaitChanged(bool isWaiting) { }
 }
 
 /// <summary>空观察者。</summary>

@@ -932,6 +932,10 @@
                                      Margin="0,0,0,8"
                                      DataContext="{Binding ComposerCommands}"
                                      IsVisible="{Binding IsPromptFormOpen}"/>
+            <views:BackgroundJobBarView x:Name="InlineBackgroundJobBar"
+                                        Margin="0,0,0,6"
+                                        DataContext="{Binding BackgroundJobs}"
+                                        IsVisible="{Binding HasActiveJobs}"/>
             <views:PendingPromptQueueView x:Name="InlinePendingPromptQueue"
                                           Margin="0,0,0,6"
                                           DataContext="{Binding PromptQueue}"

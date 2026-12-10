@@ -152,7 +152,7 @@ public sealed class OpenAiModelRuntimeFactory
         AiModelRole.ImageRecognition => 4096,
         AiModelRole.ComputerUse => 4096,
         AiModelRole.Companion => 256,
-        _ => 16000
+        _ => 64000
     };
 
     /// <summary>应用级请求超时（秒），供 Responses 客户端等非 OpenAIClient 路径复用。</summary>

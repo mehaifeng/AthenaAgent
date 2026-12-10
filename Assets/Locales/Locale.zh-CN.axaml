@@ -2138,6 +2138,11 @@
     <!-- Prompt Queue / Steer / Double-Esc Stop -->
     <system:String x:Key="Chat.BtnStopWithEsc">停止回复（连按两次 Esc）</system:String>
     <system:String x:Key="Chat.Stop.EscAgainHint">再按一次 Esc 停止当前回复</system:String>
+    <system:String x:Key="Chat.BackgroundJobs.HeaderRunning">后台任务运行中（{0}）</system:String>
+    <system:String x:Key="Chat.BackgroundJobs.HeaderWaiting">正在等待后台任务完成后继续（{0}）</system:String>
+    <system:String x:Key="Chat.BackgroundJobs.DaemonBadge">常驻服务</system:String>
+    <system:String x:Key="Chat.BackgroundJobs.StopJob">停止此后台任务</system:String>
+    <system:String x:Key="Chat.BackgroundJobs.StopAll">全部停止</system:String>
     <system:String x:Key="Chat.Queue.AddTooltip">加入待发队列（Enter），等当前回复完成后自动发送</system:String>
     <system:String x:Key="Chat.Queue.SteerTooltip">立即引导（{0}），当前步骤完成后发给助手调整方向</system:String>
     <system:String x:Key="Chat.Queue.HeaderActive">待发队列（{0}）</system:String>

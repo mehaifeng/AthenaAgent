@@ -763,7 +763,7 @@ internal static class PtcTests
         public string GetAbsoluteSecurePath(string path, bool enforceReadSizeLimit = true) => inner.GetAbsoluteSecurePath(path, enforceReadSizeLimit);
         public string GetAbsoluteSecureWritePath(string path, long estimatedSizeBytes = 0) => inner.GetAbsoluteSecureWritePath(path, estimatedSizeBytes);
         public Task<bool> WriteFileAsync(string absolutePath, string content) => throw new InvalidOperationException("PTC V0 cannot write");
-        public Task<FileUpdateResult> ModifyFileWithDiffAsync(string absolutePath, string diffContent, bool fuzzyMatch = true, bool replaceAll = false) => throw new InvalidOperationException("PTC V0 cannot modify");
+        public Task<FileUpdateResult> ModifyFileAsync(string absolutePath, IReadOnlyList<TextEditOperation> edits, bool fuzzyMatch = true, bool replaceAll = false) => throw new InvalidOperationException("PTC V0 cannot modify");
         public Task<bool> DeleteFileAsync(string absolutePath, bool recursive = false) => throw new InvalidOperationException("PTC V0 cannot delete");
         public Task<bool> MoveFileAsync(string sourcePath, string destinationPath) => throw new InvalidOperationException("PTC V0 cannot move");
         public Task<bool> CopyFileAsync(string sourcePath, string destinationPath, bool overwrite = false) => throw new InvalidOperationException("PTC V0 cannot copy");

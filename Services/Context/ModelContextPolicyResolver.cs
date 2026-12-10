@@ -43,9 +43,11 @@ public sealed class ModelContextPolicyResolver : IModelContextPolicyResolver
         if (output < 0) throw new InvalidOperationException("Resolved output reserve is invalid.");
         // 保留额之外再记一个「这个模型单次最多能写多长」。保留额必须保守（它从输入预算里扣），
         // 但请求上限没有理由跟着它一起缩：窗口装下输入之后剩下的那部分，白留着也是浪费。
-        // 元数据没给出输出上限时留 0 = 未知，由 ResolveRequestOutputTokens 退回保留额。
-        var outputCeiling = model.MaxCompletionTokens.Value.HasValue
-            ? Math.Max(output, Math.Min(model.MaxCompletionTokens.Value.Value, maxOutputAllowed))
+        // 元数据未给出输出上限时，常规对话/子代理等角色默认按 64K 兜底（主流推理模型普遍 ≥ 64K–128K+，
+        // 避免高思考档位被 16K 保留额误截断）；窄输出辅助角色保持 0（退回其自身保留额）。
+        var effectiveMaxOutput = model.MaxCompletionTokens.Value ?? GetRoleDefaultMaxOutputCeiling(role);
+        var outputCeiling = effectiveMaxOutput > 0
+            ? Math.Max(output, Math.Min(effectiveMaxOutput, maxOutputAllowed))
             : 0L;
         var inputBudget = checked(window - output - safety);
         if (inputBudget < minInputReserve) throw new InvalidOperationException("Resolved input budget is below the minimum reserve.");
@@ -105,12 +107,23 @@ public sealed class ModelContextPolicyResolver : IModelContextPolicyResolver
             ? Math.Min(Athena.UI.Services.ModelMetadata.ModelMetadataResolver.UnknownCompressionThresholdTokens, inputBudget)
             : FloorPercent(inputBudget, 80);
 
+    public const long DefaultUnknownMaxOutputCeilingTokens = 64_000;
+
     private static long GetRoleRequestedOutput(AiModelRole role) => role switch
     {
         AiModelRole.Approval => 256,
         AiModelRole.KnowledgeMaintenance or AiModelRole.ImageRecognition => 4096,
         AiModelRole.Embedding => 0,
         _ => 16_000
+    };
+
+    private static long GetRoleDefaultMaxOutputCeiling(AiModelRole role) => role switch
+    {
+        AiModelRole.Approval
+            or AiModelRole.KnowledgeMaintenance
+            or AiModelRole.ImageRecognition
+            or AiModelRole.Embedding => 0,
+        _ => DefaultUnknownMaxOutputCeilingTokens
     };
 
     private static long FloorPercent(long value, long percent)

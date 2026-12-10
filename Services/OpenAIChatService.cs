@@ -214,7 +214,8 @@ public class OpenAIChatService : IChatService
         Action<IReadOnlyList<string>>? onToolResultsCleared = null,
         Action<PtcProgress>? onPtcProgress = null,
         ExecutionTimelineCollector? executionTimeline = null,
-        ChatTurnSteerHooks? steerHooks = null)
+        ChatTurnSteerHooks? steerHooks = null,
+        Action<bool>? onBackgroundJobWaitChanged = null)
     {
         var preparationSpan = executionTimeline?.Begin(ExecutionTimelineLane.System, ExecutionTimelineKind.Preparation, "preparation") ?? 0;
         EffectiveRequestRuntimeSnapshot? runtime = null;
@@ -274,7 +275,7 @@ public class OpenAIChatService : IChatService
         // 外层 async 迭代器设置的 AsyncLocal 不能可靠穿过嵌套迭代器边界流入工具执行。
 
         Exception? streamFailure = null;
-        await using (var enumerator = ProcessStreamAsync(runtime, messages, contentBuilder, context, delegatedTask, imageProjection, cancellationToken, onMessageAdded, onUsageReported, onToolCallArgumentsStreaming, onReasoningDelta, onCompressionTransition: onCompressionTransition, onContextWarning: onContextWarning, onAnchorObserved: onAnchorObserved, onCompressionProgress: onCompressionProgress, skipCompressionToken: skipCompressionToken, onProviderError: onProviderError, onProviderRetry: onProviderRetry, onToolResultsCleared: onToolResultsCleared, onPtcProgress: onPtcProgress, executionTimeline: executionTimeline, steerHooks: steerHooks)
+        await using (var enumerator = ProcessStreamAsync(runtime, messages, contentBuilder, context, delegatedTask, imageProjection, cancellationToken, onMessageAdded, onUsageReported, onToolCallArgumentsStreaming, onReasoningDelta, onCompressionTransition: onCompressionTransition, onContextWarning: onContextWarning, onAnchorObserved: onAnchorObserved, onCompressionProgress: onCompressionProgress, skipCompressionToken: skipCompressionToken, onProviderError: onProviderError, onProviderRetry: onProviderRetry, onToolResultsCleared: onToolResultsCleared, onPtcProgress: onPtcProgress, executionTimeline: executionTimeline, steerHooks: steerHooks, onBackgroundJobWaitChanged: onBackgroundJobWaitChanged)
                          .GetAsyncEnumerator(cancellationToken))
         {
             while (true)
@@ -370,7 +371,7 @@ public class OpenAIChatService : IChatService
                                                    // 自己把错误报掉再正常收尾（这个回调），要么抛出去（那个分支）。
                                                    onProviderError: onProviderError,
                                                    onProviderRetry: onProviderRetry,
-                                                   onToolResultsCleared: onToolResultsCleared, onPtcProgress: onPtcProgress, executionTimeline: executionTimeline, steerHooks: steerHooks)
+                                                   onToolResultsCleared: onToolResultsCleared, onPtcProgress: onPtcProgress, executionTimeline: executionTimeline, steerHooks: steerHooks, onBackgroundJobWaitChanged: onBackgroundJobWaitChanged)
                                                .GetAsyncEnumerator(cancellationToken))
             {
                 while (true)
@@ -671,7 +672,8 @@ public class OpenAIChatService : IChatService
         Action<IReadOnlyList<string>>? onToolResultsCleared = null,
         Action<PtcProgress>? onPtcProgress = null,
         ExecutionTimelineCollector? executionTimeline = null,
-        ChatTurnSteerHooks? steerHooks = null)
+        ChatTurnSteerHooks? steerHooks = null,
+        Action<bool>? onBackgroundJobWaitChanged = null)
     {
         using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var deltaChannel = Channel.CreateUnbounded<(string Text, TaskCompletionSource Ack)>(
@@ -689,7 +691,8 @@ public class OpenAIChatService : IChatService
             onCompressionProgress,
             onProviderError,
             onProviderRetry,
-            onToolResultsCleared);
+            onToolResultsCleared,
+            onBackgroundJobWaitChanged);
 
         IBoundaryMessageInjector? steerInjector = steerHooks == null
             ? null
@@ -923,7 +926,8 @@ public class OpenAIChatService : IChatService
         Action<CompressionProgress>? onCompressionProgress,
         Action<ChatTurnFailure>? onProviderError,
         Action<ProviderRetryNotice>? onProviderRetry,
-        Action<IReadOnlyList<string>>? onToolResultsCleared) : IAgentLoopObserver
+        Action<IReadOnlyList<string>>? onToolResultsCleared,
+        Action<bool>? onBackgroundJobWaitChanged) : IAgentLoopObserver
     {
         public async ValueTask OnTextDeltaAsync(string text, CancellationToken cancellationToken)
         {
@@ -944,6 +948,7 @@ public class OpenAIChatService : IChatService
         public void OnContextWarning(string warning) => onContextWarning?.Invoke(warning);
         public void OnProviderRetry(ProviderRetryNotice notice) => onProviderRetry?.Invoke(notice);
         public void OnProviderError(ChatTurnFailure failure) => onProviderError?.Invoke(failure);
+        public void OnBackgroundJobWaitChanged(bool isWaiting) => onBackgroundJobWaitChanged?.Invoke(isWaiting);
     }
 
     private bool IsFunctionCallingEnabled()

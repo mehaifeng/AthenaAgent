@@ -22,8 +22,8 @@ internal sealed class ApprovalReviewEvidence
     };
     private static readonly HashSet<string> BodyFields = new(StringComparer.OrdinalIgnoreCase)
     {
-        "content", "text", "oldText", "newText", "findText", "replaceText", "code", "script", "prompt",
-        "diffContent", "body", "data", "stdin", "headers", "inputs", "env", "json"
+        "content", "text", "oldText", "newText", "oldString", "newString", "edits", "findText", "replaceText", "code", "script", "prompt",
+        "body", "data", "stdin", "headers", "inputs", "env", "json"
     };
 
     // Applies equally to intent, paths, argv, destinations, and the rationale returned to the caller.

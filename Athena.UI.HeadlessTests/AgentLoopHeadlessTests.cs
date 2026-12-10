@@ -11,6 +11,8 @@ using Athena.UI.Services.Interfaces;
 using Athena.UI.Services.Shell;
 using Athena.UI.Services.SubAgents;
 using Athena.UI.ViewModels;
+using Athena.UI.Views;
+using Avalonia.Controls;
 using Avalonia.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using OpenAI.Chat;
@@ -30,7 +32,8 @@ internal static class AgentLoopHeadlessTests
         Pump(VerifyToolCatalogMetricsAndUnwrappingAsync(), "catalog metrics & invoke_tool unwrapping");
         Pump(VerifyAutomaticConcurrentAdjudicationWithRealApprovalQueueAsync(), "Automatic concurrent adjudication with ordered ApprovalQueueViewModel");
         Pump(VerifyShellSessionLiveCwdApprovalWiringAsync(), "persistent PTY live cwd approval wiring");
-        Console.WriteLine("[PASS] agent-loop v2 headless: catalog schema reduction metrics, invoke_tool unwrapping/display, concurrent Automatic adjudication with ordered ApprovalQueueViewModel, and live PTY cwd approval wiring");
+        Pump(VerifyBackgroundJobBarVisibilityAndStopKillsAllJobsAsync(), "background job bar UI visibility and Stop terminates all background jobs");
+        Console.WriteLine("[PASS] agent-loop v2 headless: catalog schema reduction metrics, structured modify_system_file, invoke_tool unwrapping/display, concurrent Automatic adjudication, live PTY cwd approval wiring, and background job UI + Stop termination");
     }
 
     private static void Pump(Task task, string label, int timeoutMs = 30_000)
@@ -74,6 +77,11 @@ internal static class AgentLoopHeadlessTests
                 OfficeToolsMode = OfficeToolsMode.Always,
                 ToolApprovalMode = ToolApprovalMode.Off
             };
+            if (root.StartsWith("/var/", StringComparison.Ordinal))
+            {
+                fullConfig.FileSystemPolicy.Platforms.Linux.ReadAccess.BlockedDirectories.Remove("/var");
+                fullConfig.FileSystemPolicy.Platforms.Linux.WriteAccess.BlockedDirectories.Remove("/var");
+            }
             await using var fullSp = BuildProvider(root, fullConfig, out var sessions, out _);
             var reg = fullSp.GetRequiredService<IFunctionRegistry>();
             var core = reg.GetToolDefinitions().Cast<ChatTool>().ToArray();
@@ -103,6 +111,49 @@ internal static class AgentLoopHeadlessTests
             var termTool = core.First(t => t.FunctionName == "execute_terminal_command");
             Check(termTool.FunctionParameters.ToString().Contains("\"isDaemon\"", StringComparison.Ordinal),
                 "execute_terminal_command schema must expose isDaemon boolean parameter");
+            var modTool = core.First(t => t.FunctionName == "modify_system_file");
+            var modSchemaText = modTool.FunctionParameters.ToString();
+            Check(modSchemaText.Contains("\"oldString\"", StringComparison.Ordinal)
+                  && modSchemaText.Contains("\"newString\"", StringComparison.Ordinal)
+                  && modSchemaText.Contains("\"edits\"", StringComparison.Ordinal)
+                  && !modSchemaText.Contains("\"diffContent\"", StringComparison.Ordinal),
+                $"modify_system_file must use structured JSON schema without diffContent, got: {modSchemaText}");
+
+            // 验证 structured modify_system_file 真实执行：单处 snake_case 兼容 + 批量 edits[] 原子编辑 + CRLF/BOM 保真。
+            var editFile = Path.Combine(root, "sample_crlf.txt");
+            var bomPrefix = new byte[] { 0xEF, 0xBB, 0xBF };
+            var initialBytes = bomPrefix.Concat(Encoding.UTF8.GetBytes("alpha = 1\r\nbeta = 2\r\ngamma = 3\r\n")).ToArray();
+            await File.WriteAllBytesAsync(editFile, initialBytes);
+            using (var convEdit = sessions.Enter("conv-hl-edit"))
+            using (var apprEdit = ToolApprovalContext.EnterInteractive("edit sample file", root))
+            using (var tokEdit = ToolExecutionContext.Enter(CancellationToken.None))
+            {
+                var singleRes = await reg.ExecuteAsync("modify_system_file",
+                    JsonSerializer.Serialize(new { path = editFile, old_string = "alpha = 1", new_string = "alpha = 10" }));
+                Check(singleRes.Success, $"structured single modify_system_file (snake_case) failed: {singleRes.Message}");
+
+                var batchRes = await reg.ExecuteAsync("modify_system_file",
+                    JsonSerializer.Serialize(new
+                    {
+                        path = editFile,
+                        edits = new object[]
+                        {
+                            new { old_string = "beta = 2", new_string = "beta = 20" },
+                            new { oldString = "gamma = 3", newString = "gamma = 30" }
+                        }
+                    }));
+                Check(batchRes.Success, $"structured batch modify_system_file failed: {batchRes.Message}");
+
+                var badMix = await reg.ExecuteAsync("modify_system_file",
+                    JsonSerializer.Serialize(new { path = editFile, oldString = "a", newString = "b", edits = new[] { new { oldString = "a", newString = "b" } } }));
+                Check(!badMix.Success, "mixing oldString/newString and edits must be rejected by schema");
+            }
+            var finalBytes = await File.ReadAllBytesAsync(editFile);
+            Check(finalBytes.Length >= 3 && finalBytes[0] == 0xEF && finalBytes[1] == 0xBB && finalBytes[2] == 0xBF,
+                "modify_system_file must preserve original UTF-8 BOM");
+            var finalText = Encoding.UTF8.GetString(finalBytes, 3, finalBytes.Length - 3);
+            Check(finalText == "alpha = 10\r\nbeta = 20\r\ngamma = 30\r\n",
+                $"modify_system_file must preserve CRLF and apply all structured edits, got: {finalText.Replace("\r", "\\r").Replace("\n", "\\n")}");
 
             // 确定性排序：连续两次快照字节完全一致，保护前缀缓存。
             var coreAgain = reg.GetToolDefinitions().Cast<ChatTool>().ToArray();
@@ -328,6 +379,143 @@ internal static class AgentLoopHeadlessTests
         }).ToArray();
         var json = JsonSerializer.Serialize(payload);
         return (json.Length, Encoding.UTF8.GetByteCount(json));
+    }
+
+    private static async Task VerifyBackgroundJobBarVisibilityAndStopKillsAllJobsAsync()
+    {
+        var root = CreateTempRoot("bg-bar");
+        try
+        {
+            await using var bgJobs = new Athena.UI.Services.BackgroundJobs.BackgroundJobService(Log.Logger);
+            var streamWaiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var chat = new BackgroundWaitTestChatService(streamWaiting);
+            var localization = new LocalizationService();
+            var vm = new MainConversationViewModel(
+                chat,
+                new StaticConfig(new AppConfig(), Path.Combine(root, "config.json")),
+                new HeadlessPromptService(),
+                null,
+                new TokenService(),
+                localization,
+                backgroundJobService: bgJobs);
+
+            var view = new MainConversationView { DataContext = vm };
+            var window = new Window { Width = 1000, Height = 720, Content = view };
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            try
+            {
+                var convId = vm.ConversationId;
+                var bar = view.FindControl<BackgroundJobBarView>("InlineBackgroundJobBar")
+                          ?? throw new InvalidOperationException("InlineBackgroundJobBar not found in MainConversationView.");
+                var header = bar.FindControl<TextBlock>("BackgroundJobHeaderText")
+                             ?? throw new InvalidOperationException("BackgroundJobHeaderText not found.");
+
+                Check(!vm.BackgroundJobs.HasActiveJobs && !bar.IsVisible, "background job bar must stay hidden when no jobs run");
+
+                var normalGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var daemonGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var otherGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                var normalCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var daemonCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                bgJobs.StartJob(convId, BackgroundJobKind.ShellCommand, "dotnet test full-suite", async (_, ct) =>
+                {
+                    try { await normalGate.Task.WaitAsync(ct); return new BackgroundJobCompletion(BackgroundJobState.Succeeded, "ok", 0); }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested) { normalCancelled.TrySetResult(); throw; }
+                }, isDaemon: false);
+
+                bgJobs.StartJob(convId, BackgroundJobKind.ShellCommand, "vite dev server", async (_, ct) =>
+                {
+                    try { await daemonGate.Task.WaitAsync(ct); return new BackgroundJobCompletion(BackgroundJobState.Succeeded, "ok", 0); }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested) { daemonCancelled.TrySetResult(); throw; }
+                }, isDaemon: true);
+
+                var otherJob = bgJobs.StartJob("conv-unrelated", BackgroundJobKind.ShellCommand, "other-session-job", async (_, ct) =>
+                {
+                    await otherGate.Task.WaitAsync(ct);
+                    return new BackgroundJobCompletion(BackgroundJobState.Succeeded, "ok", 0);
+                }, isDaemon: false);
+
+                await WaitForUiConditionAsync(() => vm.BackgroundJobs.ActiveJobs.Count == 2 && bar.IsVisible, TimeSpan.FromSeconds(3));
+                Check(vm.BackgroundJobs.ShowStopAllButton, "header Stop All button should appear when >= 2 background jobs run");
+
+                // 发起一轮流式对话并模拟进入 background_job_wait：状态条文案应切至等待唤醒提示。
+                vm.InputText = "run checks";
+                var sendTask = vm.SendMessageCommand.ExecuteAsync(null);
+                await streamWaiting.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                await WaitForUiConditionAsync(
+                    () => vm.IsSending && vm.BackgroundJobs.IsWaitingForWakeup && !string.IsNullOrWhiteSpace(header.Text),
+                    TimeSpan.FromSeconds(3));
+
+                // 点击主停止按钮：应立即结束本轮并终止当前会话的一切后台任务（含常驻服务），且不影响其他会话。
+                vm.StopResponseCommand.Execute(null);
+                await Task.WhenAll(
+                    normalCancelled.Task.WaitAsync(TimeSpan.FromSeconds(3)),
+                    daemonCancelled.Task.WaitAsync(TimeSpan.FromSeconds(3)),
+                    sendTask.WaitAsync(TimeSpan.FromSeconds(5)));
+
+                await WaitForUiConditionAsync(
+                    () => !vm.IsSending && !vm.BackgroundJobs.HasActiveJobs && !vm.BackgroundJobs.IsWaitingForWakeup && !bar.IsVisible,
+                    TimeSpan.FromSeconds(3));
+                Check(bgJobs.ListJobs(convId).All(j => j.IsTerminal), "all background jobs for stopped conversation must terminate");
+                Check(bgJobs.GetJob(otherJob.JobId, "conv-unrelated")?.State == BackgroundJobState.Running,
+                    "stopping one conversation must not terminate another conversation's background job");
+
+                await bgJobs.StopConversationJobsAsync("conv-unrelated");
+            }
+            finally
+            {
+                window.Close();
+                vm.Dispose();
+                Dispatcher.UIThread.RunJobs();
+            }
+        }
+        finally
+        {
+            TryDeleteDir(root);
+        }
+    }
+
+    private sealed class BackgroundWaitTestChatService(TaskCompletionSource waitEntered) : HeadlessChatService
+    {
+        public override async IAsyncEnumerable<string> StreamMessageAsync(
+            string userMessage,
+            ConversationContext context,
+            IReadOnlyList<ChatAttachment>? attachments = null,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default,
+            Action<Athena.UI.Models.ChatMessage>? onMessageAdded = null,
+            Action<TokenUsageSnapshot>? onUsageReported = null,
+            Action<string>? onToolCallArgumentsStreaming = null,
+            Action<string>? onReasoningDelta = null,
+            bool addToContext = true,
+            Func<CompressionTransition, CancellationToken, Task<CompressionCommitResult>>? onCompressionTransition = null,
+            Action<string>? onContextWarning = null,
+            Action<ContextAnchorRecord>? onAnchorObserved = null,
+            Action<CompressionProgress>? onCompressionProgress = null,
+            CancellationToken skipCompressionToken = default,
+            Action<ChatTurnFailure>? onProviderError = null,
+            Action<ProviderRetryNotice>? onProviderRetry = null,
+            Action<IReadOnlyList<string>>? onToolResultsCleared = null,
+            Action<PtcProgress>? onPtcProgress = null,
+            Athena.UI.Services.ExecutionTimeline.ExecutionTimelineCollector? executionTimeline = null,
+            ChatTurnSteerHooks? steerHooks = null,
+            Action<bool>? onBackgroundJobWaitChanged = null)
+        {
+            yield return "Final summary emitted; waiting for background job.";
+            onBackgroundJobWaitChanged?.Invoke(true);
+            waitEntered.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
+            finally
+            {
+                onBackgroundJobWaitChanged?.Invoke(false);
+            }
+        }
     }
 
     private static async Task WaitForUiConditionAsync(Func<bool> predicate, TimeSpan timeout)

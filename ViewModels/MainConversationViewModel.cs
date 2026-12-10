@@ -54,12 +54,16 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     private readonly IComposerTurnResolver? _composerTurnResolver;
     private readonly AppConfigurationSession? _configurationSession;
     private readonly ToolApprovalModePickerViewModel? _approvalModePicker;
+    private readonly IBackgroundJobService? _backgroundJobService;
 
     /// <summary>输入框快捷命令（/、$、@）与芯片条编排器。</summary>
     public ComposerCommandViewModel ComposerCommands { get; }
 
     /// <summary>单会话纯内存待发提示词队列（Queue 默认排队 / Steer 步边界引导）。</summary>
     public PendingPromptQueueViewModel PromptQueue { get; }
+
+    /// <summary>单会话纯内存后台任务状态栏（展示运行中任务、被动唤醒等待态与停止控制）。</summary>
+    public BackgroundJobBarViewModel BackgroundJobs { get; }
 
     /// <summary>当前会话是否处于城邦游戏模式展示（由视图同步，用于命令边界判断）。</summary>
     public bool IsGameModeActive { get; set; }
@@ -806,7 +810,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         IComposerTurnResolver? composerTurnResolver = null,
         IMcpPromptHost? mcpPromptHost = null,
         AppConfigurationSession? configurationSession = null,
-        ToolApprovalModePickerViewModel? approvalModePicker = null)
+        ToolApprovalModePickerViewModel? approvalModePicker = null,
+        IBackgroundJobService? backgroundJobService = null)
     {
         _notifications = notifications;
         _foregroundProbe = foregroundProbe;
@@ -815,6 +820,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         _composerTurnResolver = composerTurnResolver;
         _configurationSession = configurationSession;
         _approvalModePicker = approvalModePicker;
+        _backgroundJobService = backgroundJobService;
         if (_executionTimelines != null) _executionTimelines.EnabledChanged += OnExecutionTimelineEnabledChanged;
         // 宠物是装饰件，缺了它不该拖垮会话装配——但"缺"必须是显式选择的另一条路径，
         // 而不是一堆 null 条件调用（见 CLAUDE.md「Review Rules」第 1 条）。
@@ -846,6 +852,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             onEditRequested: item => TryRecallQueuedPromptToComposer(item.Id),
             onResumeRequested: () => SchedulePromptQueueDrain(Volatile.Read(ref _conversationEpoch)),
             onSteerPromoted: _ => NotifySteerWaitingIfNeeded());
+        BackgroundJobs = new BackgroundJobBarViewModel(_backgroundJobService, GetString);
+        BackgroundJobs.SetConversationId(_conversationId);
         _promptService = promptService;
         _functionRegistry = functionRegistry;
         _tokenService = tokenService;
@@ -903,6 +911,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     {
         Pet.RefreshLocalization();
         PromptQueue.RefreshLocalizedText();
+        BackgroundJobs.RefreshLocalization();
         RefreshToolCallSummaries();
         ReasoningEffortPicker.Refresh(_effectiveContextPolicy?.Metadata);
         OnPropertyChanged(nameof(StopButtonTooltip));
@@ -1719,6 +1728,26 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         DisarmStopEscape();
         _logger.Information("User requested to stop the current reply");
         _responseCts?.Cancel();
+        StopAllConversationBackgroundJobs(_conversationId);
+    }
+
+    private void StopAllConversationBackgroundJobs(string? conversationId)
+    {
+        if (_backgroundJobService == null || string.IsNullOrWhiteSpace(conversationId)) return;
+        // StopConversationJobsAsync 在首个 await 之前即同步对所有作业调用 RequestStop()，
+        // 这里立即发出停止信号并在后台收尾清理，不阻塞 UI 线程。
+        var task = _backgroundJobService.StopConversationJobsAsync(conversationId);
+        _ = task.ContinueWith(
+            t =>
+            {
+                if (t.IsFaulted && t.Exception != null)
+                {
+                    _logger.Warning(t.Exception.GetBaseException(),
+                        "Failed to stop background jobs for conversation {ConversationId}", conversationId);
+                }
+                BackgroundJobs.Refresh();
+            },
+            TaskScheduler.Default);
     }
 
     [RelayCommand]
@@ -2700,9 +2729,12 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         {
             _imageGenerationSessionService.DeleteAsync(_conversationId).GetAwaiter().GetResult();
         }
+        var previousConversationId = _conversationId;
+        StopAllConversationBackgroundJobs(previousConversationId);
         _currentContext.Reset();
         _conversationId = Guid.NewGuid().ToString("N");
         _currentContext.ConversationId = _conversationId;
+        BackgroundJobs.SetConversationId(_conversationId);
         _currentHistoryId = null;
         _initialConversationSignature = null;
         _revision = 0;
@@ -3211,6 +3243,11 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
                 },
                 executionTimeline: executionTimeline,
                 steerHooks: steerHooks,
+                onBackgroundJobWaitChanged: isWaiting =>
+                {
+                    if (!IsCurrentConversationEpoch(epoch)) return;
+                    BackgroundJobs.SetWaitingForWakeup(isWaiting);
+                },
                 onProviderRetry: notice =>
                 {
                     if (!IsCurrentConversationEpoch(epoch)) return;
@@ -3328,9 +3365,10 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             }
 
             compressionSkipCts.Dispose();
-            // 本轮已经结束，压缩不可能还在跑：无论会话是否被切走都必须复位，
-            // 否则「跳过压缩」按钮会永久亮在那里。
+            // 本轮已经结束，压缩与被动等待都不可能还在跑：无论会话是否被切走都必须复位，
+            // 否则「跳过压缩」或「等待后台任务」提示会永久亮在那里。
             IsContextMaintenanceRunning = false;
+            BackgroundJobs.SetWaitingForWakeup(false);
 
             var shouldScheduleQueueDrain = false;
             if (IsCurrentConversationEpoch(epoch))
@@ -4505,6 +4543,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             ? Guid.NewGuid().ToString("N")
             : history.ConversationId;
         _currentContext.ConversationId = _conversationId;
+        BackgroundJobs.SetConversationId(_conversationId);
         _currentHistoryId = history.Id;
         _revision = Math.Max(0, history.Revision);
         _forkedFromConversationId = history.ForkedFromConversationId;
@@ -4727,6 +4766,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             ? Guid.NewGuid().ToString("N")
             : snapshot.ConversationId;
         _currentContext.ConversationId = _conversationId;
+        BackgroundJobs.SetConversationId(_conversationId);
         _currentHistoryId = snapshot.CurrentHistoryId;
         _revision = Math.Max(0, snapshot.Revision);
         // Older drafts stored the complete serialized projection as their signature.
@@ -5522,6 +5562,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         DisarmStopEscape();
         _stopEscapeTimer = null;
         PromptQueue.Clear();
+        StopAllConversationBackgroundJobs(_conversationId);
+        BackgroundJobs.Dispose();
         Pet.FilesDropped -= OnPetFilesDropped;
         Pet.HideRequested -= OnPetHideRequested;
         Pet.Dispose();

@@ -760,18 +760,57 @@ public class FunctionRegistry : IFunctionRegistry
             });
 
         RegisterFunction("modify_system_file", fileSystemFunctions.ModifySystemFileAsync,
-            "Modifies an existing file using one or more SEARCH/REPLACE blocks. Use this for all partial edits to avoid overwriting unrelated content. SEARCH is LITERAL TEXT that must occur EXACTLY ONCE in the file; it does NOT have to be whole lines. Give the SHORTEST text that is unique: for normal source code that is usually one or a few complete lines, but inside a very long single line (minified JSON/CSS, machine-generated data files) give just the unique fragment you want to change — never try to reproduce a multi-thousand-character line verbatim. IMPORTANT: line-number prefixes shown by read_system_file (e.g. '12 | ...') are for locating content only and must NOT appear in SEARCH. Whitespace, indentation and line-ending (LF/CRLF) differences are tolerated by default for SEARCH text made of complete lines. To delete content, leave the REPLACE side empty. If SEARCH matches multiple locations the edit fails and reports every location with line:column — extend SEARCH with surrounding context to disambiguate, or set replaceAll=true to change every occurrence. If SEARCH matches nothing, the error reports how far the text matched and the first character where it diverged, plus what the file actually contains there — use that to correct SEARCH rather than guessing. When a multi-block edit fails, only the failed block needs to be resent. For creating a new file or replacing entire content, use write_system_file instead.",
+            "Modifies an existing text file via structured JSON replacement — either a single edit (oldString + newString) or an atomic batch of sequential edits in the same file (edits array). Use this for all partial edits to avoid overwriting unrelated content. oldString is LITERAL TEXT that must occur EXACTLY ONCE in the file (unless replaceAll=true); it does NOT have to be whole lines. Give the SHORTEST text that is unique: for normal source code that is usually one or a few complete lines, and inside a very long single line (minified JSON/CSS) give just the unique fragment you want to change. IMPORTANT: line-number prefixes shown by read_system_file (e.g. '12 | ...') are for locating content only and must NOT appear in oldString. Whitespace, indentation, and line-ending (LF/CRLF) differences are tolerated by default for complete-line oldString, and the file's original BOM and line endings are preserved on write. To delete content, pass an empty string (\"\") for newString. If oldString matches multiple locations, the edit fails and reports every location with line:column — extend oldString with surrounding context to disambiguate, or set replaceAll=true. If oldString matches nothing, the error reports how far the text matched, the first diverging character, and what the file actually contains there. For creating a new file or replacing entire content, use write_system_file instead.",
             new
             {
                 type = "object",
                 properties = new
                 {
                     path = new { type = "string", minLength = 1, maxLength = 4096, description = "Existing text-file path." },
-                    diffContent = new { type = "string", minLength = 1, maxLength = 5242880, description = "One or more blocks in the format:\n<<<<<<< SEARCH\nExisting lines\n=======\nNew lines\n>>>>>>> REPLACE" },
-                    fuzzyMatch = new { type = "boolean", description = "Tolerate whitespace/indentation/line-ending differences in the SEARCH block. Defaults to true. Set false to require a byte-exact match.", @default = true },
-                    replaceAll = new { type = "boolean", description = "Replace every occurrence of the SEARCH block instead of requiring a unique match. Defaults to false.", @default = false }
+                    oldString = new { type = "string", minLength = 1, maxLength = 5242880, description = "Exact literal text to find and replace (single-edit mode; omit when using edits)." },
+                    newString = new { type = "string", maxLength = 5242880, description = "Replacement text for oldString; pass empty string \"\" to delete (single-edit mode; omit when using edits)." },
+                    edits = new
+                    {
+                        type = "array",
+                        minItems = 1,
+                        maxItems = 50,
+                        description = "Atomic ordered list of edits applied sequentially to this file (all-or-nothing; omit when using oldString/newString).",
+                        items = new
+                        {
+                            type = "object",
+                            properties = new
+                            {
+                                oldString = new { type = "string", minLength = 1, maxLength = 5242880, description = "Exact literal text to find for this edit." },
+                                newString = new { type = "string", maxLength = 5242880, description = "Replacement text; empty string \"\" deletes the match." },
+                                replaceAll = new { type = "boolean", description = "Optional per-edit override to replace every occurrence of this edit's oldString." }
+                            },
+                            required = new[] { "oldString", "newString" }
+                        }
+                    },
+                    fuzzyMatch = new { type = "boolean", description = "Tolerate whitespace/indentation/line-ending differences for complete-line oldString. Defaults to true. Set false to require a byte-exact match.", @default = true },
+                    replaceAll = new { type = "boolean", description = "Replace every occurrence of oldString instead of requiring a unique match. Defaults to false.", @default = false }
                 },
-                required = new[] { "path", "diffContent" }
+                required = new[] { "path" },
+                oneOf = new object[]
+                {
+                    new
+                    {
+                        required = new[] { "oldString", "newString" },
+                        not = new { required = new[] { "edits" } }
+                    },
+                    new
+                    {
+                        required = new[] { "edits" },
+                        not = new
+                        {
+                            anyOf = new object[]
+                            {
+                                new { required = new[] { "oldString" } },
+                                new { required = new[] { "newString" } }
+                            }
+                        }
+                    }
+                }
             });
 
         RegisterFunction("delete_system_file", fileSystemFunctions.DeleteSystemFileAsync,

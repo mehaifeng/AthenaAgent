@@ -2138,6 +2138,11 @@
     <!-- Prompt Queue / Steer / Double-Esc Stop -->
     <system:String x:Key="Chat.BtnStopWithEsc">Stop reply (press Esc twice)</system:String>
     <system:String x:Key="Chat.Stop.EscAgainHint">Press Esc again to stop the current reply</system:String>
+    <system:String x:Key="Chat.BackgroundJobs.HeaderRunning">Background tasks running ({0})</system:String>
+    <system:String x:Key="Chat.BackgroundJobs.HeaderWaiting">Waiting for background tasks to finish ({0})</system:String>
+    <system:String x:Key="Chat.BackgroundJobs.DaemonBadge">Service</system:String>
+    <system:String x:Key="Chat.BackgroundJobs.StopJob">Stop this background task</system:String>
+    <system:String x:Key="Chat.BackgroundJobs.StopAll">Stop all</system:String>
     <system:String x:Key="Chat.Queue.AddTooltip">Add to queue (Enter) — sends automatically after the current reply</system:String>
     <system:String x:Key="Chat.Queue.SteerTooltip">Steer now ({0}) — delivers after the current step to adjust direction</system:String>
     <system:String x:Key="Chat.Queue.HeaderActive">Queued messages ({0})</system:String>
