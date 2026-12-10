@@ -770,6 +770,10 @@
                                                      DataContext="{Binding TerminalPanelViewModel}"
                                                      IsVisible="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RightPane.ShowTerminalContent}"/>
 
+                            <views:SideChatView x:Name="RightSideChatPane"
+                                                DataContext="{Binding RightPane.SideChat}"
+                                                IsVisible="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RightPane.ShowSideChatContent}"/>
+
                             <Grid x:Name="RightLogsPane"
                                   RowDefinitions="Auto,*"
                                   IsVisible="{Binding RightPane.ShowLogsContent}">

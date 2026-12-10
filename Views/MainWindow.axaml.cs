@@ -91,6 +91,7 @@ public partial class MainWindow : Window
     private Thickness _centerHeaderReservedMargin;
     private WorkspaceWorkbenchSection _activeWorkbenchSection = WorkspaceWorkbenchSection.Files;
     private bool? _isMacOSLayoutOverride;
+    private bool _syncingTitleBarChrome;
 
     private Border? _windowFrameBorder;
     private Grid? _windowRootGrid;
@@ -248,39 +249,60 @@ public partial class MainWindow : Window
 
     private void SyncTitleBarChromeState()
     {
-        var mac = IsMacOSLayout;
-        AppTitleBar.ConfigureWindowDecorations(this, mac);
+        if (_syncingTitleBarChrome) return;
+        _syncingTitleBarChrome = true;
+        try
+        {
+            var mac = IsMacOSLayout;
+            AppTitleBar.ConfigureWindowDecorations(this, mac);
 
-        var height = AppTitleBar.ResolveHeight(mac, this);
-        TitleBarHeight = height;
-        if (_windowRootGrid is { RowDefinitions.Count: > 0 })
-            _windowRootGrid.RowDefinitions[0].Height = new GridLength(height);
+            var macNativeTop = mac && OperatingSystem.IsMacOS()
+                ? MacWindowTitleBar.ConfigureUnifiedCompactTitleBar(this)
+                : null;
+            var height = MacWindowTitleBar.ResolveMainWindowHeight(
+                mac,
+                WindowState,
+                macNativeTop ?? WindowDecorationMargin.Top);
+            TitleBarHeight = height;
+            if (_windowRootGrid is { RowDefinitions.Count: > 0 })
+                _windowRootGrid.RowDefinitions[0].Height = new GridLength(height);
 
-        var isMaximized = WindowState == WindowState.Maximized;
-        var isFullScreen = WindowState == WindowState.FullScreen;
-        var macLeftPad = mac && !isFullScreen ? MacTrafficLightClearance : 0;
-        LeftBrandMacPadding = new Thickness(macLeftPad, 0, 0, 0);
-        RightCollapsedBrandMargin = new Thickness(macLeftPad + 10, 0, 4, 0);
-        ModalTitleBarBrandMargin = new Thickness(macLeftPad + 12, 0, mac ? 16 : 120, 0);
+            var isMaximized = WindowState == WindowState.Maximized;
+            var isFullScreen = WindowState == WindowState.FullScreen;
+            var macLeftPad = mac && !isFullScreen ? MacTrafficLightClearance : 0;
+            LeftBrandMacPadding = new Thickness(macLeftPad, 0, 0, 0);
+            RightCollapsedBrandMargin = new Thickness(macLeftPad + 10, 0, 4, 0);
+            ModalTitleBarBrandMargin = new Thickness(macLeftPad + 12, 0, mac ? 16 : 120, 0);
 
-        if (_titleBarCaptionButtons != null)
-            _titleBarCaptionButtons.IsVisible = !mac;
-        if (_captionButtonsDivider != null)
-            _captionButtonsDivider.IsVisible = !mac && _viewModel?.IsConversationPageActive != false;
-        if (_titleBarMaximizeIcon != null)
-            _titleBarMaximizeIcon.IsVisible = !isMaximized;
-        if (_titleBarRestoreIcon != null)
-            _titleBarRestoreIcon.IsVisible = isMaximized;
-        if (_titleBarMinimizeButton != null)
-            _titleBarMinimizeButton.IsVisible = CanMinimize;
-        if (_titleBarMaximizeButton != null)
-            _titleBarMaximizeButton.IsVisible = CanMaximize && CanResize;
+            if (_titleBarCaptionButtons != null)
+                _titleBarCaptionButtons.IsVisible = !mac;
+            if (_captionButtonsDivider != null)
+                _captionButtonsDivider.IsVisible = !mac && _viewModel?.IsConversationPageActive != false;
+            if (_titleBarMaximizeIcon != null)
+                _titleBarMaximizeIcon.IsVisible = !isMaximized;
+            if (_titleBarRestoreIcon != null)
+                _titleBarRestoreIcon.IsVisible = isMaximized;
+            if (_titleBarMinimizeButton != null)
+                _titleBarMinimizeButton.IsVisible = CanMinimize;
+            if (_titleBarMaximizeButton != null)
+                _titleBarMaximizeButton.IsVisible = CanMaximize && CanResize;
 
-        var activeOpacity = IsActive ? 1.0 : InactiveTitleBarOpacity;
-        if (_topRightChromeCluster != null)
-            _topRightChromeCluster.Opacity = activeOpacity;
+            var activeOpacity = IsActive ? 1.0 : InactiveTitleBarOpacity;
+            if (_topRightChromeCluster != null)
+                _topRightChromeCluster.Opacity = activeOpacity;
 
-        UpdateHeaderReservedMargins();
+            UpdateHeaderReservedMargins();
+        }
+        finally
+        {
+            _syncingTitleBarChrome = false;
+        }
+    }
+
+    protected override void OnOpened(EventArgs e)
+    {
+        base.OnOpened(e);
+        SyncTitleBarChromeState();
     }
 
     private void UpdateHeaderReservedMargins()
@@ -376,7 +398,8 @@ public partial class MainWindow : Window
         {
             if (sourceVisual.FindAncestorOfType<WorkspaceWorkbenchView>(includeSelf: true) is not null
                 || sourceVisual.FindAncestorOfType<EmbeddedBrowserView>(includeSelf: true) is not null
-                || sourceVisual.FindAncestorOfType<RightPaneLauncherView>(includeSelf: true) is not null)
+                || sourceVisual.FindAncestorOfType<RightPaneLauncherView>(includeSelf: true) is not null
+                || sourceVisual.FindAncestorOfType<SideChatView>(includeSelf: true) is not null)
             {
                 chat.DisarmStopEscape();
                 return;

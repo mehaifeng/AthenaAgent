@@ -1,0 +1,354 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Athena.UI.ViewModels"
+             xmlns:models="using:Athena.UI.Models"
+             xmlns:controls="using:Athena.UI.Controls"
+             xmlns:loc="using:Athena.UI.Markup"
+             xmlns:lmd="clr-namespace:LiveMarkdown.Avalonia;assembly=LiveMarkdown.Avalonia"
+             x:Class="Athena.UI.Views.SideChatView"
+             x:DataType="vm:SideChatViewModel">
+    <UserControl.Styles>
+        <Style Selector="Border.side-chat-bubble">
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="Padding" Value="10,8"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource SemiGreyLowBrush}"/>
+        </Style>
+        <Style Selector="Border.side-chat-bubble.user">
+            <Setter Property="Background" Value="{DynamicResource Chat.UserBubbleBg}"/>
+            <Setter Property="TextElement.Foreground" Value="{DynamicResource Chat.UserForeground}"/>
+            <Setter Property="HorizontalAlignment" Value="Right"/>
+            <Setter Property="MaxWidth" Value="420"/>
+        </Style>
+        <Style Selector="Border.side-chat-bubble.assistant">
+            <Setter Property="Background" Value="{DynamicResource Chat.AssistantBubbleBg}"/>
+            <Setter Property="TextElement.Foreground" Value="{DynamicResource Chat.AssistantForeground}"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+        </Style>
+        <Style Selector="Button.side-action-btn">
+            <Setter Property="Background" Value="{DynamicResource App.HoverOverlayFaded}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="CornerRadius" Value="5"/>
+            <Setter Property="Padding" Value="6,3"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.TextMuted}"/>
+            <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Caption}"/>
+        </Style>
+        <Style Selector="Button.side-action-btn:pointerover">
+            <Setter Property="Background" Value="{DynamicResource App.HoverOverlay}"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.TextPrimary}"/>
+        </Style>
+        <Style Selector="Button.side-action-btn:pressed">
+            <Setter Property="Background" Value="{DynamicResource App.PressOverlay}"/>
+        </Style>
+        <Style Selector="Button.side-composer-btn">
+            <Setter Property="Width" Value="30"/>
+            <Setter Property="Height" Value="30"/>
+            <Setter Property="MinWidth" Value="30"/>
+            <Setter Property="MinHeight" Value="30"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Background" Value="{DynamicResource App.HoverOverlayFaded}"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style Selector="Button.side-composer-btn:pointerover">
+            <Setter Property="Background" Value="{DynamicResource App.HoverOverlay}"/>
+        </Style>
+        <Style Selector="Button.side-composer-btn:pressed">
+            <Setter Property="Background" Value="{DynamicResource App.PressOverlay}"/>
+        </Style>
+        <Style Selector="PathIcon.side-spin">
+            <Setter Property="RenderTransformOrigin" Value="50%,50%"/>
+            <Style.Animations>
+                <Animation Duration="0:0:1.1" IterationCount="Infinite">
+                    <KeyFrame Cue="0%">
+                        <Setter Property="RotateTransform.Angle" Value="0"/>
+                    </KeyFrame>
+                    <KeyFrame Cue="100%">
+                        <Setter Property="RotateTransform.Angle" Value="360"/>
+                    </KeyFrame>
+                </Animation>
+            </Style.Animations>
+        </Style>
+    </UserControl.Styles>
+
+    <Grid RowDefinitions="Auto,Auto,*,Auto,Auto">
+        <!-- Row 0: 轻量顶栏（标题 + 只读探索徽章 + 清空并同步） -->
+        <Border Grid.Row="0"
+                Padding="10,6"
+                BorderThickness="0,0,0,1"
+                BorderBrush="{DynamicResource App.SurfaceBorder}">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <PathIcon Width="14" Height="14"
+                              Data="{StaticResource AthenaIconConversationAdd}"
+                              Foreground="{DynamicResource App.IconMutedForeground}"
+                              VerticalAlignment="Center"/>
+                    <TextBlock Text="{loc:Loc RightPane.SideChat.Header}"
+                               FontSize="{DynamicResource App.FontSize.Body}"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource App.TextPrimary}"
+                               VerticalAlignment="Center"/>
+                </StackPanel>
+
+                <Button x:Name="SideChatResetButton"
+                        Grid.Column="1"
+                        Classes="side-action-btn"
+                        Command="{Binding ResetAndSyncCommand}"
+                        ToolTip.Tip="{loc:Loc RightPane.SideChat.ResetTip}"
+                        AutomationProperties.Name="{loc:Loc RightPane.SideChat.Reset}">
+                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                        <PathIcon Width="12" Height="12"
+                                  Data="{StaticResource AthenaIconRefresh}"
+                                  Foreground="{DynamicResource App.IconMutedForeground}"/>
+                        <TextBlock Text="{loc:Loc RightPane.SideChat.Reset}"
+                                   FontSize="{DynamicResource App.FontSize.Caption}"
+                                   VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+            </Grid>
+        </Border>
+
+        <!-- Row 1: 主对话推进后的温和提示条（锚定快照不静默改写，避免击穿 Prompt Cache） -->
+        <Border x:Name="SideChatStaleBanner"
+                Grid.Row="1"
+                IsVisible="{Binding IsMainSnapshotStale}"
+                Padding="10,6"
+                BorderThickness="0,0,0,1"
+                BorderBrush="{DynamicResource App.SurfaceBorder}"
+                Background="{DynamicResource App.SectionBg}">
+            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
+                <PathIcon Grid.Column="0"
+                          Width="13" Height="13"
+                          VerticalAlignment="Center"
+                          Data="{StaticResource AthenaIconInfo}"
+                          Foreground="{DynamicResource App.IconAccentForeground}"/>
+                <TextBlock Grid.Column="1"
+                           Text="{loc:Loc RightPane.SideChat.SnapshotStaleNotice}"
+                           FontSize="{DynamicResource App.FontSize.Caption}"
+                           Foreground="{DynamicResource App.TextSecondary}"
+                           TextWrapping="Wrap"
+                           VerticalAlignment="Center"/>
+                <Button x:Name="SideChatSyncBannerButton"
+                        Grid.Column="2"
+                        Classes="side-action-btn"
+                        Command="{Binding ResetAndSyncCommand}"
+                        Content="{loc:Loc RightPane.SideChat.ResetAndSync}"
+                        VerticalAlignment="Center"/>
+            </Grid>
+        </Border>
+
+        <!-- Row 2: 空状态 + 侧边消息流 -->
+        <Panel Grid.Row="2">
+            <StackPanel x:Name="SideChatEmptyState"
+                        IsVisible="{Binding !HasMessages}"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        Margin="24"
+                        Spacing="8"
+                        MaxWidth="320">
+                <PathIcon Width="24" Height="24"
+                          HorizontalAlignment="Center"
+                          Data="{StaticResource AthenaIconConversationAdd}"
+                          Foreground="{DynamicResource App.IconMutedForeground}"/>
+                <TextBlock Text="{loc:Loc RightPane.SideChat.EmptyTitle}"
+                           FontSize="{DynamicResource App.FontSize.Subheading}"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource App.TextPrimary}"
+                           HorizontalAlignment="Center"
+                           TextAlignment="Center"/>
+            </StackPanel>
+
+            <ScrollViewer x:Name="SideChatScrollViewer"
+                          IsVisible="{Binding HasMessages}"
+                          HorizontalScrollBarVisibility="Disabled"
+                          VerticalScrollBarVisibility="Auto">
+                <ItemsControl x:Name="SideChatMessagesControl"
+                              ItemsSource="{Binding Messages}"
+                              Margin="12,10,12,12">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Spacing="10"/>
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="models:ChatMessage">
+                            <StackPanel Spacing="4">
+                                <Border Classes="side-chat-bubble"
+                                        Classes.user="{Binding IsUser}"
+                                        Classes.assistant="{Binding !IsUser}"
+                                        lmd:MarkdownTextBlock.IsSelectionScope="True">
+                                    <StackPanel Spacing="4">
+                                        <!-- 普通文本 / 未切分段的 Markdown -->
+                                        <ContentControl Content="{Binding LegacyMarkdownContent}">
+                                            <ContentControl.ContentTemplate>
+                                                <DataTemplate x:DataType="models:ChatMessage">
+                                                    <lmd:MarkdownRenderer
+                                                        loc:MarkdownHelper.Text="{Binding DisplayText}"
+                                                        LinkCommand="{Binding $parent[UserControl].((vm:SideChatViewModel)DataContext).OpenMarkdownLinkCommand}"
+                                                        HorizontalAlignment="Stretch"/>
+                                                </DataTemplate>
+                                            </ContentControl.ContentTemplate>
+                                        </ContentControl>
+
+                                        <!-- 思考 / 只读工具过程段 / 多轮 Markdown 正文 -->
+                                        <ItemsControl ItemsSource="{Binding SegmentContent}">
+                                            <ItemsControl.ItemTemplate>
+                                                <controls:ChatSegmentTemplateSelector>
+                                                    <controls:ChatSegmentTemplateSelector.MarkdownTemplate>
+                                                        <DataTemplate x:DataType="models:ChatMessageSegment">
+                                                            <lmd:MarkdownRenderer
+                                                                Margin="0,2,0,4"
+                                                                loc:MarkdownHelper.Text="{Binding Text}"
+                                                                LinkCommand="{Binding $parent[UserControl].((vm:SideChatViewModel)DataContext).OpenMarkdownLinkCommand}"
+                                                                HorizontalAlignment="Stretch"/>
+                                                        </DataTemplate>
+                                                    </controls:ChatSegmentTemplateSelector.MarkdownTemplate>
+
+                                                    <controls:ChatSegmentTemplateSelector.ProcessRunTemplate>
+                                                        <DataTemplate x:DataType="models:ProcessRun">
+                                                            <controls:ProcessRunView HorizontalAlignment="Stretch"/>
+                                                        </DataTemplate>
+                                                    </controls:ChatSegmentTemplateSelector.ProcessRunTemplate>
+                                                </controls:ChatSegmentTemplateSelector>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+
+                                        <!-- 加载中提示 -->
+                                        <StackPanel Orientation="Horizontal"
+                                                    Spacing="6"
+                                                    IsVisible="{Binding IsLoading}">
+                                            <PathIcon Width="12" Height="12"
+                                                      Classes="side-spin"
+                                                      Data="{StaticResource AthenaIconLoading}"
+                                                      Foreground="{DynamicResource App.IconMutedForeground}"
+                                                      VerticalAlignment="Center"/>
+                                            <TextBlock Text="{loc:Loc RightPane.SideChat.Thinking}"
+                                                       FontSize="{DynamicResource App.FontSize.Caption}"
+                                                       Foreground="{DynamicResource App.TextMuted}"
+                                                       VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- 助手回复完成后显示紧凑操作条：复制 / 带入主输入框 -->
+                                <StackPanel Orientation="Horizontal"
+                                            Spacing="4"
+                                            Margin="2,0,0,0"
+                                            IsVisible="{Binding !IsUser}">
+                                    <StackPanel Orientation="Horizontal"
+                                                Spacing="4"
+                                                IsVisible="{Binding !IsStreaming}">
+                                        <Button Classes="side-action-btn"
+                                                Command="{Binding $parent[UserControl].((vm:SideChatViewModel)DataContext).CopyMessageCommand}"
+                                                CommandParameter="{Binding}"
+                                                ToolTip.Tip="{loc:Loc RightPane.SideChat.CopyTip}"
+                                                AutomationProperties.Name="{loc:Loc RightPane.SideChat.Copy}">
+                                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                                <PathIcon Width="11" Height="11"
+                                                          Data="{StaticResource AthenaIconCopy}"
+                                                          Foreground="{DynamicResource App.IconMutedForeground}"/>
+                                                <TextBlock Text="{loc:Loc RightPane.SideChat.Copy}"
+                                                           FontSize="{DynamicResource App.FontSize.Micro}"/>
+                                            </StackPanel>
+                                        </Button>
+                                        <Button Classes="side-action-btn"
+                                                Command="{Binding $parent[UserControl].((vm:SideChatViewModel)DataContext).InsertToMainInputCommand}"
+                                                CommandParameter="{Binding}"
+                                                ToolTip.Tip="{loc:Loc RightPane.SideChat.InsertToMainTip}"
+                                                AutomationProperties.Name="{loc:Loc RightPane.SideChat.InsertToMain}">
+                                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                                <PathIcon Width="11" Height="11"
+                                                          Data="{StaticResource AthenaIconExport}"
+                                                          Foreground="{DynamicResource App.IconMutedForeground}"/>
+                                                <TextBlock Text="{loc:Loc RightPane.SideChat.InsertToMain}"
+                                                           FontSize="{DynamicResource App.FontSize.Micro}"/>
+                                            </StackPanel>
+                                        </Button>
+                                    </StackPanel>
+                                </StackPanel>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+        </Panel>
+
+        <!-- Row 3: 瞬态重试或错误状态条 -->
+        <Border x:Name="SideChatStatusBanner"
+                Grid.Row="3"
+                IsVisible="{Binding HasStatusNotice}"
+                Margin="10,0,10,6"
+                Padding="8,5"
+                CornerRadius="6"
+                BorderThickness="1"
+                BorderBrush="{DynamicResource App.SurfaceBorder}"
+                Background="{DynamicResource App.SectionBg}">
+            <TextBlock Text="{Binding StatusNotice}"
+                       FontSize="{DynamicResource App.FontSize.Caption}"
+                       Foreground="{DynamicResource App.TextSecondary}"
+                       TextWrapping="Wrap"/>
+        </Border>
+
+        <!-- Row 4: 紧凑底部输入区 -->
+        <Border Grid.Row="4"
+                Margin="10,4,10,10"
+                Padding="8,6"
+                CornerRadius="5"
+                BorderThickness="1"
+                BorderBrush="{DynamicResource App.SurfaceBorder}"
+                Background="{DynamicResource App.SectionBg}">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                <TextBox x:Name="SideChatInputTextBox"
+                         Grid.Column="0"
+                         Text="{Binding InputText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                         PlaceholderText="{loc:Loc RightPane.SideChat.InputPlaceholder}"
+                         AcceptsReturn="True"
+                         TextWrapping="Wrap"
+                         MinHeight="28"
+                         MaxHeight="120"
+                         Background="Transparent"
+                         BorderThickness="0"
+                         Padding="2,4"
+                         VerticalContentAlignment="Center"
+                         AutomationProperties.Name="{loc:Loc RightPane.SideChat.InputPlaceholder}">
+                    <TextBox.Resources>
+                        <SolidColorBrush x:Key="TextBoxDefaultBackground" Color="Transparent"/>
+                        <SolidColorBrush x:Key="TextBoxDefaultBorderBrush" Color="Transparent"/>
+                        <SolidColorBrush x:Key="TextBoxPointeroverBackground" Color="Transparent"/>
+                        <SolidColorBrush x:Key="TextBoxPointeroverBorderBrush" Color="Transparent"/>
+                        <SolidColorBrush x:Key="TextBoxFocusBorderBrush" Color="Transparent"/>
+                        <SolidColorBrush x:Key="TextBoxPressedBackground" Color="Transparent"/>
+                        <Thickness x:Key="TextBoxBorderThickness">0</Thickness>
+                    </TextBox.Resources>
+                </TextBox>
+
+                <Panel Grid.Column="1" VerticalAlignment="Bottom">
+                    <Button x:Name="SideChatSendButton"
+                            Classes="side-composer-btn"
+                            IsVisible="{Binding !IsSending}"
+                            Command="{Binding SendCommand}"
+                            ToolTip.Tip="{loc:Loc RightPane.SideChat.SendTip}"
+                            AutomationProperties.Name="{loc:Loc RightPane.SideChat.SendTip}">
+                        <PathIcon Width="14" Height="14"
+                                  Data="{StaticResource AthenaIconSend}"
+                                  Foreground="{DynamicResource App.IconAccentForeground}"/>
+                    </Button>
+                    <Button x:Name="SideChatStopButton"
+                            Classes="side-composer-btn"
+                            IsVisible="{Binding IsSending}"
+                            Command="{Binding StopCommand}"
+                            ToolTip.Tip="{loc:Loc RightPane.SideChat.StopTip}"
+                            AutomationProperties.Name="{loc:Loc RightPane.SideChat.StopTip}">
+                        <PathIcon Width="14" Height="14"
+                                  Data="{StaticResource AthenaIconStop}"
+                                  Foreground="{DynamicResource App.IconForeground}"/>
+                    </Button>
+                </Panel>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

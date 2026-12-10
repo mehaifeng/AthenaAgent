@@ -287,7 +287,10 @@ var tests = new (string Name, Func<Task> Run)[]
     ("kv-cache: TurnWireAppendixBuilder ordering, read-only exit transition, explicit skill isolation, workspace delta, prune and digest", TestTurnWireAppendixBuilderAndLifecycleAsync),
     ("kv-cache: TurnWireAppendices and WorkspaceKnowledgeState round-trip through archive without changing ChatMessage schema", TestKvCacheSessionStatePersistenceRoundTripAsync),
     ("kv-cache: BackgroundJobBoundaryInjector persists hidden message with matching timestamp WireText and title generator skips it", TestBackgroundJobBoundaryPersistenceAndTitleFilterAsync),
-    ("kv-cache: OpenRouter Anthropic cache_control gating and ChatCompletionsTransport serialization", TestOpenRouterAnthropicCacheControlGatingAndSerializationAsync)
+    ("kv-cache: OpenRouter Anthropic cache_control gating and ChatCompletionsTransport serialization", TestOpenRouterAnthropicCacheControlGatingAndSerializationAsync),
+    ("side-chat: read-only exploration allowlist and all-modes approval auto-allow vs non-read-only hard-deny", TestSideChatReadOnlyToolBoundaryAndAllModesApprovalAsync),
+    ("side-chat: protocol-safe snapshot builder, mid-turn truncation, staleness fingerprint, and interrupted context repair", TestSideChatSnapshotBuilderProtocolBoundariesAsync),
+    ("side-chat: zh-CN and en-US locale dictionaries maintain exact key parity", TestLocaleParityForSideChatKeysAsync)
 };
 
 var failures = new List<string>();

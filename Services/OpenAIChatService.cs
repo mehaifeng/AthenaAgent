@@ -411,6 +411,201 @@ public class OpenAIChatService : IChatService
         Log.Debug("StreamMessageAsync iteration completed");
     }
 
+    public async IAsyncEnumerable<string> StreamSideChatAsync(
+        string userMessage,
+        ConversationContext sideContext,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default,
+        Action<Models.ChatMessage>? onMessageAdded = null,
+        Action<string>? onToolCallArgumentsStreaming = null,
+        Action<string>? onReasoningDelta = null,
+        Action<ChatTurnFailure>? onProviderError = null,
+        Action<ProviderRetryNotice>? onProviderRetry = null,
+        bool addToContext = true)
+    {
+        ArgumentNullException.ThrowIfNull(sideContext);
+
+        EffectiveRequestRuntimeSnapshot? runtime = null;
+        Exception? runtimeFailure = null;
+        try
+        {
+            runtime = await CreateRequestRuntimeSnapshotAsync(sideContext, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            runtimeFailure = ex;
+        }
+
+        if (runtimeFailure != null || runtime == null)
+        {
+            Log.Error(runtimeFailure, "Failed to create side-chat request runtime snapshot");
+            var snapshotMessage = runtimeFailure?.Message ?? "主对话运行时不可用";
+            onProviderError?.Invoke(new ChatTurnFailure(snapshotMessage, Category: null));
+            yield return $"[错误] {snapshotMessage}";
+            yield break;
+        }
+
+        if (!string.IsNullOrWhiteSpace(userMessage) && addToContext)
+        {
+            sideContext.AddUserMessage(userMessage);
+        }
+
+        Log.Information("Starting side-chat processing, user input length: {Length}, context messages: {Count}",
+            userMessage?.Length ?? 0,
+            sideContext.Messages.Count);
+
+        var delegatedTask = ToolApprovalContext.DescribeTask(sideContext.ApprovalUserRequests);
+        var hasImageAttachments = sideContext.Messages.Any(HasImageAttachment);
+        var imageProjection = ImageRequestProjection.Full;
+
+        if (hasImageAttachments && IsImageInputExplicitlyUnsupported(runtime.ModelMetadata))
+        {
+            var description = await TryDescribeImagesAsync(sideContext, runtime, cancellationToken);
+            imageProjection = BuildImageFallbackProjection(description);
+        }
+
+        var messages = await Task.Run(() => BuildMessages(sideContext, runtime, imageProjection, cancellationToken), cancellationToken);
+        if (imageProjection.TransientInstruction != null) messages.Add(imageProjection.TransientInstruction);
+        Log.Information("Side-chat message list built, count: {Count}", messages.Count);
+
+        var contentBuilder = new StringBuilder();
+        using var conversationScope = _conversationSessionAccessor?.Enter(sideContext.ConversationId);
+        using var workspaceScope = _conversationSessionAccessor?.EnterWorkspace(sideContext.WorkspaceId);
+
+        Exception? streamFailure = null;
+        await using (var enumerator = ProcessStreamAsync(
+                         runtime,
+                         messages,
+                         contentBuilder,
+                         sideContext,
+                         delegatedTask,
+                         imageProjection,
+                         cancellationToken,
+                         onMessageAdded: onMessageAdded,
+                         onToolCallArgumentsStreaming: onToolCallArgumentsStreaming,
+                         onReasoningDelta: onReasoningDelta,
+                         onProviderError: onProviderError,
+                         onProviderRetry: onProviderRetry,
+                         isSideChat: true)
+                         .GetAsyncEnumerator(cancellationToken))
+        {
+            while (true)
+            {
+                bool moved;
+                try
+                {
+                    moved = await enumerator.MoveNextAsync();
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    streamFailure = ex;
+                    break;
+                }
+
+                if (!moved) break;
+                yield return enumerator.Current;
+            }
+        }
+
+        if (streamFailure != null)
+        {
+            var exhaustedRetries = 0;
+            if (streamFailure is ProviderRetriesExhaustedException exhausted && exhausted.InnerException != null)
+            {
+                exhaustedRetries = exhausted.Attempts;
+                streamFailure = exhausted.InnerException;
+            }
+
+            var classification = _providerErrorClassifier.Classify(streamFailure);
+            Log.Warning(streamFailure,
+                "SideChat ProviderErrorClassified RequestId={RequestId} Category={Category} RetriesExhausted={RetriesExhausted}",
+                runtime.RequestId,
+                classification.Category,
+                exhaustedRetries);
+
+            var imageInputRejected = imageProjection.IncludeImageBinary
+                && sideContext.Messages.Any(HasImageAttachment)
+                && (classification.Category == ProviderErrorCategory.UnsupportedModality
+                    || IsLikelyImageInputFailure(streamFailure));
+
+            if (!imageInputRejected)
+            {
+                var failureMessage = FormatApiError(classification, runtime);
+                if (exhaustedRetries > 0)
+                {
+                    failureMessage = string.Format(
+                        GetLocalized("Chat.Error.RetriesExhausted", "{0} (automatically retried {1} time(s) first)"),
+                        failureMessage,
+                        exhaustedRetries);
+                }
+                onProviderError?.Invoke(new ChatTurnFailure(failureMessage, classification.Category));
+                yield return $"[API 错误: {failureMessage}]";
+                yield break;
+            }
+
+            Log.Warning(streamFailure, "Side-chat model rejected image input; attempting image-recognition fallback");
+            var description = await TryDescribeImagesAsync(sideContext, runtime, cancellationToken);
+            var fallbackProjection = BuildImageFallbackProjection(description);
+            var fallbackMessages = await Task.Run(() => BuildMessages(sideContext, runtime, fallbackProjection, cancellationToken), cancellationToken);
+            fallbackMessages.Add(fallbackProjection.TransientInstruction!);
+
+            Exception? fallbackFailure = null;
+            await using (var fallbackEnumerator = ProcessStreamAsync(
+                             runtime,
+                             fallbackMessages,
+                             contentBuilder,
+                             sideContext,
+                             delegatedTask,
+                             fallbackProjection,
+                             cancellationToken,
+                             onMessageAdded: onMessageAdded,
+                             onToolCallArgumentsStreaming: onToolCallArgumentsStreaming,
+                             onReasoningDelta: onReasoningDelta,
+                             onProviderError: onProviderError,
+                             onProviderRetry: onProviderRetry,
+                             isSideChat: true)
+                             .GetAsyncEnumerator(cancellationToken))
+            {
+                while (true)
+                {
+                    bool moved;
+                    try
+                    {
+                        moved = await fallbackEnumerator.MoveNextAsync();
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        break;
+                    }
+                    catch (Exception fallbackEx)
+                    {
+                        fallbackFailure = fallbackEx;
+                        break;
+                    }
+
+                    if (!moved) break;
+                    yield return fallbackEnumerator.Current;
+                }
+            }
+
+            if (fallbackFailure != null)
+            {
+                Log.Warning(fallbackFailure, "Side-chat image-safe fallback re-request failed as well");
+                var fallbackClassification = _providerErrorClassifier.Classify(fallbackFailure);
+                var fallbackMessage = FormatApiError(fallbackClassification, runtime);
+                onProviderError?.Invoke(new ChatTurnFailure(
+                    $"{fallbackMessage}（图像输入已安全降级后仍失败）",
+                    fallbackClassification.Category));
+                yield return $"[API 错误: {fallbackMessage}]（图像输入已安全降级后仍失败）";
+            }
+        }
+
+        Log.Debug("StreamSideChatAsync iteration completed");
+    }
+
     private async Task<EffectiveRequestRuntimeSnapshot> CreateRequestRuntimeSnapshotAsync(
         ConversationContext context,
         CancellationToken cancellationToken)
@@ -652,6 +847,25 @@ public class OpenAIChatService : IChatService
         EnableBackgroundJobWakeup = true
     };
 
+    private static readonly AgentLoopPolicy SideChatLoopPolicy = new()
+    {
+        MaxIterations = null,
+        EnableToolResultClearing = true,
+        EnableCompaction = false,
+        EnableStreamRetries = true,
+        EnableTruncationRepair = true,
+        EnableContentlessTruncationRepair = true,
+        EnableStreamingEarlyDispatch = true,
+        ThrowOnStreamFailure = true,
+        EmitDiagnosticTextOnStop = true,
+        TrackContextMessages = true,
+        DefaultEmptyArgumentsToEmptyObject = false,
+        SwallowToolExceptions = false,
+        ReportContentlessInterruption = true,
+        EmitFinalReasoningMessage = true,
+        EnableBackgroundJobWakeup = false
+    };
+
     private async IAsyncEnumerable<string> ProcessStreamAsync(
         EffectiveRequestRuntimeSnapshot runtime,
         List<OpenAI.Chat.ChatMessage> messages,
@@ -675,7 +889,8 @@ public class OpenAIChatService : IChatService
         Action<PtcProgress>? onPtcProgress = null,
         ExecutionTimelineCollector? executionTimeline = null,
         ChatTurnSteerHooks? steerHooks = null,
-        Action<bool>? onBackgroundJobWaitChanged = null)
+        Action<bool>? onBackgroundJobWaitChanged = null,
+        bool isSideChat = false)
     {
         using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var deltaChannel = Channel.CreateUnbounded<(string Text, TaskCompletionSource Ack)>(
@@ -696,19 +911,23 @@ public class OpenAIChatService : IChatService
             onToolResultsCleared,
             onBackgroundJobWaitChanged);
 
-        IBoundaryMessageInjector? steerInjector = steerHooks == null
-            ? null
-            : new SteerBoundaryMessageInjector(steerHooks, BuildTimestampPrefix, onMessageAdded);
-        IBoundaryMessageInjector? bgInjector = _backgroundJobService != null && !string.IsNullOrWhiteSpace(context.ConversationId)
-            ? new BackgroundJobBoundaryInjector(_backgroundJobService, context.ConversationId, BuildTimestampPrefix, onMessageAdded)
-            : null;
-        IBoundaryMessageInjector? boundaryInjector = (steerInjector, bgInjector) switch
+        IBoundaryMessageInjector? boundaryInjector = null;
+        if (!isSideChat)
         {
-            (not null, not null) => new CompositeBoundaryMessageInjector(steerInjector, bgInjector),
-            (not null, null) => steerInjector,
-            (null, not null) => bgInjector,
-            _ => null
-        };
+            IBoundaryMessageInjector? steerInjector = steerHooks == null
+                ? null
+                : new SteerBoundaryMessageInjector(steerHooks, BuildTimestampPrefix, onMessageAdded);
+            IBoundaryMessageInjector? bgInjector = _backgroundJobService != null && !string.IsNullOrWhiteSpace(context.ConversationId)
+                ? new BackgroundJobBoundaryInjector(_backgroundJobService, context.ConversationId, BuildTimestampPrefix, onMessageAdded)
+                : null;
+            boundaryInjector = (steerInjector, bgInjector) switch
+            {
+                (not null, not null) => new CompositeBoundaryMessageInjector(steerInjector, bgInjector),
+                (not null, null) => steerInjector,
+                (null, not null) => bgInjector,
+                _ => null
+            };
+        }
 
         var initialRebuildTail = imageProjection.TransientInstruction == null
             ? null
@@ -720,9 +939,9 @@ public class OpenAIChatService : IChatService
             Messages = messages,
             Context = context,
             FunctionRegistry = _functionRegistry,
-            Policy = MainConversationLoopPolicy,
+            Policy = isSideChat ? SideChatLoopPolicy : MainConversationLoopPolicy,
             GetRetryOptions = () => _config.ProviderRetry,
-            GetApprovalMode = () => _config.ToolApprovalMode,
+            GetApprovalMode = isSideChat ? static () => ToolApprovalMode.Balanced : () => _config.ToolApprovalMode,
             GetSensitiveLocations = () => SensitiveLocations.From(_config.FileSystemPolicy, _configService?.ConfigFilePath),
             GetMaxParallelToolCalls = () => Math.Max(1, _config.MaxParallelToolCalls),
             RebuildMessages = () => BuildMessages(context, runtime, imageProjection, loopCts.Token),
@@ -731,23 +950,24 @@ public class OpenAIChatService : IChatService
                 imageProjection.IncludeImageBinary, imageProjection.IsFallback),
             FormatApiError = FormatApiError,
             GetLocalized = GetLocalized,
-            PreserveFinishedResultOnInterrupt = static name => name == "execute_program",
+            PreserveFinishedResultOnInterrupt = isSideChat ? null : static name => name == "execute_program",
             InitialRebuildTail = initialRebuildTail,
             InitialDelegatedTask = delegatedTask,
-            ExecutionTimeline = executionTimeline,
+            ExecutionTimeline = isSideChat ? null : executionTimeline,
             BoundaryInjector = boundaryInjector,
-            HasPendingIdleWakeup = _backgroundJobService != null && !string.IsNullOrWhiteSpace(context.ConversationId)
+            HasPendingIdleWakeup = !isSideChat && _backgroundJobService != null && !string.IsNullOrWhiteSpace(context.ConversationId)
                 ? () => (steerHooks?.HasPendingSteer() == true) || _backgroundJobService.HasPendingWakeupJobs(context.ConversationId)
                 : null,
-            WaitForIdleWakeupAsync = _backgroundJobService != null && !string.IsNullOrWhiteSpace(context.ConversationId)
+            WaitForIdleWakeupAsync = !isSideChat && _backgroundJobService != null && !string.IsNullOrWhiteSpace(context.ConversationId)
                 ? waitCt => WaitForIdleBackgroundOrSteerAsync(_backgroundJobService, context.ConversationId, steerHooks, waitCt)
                 : null,
-            SkipCompressionToken = skipCompressionToken,
-            HasExternalCompressionCommitter = onCompressionTransition != null,
-            HasToolResultsClearedListener = onToolResultsCleared != null,
+            SkipCompressionToken = isSideChat ? default : skipCompressionToken,
+            HasExternalCompressionCommitter = !isSideChat && onCompressionTransition != null,
+            HasToolResultsClearedListener = !isSideChat && onToolResultsCleared != null,
             AccumulatedContentBuilder = contentBuilder,
-            EnterToolScope = scopeReq => EnterMainChatToolScope(
-                scopeReq, runtime, context, onPtcProgress)
+            EnterToolScope = isSideChat
+                ? scopeReq => EnterSideChatToolScope(scopeReq, context)
+                : scopeReq => EnterMainChatToolScope(scopeReq, runtime, context, onPtcProgress)
         };
 
         Exception? capturedFailure = null;
@@ -903,6 +1123,19 @@ public class OpenAIChatService : IChatService
             : null;
 
         return new CompositeToolScope(ptcScope, toolApprovalScope, toolCancelScope, toolWorkspaceScope, toolConversationScope);
+    }
+
+    private IDisposable EnterSideChatToolScope(
+        ToolScopeRequest scopeReq,
+        ConversationContext context)
+    {
+        var toolConversationScope = _conversationSessionAccessor?.Enter(context.ConversationId ?? string.Empty);
+        var toolWorkspaceScope = _conversationSessionAccessor?.EnterWorkspace(context.WorkspaceId);
+        var toolCancelScope = ToolExecutionContext.Enter(scopeReq.CancellationToken);
+        var toolApprovalScope = ToolApprovalContext.EnterSideChat(
+            scopeReq.DelegatedTask,
+            context.WorkspaceDirectoryPath);
+        return new CompositeToolScope(toolApprovalScope, toolCancelScope, toolWorkspaceScope, toolConversationScope);
     }
 
     private sealed class CompositeToolScope(params IDisposable?[] scopes) : IDisposable

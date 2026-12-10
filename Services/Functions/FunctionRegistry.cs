@@ -1295,10 +1295,13 @@ public class FunctionRegistry : IFunctionRegistry
 
         if (ToolApprovalContext.CurrentIsReadOnlyTurn)
         {
+            var reason = ToolApprovalContext.CurrentMode == ToolApprovalContext.ExecutionMode.SideChat
+                ? $"当前处于侧边询问只读探索模式，已结构性禁止调用外部 MCP 工具 '{targetName}'。"
+                : $"当前回合处于只读模式（/plan、/ask 或 /review），已结构性禁止调用外部 MCP 工具 '{targetName}'。";
             return new FunctionResult
             {
                 Success = false,
-                Message = $"当前回合处于只读模式（/plan、/ask 或 /review），已结构性禁止调用外部 MCP 工具 '{targetName}'。",
+                Message = reason,
                 ErrorCode = "tool_denied"
             };
         }

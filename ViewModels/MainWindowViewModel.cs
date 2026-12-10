@@ -28,6 +28,8 @@ namespace Athena.UI.ViewModels;
 public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSessionHost, IConversationNavigationTarget, IPolisShell
 {
     private readonly ILogger _logger = Log.ForContext<MainWindowViewModel>();
+    private readonly IChatService? _chatService;
+    private readonly IConfigService? _configService;
     private readonly ILocalizationService? _localizationService;
     private readonly ISystemNotificationService? _notifications;
     private readonly IAppForegroundProbe? _foregroundProbe;
@@ -656,6 +658,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         _notifications = notifications;
         _foregroundProbe = foregroundProbe;
         _titleGenerator = titleGenerator;
+        _chatService = chatService;
+        _configService = configService;
         _localizationService = localizationService;
         if (_localizationService != null)
             _localizationService.LanguageChanged += OnLanguageChanged;
@@ -752,7 +756,10 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         () => _platformPathService?.GetKnowledgeBaseDirectory(),
         () => GlobalErrorCount,
         _localizationService,
-        reason => AsyncEventGuard.Run(() => ExpandRightPanelAsync(reason), nameof(ExpandRightPanelAsync)));
+        reason => AsyncEventGuard.Run(() => ExpandRightPanelAsync(reason), nameof(ExpandRightPanelAsync)),
+        _chatService,
+        _configService,
+        _logger);
 
     private void OnRightPaneSurfaceVisibilityChanged(object? sender, EventArgs e)
     {

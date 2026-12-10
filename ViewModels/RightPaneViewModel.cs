@@ -23,7 +23,8 @@ public enum RightPaneTabKind
     Review,
     FileEditor,
     Terminal,
-    Logs
+    Logs,
+    SideChat
 }
 
 public sealed partial class SessionArtifactViewModel : ViewModelBase
@@ -202,6 +203,7 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
     public const string ReviewTabId = "builtin:review";
     public const string TerminalTabId = "builtin:terminal";
     public const string LogsTabId = "builtin:logs";
+    public const string SideChatTabId = "builtin:side-chat";
     private const int DefaultVisibleArtifactsLimit = 8;
 
     private readonly WorkspaceWorkbenchViewModel? _workbench;
@@ -214,6 +216,7 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
     private readonly Func<int> _getErrorCount;
     private readonly ILocalizationService? _localization;
     private readonly Action<string> _requestExpandRightPanel;
+    private readonly SideChatViewModel _sideChat;
 
     private readonly List<SessionArtifactItem> _allArtifacts = new();
     private MainConversationViewModel? _observedConversation;
@@ -230,7 +233,10 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
         Func<string?> getKnowledgeBaseDirectory,
         Func<int> getErrorCount,
         ILocalizationService? localization,
-        Action<string> requestExpandRightPanel)
+        Action<string> requestExpandRightPanel,
+        IChatService? chatService = null,
+        IConfigService? configService = null,
+        Serilog.ILogger? logger = null)
     {
         _workbench = workbench;
         _browser = browser;
@@ -242,6 +248,8 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
         _getErrorCount = getErrorCount;
         _localization = localization;
         _requestExpandRightPanel = requestExpandRightPanel;
+        _sideChat = new SideChatViewModel(chatService, configService, localization, getActiveConversation, logger);
+        _sideChat.StateChanged += OnSideChatStateChanged;
 
         if (_workbench != null)
         {
@@ -275,6 +283,7 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
     public WorkspaceWorkbenchViewModel? Workbench => _workbench;
     public EmbeddedBrowserViewModel? Browser => _browser;
     public TerminalPanelViewModel Terminal => _terminal;
+    public SideChatViewModel SideChat => _sideChat;
 
     [ObservableProperty] private RightPaneTabItemViewModel? _activeTab;
     [ObservableProperty] private bool _isLauncherActive = true;
@@ -291,7 +300,12 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
     public bool ShowWorkbenchContent => ShowFilesContent || ShowReviewContent || ShowEditorContent;
     public bool ShowTerminalContent => !ShowLauncherContent && ActiveTab?.Kind == RightPaneTabKind.Terminal;
     public bool ShowLogsContent => !ShowLauncherContent && ActiveTab?.Kind == RightPaneTabKind.Logs;
+    public bool ShowSideChatContent => !ShowLauncherContent && ActiveTab?.Kind == RightPaneTabKind.SideChat;
     public bool IsOfficePreviewActive => ShowEditorContent && ActiveTab?.EditorTab?.Mode == WorkspaceEditorMode.Office;
+
+    public int SideChatMessageCount => _sideChat.MessageCount;
+    public bool HasSideChatMessages => _sideChat.HasMessages;
+    public bool IsSideChatSending => _sideChat.IsSending;
 
     public bool HasWorkspace => _workbench?.HasWorkspace == true;
     public bool HasGitRepository => _workbench?.HasGitRepository == true;
@@ -356,6 +370,7 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(ShowWorkbenchContent));
         OnPropertyChanged(nameof(ShowTerminalContent));
         OnPropertyChanged(nameof(ShowLogsContent));
+        OnPropertyChanged(nameof(ShowSideChatContent));
         OnPropertyChanged(nameof(IsOfficePreviewActive));
         SurfaceVisibilityChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -490,9 +505,19 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
     }
 
     [RelayCommand]
-    public void OpenSideQuestionPlaceholder()
+    public void OpenSideChatTab()
     {
-        LauncherNotice = L("RightPane.Launcher.SideQuestionNotice", "Side Question is coming soon.");
+        LauncherNotice = null;
+        _requestExpandRightPanel("open side chat tab");
+        var tab = EnsureSingletonTab(
+            SideChatTabId,
+            RightPaneTabKind.SideChat,
+            L("RightPane.Launcher.SideQuestion", "Side Question"),
+            "AthenaIconConversationAdd",
+            L("RightPane.SideChat.Header", "Side Question"));
+        UpdateSideChatTabBadge(tab);
+        SelectTab(tab);
+        _sideChat.RequestInputFocus();
     }
 
     [RelayCommand]
@@ -540,6 +565,10 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
         else if (tab.Kind == RightPaneTabKind.Terminal)
         {
             _ = _terminal.EnsureTerminalAsync();
+        }
+        else if (tab.Kind == RightPaneTabKind.SideChat)
+        {
+            _sideChat.RequestInputFocus();
         }
     }
 
@@ -600,6 +629,11 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
             _workbench.ClearReviewDiffCommand.Execute(null);
         }
 
+        if (tab.Kind == RightPaneTabKind.SideChat)
+        {
+            _sideChat.OnTabClosed();
+        }
+
         RemoveUnifiedTabIfPresent(tab, index);
     }
 
@@ -646,6 +680,7 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
     {
         if (ReferenceEquals(_observedConversation, conversation))
         {
+            _sideChat.AttachConversation(conversation);
             RefreshArtifacts();
             return;
         }
@@ -665,6 +700,7 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
             _observedConversation.PropertyChanged += OnConversationPropertyChanged;
         }
 
+        _sideChat.AttachConversation(conversation);
         RefreshArtifacts();
     }
 
@@ -717,7 +753,12 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
 
     private void OnConversationMessagesChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        Dispatcher.UIThread.Post(RefreshArtifacts, DispatcherPriority.Background);
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_disposed) return;
+            _sideChat.NotifyMainConversationChanged();
+            RefreshArtifacts();
+        }, DispatcherPriority.Background);
     }
 
     private void OnConversationPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -725,6 +766,7 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
         if (e.PropertyName == nameof(MainConversationViewModel.IsSending)
             && _observedConversation?.IsSending == false)
         {
+            _sideChat.NotifyMainConversationChanged();
             RefreshArtifacts();
         }
     }
@@ -1099,6 +1141,10 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
                         tab.Title = L("RightPane.Launcher.Logs", "System Logs");
                         tab.ToolTipText = L("Logs.Header", "System Logs");
                         break;
+                    case RightPaneTabKind.SideChat:
+                        tab.Title = L("RightPane.Launcher.SideQuestion", "Side Question");
+                        tab.ToolTipText = L("RightPane.SideChat.Header", "Side Question");
+                        break;
                 }
             }
             OnPropertyChanged(nameof(WorkspaceSubtitle));
@@ -1120,6 +1166,23 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
         var errors = _getErrorCount();
         tab.BadgeText = errors > 0 ? errors.ToString() : string.Empty;
         tab.IsErrorBadge = errors > 0;
+    }
+
+    private void OnSideChatStateChanged(object? sender, EventArgs e)
+    {
+        if (_disposed) return;
+        OnPropertyChanged(nameof(SideChatMessageCount));
+        OnPropertyChanged(nameof(HasSideChatMessages));
+        OnPropertyChanged(nameof(IsSideChatSending));
+        var sideTab = Tabs.FirstOrDefault(t => t.Id == SideChatTabId);
+        if (sideTab != null) UpdateSideChatTabBadge(sideTab);
+    }
+
+    private void UpdateSideChatTabBadge(RightPaneTabItemViewModel tab)
+    {
+        var count = _sideChat.MessageCount;
+        tab.BadgeText = _sideChat.IsSending ? "…" : count > 0 ? count.ToString() : string.Empty;
+        tab.IsErrorBadge = false;
     }
 
     private string ResolveFilesTabTitle() =>
@@ -1160,6 +1223,8 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
         if (ActiveTab?.EditorTab != null)
             ActiveTab.EditorTab.PropertyChanged -= OnActiveEditorTabPropertyChanged;
         Tabs.CollectionChanged -= OnUnifiedTabsChanged;
+        _sideChat.StateChanged -= OnSideChatStateChanged;
+        _sideChat.Dispose();
         foreach (var tab in Tabs) tab.Dispose();
     }
 }

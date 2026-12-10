@@ -146,6 +146,21 @@ public static class PromptTemplates
         "The previous turn's read-only mode (/plan, /ask, or /review) has ended. Normal execution tools are active again for this turn.";
 
     /// <summary>
+    /// 侧边询问（Side Chat）模式指令：仅附着在侧边对话首条用户消息的 TurnWireAppendices 上，
+    /// 保持顶部 SystemChatMessage 与 tools 声明与主对话完全一致以命中 Prompt Cache，同时约束模型只做只读探索。
+    /// </summary>
+    public const string SideChatModeDirective = """
+        # Side Chat Mode (Read-Only Exploration, Isolated From Main Conversation)
+
+        The user opened an ephemeral Side Chat panel branched from a snapshot of the main conversation to ask side questions without interrupting or polluting the main thread.
+
+        Rules:
+        - **Stay focused on the side question**: Do not continue, alter, or take over unfinished tasks from the main conversation. Answer the user's side question directly and concisely.
+        - **Read-only project exploration is allowed**: When needed to verify facts, inspect code, check configuration, search directories, inspect local Office documents, or recall memory, freely use local read-only exploration tools (`read_system_file`, `list_system_directory`, `search_in_directory`, `search_in_file`, `get_file_info`, `recall_from_memory`, `get_document_outline` for local formats, `web_search`, `activate_skill`, `read_skill_resource`, and read-only `inspect_*`/`validate_*` via `invoke_tool`). Cite real files using clickable `file://` links.
+        - **Strict no-side-effect boundary**: Write, edit, delete, file copy/move, terminal commands (`execute_terminal_command`), `ask_user`, `execute_program`, sub-agents, computer control, external MCP calls, and remote document uploads are hard-blocked at runtime and must not be called. If the user needs code/file changes, explain the answer here and suggest applying the change in the main conversation.
+        """;
+
+    /// <summary>
     /// 构造显式指定 Agent Skills 的系统短引导指令（零提权：绝不把不可信 SKILL.md 原文放进 System Prompt）。
     /// </summary>
     public static string? BuildExplicitSkillsDirective(IReadOnlyList<string>? skillNames)

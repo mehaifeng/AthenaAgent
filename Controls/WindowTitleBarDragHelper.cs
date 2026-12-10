@@ -124,14 +124,19 @@ internal sealed class WindowTitleBarDragHelper : IDisposable
         var window = ResolveWindow();
         if (window == null) return;
         if (!e.GetCurrentPoint(_host).Properties.IsLeftButtonPressed) return;
-        if (IsInteractiveSource(e.Source)) return;
+        if (IsInteractiveSource(e.Source))
+        {
+            _lastBlankPressTicks = 0;
+            return;
+        }
 
         var now = Environment.TickCount64;
         var pos = e.GetPosition(window);
-        var isDoubleClick = e.ClickCount == 2
-            || (_lastBlankPressTicks > 0
-                && now - _lastBlankPressTicks <= DoubleClickWindowMs
-                && Distance(pos, _lastBlankPressPoint) <= DoubleClickDistanceDip);
+        // 两次点击都必须落在空白拖拽区，避免第 1 次点击交互按钮（如 '+' 导致标签收窄移位）后，
+        // 第 2 次点击落在刚露出的空白区且携带 OS ClickCount==2 而误触发最大化。
+        var isDoubleClick = _lastBlankPressTicks > 0
+            && Distance(pos, _lastBlankPressPoint) <= DoubleClickDistanceDip
+            && (e.ClickCount == 2 || now - _lastBlankPressTicks <= DoubleClickWindowMs);
 
         if (isDoubleClick)
         {

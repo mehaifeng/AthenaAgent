@@ -108,6 +108,8 @@
     <Compile Include="../Services/Functions/SubAgentFunctions.cs" Link="Source/Services/Functions/SubAgentFunctions.cs" />
     <Compile Include="../Models/KnowledgeMaintenanceModels.cs" Link="Source/Models/KnowledgeMaintenanceModels.cs" />
     <Compile Include="../Models/RawContextEntry.cs" Link="Source/Models/RawContextEntry.cs" />
+    <Compile Include="../Models/SideChat/SideChatModels.cs" Link="Source/Models/SideChat/SideChatModels.cs" />
+    <Compile Include="../Services/SideChat/SideChatSnapshotBuilder.cs" Link="Source/Services/SideChat/SideChatSnapshotBuilder.cs" />
     <Compile Include="../Services/Interfaces/IChatService.cs" Link="Source/Services/Interfaces/IChatService.cs" />
     <Compile Include="../Services/AgentLoop/*.cs" Link="Source/Services/AgentLoop/%(Filename)%(Extension)" />
     <Compile Include="../Services/KnowledgeBaseMaintenanceRunner.cs" Link="Source/Services/KnowledgeBaseMaintenanceRunner.cs" />

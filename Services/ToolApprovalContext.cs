@@ -36,7 +36,9 @@ public static class ToolApprovalContext
         /// </summary>
         Trusted,
         /// <summary>定时触发的回合，其指令来自调度器。</summary>
-        Scheduled
+        Scheduled,
+        /// <summary>右侧边栏「侧边询问」只读探索会话：不弹窗，白名单只读工具免审批直通，其余一律硬拒。</summary>
+        SideChat
     }
 
     private sealed record State(ExecutionMode Mode, string? UserTask, string? WorkspaceDirectory,
@@ -107,6 +109,10 @@ public static class ToolApprovalContext
 
     public static IDisposable EnterScheduled(string instruction, string? workspaceDirectory) =>
         Enter(new(ExecutionMode.Scheduled, null, workspaceDirectory, instruction));
+
+    /// <summary>进入侧边询问只读探索作用域：禁止交互审批与澄清弹窗，强制只读探索边界。</summary>
+    public static IDisposable EnterSideChat(string? delegatedTask = null, string? workspaceDirectory = null) =>
+        Enter(new(ExecutionMode.SideChat, delegatedTask, workspaceDirectory, IsReadOnlyTurn: true));
 
     public static IDisposable EnterTrusted(TrustedRoutineGrant grant)
     {

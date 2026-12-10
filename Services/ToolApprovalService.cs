@@ -101,6 +101,33 @@ public class ToolApprovalService : IToolApprovalService
             return interactionDecision;
         }
 
+        // 侧边询问（Side Chat）硬边界：优先级高于所有全局审批模式（Off / Balanced / Strict / Automatic）。
+        // - 白名单内的只读探索工具免审批直接放行（仍受 FileSystemService 读黑名单与路径安全约束）；
+        // - 非只读工具、ask_user、PTC、终端命令与外部 MCP 一律结构性硬拒绝，且绝不向主对话弹审批窗。
+        if (execMode == ToolApprovalContext.ExecutionMode.SideChat)
+        {
+            barrier?.MarkNoPromptNeeded();
+            if (cancellationToken.IsCancellationRequested)
+            {
+                var cancelled = ToolApprovalDecision.Cancelled(CancelReason(barrier, "本轮已取消"));
+                Audit(functionName, ToolRisk.ReadOnly, execMode, cancelled);
+                return cancelled;
+            }
+            if (!ToolRiskClassifier.IsAllowedInSideChat(functionName, argumentsJson))
+            {
+                var (blockedRisk, _) = ToolRiskClassifier.Classify(
+                    functionName, argumentsJson, SensitiveLocations.From(config.FileSystemPolicy, _configService.ConfigFilePath));
+                var sideChatDenial = ToolApprovalDecision.Deny(
+                    $"当前处于侧边询问只读探索模式，已结构性禁止调用非只读工具 '{functionName}'。请仅使用只读探索工具回答问题，或建议用户在主对话中执行修改操作。");
+                Audit(functionName, blockedRisk, execMode, sideChatDenial);
+                return sideChatDenial;
+            }
+
+            var sideChatAllow = ToolApprovalDecision.AllowOnce("侧边询问只读探索工具：免审批直接放行");
+            Audit(functionName, ToolRisk.ReadOnly, execMode, sideChatAllow);
+            return sideChatAllow;
+        }
+
         // 只读回合硬闸门（/plan、/ask、/review）：优先级高于 Automatic 与 Off（Allow all）。
         // 即使全局允许或自动审批，只读回合内也结构性禁止一切写入、删除、终端命令、外部写 MCP 与子代理派发。
         if (ToolApprovalContext.CurrentIsReadOnlyTurn

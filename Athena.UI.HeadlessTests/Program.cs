@@ -262,6 +262,11 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "agent-loop")
     AgentLoopHeadlessTests.Run();
     Environment.Exit(0);
 }
+if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "side-chat")
+{
+    SideChatHeadlessTests.Run();
+    Environment.Exit(0);
+}
 if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "computer-use")
 {
     TestComputerUseToolPolicy();
@@ -416,6 +421,7 @@ TestDesktopPerformance();
 TestConversationSwitchScrollsToBottom();
 TestRightPanelAutoExpand();
 TestRightPaneArtifactsAndReviewInlineDiff();
+SideChatHeadlessTests.Run();
 GtkWebViewFocusBridgeTests.Run();
 TestGameModeSwitchAndFailures();
 TestGameModeCityLifecycle();
@@ -1024,10 +1030,14 @@ partial class Program
         Dispatcher.UIThread.RunJobs();
         if (!launcherView.IsEffectivelyVisible || !openLauncherButton.Classes.Contains("active"))
             throw new InvalidOperationException("Clicking '+' must display RightPaneLauncherView and highlight the '+' button.");
-        mainViewModel.RightPane.OpenSideQuestionPlaceholderCommand.Execute(null);
+        mainViewModel.RightPane.OpenSideChatTabCommand.Execute(null);
         Dispatcher.UIThread.RunJobs();
-        if (string.IsNullOrWhiteSpace(mainViewModel.RightPane.LauncherNotice))
-            throw new InvalidOperationException("Clicking Side Question placeholder must show a coming-soon notice.");
+        var sideChatPane = window.FindControl<SideChatView>("RightSideChatPane")
+                           ?? throw new InvalidOperationException("RightSideChatPane was not created.");
+        if (!mainViewModel.RightPane.ShowSideChatContent || !sideChatPane.IsEffectivelyVisible)
+            throw new InvalidOperationException("Clicking Side Question entry must open the unified SideChat tab and display SideChatView.");
+        openLauncherButton.Command!.Execute(null);
+        Dispatcher.UIThread.RunJobs();
         PumpForCompletion(mainViewModel.RightPane.SetSearchEngineCommand.ExecuteAsync("Google"), "switching launcher search engine to Google");
         if (mainViewModel.Config!.EmbeddedBrowser.SearchEngine != BrowserSearchEngine.Google)
             throw new InvalidOperationException("Launcher quick engine switcher must persist BrowserSearchEngine.Google.");
@@ -1099,6 +1109,13 @@ partial class Program
                                ?? throw new InvalidOperationException("TitleBarCloseButton was not found.");
         var titleBarMaxIcon = window.FindControl<PathIcon>("TitleBarMaximizeIcon")!;
         var titleBarRestoreIcon = window.FindControl<PathIcon>("TitleBarRestoreIcon")!;
+        try
+        {
+        // 先显式切到 Windows/Linux 布局校验自绘三键，避免在 macOS 宿主上跑无头套件时因隐藏自绘三键而误报；
+        // 连泵两轮让 TopRightChromeCluster.SizeChanged 回写的 RightHeaderReservedMargin 完成二次排版。
+        window.IsMacOSLayoutOverride = false;
+        Dispatcher.UIThread.RunJobs();
+        Dispatcher.UIThread.RunJobs();
         foreach (var (zoneName, zoneBar) in new[] { ("LeftTitleBar", leftTitleBar), ("CenterTitleBar", centerTitleBar), ("RightTitleBar", rightTitleBar) })
         {
             if (!zoneBar.IsEffectivelyVisible || Math.Abs(zoneBar.Bounds.Height - Athena.UI.Controls.AppTitleBar.StandardHeight) > 0.5)
@@ -1164,10 +1181,12 @@ partial class Program
         window.WindowState = WindowState.Normal;
         Dispatcher.UIThread.RunJobs();
         // 双击交互按钮不得触发最大化。
-        var plusCenterPt = new Point(plusRect.Center.X, plusRect.Center.Y);
+        var freshPlusRect = new Rect(openLauncherButton.TranslatePoint(default, window)!.Value, openLauncherButton.Bounds.Size);
+        var plusCenterPt = new Point(freshPlusRect.Center.X, freshPlusRect.Center.Y);
+        var plusHit = window.InputHitTest(plusCenterPt);
         DoubleClickWindowPoint(plusCenterPt);
         if (window.WindowState != WindowState.Normal)
-            throw new InvalidOperationException("Double-clicking the interactive '+' button must NOT maximize the window.");
+            throw new InvalidOperationException($"Double-clicking the interactive '+' button must NOT maximize the window (state={window.WindowState}, rect={freshPlusRect}, hit={plusHit?.GetType().Name}/{(plusHit as Control)?.Name}).");
 
         // 标题栏主题色与配色方案切换校验（主窗体罩层 + 次级窗体 AppTitleBar）。
         var savedScheme = App.CurrentColorScheme;
@@ -1194,17 +1213,30 @@ partial class Program
             Application.Current.RequestedThemeVariant = savedTheme;
             Dispatcher.UIThread.RunJobs();
         }
-        // macOS 布局校验：隐藏右侧自绘按钮，保留系统默认标题栏高度（-1）并在最左端预留红绿灯避让区。
-        try
-        {
+        // macOS 布局校验：隐藏右侧自绘按钮，保留系统默认扩展标题栏高度（-1）并在最左端预留红绿灯避让区，
+        // 同时主窗口三栏集成标题栏通过统一紧凑工具栏（unifiedCompact）保持 >= 38px 高度，不退化回 28px/32px。
             window.IsMacOSLayoutOverride = true;
             Dispatcher.UIThread.RunJobs();
             var captionPanel = window.FindControl<StackPanel>("TitleBarCaptionButtons")!;
             var leftContentGrid = window.FindControl<Grid>("LeftTitleBarContentGrid")!;
             if (captionPanel.IsVisible
                 || Math.Abs(window.ExtendClientAreaTitleBarHeightHint - (-1)) > 0.01
-                || leftContentGrid.Margin.Left < 70)
-                throw new InvalidOperationException("MainWindow macOS layout must hide right caption buttons, use native titlebar height (-1), and reserve traffic-light clearance.");
+                || leftContentGrid.Margin.Left < 70
+                || window.TitleBarHeight < Athena.UI.Controls.AppTitleBar.StandardHeight - 0.5)
+                throw new InvalidOperationException($"MainWindow macOS layout must hide right caption buttons, use native titlebar height (-1), reserve traffic-light clearance, and stay >= {Athena.UI.Controls.AppTitleBar.StandardHeight}px (got {window.TitleBarHeight:F1}px).");
+            foreach (var (zoneName, zoneBar) in new[] { ("LeftTitleBar", leftTitleBar), ("CenterTitleBar", centerTitleBar), ("RightTitleBar", rightTitleBar) })
+            {
+                if (Math.Abs(zoneBar.Bounds.Height - window.TitleBarHeight) > 0.5)
+                    throw new InvalidOperationException($"{zoneName} on macOS must track MainWindow.TitleBarHeight ({window.TitleBarHeight:F1}px), got {zoneBar.Bounds.Height:F1}px.");
+            }
+            if (Math.Abs(Athena.UI.Services.Platform.MacWindowTitleBar.ResolveMainWindowHeight(false, WindowState.Normal, 0) - Athena.UI.Controls.AppTitleBar.StandardHeight) > 0.01
+                || Math.Abs(Athena.UI.Services.Platform.MacWindowTitleBar.ResolveMainWindowHeight(true, WindowState.Normal, 0) - Athena.UI.Controls.AppTitleBar.StandardHeight) > 0.01
+                || Math.Abs(Athena.UI.Services.Platform.MacWindowTitleBar.ResolveMainWindowHeight(true, WindowState.Normal, 28) - Athena.UI.Controls.AppTitleBar.StandardHeight) > 0.01
+                || Math.Abs(Athena.UI.Services.Platform.MacWindowTitleBar.ResolveMainWindowHeight(true, WindowState.Normal, 32) - Athena.UI.Controls.AppTitleBar.StandardHeight) > 0.01
+                || Math.Abs(Athena.UI.Services.Platform.MacWindowTitleBar.ResolveMainWindowHeight(true, WindowState.Normal, 38) - 38) > 0.01
+                || Math.Abs(Athena.UI.Services.Platform.MacWindowTitleBar.ResolveMainWindowHeight(true, WindowState.Normal, 40) - 40) > 0.01
+                || Math.Abs(Athena.UI.Services.Platform.MacWindowTitleBar.ResolveMainWindowHeight(true, WindowState.FullScreen, 32) - Athena.UI.Controls.AppTitleBar.StandardHeight) > 0.01)
+                throw new InvalidOperationException("MacWindowTitleBar.ResolveMainWindowHeight must floor macOS main title bar at 38px and follow taller native unifiedCompact metrics (e.g. 40px on macOS 26+).");
         }
         finally
         {
@@ -1218,6 +1250,8 @@ partial class Program
             Dispatcher.UIThread.RunJobs();
             var dialogFrame = secondary.FindControl<Border>("WindowFrameBorder")!;
             var dialogBar = secondary.GetVisualDescendants().OfType<Athena.UI.Controls.AppTitleBar>().Single();
+            dialogBar.IsMacOSLayoutOverride = false;
+            Dispatcher.UIThread.RunJobs();
             if (dialogFrame.CornerRadius != new CornerRadius(5)
                 || !dialogBar.IsEffectivelyVisible
                 || Math.Abs(dialogBar.Bounds.Height - Athena.UI.Controls.AppTitleBar.StandardHeight) > 0.5
@@ -16605,6 +16639,22 @@ class HeadlessChatService : IChatService
         ExecutionTimelineCollector? executionTimeline = null,
         ChatTurnSteerHooks? steerHooks = null,
         Action<bool>? onBackgroundJobWaitChanged = null)
+    {
+        StreamCallCount++;
+        await Task.CompletedTask;
+        yield break;
+    }
+
+    public virtual async IAsyncEnumerable<string> StreamSideChatAsync(
+        string userMessage,
+        ConversationContext sideContext,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default,
+        Action<ChatMessage>? onMessageAdded = null,
+        Action<string>? onToolCallArgumentsStreaming = null,
+        Action<string>? onReasoningDelta = null,
+        Action<ChatTurnFailure>? onProviderError = null,
+        Action<ProviderRetryNotice>? onProviderRetry = null,
+        bool addToContext = true)
     {
         StreamCallCount++;
         await Task.CompletedTask;

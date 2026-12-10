@@ -11,11 +11,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using Athena.UI.Models;
 using Athena.UI.Models.Composer;
+using Athena.UI.Models.SideChat;
 using Athena.UI.Services.Composer;
 using Athena.UI.Services.Context;
 using Athena.UI.Services.ExecutionTimeline;
 using Athena.UI.Services.Interfaces;
 using Athena.UI.Services.Mcp;
+using Athena.UI.Services.SideChat;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Serilog;
@@ -3896,6 +3898,64 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         _currentContext.PostCompactionMeasurePending = _postCompactionMeasurePending;
         _currentContext.PostClearingMeasurePending = _postClearingMeasurePending;
         _currentContext.CompactionDueAfterClearing = _compactionDueAfterClearing;
+    }
+
+    /// <summary>
+    /// 为右侧「侧边询问」采集当前主对话的只读协议安全快照（必须在 UI 线程调用）。
+    /// 不修改 <see cref="_currentContext"/>，不触碰持久化修订号，也不影响正在运行的主对话。
+    /// </summary>
+    internal SideChatBaseSnapshot CaptureSideChatSnapshot()
+    {
+        var projectedMessages = BuildSideChatMessageProjection();
+        var source = new SideChatSnapshotSource(
+            ConversationId: _conversationId,
+            Revision: _revision,
+            Summary: string.IsNullOrEmpty(_activeContextSummary) ? null : _activeContextSummary,
+            WorkspaceId: _currentContext.WorkspaceId,
+            WorkspaceDirectoryPath: _currentContext.WorkspaceDirectoryPath,
+            WorkspaceKnowledgeFilePath: _currentContext.WorkspaceKnowledgeFilePath,
+            WorkspaceKnowledgeState: _workspaceKnowledgeState,
+            ScheduledInstruction: _currentContext.ScheduledInstruction,
+            ClearedToolResultIds: _clearedToolResultIds,
+            TurnWireAppendices: _turnWireAppendices,
+            Messages: projectedMessages);
+        return SideChatSnapshotBuilder.BuildProtocolSafeSnapshot(source);
+    }
+
+    /// <summary>计算当前主对话已闭合边界进度指纹，供侧边询问检测是否需要提示“主对话已更新”。</summary>
+    internal (long Revision, int CompletedCount, string? LastCompletedId) GetSideChatProgressFingerprint()
+        => SideChatSnapshotBuilder.ComputeProgressFingerprint(_revision, BuildSideChatMessageProjection());
+
+    /// <summary>将侧边询问的结论插入主对话输入框（不自动发送，保留用户既有草稿）。</summary>
+    internal void InsertTextFromSideChat(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        var trimmed = text.Trim();
+        InputText = string.IsNullOrWhiteSpace(InputText)
+            ? trimmed
+            : InputText.TrimEnd() + "\n\n" + trimmed;
+    }
+
+    private List<SideChatSnapshotMessage> BuildSideChatMessageProjection()
+    {
+        var list = new List<SideChatSnapshotMessage>(Messages.Count);
+        foreach (var msg in Messages)
+        {
+            list.Add(new SideChatSnapshotMessage(
+                Id: msg.Id,
+                Role: msg.Role,
+                Content: msg.Content,
+                Timestamp: msg.Timestamp,
+                ToolCallsJson: msg.ToolCallsJson,
+                ReasoningContent: msg.ReasoningContent,
+                ToolCallId: msg.ToolCallId,
+                OutputAudioReferenceId: msg.OutputAudioReferenceId,
+                Attachments: msg.Attachments,
+                IsHidden: msg.IsHidden,
+                IsCompressed: msg.IsCompressed,
+                IsInFlight: msg.IsStreaming || msg.IsLoading));
+        }
+        return list;
     }
 
     private async Task ReconcileImageGenerationSessionAsync()

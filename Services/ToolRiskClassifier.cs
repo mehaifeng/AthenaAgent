@@ -100,6 +100,34 @@ public static class ToolRiskClassifier
         return ReadOnlyTools.Contains(functionName);
     }
 
+    /// <summary>
+    /// 判定工具是否属于「侧边询问（Side Chat）」允许执行的严格只读项目探索集合。
+    /// 在只读回合集合基础上进一步结构性排除 <c>ask_user</c>（禁止抢占主对话澄清卡片）、
+    /// <c>execute_program</c>（PTC）与阻塞式 <c>manage_background_jobs(action="wait")</c>；
+    /// 审批闸门对该集合内工具全模式免审批直通，对集合外一切工具全模式硬拒绝。
+    /// </summary>
+    public static bool IsAllowedInSideChat(string functionName, string? argumentsJson = null)
+    {
+        if (string.IsNullOrEmpty(functionName)) return false;
+        if (IsUserInteractionChannel(functionName)) return false;
+        if (string.Equals(functionName, "execute_program", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (string.Equals(functionName, ToolCatalogFunctions.InvokeToolName, StringComparison.OrdinalIgnoreCase))
+        {
+            if (argumentsJson is null) return true;
+            if (!ToolCatalogFunctions.TryUnwrapInvokeTool(argumentsJson, out var targetName, out var innerArgs, out _, out _))
+                return false;
+            if (ToolCatalogFunctions.IsForbiddenInvokeTarget(targetName) || ToolCatalogFunctions.IsMcpToolName(targetName))
+                return false;
+            return IsAllowedInSideChat(targetName, innerArgs);
+        }
+        if (string.Equals(functionName, "manage_background_jobs", StringComparison.OrdinalIgnoreCase))
+            return argumentsJson is null || IsNonBlockingReadOnlyBackgroundJobAction(argumentsJson);
+        if (string.Equals(functionName, "get_document_outline", StringComparison.OrdinalIgnoreCase))
+            return argumentsJson is null || !OutlineRequiresRemoteUpload(argumentsJson);
+        return ReadOnlyTools.Contains(functionName);
+    }
+
     // 写本地状态 / 外部副作用 / 花钱：默认每次询问。
     private static readonly HashSet<string> SensitiveTools = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -221,6 +249,23 @@ public static class ToolRiskClassifier
         catch
         {
             // 非法 JSON 参数按 fail-safe 敏感处理。
+            return false;
+        }
+    }
+
+    internal static bool IsNonBlockingReadOnlyBackgroundJobAction(string? argumentsJson)
+    {
+        if (string.IsNullOrWhiteSpace(argumentsJson)) return false;
+        try
+        {
+            if (JsonNode.Parse(argumentsJson) is not JsonObject obj) return false;
+            var action = obj["action"]?.GetValue<string>()?.Trim();
+            return action != null && (action.Equals("list", StringComparison.OrdinalIgnoreCase)
+                                      || action.Equals("status", StringComparison.OrdinalIgnoreCase));
+        }
+        catch
+        {
+            // 非法 JSON 参数按 fail-safe 拒绝。
             return false;
         }
     }

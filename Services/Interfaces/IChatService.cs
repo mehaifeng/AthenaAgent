@@ -94,6 +94,23 @@ public interface IChatService
         Action<bool>? onBackgroundJobWaitChanged = null);
 
     /// <summary>
+    /// 流式发送「侧边询问（Side Chat）」消息：复用主对话同款模型、静态系统提示词、工具声明与
+    /// Prompt Cache 前缀，但强制在 <see cref="ToolApprovalContext.ExecutionMode.SideChat"/> 作用域下执行——
+    /// 白名单只读探索工具全模式免审批放行，其余写入/终端/ask_user/PTC/外部 MCP 一律硬拒绝，
+    /// 且绝不污染主对话的 TokenService、锚点账本、压缩检查点或存档。
+    /// </summary>
+    IAsyncEnumerable<string> StreamSideChatAsync(
+        string userMessage,
+        ConversationContext sideContext,
+        CancellationToken cancellationToken = default,
+        Action<ChatMessage>? onMessageAdded = null,
+        Action<string>? onToolCallArgumentsStreaming = null,
+        Action<string>? onReasoningDelta = null,
+        Action<ChatTurnFailure>? onProviderError = null,
+        Action<ProviderRetryNotice>? onProviderRetry = null,
+        bool addToContext = true);
+
+    /// <summary>
     /// 测试 API 连接
     /// </summary>
     /// <returns>是否连接成功</returns>

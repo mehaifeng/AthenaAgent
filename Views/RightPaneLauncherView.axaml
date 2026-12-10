@@ -245,21 +245,22 @@
 
                 <Button x:Name="LauncherSideQuestionButton"
                         Classes="launcher-entry"
-                        Command="{Binding OpenSideQuestionPlaceholderCommand}">
+                        Command="{Binding OpenSideChatTabCommand}">
                     <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
                         <PathIcon Grid.Column="0" Width="15" Height="15"
                                   VerticalAlignment="Center"
                                   Data="{StaticResource AthenaIconConversationAdd}"
-                                  Foreground="{DynamicResource App.IconMutedForeground}"/>
+                                  Foreground="{DynamicResource App.IconForeground}"/>
                         <TextBlock Grid.Column="1"
                                    Text="{loc:Loc RightPane.Launcher.SideQuestion}"
                                    FontSize="{DynamicResource App.FontSize.Body}"
-                                   Foreground="{DynamicResource App.TextSecondary}"
+                                   Foreground="{DynamicResource App.TextPrimary}"
                                    VerticalAlignment="Center"/>
-                        <Border Grid.Column="2" CornerRadius="8" Padding="6,1" Background="{DynamicResource SemiGrey1}">
-                            <TextBlock Text="{loc:Loc RightPane.Launcher.ComingSoon}"
-                                       FontSize="{DynamicResource App.FontSize.Micro}"
-                                       Foreground="{DynamicResource App.TextMuted}"/>
+                        <Border Grid.Column="2" CornerRadius="8" Padding="6,1" Background="{DynamicResource SemiGrey1}"
+                                IsVisible="{Binding HasSideChatMessages}">
+                            <TextBlock Text="{Binding SideChatMessageCount}"
+                                       FontSize="{DynamicResource App.FontSize.Caption}"
+                                       Foreground="{DynamicResource App.TextSecondary}"/>
                         </Border>
                     </Grid>
                 </Button>

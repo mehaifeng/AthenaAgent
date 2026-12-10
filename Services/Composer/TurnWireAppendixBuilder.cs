@@ -25,6 +25,8 @@ public static class TurnWireAppendixBuilder
     public const string ExplicitSkillsCloseTag = "</explicit_skills>";
     public const string WorkspaceKnowledgeUpdatedOpenTag = "<workspace_knowledge_updated>";
     public const string WorkspaceKnowledgeUpdatedCloseTag = "</workspace_knowledge_updated>";
+    public const string SideChatModeOpenTag = "<side_chat_mode scope=\"side_chat_session\">";
+    public const string SideChatModeCloseTag = "</side_chat_mode>";
 
     /// <summary>按稳定顺序拼装本回合目标 user 消息的请求侧附录；全部为空时返回 null。</summary>
     public static string? Build(
@@ -77,6 +79,10 @@ public static class TurnWireAppendixBuilder
     public static bool HasReadOnlyTurnMode(string? appendix)
         => !string.IsNullOrEmpty(appendix)
            && appendix.Contains(TurnModeOpenTag, StringComparison.Ordinal);
+
+    /// <summary>构造附着在侧边询问首条用户消息尾部的只读探索模式附录（不改动顶部 System Prompt）。</summary>
+    public static string BuildSideChatDirective()
+        => $"{SideChatModeOpenTag}\n{PromptTemplates.SideChatModeDirective.Trim()}\n{SideChatModeCloseTag}";
 
     /// <summary>仅保留仍存在于会话消息列表中的条目（回退/分叉截掉的消息随之一并清理）。</summary>
     public static Dictionary<string, string> Prune(
