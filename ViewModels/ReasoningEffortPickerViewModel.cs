@@ -130,14 +130,8 @@ public sealed partial class ReasoningEffortPickerViewModel : ObservableObject
         }
     }
 
-    private string FormatLabel(ReasoningEffort value, ReasoningEffort? defaultEffort)
-    {
-        if (value != ReasoningEffort.Auto)
-            return _getString($"ProviderModels.ReasoningEffort.{value}", value.ToString());
-        return defaultEffort is { } known
-            ? string.Format(_getString("Chat.ReasoningEffort.Default", "Default ({0})"), known.ToString().ToLowerInvariant())
-            : _getString("Chat.ReasoningEffort.DefaultUnknown", "Default");
-    }
+    private static string FormatLabel(ReasoningEffort value, ReasoningEffort? defaultEffort) =>
+        ReasoningEffortDisplay.FormatComposerOption(value, defaultEffort);
 
     private static bool IsMainModel(AppConfig? config, ResolvedModelMetadata metadata) =>
         config != null

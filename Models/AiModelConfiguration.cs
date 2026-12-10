@@ -119,6 +119,37 @@ public enum ReasoningEffort
     Max
 }
 
+/// <summary>
+/// 思考强度档位固定使用英文显示，不进入多语言资源，与各模型端点及 OpenRouter 目录命名保持一致。
+/// </summary>
+public static class ReasoningEffortDisplay
+{
+    public const string InheritLabel = "Model default";
+    public const string DefaultUnknownLabel = "Default";
+
+    public static string Format(ReasoningEffort effort) => effort switch
+    {
+        ReasoningEffort.Auto => "Auto",
+        ReasoningEffort.None => "None",
+        ReasoningEffort.Minimal => "Minimal",
+        ReasoningEffort.Low => "Low",
+        ReasoningEffort.Medium => "Medium",
+        ReasoningEffort.High => "High",
+        ReasoningEffort.XHigh => "X-High",
+        ReasoningEffort.Max => "Max",
+        _ => effort.ToString()
+    };
+
+    public static string FormatComposerOption(ReasoningEffort effort, ReasoningEffort? defaultEffort)
+    {
+        if (effort != ReasoningEffort.Auto)
+            return Format(effort);
+        return defaultEffort is { } known
+            ? $"Default ({known.ToString().ToLowerInvariant()})"
+            : DefaultUnknownLabel;
+    }
+}
+
 public partial class ModelMetadataOverrides : ObservableObject
 {
     [ObservableProperty] private long? _contextWindowTokens;

@@ -188,6 +188,7 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "process-runs"
     TestAssistantBubbleLayoutVisual(outputPath);
     TestProcessRunFolding(outputPath);
     TestToolCallEditorVisual(outputPath);
+    TestComposerReasoningEffortPicker(outputPath);
     Environment.Exit(0);
 }
 if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "main-pages")
@@ -12242,7 +12243,7 @@ partial class Program
         var picker = viewModel.ReasoningEffortPicker;
 
         if (!picker.IsAvailable
-            || picker.Label != "默认（high）"
+            || picker.Label != "Default (high)"
             || !picker.Choices.Select(choice => choice.Value).SequenceEqual(
                 [ReasoningEffort.Auto, ReasoningEffort.Max, ReasoningEffort.High, ReasoningEffort.Low, ReasoningEffort.None])
             || picker.Choices.Single(choice => choice.IsSelected).Value != ReasoningEffort.Auto
@@ -12267,9 +12268,9 @@ partial class Program
         flyout.ShowAt(button);
         Dispatcher.UIThread.RunJobs();
         var menuItems = GetOpenedMenuItems(flyout);
-        var high = menuItems.FirstOrDefault(item => item.Header as string == "高（high）")
-                   ?? throw new InvalidOperationException($"弹出菜单里没有「高（high）」：{string.Join(",", menuItems.Select(i => i.Header))}");
-        if (menuItems.Count != 5 || menuItems.Single(item => item.IsChecked).Header as string != "默认（high）")
+        var high = menuItems.FirstOrDefault(item => item.Header as string == "High")
+                   ?? throw new InvalidOperationException($"弹出菜单里没有「High」：{string.Join(",", menuItems.Select(i => i.Header))}");
+        if (menuItems.Count != 5 || menuItems.Single(item => item.IsChecked).Header as string != "Default (high)")
             throw new InvalidOperationException($"弹出菜单必须是 5 项且勾选当前档位：{menuItems.Count}");
         if (high.Command == null || !high.Command.CanExecute(high.CommandParameter))
             throw new InvalidOperationException("菜单项没有绑上选择命令。");
@@ -12283,7 +12284,7 @@ partial class Program
             throw new InvalidOperationException("输入框选择的档位必须写进主对话角色的 ReasoningEffort，与供应商模型角色页实时联动。");
         if (savedConfig.AiModels.ModelMetadataProfiles.Count != 0)
             throw new InvalidOperationException("主对话输入框切换推理强度不得污染模型元数据覆写，以免影响共用同一模型的辅助角色。");
-        if (picker.Label != "高（high）" || picker.Choices.Single(choice => choice.IsSelected).Value != ReasoningEffort.High)
+        if (picker.Label != "High" || picker.Choices.Single(choice => choice.IsSelected).Value != ReasoningEffort.High)
             throw new InvalidOperationException($"选择后按钮文字必须立即更新：{picker.Label}");
         if (OpenAiModelRuntimeFactory.Resolve(savedConfig, AiModelRole.MainConversation).Effort != ReasoningEffort.High)
             throw new InvalidOperationException("请求侧没有读到新的推理强度。");
@@ -12291,12 +12292,12 @@ partial class Program
         // 在供应商与模型 → 主对话角色里选了一个目录没列的档位（Medium）：输入框选择器立即同步且照实列出。
         savedConfig.AiModels.MainConversation.ReasoningEffort = ReasoningEffort.Medium;
         configService.PublishExternal(savedConfig);
-        PumpUntil(() => picker.Label == "中（medium）", 3000, "外部改动主对话角色档位后选择器必须跟上。");
+        PumpUntil(() => picker.Label == "Medium", 3000, "外部改动主对话角色档位后选择器必须跟上。");
         if (!picker.Choices.Select(choice => choice.Value).SequenceEqual(
                 [ReasoningEffort.Auto, ReasoningEffort.Max, ReasoningEffort.High, ReasoningEffort.Medium, ReasoningEffort.Low, ReasoningEffort.None]))
             throw new InvalidOperationException("当前档位不在目录里时也必须列出来。");
 
-        // 角色设为「跟随模型」（null）时回退继承模型元数据覆写；此时在输入框选回「默认」应显式写入角色 Auto，不改写模型元数据。
+        // 角色设为「Model default」（null）时回退继承模型元数据覆写；此时在输入框选回「Default」应显式写入角色 Auto，不改写模型元数据。
         savedConfig = configService.Load();
         savedConfig.AiModels.MainConversation.ReasoningEffort = null;
         savedConfig.AiModels.ModelMetadataProfiles.Add(new ProviderModelMetadataProfile
@@ -12306,23 +12307,23 @@ partial class Program
             Overrides = new ModelMetadataOverrides { ReasoningEffort = ReasoningEffort.Medium }
         });
         configService.PublishExternal(savedConfig);
-        PumpUntil(() => picker.Label == "中（medium）", 3000, "主对话角色为跟随模型时应继承模型元数据覆写。");
+        PumpUntil(() => picker.Label == "Medium", 3000, "主对话角色为 Model default 时应继承模型元数据覆写。");
         picker.SelectCommand.Execute(ReasoningEffort.Auto);
-        PumpUntil(() => picker.Label == "默认（high）", 3000, "选回默认后按钮文字没有恢复。");
+        PumpUntil(() => picker.Label == "Default (high)", 3000, "选回默认后按钮文字没有恢复。");
         savedConfig = configService.Load();
         if (savedConfig.AiModels.MainConversation.ReasoningEffort != ReasoningEffort.Auto
             || savedConfig.AiModels.ModelMetadataProfiles.Single().Overrides.ReasoningEffort != ReasoningEffort.Medium)
             throw new InvalidOperationException("模型元数据存在覆写时，输入框选回默认应写入主对话角色 Auto 并保持模型元数据原样。");
 
-        // 清掉模型元数据覆写后再选默认：角色配置清回 null（「跟随模型」）。
+        // 清掉模型元数据覆写后再选默认：角色配置清回 null（「Model default」）。
         savedConfig.AiModels.ModelMetadataProfiles.Clear();
         configService.PublishExternal(savedConfig);
-        PumpUntil(() => picker.Label == "默认（high）", 3000, "清掉模型元数据后默认显示应保持一致。");
+        PumpUntil(() => picker.Label == "Default (high)", 3000, "清掉模型元数据后默认显示应保持一致。");
         picker.SelectCommand.Execute(ReasoningEffort.High);
-        PumpUntil(() => picker.Label == "高（high）", 3000, "再次切换高档位应生效。");
+        PumpUntil(() => picker.Label == "High", 3000, "再次切换高档位应生效。");
         picker.SelectCommand.Execute(ReasoningEffort.Auto);
-        PumpUntil(() => picker.Label == "默认（high）" && configService.Load().AiModels.MainConversation.ReasoningEffort == null,
-            3000, "无模型元数据覆写时，输入框选回默认应把主对话角色还原为跟随模型（null）。");
+        PumpUntil(() => picker.Label == "Default (high)" && configService.Load().AiModels.MainConversation.ReasoningEffort == null,
+            3000, "无模型元数据覆写时，输入框选回默认应把主对话角色还原为 Model default（null）。");
 
         // 没有档位佐证的模型：按钮消失。
         config = configService.Load();

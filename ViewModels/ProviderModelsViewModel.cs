@@ -644,7 +644,7 @@ public partial class ProviderRoleSelectionViewModel : ViewModelBase, IDisposable
         }
         if (!string.IsNullOrEmpty(Settings.Model))
             _selectedModel = AvailableModels.FirstOrDefault(model => model.Id == Settings.Model);
-        ReasoningEffortOptions = BuildReasoningEffortOptions(text);
+        ReasoningEffortOptions = BuildReasoningEffortOptions();
         _selectedReasoningEffort = ReasoningEffortOptions.FirstOrDefault(option => option.Value == Settings.ReasoningEffort)
             ?? ReasoningEffortOptions[0];
         Settings.PropertyChanged += OnRoleSettingsChanged;
@@ -684,15 +684,15 @@ public partial class ProviderRoleSelectionViewModel : ViewModelBase, IDisposable
             SelectedReasoningEffort = matching;
     }
 
-    private static IReadOnlyList<RoleReasoningEffortOption> BuildReasoningEffortOptions(Func<string, string, string> text)
+    private static IReadOnlyList<RoleReasoningEffortOption> BuildReasoningEffortOptions()
     {
         var list = new List<RoleReasoningEffortOption>(1 + Enum.GetValues<ReasoningEffort>().Length)
         {
-            new(null, text("ProviderModels.RoleEffort.Inherit", "Model default"))
+            new(null, ReasoningEffortDisplay.InheritLabel)
         };
         foreach (var effort in Enum.GetValues<ReasoningEffort>())
         {
-            list.Add(new(effort, text($"ProviderModels.ReasoningEffort.{effort}", effort.ToString())));
+            list.Add(new(effort, ReasoningEffortDisplay.Format(effort)));
         }
         return list;
     }

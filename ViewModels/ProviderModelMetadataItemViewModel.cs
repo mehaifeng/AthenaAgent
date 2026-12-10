@@ -361,8 +361,8 @@ public sealed partial class ProviderModelMetadataItemViewModel : ViewModelBase
 
     private static string Join(IEnumerable<string>? values) => values == null ? string.Empty : string.Join(", ", values);
 
-    private string GetEffortLabel(ReasoningEffort effort) =>
-        _getString($"ProviderModels.ReasoningEffort.{effort}", effort.ToString());
+    private static string GetEffortLabel(ReasoningEffort effort) =>
+        ReasoningEffortDisplay.Format(effort);
 
     private string FormatSource(MetadataValueSource source) =>
         _getString($"ProviderModels.Source.{source}", source.ToString());

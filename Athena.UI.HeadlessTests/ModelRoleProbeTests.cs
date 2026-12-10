@@ -277,13 +277,17 @@ internal static class ModelRoleProbeTests
         Check(endpoint.LastReasoningEffort == null,
             $"Responses role probe must omit reasoning.effort when unset/Auto, got '{endpoint.LastReasoningEffort}'.");
 
-        // 3. ProviderRoleSelectionViewModel exposes reasoning effort for MainConversation and hides it for Embedding.
+        // 3. ProviderRoleSelectionViewModel exposes reasoning effort for MainConversation and hides it for Embedding,
+        //    and always renders English effort option labels regardless of localization.
         using var mainRow = new ProviderRoleSelectionViewModel("Main conversation", AiModelRole.MainConversation, config,
-            service, (_, fallback) => fallback);
+            service, (_, _) => "中文占位");
         using var embedRow = new ProviderRoleSelectionViewModel("Embedding", AiModelRole.Embedding, config,
             service, (_, fallback) => fallback);
         Check(mainRow.ShowReasoningEffort && !embedRow.ShowReasoningEffort,
             "MainConversation role must expose reasoning effort picker while Embedding hides it.");
+        Check(mainRow.ReasoningEffortOptions.Select(o => o.Label).SequenceEqual(
+                ["Model default", "Auto", "None", "Minimal", "Low", "Medium", "High", "X-High", "Max"]),
+            $"Role reasoning effort labels must stay English, got: {string.Join(", ", mainRow.ReasoningEffortOptions.Select(o => o.Label))}");
         var lowOption = mainRow.ReasoningEffortOptions.Single(option => option.Value == ReasoningEffort.Low);
         mainRow.SelectedReasoningEffort = lowOption;
         Check(config.AiModels.MainConversation.ReasoningEffort == ReasoningEffort.Low,
