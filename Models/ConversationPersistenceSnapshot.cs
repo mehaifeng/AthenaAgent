@@ -21,6 +21,9 @@ public class ConversationPersistenceSnapshot
 
     public string Title { get; set; } = string.Empty;
 
+    /// <summary>标题来自用户显式命名；落盘后决定恢复会话时是否禁用静默标题生成。</summary>
+    public bool TitleIsUserDefined { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.Now;
 
     public DateTime UpdatedAt { get; set; } = DateTime.Now;

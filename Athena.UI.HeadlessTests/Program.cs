@@ -196,6 +196,12 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "main-pages")
     TestApprovalNotificationWiring();
     Environment.Exit(0);
 }
+if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "title-stickiness")
+{
+    TestUserTitleSurvivesRestart();
+    Console.WriteLine("[ALL TITLE STICKINESS TESTS PASSED]");
+    Environment.Exit(0);
+}
 if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "skills-layout")
 {
     TestSkillsConnectorPages(outputPath);
@@ -439,6 +445,7 @@ Task.Run(KnowledgeIndexTests.RunAsync).GetAwaiter().GetResult();
 TestWorkspaceItemAndSessionCommands();
 TestConversationBranchingAndForkBadge();
 TestSilentTitleGenerationAndPlaceholder();
+TestUserTitleSurvivesRestart();
 TestPhase0CompressionAndResponsePersistence();
 PumpForCompletion(RenderTerminalPanelAsync(
     Path.Combine(Path.GetDirectoryName(outputPath)!, "athena-terminal.png")), "RenderTerminalPanelAsync");
@@ -1772,6 +1779,99 @@ partial class Program
             throw new InvalidOperationException($"占位符只应在第一条消息时替换一次，实际: {freshTitleSession.Title}");
         freshTitleSession.Dispose();
         Console.WriteLine("[PASS] new conversation starts with the New-chat placeholder and adopts the first user prompt (32 chars)");
+    }
+
+    /// <summary>
+    /// 用户显式命名的标题必须跨重启保留：同一次运行内的粘性已有用例覆盖，
+    /// 但 <c>_autoTitleDisabled</c> 是内存字段，重启后若没有从磁盘回收标记，
+    /// 下一次切换会话就会把手动标题交给模型改写。
+    /// </summary>
+    static void TestUserTitleSurvivesRestart()
+    {
+        var store = new HeadlessConversationStore();
+        var archiveService = new HeadlessArchiveService(store);
+        var titleGenerator = new StubTitleGenerator("AI标题:");
+
+        MainWindowViewModel CreateShell() => new(
+            chatService: null,
+            configService: null,
+            promptService: null,
+            logService: null,
+            knowledgeBaseService: null,
+            localizationService: null,
+            fileSystemService: null,
+            platformPathService: null,
+            functionRegistry: null,
+            tokenService: null,
+            attachmentStoreService: null,
+            systemAudioService: null,
+            archiveService: archiveService,
+            imageGenerationSessionService: null,
+            conversationStore: store,
+            titleGenerator: titleGenerator);
+
+        // ---- 第一次运行：手动改名并落库 ----
+        var writer = CreateShell();
+        PumpUntil(() => !writer.IsConversationTreeLoading, failureMessage: "Writer shell did not finish loading the tree.");
+        var authored = writer.ConversationGroups.SelectMany(group => group.Conversations).First();
+        authored.Chat.Messages.Add(new ChatMessage { Role = "user", Content = "需要被模型重新起名的内容" });
+        authored.Chat.Messages.Add(new ChatMessage { Role = "assistant", Content = "回复" });
+        authored.RenameCommand.Execute("手动标题");
+        PumpForCompletion(authored.PersistNowAsync(), "persisting the user-defined title");
+        if (store.Items[authored.HistoryId] is not { TitleIsUserDefined: true, Summary: "手动标题" })
+            throw new InvalidOperationException("A manual rename must persist the user-defined title marker.");
+        var authoredId = authored.HistoryId;
+
+        // 对照行：从未手动命名，重启后必须仍然允许静默生成。
+        const string controlId = "restart-untitled";
+        PumpForCompletion(store.SaveAsync(new ConversationHistoryItem
+        {
+            Id = controlId,
+            ConversationId = "restart-untitled-conversation",
+            Summary = "AI 标题",
+            UpdatedAt = DateTime.Now.AddMinutes(-1),
+            Messages = [new ChatMessage { Role = "user", Content = "对照会话" }]
+        }), "seeding the untitled control row");
+        writer.Dispose();
+
+        // ---- 第二次运行（模拟重启）：不得重新起名 ----
+        var reader = CreateShell();
+        PumpUntil(() => !reader.IsConversationTreeLoading, failureMessage: "Reader shell did not finish loading the tree.");
+        var restored = reader.ConversationGroups.SelectMany(group => group.Conversations)
+            .Single(session => session.HistoryId == authoredId);
+        var control = reader.ConversationGroups.SelectMany(group => group.Conversations)
+            .Single(session => session.HistoryId == controlId);
+        _ = restored.Chat;
+        _ = control.Chat;
+
+        if (!restored.TitleIsUserDefined || restored.ShouldGenerateTitleSilently)
+            throw new InvalidOperationException("A user-defined title must disable silent title generation after a restart.");
+        if (control.TitleIsUserDefined || !control.ShouldGenerateTitleSilently)
+            throw new InvalidOperationException("A conversation without a user-defined title must stay eligible for silent titles.");
+
+        var group = reader.ConversationGroups.First(candidate => candidate.Conversations.Contains(restored));
+        var other = new ConversationSessionItemViewModel(new MainConversationViewModel(), null, store)
+        {
+            Title = "另一个会话"
+        };
+        group.Conversations.Add(other);
+        reader.SelectedConversation = restored;
+        Dispatcher.UIThread.RunJobs();
+        reader.SelectedConversation = other;
+        for (var i = 0; i < 50 && restored.Title == "手动标题"; i++)
+        {
+            Thread.Sleep(20);
+            Dispatcher.UIThread.RunJobs();
+        }
+        if (restored.Title != "手动标题")
+            throw new InvalidOperationException(
+                $"Silent title generation overwrote the user-defined title after a restart: '{restored.Title}'.");
+        if (store.Items[authoredId] is not { TitleIsUserDefined: true, Summary: "手动标题" })
+            throw new InvalidOperationException("The user-defined title must survive the post-restart save cycle.");
+
+        other.Dispose();
+        reader.Dispose();
+        Console.WriteLine("[PASS] user-defined conversation title survives a restart and stays immune to silent generation");
     }
 
     static void TestPhase0CompressionAndResponsePersistence()

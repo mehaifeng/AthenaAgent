@@ -506,15 +506,10 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         if (_titleGenerator == null || !session.ShouldGenerateTitleSilently) return;
         try
         {
-            List<ChatMessage> messages;
-            if (Dispatcher.UIThread.CheckAccess())
-            {
-                messages = CaptureTitleMessages(session);
-            }
-            else
-            {
-                messages = await Dispatcher.UIThread.InvokeAsync(() => CaptureTitleMessages(session));
-            }
+            // 消息与版本必须同一次读取：若先取消息再取版本，中间内容变了就发现不了。
+            var (messages, epoch) = Dispatcher.UIThread.CheckAccess()
+                ? CaptureTitleContext(session)
+                : await Dispatcher.UIThread.InvokeAsync(() => CaptureTitleContext(session));
             if (messages.Count == 0) return;
 
             var title = await _titleGenerator.GenerateAsync(messages, useAi: true);
@@ -524,6 +519,9 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             {
                 // 生成期间会话可能已被删除：已不在树中则放弃写入（含持久化复活）。
                 if (!ConversationGroups.Any(group => group.Conversations.Contains(session))) return;
+                // 生成期间用户改了名或消息已变：这批结果代表的是旧状态，作废。
+                // 入口只查一次拦不住在飞行中的覆盖。
+                if (!session.ShouldGenerateTitleSilently || session.TitleGenerationEpoch != epoch) return;
                 // 无论标题是否变化，本次生成的结果都代表当前内容，必须先标记——
                 // 否则生成结果与当前标题相同时（模型回退到首条消息等）每次切换都会重复生成。
                 session.MarkSilentTitleGenerated();
@@ -547,6 +545,9 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             .Where(ConversationPersistenceHelper.ShouldPersistMessage)
             .Select(ConversationPersistenceHelper.CloneMessage)
             .ToList();
+
+    private static (List<ChatMessage> Messages, int Epoch) CaptureTitleContext(ConversationSessionItemViewModel session)
+        => (CaptureTitleMessages(session), session.TitleGenerationEpoch);
 
     private void OnAllTerminalsClosed(object? sender, EventArgs e)
     {
@@ -1004,7 +1005,9 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
 
         if (session != null)
         {
-            session.Title = string.IsNullOrWhiteSpace(history.Summary) ? session.Title : history.Summary;
+            // 用户显式命名的标题是权威：归档完成事件可能带着旧 AI 标题晚到。
+            if (!session.TitleIsUserDefined)
+                session.Title = string.IsNullOrWhiteSpace(history.Summary) ? session.Title : history.Summary;
             session.UpdatedAt = history.UpdatedAt;
             session.IsPinned = history.IsPinned;
             session.WasInterrupted = string.Equals(history.RuntimeStatus, "interrupted", StringComparison.OrdinalIgnoreCase);

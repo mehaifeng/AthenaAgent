@@ -98,6 +98,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("model metadata CSV neutralizes formulas and replaces files atomically", TestModelMetadataCsvExportAsync),
     ("vector index rebuild requires every chunk to be embedded", TestVectorIndexRebuildResultAsync),
     ("upsert preserves created time and updates content", TestUpsertAsync),
+    ("upsert keeps a user-defined title instead of regenerating it", TestUserDefinedTitleSurvivesUpsertAsync),
     ("upsert persists fork metadata and legacy items deserialize without it", TestForkMetadataUpsertAsync),
     ("conversation snapshot atomically round-trips compression and fork metadata", TestAtomicConversationSnapshotAsync),
     ("conversation store rejects stale and conflicting revisions", TestConversationRevisionGuardAsync),
@@ -3738,6 +3739,52 @@ partial class Program
         AssertEqual(updatedAt, reSaved.UpdatedAt, "updated time should refresh from snapshot");
         AssertEqual(2, loaded?.Messages.Count ?? 0, "message count should update");
         AssertEqual("changed content", loaded?.Messages.First().Content, "messages should be replaced");
+    }
+
+    static async Task TestUserDefinedTitleSurvivesUpsertAsync()
+    {
+        using var harness = new TestHarness();
+        var store = harness.CreateHistoryStore();
+        var service = harness.CreateHistoryService(store);
+        var historyId = Guid.NewGuid().ToString("N");
+        var capturedAt = new DateTime(2026, 5, 2, 9, 0, 0, DateTimeKind.Local);
+
+        // 磁盘上先有一条用户显式命名的会话。
+        await store.SaveAsync(new ConversationHistoryItem
+        {
+            Id = historyId,
+            ConversationId = "user-titled-conversation",
+            Revision = 1,
+            Summary = "手动标题",
+            TitleIsUserDefined = true,
+            UpdatedAt = capturedAt,
+            Messages = [new ChatMessage { Role = "user", Content = "原内容", Timestamp = capturedAt }]
+        });
+
+        // 归档带着完全不同的内容进来：模型不得重新起名，标记必须原样保留。
+        var snapshot = new ConversationArchiveSnapshot
+        {
+            HistoryId = historyId,
+            CapturedAt = capturedAt.AddMinutes(1),
+            Messages = [new ChatMessage { Role = "user", Content = "完全不同的新内容", Timestamp = capturedAt }]
+        };
+        var upserted = await service.UpsertFromSnapshotAsync(snapshot);
+
+        AssertEqual("手动标题", upserted.Summary, "a user-defined title must not be regenerated");
+        AssertTrue(upserted.TitleIsUserDefined, "the user-defined marker must be carried forward");
+
+        var loaded = await store.LoadByIdAsync(historyId);
+        AssertEqual("手动标题", loaded?.Summary, "the durable title must stay user-defined");
+        AssertTrue(loaded?.TitleIsUserDefined == true, "the user-defined marker must round-trip through SQLite JSON");
+
+        // 全新条目照常由标题生成器起名，标记保持 false。
+        var fresh = await service.UpsertFromSnapshotAsync(new ConversationArchiveSnapshot
+        {
+            CapturedAt = capturedAt.AddMinutes(2),
+            Messages = [new ChatMessage { Role = "user", Content = "全新会话", Timestamp = capturedAt }]
+        });
+        AssertFalse(fresh.TitleIsUserDefined, "a fresh conversation must not be marked user-titled");
+        AssertEqual("全新会话", fresh.Summary, "a fresh conversation still gets the generated title");
     }
 
     static async Task TestCronProvenanceUpsertAsync()
@@ -13430,10 +13477,16 @@ sealed class TestHarness : IDisposable
 
     public TestPlatformPathService PathService { get; }
 
-    public ConversationArchiveService CreateHistoryService()
+    public ConversationArchiveStore CreateHistoryStore()
     {
         var store = new ConversationArchiveStore(PathService, Log.ForContext<ConversationArchiveStore>());
         _ownedResources.Add(store);
+        return store;
+    }
+
+    public ConversationArchiveService CreateHistoryService(ConversationArchiveStore? store = null)
+    {
+        store ??= CreateHistoryStore();
         var service = new ConversationArchiveService(
             store,
             store,

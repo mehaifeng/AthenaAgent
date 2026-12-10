@@ -90,6 +90,7 @@ public class ConversationArchiveService : IConversationArchiveService, IDisposab
             HistoryId = snapshot.HistoryId,
             Revision = snapshot.Revision,
             Title = snapshot.Title,
+            TitleIsUserDefined = snapshot.TitleIsUserDefined,
             CreatedAt = snapshot.CreatedAt,
             UpdatedAt = snapshot.UpdatedAt,
             ContextSummary = snapshot.ContextSummary,
@@ -213,9 +214,15 @@ public class ConversationArchiveService : IConversationArchiveService, IDisposab
     internal async Task<ConversationHistoryItem> UpsertFromSnapshotAsync(ConversationArchiveSnapshot snapshot, CancellationToken ct = default)
     {
         var messages = ConversationPersistenceHelper.CloneMessages(snapshot.Messages);
-        var title = await _titleGenerator.GenerateAsync(messages, snapshot.ForceGenerateSummary, ct);
         var historyId = string.IsNullOrWhiteSpace(snapshot.HistoryId) ? Guid.NewGuid().ToString() : snapshot.HistoryId!;
         var existing = await _store.LoadByIdAsync(historyId);
+        // 用户显式命名的标题是权威：已落库的标记优先（磁盘更新），其次是本次快照自带的（如分支落库）。
+        var titleIsUserDefined = existing?.TitleIsUserDefined == true || snapshot.TitleIsUserDefined;
+        var title = existing is { TitleIsUserDefined: true } && !string.IsNullOrWhiteSpace(existing.Summary)
+            ? existing.Summary
+            : snapshot.TitleIsUserDefined && !string.IsNullOrWhiteSpace(snapshot.Title)
+                ? snapshot.Title
+                : await _titleGenerator.GenerateAsync(messages, snapshot.ForceGenerateSummary, ct);
         var revision = snapshot.Revision > 0
             ? snapshot.Revision
             : Math.Max(1, (existing?.Revision ?? 0) + 1);
@@ -228,6 +235,7 @@ public class ConversationArchiveService : IConversationArchiveService, IDisposab
                 : snapshot.ConversationId,
             Id = historyId,
             Summary = title,
+            TitleIsUserDefined = titleIsUserDefined,
             ContextSummary = snapshot.ContextSummary,
             OrphanedLegacySummary = snapshot.OrphanedLegacySummary,
             CompressionHistory = snapshot.CompressionHistory.Select(CloneCompressionCheckpoint).ToList(),

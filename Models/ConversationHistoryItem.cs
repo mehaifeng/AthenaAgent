@@ -27,6 +27,13 @@ public class ConversationHistoryItem
     public string Summary { get; set; } = string.Empty;
 
     /// <summary>
+    /// 标题由用户显式指定（重命名 / 分支命名）。跨重启保留：会话加载时据此关闭静默标题生成，
+    /// 否则模型会在下次切换会话时把手动命名覆盖掉。旧库没有这个键，反序列化为 false。
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool TitleIsUserDefined { get; set; }
+
+    /// <summary>
     /// 上下文压缩摘要 (LLM 压缩后的结果)
     /// </summary>
     public string? ContextSummary { get; set; }

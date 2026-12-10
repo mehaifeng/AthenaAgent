@@ -33,6 +33,12 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
     /// <summary>当前消息内容已生成过静默标题；消息一旦变更即失效，下次切换会话时重新生成。</summary>
     private bool _titleGeneratedForContent;
 
+    /// <summary>
+    /// 标题归属版本：用户改名或消息内容变化时递增。静默生成的异步回写带上出发时的版本，
+    /// 回来时版本不符说明期间标题或内容已经易主，结果作废——只在入口查一次拦不住在飞行中的覆盖。
+    /// </summary>
+    private int _titleGenerationEpoch;
+
     public event EventHandler? DeleteRequested;
     public event EventHandler? ForkRequested;
     public event EventHandler? ExportRequested;
@@ -120,6 +126,8 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
                 ObjectDisposedException.ThrowIf(_restore == null, this);
                 var history = _archive!.Prepared ?? (_preparation is { IsCompletedSuccessfully: true } prepared
                     ? prepared.Result : _archive.Read());
+                // 显式命名跨重启保留：磁盘是权威，会话真正加载时回收标记。
+                _autoTitleDisabled |= history.TitleIsUserDefined;
                 AttachChat(_restore(history));
                 _preparation = null;
                 _restore = null;
@@ -223,6 +231,12 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
 
     /// <summary>切换会话时是否需要在后台静默生成/更新标题。</summary>
     public bool ShouldGenerateTitleSilently => !_autoTitleDisabled && !_titleGeneratedForContent;
+
+    /// <summary>标题由用户显式指定（含分支命名）；跨重启保留。</summary>
+    internal bool TitleIsUserDefined => _autoTitleDisabled;
+
+    /// <summary>标题归属版本，见 <see cref="_titleGenerationEpoch"/>。</summary>
+    internal int TitleGenerationEpoch => _titleGenerationEpoch;
 
     /// <summary>静默标题已生成完毕（消息变更时由 <see cref="OnMessagesChanged"/> 重置）。</summary>
     public void MarkSilentTitleGenerated() => _titleGeneratedForContent = true;
@@ -447,6 +461,8 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
             Title = title.Trim();
             // 手动重命名是用户显式选择，静默标题生成不再覆盖。
             _autoTitleDisabled = true;
+            // 在飞行中的静默生成拿的是旧版本，回写时必须作废。
+            _titleGenerationEpoch++;
             Chat.MarkPersistenceMetadataChanged();
         }
         ScheduleSave();
@@ -514,6 +530,7 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
         }
         // 消息内容已变化，此前生成的静默标题失效，下次切换会话时重新生成。
         _titleGeneratedForContent = false;
+        _titleGenerationEpoch++;
         ScheduleSave();
     }
 
@@ -561,7 +578,7 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
                 () => Chat.CapturePersistenceSnapshot(HistoryId, Title, UpdatedAt, IsPinned, Workspace?.Id));
         }
 
-        var item = ToHistoryItem(snapshot);
+        var item = ToPersistedItem(snapshot);
         var requestedRevision = item.Revision;
         long committedRevision;
         // 快照已在 UI 线程捕获完成，后续 SQLite 写入无需再回 UI 线程；
@@ -619,7 +636,7 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
                     Chat.Revision,
                     prepared.Error);
 
-            item = ToHistoryItem(prepared.Snapshot);
+            item = ToPersistedItem(prepared.Snapshot);
             await _store.SaveAsync(item);
         }
         catch (Exception ex)
@@ -680,7 +697,7 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
                     Chat.Revision,
                     prepared.Error);
 
-            item = ToHistoryItem(prepared.Snapshot);
+            item = ToPersistedItem(prepared.Snapshot);
             await _store.SaveAsync(item);
         }
         catch (Exception ex)
@@ -711,6 +728,16 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
         return CompressionCommitResult.Committed(committedSnapshot.Revision);
     }
 
+    /// <summary>
+    /// 落库前把当前生效的标题来源写进快照。普通保存、压缩提交、压缩撤销三条路径都从这里走：
+    /// TitleIsUserDefined 只要漏一处，就会把用户的显式命名洗回自动标题。
+    /// </summary>
+    private ConversationHistoryItem ToPersistedItem(ConversationPersistenceSnapshot snapshot)
+    {
+        snapshot.TitleIsUserDefined = _autoTitleDisabled;
+        return ToHistoryItem(snapshot);
+    }
+
     internal static ConversationHistoryItem ToHistoryItem(ConversationPersistenceSnapshot snapshot)
     {
         return new ConversationHistoryItem
@@ -720,6 +747,7 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
             Id = snapshot.HistoryId!,
             ConversationId = snapshot.ConversationId,
             Summary = snapshot.Title,
+            TitleIsUserDefined = snapshot.TitleIsUserDefined,
             CreatedAt = snapshot.CreatedAt,
             UpdatedAt = snapshot.UpdatedAt,
             MessageCount = snapshot.Messages.Count(ConversationArchiveStore.IsCountableMessage),

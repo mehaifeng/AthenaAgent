@@ -3642,6 +3642,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             HistoryId = forkHistoryId,
             Revision = 0,
             Title = title,
+            // "父标题 · 分支" 是显式命名；重启后也不许静默标题生成改写。
+            TitleIsUserDefined = true,
             CreatedAt = keptClones.FirstOrDefault()?.Timestamp ?? updatedAt,
             UpdatedAt = updatedAt,
             ContextSummary = _activeContextSummary,
