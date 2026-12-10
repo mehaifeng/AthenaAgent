@@ -8,7 +8,7 @@ namespace Athena.UI.ViewModels;
 /// <summary>
 /// 把工作区文件名映射到图标契约 key（Styles/AppIcons.axaml 中的 AthenaIcon* 名称）。
 ///
-/// 只按"这个文件是什么"分类，不按具体格式细分：CoreUI 没有品牌化的文件类型图标，
+/// 只按"这个文件是什么"分类，不按具体格式细分：通用符号图标库不提供品牌化的文件类型图标，
 /// 硬凑一一对应只会得到一堆看起来一样的方块。归不了类的一律落到通用文件图标。
 /// </summary>
 public static class WorkspaceFileIcons

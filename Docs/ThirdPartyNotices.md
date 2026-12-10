@@ -4,26 +4,24 @@ This file covers third-party **assets that are copied into the repository and sh
 the application binary**. Code dependencies are consumed as NuGet packages and carry their own
 licence metadata inside each package; they are not restated here.
 
-## CoreUI Icons Free
+## GNOME Icon Development Kit (Icon Library)
 
-- **Used for:** every icon in the application UI (`Styles/CoreIcons.axaml`, generated from
-  `Scripts/coreui-icons.manifest` by `Scripts/generate-coreui-icons.py`).
-- **Upstream:** https://github.com/coreui/coreui-icons
-- **Copyright:** © creativeLabs Łukasz Holeczek
-- **Licence (SVG icons):** Creative Commons Attribution 4.0 International (CC BY 4.0) —
-  https://creativecommons.org/licenses/by/4.0/
+- **Used for:** application UI symbolic icons (`Styles/GnomeIcons.axaml`, generated from
+  `Scripts/gnome-icons.manifest` by `Scripts/generate-gnome-icons.py` + `Scripts/bake-svg-strokes.cs`,
+  plus the Libadwaita-derived `Controls/SidebarToggleIcon.axaml`).
+- **Upstream:** GNOME Icon Development Kit / Icon Library (`org.gnome.design.IconLibrary`)
+- **Authors:** Jakub Steiner & GNOME Design Team
+- **Licence:** Creative Commons Zero v1.0 Universal (CC0 1.0 Public Domain Dedication) —
+  https://creativecommons.org/publicdomain/zero/1.0/
 
-CC BY 4.0 requires attribution, which is why this notice exists: the icon geometries are
-redistributed inside the application, not merely referenced at build time. The generated
-`Styles/CoreIcons.axaml` carries the same attribution in its header comment; do not strip it.
+The 16×16 stroke-based symbolic SVGs are compiled at build time into unified EvenOdd (`F0`)
+`StreamGeometry` outlines via SkiaSharp so Avalonia `PathIcon` renders each icon in a single draw
+call with ambient `Foreground` inheritance.
 
-The geometries are transformed (SVG `<path>` elements merged into a single nonzero-fill
-`StreamGeometry`, coordinates re-serialised, and two icons composed with a `+` badge). CC BY 4.0
-permits such adaptation; this notice records that the shipped artwork is modified.
-
-**Brand marks.** `cib-github` is distributed by CoreUI under CC0, but the GitHub logo remains a
-trademark of GitHub, Inc. It is used solely to label a link to this project's GitHub repository.
-Do not reuse brand marks for anything other than referring to the product they depict.
+**Brand marks.** `AthenaIconGithub` in `Styles/AppIcons.axaml` uses the GitHub Octocat mark
+(originally distributed under CC0 as `cib-github`), which remains a trademark of GitHub, Inc. It is
+used solely to label a link to this project's GitHub repository. Do not reuse brand marks for
+anything other than referring to the product they depict.
 
 ## Chromium Embedded Framework (CEF)
 

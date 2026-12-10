@@ -32,7 +32,7 @@
     <Application.Resources>
         <ResourceDictionary>
                 <ResourceDictionary.MergedDictionaries>
-                <ResourceInclude Source="avares://Athena.UI/Styles/CoreIcons.axaml" />
+                <ResourceInclude Source="avares://Athena.UI/Styles/GnomeIcons.axaml" />
                 <ResourceInclude Source="avares://Athena.UI/Styles/AppIcons.axaml" />
                 <ResourceInclude Source="avares://Athena.UI/Styles/Overlays.axaml" />
                 <ResourceInclude Source="avares://Athena.UI/Styles/WindowChrome.axaml" />

@@ -1,0 +1,124 @@
+# GNOME Icon Development Kit (Icon Library) manifest — compiled into Styles/GnomeIcons.axaml.
+#
+# Source: GNOME Icon Development Kit / Icon Library (org.gnome.design.IconLibrary)
+# Author: Jakub Steiner & GNOME Design Team
+# Licence: CC0 1.0 Universal (Public Domain Dedication)
+#          https://creativecommons.org/publicdomain/zero/1.0/
+#
+# Regenerate after editing:
+#   python3 Scripts/generate-gnome-icons.py
+#   (reads the local Flatpak Icon Library icons.gresource by default, or pass --dir <svg-dir>)
+#
+# Syntax: one DevKit icon slug per line (<slug>-symbolic.svg -> GnomeIcon<PascalSlug>).
+# Keep this list to icons the app actually uses: every entry becomes a StreamGeometry that
+# is constructed when the resource dictionary loads.
+
+# --- window chrome / shell -------------------------------------------------
+cross
+line
+big-square
+windows
+moon
+sun
+cogged-wheel
+view-more
+external-link
+speaker-cross
+speaker-max
+view-fullscreen
+view-restore
+
+# --- primary navigation & settings -----------------------------------------
+network-raid
+book
+calendar
+puzzle
+education
+plug
+image
+loupe
+preview-image
+comment
+shield-check
+people
+speedometer
+info-outline
+view-list
+terminal
+arrows-circle
+bank
+
+# --- conversation, workspace & AI ------------------------------------------
+folder
+folder-plus
+inbox
+box
+chain-link
+comments
+chat-new
+view-pin-angled
+branch-fork
+branch-compare
+export
+curved-arrow-left
+lightbulb-modern
+paper-plane
+view-list-bullet
+view-list-ordered
+camera-flash
+screenshooter
+rich-text
+stopwatch
+alarm-clock
+clock-plus
+clock-x
+brain
+display
+faq
+loupe-pencil
+
+# --- status & media --------------------------------------------------------
+arrows-circle-rotated
+circle-check
+edit-delete
+dialog-warning
+object-select
+media-playback-start
+media-playback-stop
+media-playback-pause
+
+# --- editing & commands ----------------------------------------------------
+plus
+minus
+pencil
+user-trash
+edit-copy
+floppy
+arrow-clockwise
+eye
+paper-sheet
+document-open
+upload
+document-save
+magic-wand
+forbidden
+wrench
+pan-down
+pan-end
+pan-up
+
+# --- workspace file-tree types ---------------------------------------------
+code
+file-code
+note
+spreadsheet
+presentation
+video
+music-note
+package
+data
+document-config
+registry
+format-rich
+file-encrypted
+globe

@@ -58,7 +58,7 @@
                       IsVisible="{Binding HRef, Converter={StaticResource LinkSchemeConverter}, ConverterParameter=http, x:DataType=lmd:Link}"
                       Command="{Binding $parent[UserControl].((vm:MainConversationViewModel)DataContext).OpenMarkdownLinkInSystemBrowserCommand, x:DataType=lmd:Link}"
                       CommandParameter="{Binding HRef, x:DataType=lmd:Link}">
-                <MenuItem.Icon><PathIcon Data="{StaticResource CoreIconExternalLink}" Foreground="{DynamicResource App.IconForeground}"/></MenuItem.Icon>
+                <MenuItem.Icon><PathIcon Data="{StaticResource AthenaIconOpenExternal}" Foreground="{DynamicResource App.IconForeground}"/></MenuItem.Icon>
             </MenuItem>
             <MenuItem Header="{loc:Loc Chat.Link.CopyUrl}"
                       IsVisible="{Binding HRef, Converter={StaticResource LinkSchemeConverter}, ConverterParameter=http, x:DataType=lmd:Link}"
