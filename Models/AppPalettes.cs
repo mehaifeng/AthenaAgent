@@ -15,8 +15,8 @@ public static class AppPalettes
     public static IReadOnlyList<Scheme> All { get; } = Array.AsReadOnly<Scheme>(
     [
         new("Default",
-            new("#16161A", "#232429", "#2C2D33", "#F2F2F4", "#CDD0D8", "#A8ADB8", "#D2D5DE"),
-            new("#FFFFFF", "#F4F5F7", "#EAECF0", "#20232B", "#454B58", "#5E6572", "#303746")),
+            new("#08080A", "#121214", "#1C1C1F", "#F2F2F2", "#C8C8C8", "#9A9A9A", "#E0E0E0"),
+            new("#FFFFFF", "#F8F8F8", "#EFEFEF", "#181818", "#4A4A4A", "#646464", "#262626")),
         new("Solarized",
             new("#002B36", "#073642", "#0A4653", "#F3EFDF", "#CAD8D8", "#B0C4C5", "#8DD2DB"),
             new("#FDF6E3", "#F5EEDB", "#EEE8D5", "#344C52", "#435D63", "#4C6065", "#006477")),

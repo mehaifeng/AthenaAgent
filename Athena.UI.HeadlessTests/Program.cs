@@ -4949,7 +4949,7 @@ partial class Program
         {
             if (panel.Background is not ISolidColorBrush solid)
                 throw new InvalidOperationException("Shell panel background must be a SolidColorBrush.");
-            var expectedColor = panel.Classes.Contains("sidebar-panel") ? Color.Parse("#232429") : Color.Parse("#16161A");
+            var expectedColor = panel.Classes.Contains("sidebar-panel") ? Color.Parse("#121214") : Color.Parse("#08080A");
             if (solid.Color != expectedColor)
                 throw new InvalidOperationException($"Shell panel must use the dark background ({expectedColor}) in Dark theme, got {solid.Color}.");
         }
@@ -4960,7 +4960,7 @@ partial class Program
         foreach (var panel in panels)
         {
             var solid = (ISolidColorBrush)panel.Background!;
-            var expectedColor = panel.Classes.Contains("sidebar-panel") ? Color.Parse("#232429") : Color.Parse("#16161A");
+            var expectedColor = panel.Classes.Contains("sidebar-panel") ? Color.Parse("#121214") : Color.Parse("#08080A");
             if (Math.Abs(solid.Opacity - 0.5) > 0.001)
                 throw new InvalidOperationException($"Dark panel background brush opacity must be 0.5, got {solid.Opacity}.");
             if (solid.Color != expectedColor)
@@ -4970,7 +4970,7 @@ partial class Program
         // 跟着 tint 一起变透就等于不挡（面板 0.5 时叠加也只有 0.75，旧会话的正文照样认得出字）。
         if (window.Resources["App.PanelVeilBrush"] is not ISolidColorBrush veilBrush)
             throw new InvalidOperationException("The conversation switch veil brush was not published as a window resource.");
-        if (veilBrush.Color != Color.Parse("#16161A"))
+        if (veilBrush.Color != Color.Parse("#08080A"))
             throw new InvalidOperationException($"The veil must share the panel background color, got {veilBrush.Color}.");
         if (veilBrush.Opacity < ((ISolidColorBrush)panels[0].Background!).Opacity)
             throw new InvalidOperationException("The veil must never be more transparent than the panel it covers.");
@@ -5157,7 +5157,7 @@ partial class Program
             Dispatcher.UIThread.RunJobs();
             foreach (var panel in panels)
             {
-                var expected = panel.Classes.Contains("sidebar-panel") ? Color.Parse("#FF232429") : Color.Parse("#FF16161A");
+                var expected = panel.Classes.Contains("sidebar-panel") ? Color.Parse("#FF121214") : Color.Parse("#FF08080A");
                 if (panel.Background is not ISolidColorBrush solid || solid.Color != expected)
                     throw new InvalidOperationException($"Shell panel must restore the built-in dark background ({expected}), got {panel.Background}.");
             }
@@ -5188,7 +5188,7 @@ partial class Program
             var defaultThumbnail = new ColorSchemeThumbnailView { SchemeName = "Default" };
             if (!defaultThumbnail.Resources.TryGetResource("SemiColorBackground0", ThemeVariant.Dark, out var defaultDark)
                 || defaultDark is not ISolidColorBrush defaultDarkBrush
-                || defaultDarkBrush.Color != Color.Parse("#FF16161A"))
+                || defaultDarkBrush.Color != Color.Parse("#FF08080A"))
                 throw new InvalidOperationException($"Default thumbnail must fall back to the built-in dark background, got {defaultDark}.");
             if (!defaultThumbnail.Resources.TryGetResource("SemiColorBackground0", ThemeVariant.Light, out var defaultLight)
                 || defaultLight is not ISolidColorBrush defaultLightBrush
