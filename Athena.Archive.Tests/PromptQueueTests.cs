@@ -188,22 +188,18 @@ partial class Program
 
     static Task TestActiveTurnUserAppendixMessageIdBindingAsync()
     {
-        var ctx = new ConversationContext
-        {
-            ActiveTurnUserAppendix = "<referenced_paths>a.cs</referenced_paths>",
-            ActiveTurnUserAppendixMessageId = "msg-origin-1"
-        };
+        var ctx = new ConversationContext();
+        ctx.TurnWireAppendices["msg-origin-1"] = "<referenced_paths>a.cs</referenced_paths>";
 
         var cloned = ctx.Clone();
-        AssertTrue(cloned.ActiveTurnUserAppendixMessageId == "msg-origin-1",
-            "Clone 必须保留 ActiveTurnUserAppendixMessageId");
-        AssertTrue(cloned.ActiveTurnUserAppendix == ctx.ActiveTurnUserAppendix,
-            "Clone 必须保留 ActiveTurnUserAppendix");
+        AssertTrue(cloned.TurnWireAppendices.TryGetValue("msg-origin-1", out var clonedVal)
+                   && clonedVal == "<referenced_paths>a.cs</referenced_paths>",
+            "Clone 必须按消息 ID 保留 TurnWireAppendices");
 
         ctx.Reset();
-        AssertTrue(ctx.ActiveTurnUserAppendixMessageId is null && ctx.ActiveTurnUserAppendix is null,
-            "Reset 必须清空 ActiveTurnUserAppendixMessageId 与 ActiveTurnUserAppendix");
-        AssertTrue(cloned.ActiveTurnUserAppendixMessageId == "msg-origin-1",
+        AssertTrue(ctx.TurnWireAppendices.Count == 0,
+            "Reset 必须清空 TurnWireAppendices");
+        AssertTrue(cloned.TurnWireAppendices["msg-origin-1"] == "<referenced_paths>a.cs</referenced_paths>",
             "Reset 原上下文不得影响已克隆的请求快照");
 
         return Task.CompletedTask;

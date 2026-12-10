@@ -547,6 +547,13 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     // 已不在请求里的 ID），随快照落盘；提示缓存因此只在清理发生的那一刻变一次。
     private List<string> _clearedToolResultIds = new();
 
+    // 绑定在目标 user 消息 ID 上的不可变请求侧附录（/plan 等模式指令、退出过渡、$skill 引导、
+    // workspace.md 增量、@引用与 MCP 扩展块）。会话级状态，随快照落盘，保护跨回合 KV 缓存且不污染气泡。
+    private Dictionary<string, string> _turnWireAppendices = new(StringComparer.Ordinal);
+
+    // 会话级固定的工作区知识基线与最近投递哈希；随快照落盘，防止修改 workspace.md 击穿 SystemChatMessage。
+    private SessionWorkspaceKnowledgeState? _workspaceKnowledgeState;
+
     // 每轮结束从请求上下文取回压缩防抖状态，随会话保存，也带入下一轮请求。
     private long _autoCompactionFloorTokens;
     private bool _postCompactionMeasurePending;
@@ -699,6 +706,12 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
 
     partial void OnCurrentWorkspaceChanged(WorkspaceProfile? value)
     {
+        if (_workspaceKnowledgeState != null
+            && !string.Equals(_workspaceKnowledgeState.WorkspaceId, value?.Id, StringComparison.Ordinal))
+        {
+            _workspaceKnowledgeState = null;
+            _currentContext.WorkspaceKnowledgeState = null;
+        }
         _currentContext.WorkspaceId = value?.Id;
         _currentContext.WorkspaceDirectoryPath = value?.DirectoryPath;
         _currentContext.WorkspaceKnowledgeFilePath = value == null
@@ -1124,6 +1137,18 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             attachments = new List<ChatAttachment>();
         }
 
+        var previousTurnWasReadOnly = turnToolPolicy == TurnToolPolicy.Default && WasPreviousUserTurnReadOnly();
+        var (workspaceKnowledgeUpdated, updatedWorkspaceKnowledge) = PrepareWorkspaceKnowledgeForTurn();
+        var enableSkills = _configService?.Load().EnableSkills ?? true;
+        var compiledAppendix = TurnWireAppendixBuilder.Build(
+            activeTurnDirective: activeTurnDirective,
+            previousTurnWasReadOnly: previousTurnWasReadOnly,
+            explicitSkillNames: explicitSkillNames,
+            enableSkills: enableSkills,
+            workspaceKnowledgeUpdated: workspaceKnowledgeUpdated,
+            updatedWorkspaceKnowledge: updatedWorkspaceKnowledge,
+            activeTurnUserAppendix: activeTurnUserAppendix);
+
         var userMessage = new ChatMessage
         {
             Role = "user",
@@ -1133,13 +1158,11 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         };
         Messages.Add(userMessage);
 
-        _currentContext.ActiveTurnDirective = activeTurnDirective;
+        if (!string.IsNullOrWhiteSpace(compiledAppendix))
+        {
+            _turnWireAppendices[userMessage.Id] = compiledAppendix;
+        }
         _currentContext.TurnToolPolicy = turnToolPolicy;
-        _currentContext.ExplicitSkillNames = explicitSkillNames.Count == 0 ? Array.Empty<string>() : explicitSkillNames.ToArray();
-        _currentContext.ActiveTurnUserAppendix = activeTurnUserAppendix;
-        _currentContext.ActiveTurnUserAppendixMessageId = string.IsNullOrWhiteSpace(activeTurnUserAppendix)
-            ? null
-            : userMessage.Id;
 
         UpdateConversationContext();
         // 新用户消息只往上下文末尾追加：上一次实测值仍是这次请求的精确下界，回复期间继续显示它，
@@ -1150,6 +1173,66 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         await Task.Yield();
 
         await GetAiResponseAsync(cleanUserMessage, addToContext: false);
+    }
+
+    private bool WasPreviousUserTurnReadOnly()
+    {
+        for (var i = Messages.Count - 1; i >= 0; i--)
+        {
+            var candidate = Messages[i];
+            if (candidate.IsCompressed
+                || candidate.IsHidden
+                || !string.Equals(candidate.Role, "user", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            return _turnWireAppendices.TryGetValue(candidate.Id, out var prevAppendix)
+                   && TurnWireAppendixBuilder.HasReadOnlyTurnMode(prevAppendix);
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 固定本会话首次观测到的工作区知识基线，避免中途编辑 <c>workspace.md</c> 改写 SystemChatMessage
+    /// 导致整段历史 KV 缓存击穿；后续回合若文件内容变更，改由本回合消息尾增量投递。
+    /// </summary>
+    private (bool Updated, string? UpdatedContent) PrepareWorkspaceKnowledgeForTurn()
+    {
+        var workspace = CurrentWorkspace;
+        if (workspace == null || _workspaceService == null || string.IsNullOrWhiteSpace(workspace.Id))
+        {
+            return (false, null);
+        }
+
+        var budget = workspace.ContextPolicyOverride?.WorkspaceKnowledgeCharBudget
+                     ?? _configService?.Load().WorkspaceKnowledgeCharBudget
+                     ?? AppConfig.DefaultWorkspaceKnowledgeCharBudget;
+        if (budget <= 0)
+        {
+            return (false, null);
+        }
+
+        var knowledgePath = _currentContext.WorkspaceKnowledgeFilePath
+                            ?? _workspaceService.GetKnowledgeFilePath(workspace);
+        var liveContent = _workspaceService.BuildWorkspaceKnowledgeContext(workspace.Id, knowledgePath, budget);
+        var liveHash = TurnWireAppendixBuilder.ComputeContentHash(liveContent);
+
+        if (_workspaceKnowledgeState == null
+            || !string.Equals(_workspaceKnowledgeState.WorkspaceId, workspace.Id, StringComparison.Ordinal))
+        {
+            _workspaceKnowledgeState = new SessionWorkspaceKnowledgeState(workspace.Id, liveContent, liveHash);
+            return (false, null);
+        }
+
+        if (string.Equals(_workspaceKnowledgeState.LastDeliveredHash, liveHash, StringComparison.Ordinal))
+        {
+            return (false, null);
+        }
+
+        _workspaceKnowledgeState = _workspaceKnowledgeState with { LastDeliveredHash = liveHash };
+        return (true, liveContent);
     }
 
     private ComposerQueryContext BuildComposerQueryContext(string text, int caretIndex)
@@ -1998,10 +2081,29 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         RestoreAttachmentsToPending(message.Attachments.ToList());
         message.Attachments.Clear();
 
+        var removedWorkspaceKnowledgeUpdate = false;
         while (Messages.Count > msgIndex)
         {
-            DeleteMessageAttachments(Messages[msgIndex]);
+            var removed = Messages[msgIndex];
+            if (_turnWireAppendices.TryGetValue(removed.Id, out var removedAppendix)
+                && removedAppendix.Contains(TurnWireAppendixBuilder.WorkspaceKnowledgeUpdatedOpenTag, StringComparison.Ordinal))
+            {
+                removedWorkspaceKnowledgeUpdate = true;
+            }
+            DeleteMessageAttachments(removed);
             Messages.RemoveAt(msgIndex);
+        }
+
+        if (Messages.Count == 0)
+        {
+            _workspaceKnowledgeState = null;
+        }
+        else if (removedWorkspaceKnowledgeUpdate && _workspaceKnowledgeState != null)
+        {
+            _workspaceKnowledgeState = _workspaceKnowledgeState with
+            {
+                LastDeliveredHash = TurnWireAppendixBuilder.ComputeContentHash(_workspaceKnowledgeState.PinnedContent)
+            };
         }
 
         InputText = message.Content;
@@ -2749,6 +2851,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         _compressionHistory.Clear();
         _contextAnchors = new List<ContextAnchorRecord>();
         _clearedToolResultIds = new List<string>();
+        _turnWireAppendices = new Dictionary<string, string>(StringComparer.Ordinal);
+        _workspaceKnowledgeState = null;
         _autoCompactionFloorTokens = 0;
         _postCompactionMeasurePending = false;
         _postClearingMeasurePending = false;
@@ -2807,13 +2911,9 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         // 上一轮遗留的压缩提示不该冒充本轮的结论。
         CompressionStatusMessage = string.Empty;
         var requestContext = _currentContext.Clone();
-        // 瞬态回合指令/只读策略/显式技能/用户附录仅作用于本次 requestContext，克隆后立即从持久会话上下文清除，
+        // 瞬态只读策略仅作用于本次 requestContext，克隆后立即从持久会话上下文清除，
         // 保证无论成功、失败还是取消，都绝不会泄漏到下一回合。
-        _currentContext.ActiveTurnDirective = null;
         _currentContext.TurnToolPolicy = TurnToolPolicy.Default;
-        _currentContext.ExplicitSkillNames = Array.Empty<string>();
-        _currentContext.ActiveTurnUserAppendix = null;
-        _currentContext.ActiveTurnUserAppendixMessageId = null;
         requestContext.ScheduledInstruction = scheduledInstruction;
         requestContext.ConversationId = _conversationId;
         requestContext.Revision = _revision;
@@ -3106,6 +3206,27 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
                         assistantMsg.IsComposingFileText = false;
                         assistantMsg.IsLoading = true;
                         // 工具结果同样只是追加：保留本轮刚测到的 usage，下一轮 API 回报时再覆盖。
+                        UpdateConversationContext();
+                    }
+                    else if (msg.Role == "user" && msg.IsHidden)
+                    {
+                        // 空闲被动唤醒（如 <background_job_completed>）前若活动气泡已流出阶段性正文，
+                        // 先把该段正文固化为隐藏 assistant 消息置于通知之前，使持久消息序列与回合内线序逐字节一致。
+                        if (!string.IsNullOrWhiteSpace(assistantMsg.Content))
+                        {
+                            var preWakeupAssistant = new ChatMessage
+                            {
+                                Role = "assistant",
+                                Content = assistantMsg.Content,
+                                IsHidden = true,
+                                Timestamp = msg.Timestamp
+                            };
+                            InsertBeforeActiveBubble(assistantMsg, preWakeupAssistant);
+                            CommitActiveBubbleRound(assistantMsg);
+                            activeReasoning = EndReasoningRound(activeReasoning);
+                        }
+
+                        InsertBeforeActiveBubble(assistantMsg, msg);
                         UpdateConversationContext();
                     }
                     requestContext.Revision = _revision;
@@ -3553,6 +3674,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             CompressionHistory = CaptureCompressionHistory(),
             Anchors = CaptureAnchors(),
             ClearedToolResultIds = CaptureClearedToolResultIds(),
+            TurnWireAppendices = TurnWireAppendixBuilder.CaptureForPersistence(_turnWireAppendices),
+            WorkspaceKnowledgeState = _workspaceKnowledgeState,
             Usage = _tokenService?.CaptureRecord(),
             AutoCompactionFloorTokens = _autoCompactionFloorTokens,
             PostCompactionMeasurePending = _postCompactionMeasurePending,
@@ -3651,6 +3774,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             CompressionHistory = CaptureCompressionHistory(),
             Anchors = CaptureAnchors(),
             ClearedToolResultIds = CaptureClearedToolResultIds(keptClones.Select(message => message.Id)),
+            TurnWireAppendices = TurnWireAppendixBuilder.CaptureForPersistence(_turnWireAppendices, keptClones.Select(message => message.Id)),
+            WorkspaceKnowledgeState = _workspaceKnowledgeState,
             ForkedFromConversationId = _conversationId,
             ForkedFromHistoryId = forkedFromHistoryId,
             ForkedAtMessageId = forkPointMessage?.Id,
@@ -3763,6 +3888,10 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         // 同理裁剪已清理集合：回退/分叉截掉的、全量压缩吃掉的消息都不在 context.Messages 里了。
         _clearedToolResultIds = ToolResultClearing.Prune(_clearedToolResultIds, _currentContext.Messages.Select(message => message.Id));
         _currentContext.ClearedToolResultIds = _clearedToolResultIds;
+        // 请求侧附录按全量 Messages 裁剪（保留已压缩消息条目以支持压缩撤销无损恢复；回退删除的消息立即清理）。
+        _turnWireAppendices = TurnWireAppendixBuilder.Prune(_turnWireAppendices, Messages.Select(message => message.Id));
+        _currentContext.TurnWireAppendices = new Dictionary<string, string>(_turnWireAppendices, StringComparer.Ordinal);
+        _currentContext.WorkspaceKnowledgeState = _workspaceKnowledgeState;
         _currentContext.AutoCompactionFloorTokens = _autoCompactionFloorTokens;
         _currentContext.PostCompactionMeasurePending = _postCompactionMeasurePending;
         _currentContext.PostClearingMeasurePending = _postClearingMeasurePending;
@@ -4071,6 +4200,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         }
         snapshot.Revision = transition.BaseRevision + 1;
         snapshot.ContextSummary = transition.SummaryAfter;
+        // 全量压缩已重写 SystemChatMessage，顺带释放陈旧工作区知识基线，下次请求重固定最新磁盘内容。
+        snapshot.WorkspaceKnowledgeState = null;
         snapshot.CompressionHistory.Add(CreateCheckpointRecord(transition, snapshot.Revision));
         if (snapshot.CompressionHistory.Count > 20)
             snapshot.CompressionHistory = snapshot.CompressionHistory.TakeLast(20).ToList();
@@ -4288,9 +4419,10 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         if (transition.Mode == CompressionTriggerMode.Manual) _autoCompactionFloorTokens = 0;
         // 压缩后的用量只有下一次响应的 usage 才知道；到那时若仍不低于阈值，由服务设防抖门槛。
         _postCompactionMeasurePending = true;
-        // 全量压缩已经发生：清理那边欠下的「下次直接压」随之了结。
+        // 全量压缩已经发生：清理那边欠下的「下次直接压」随之了结；并刷新工作区知识基线以在新前缀上启用最新知识。
         _postClearingMeasurePending = false;
         _compactionDueAfterClearing = false;
+        _workspaceKnowledgeState = null;
         UpdateConversationContext();
         // 摘要的实测 output tokens 是待测期间唯一可信的数字：显示成「≥N」，而不是一个空横杠。
         MarkContextUsagePending(transition.SummaryTokens);
@@ -4314,8 +4446,9 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             Summary = _activeContextSummary,
             RequestContentIdentity = _requestContentIdentity,
             WorkspaceId = _currentContext.WorkspaceId,
-            // 已清理集合改变了请求内容（压缩材料里的工具结果也随之换成占位），算进指纹，计划才会随它过期。
+            // 已清理集合与请求侧附录改变了请求内容，算进指纹，计划才会随它过期。
             ClearedToolResults = ToolResultClearing.ComputeDigest(_clearedToolResultIds),
+            TurnWireAppendices = TurnWireAppendixBuilder.ComputeDigest(_turnWireAppendices),
             Messages = messages
         });
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(material))).ToLowerInvariant();
@@ -4560,6 +4693,10 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         // ContextAnchorLedger 核对请求前缀。
         _contextAnchors = new List<ContextAnchorRecord>(history.Anchors ?? []);
         _clearedToolResultIds = new List<string>(history.ClearedToolResultIds ?? []);
+        _turnWireAppendices = history.TurnWireAppendices == null
+            ? new Dictionary<string, string>(StringComparer.Ordinal)
+            : new Dictionary<string, string>(history.TurnWireAppendices, StringComparer.Ordinal);
+        _workspaceKnowledgeState = history.WorkspaceKnowledgeState;
         // 防抖门槛与待测标记随会话落盘：重启后压缩刚提交的事实不变，该等的实测照样要等，
         // 否则第一次超阈值会在没有门槛的情况下立刻再压一轮。
         _autoCompactionFloorTokens = history.AutoCompactionFloorTokens;
@@ -4721,6 +4858,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             CompressionHistory = CaptureCompressionHistory(),
             Anchors = CaptureAnchors(),
             ClearedToolResultIds = CaptureClearedToolResultIds(),
+            TurnWireAppendices = TurnWireAppendixBuilder.CaptureForPersistence(_turnWireAppendices),
+            WorkspaceKnowledgeState = _workspaceKnowledgeState,
             Usage = _tokenService?.CaptureRecord(),
             AutoCompactionFloorTokens = _autoCompactionFloorTokens,
             PostCompactionMeasurePending = _postCompactionMeasurePending,
@@ -4785,6 +4924,10 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         _compressionHistory.Clear();
         _contextAnchors = new List<ContextAnchorRecord>(snapshot.Anchors ?? []);
         _clearedToolResultIds = new List<string>(snapshot.ClearedToolResultIds ?? []);
+        _turnWireAppendices = snapshot.TurnWireAppendices == null
+            ? new Dictionary<string, string>(StringComparer.Ordinal)
+            : new Dictionary<string, string>(snapshot.TurnWireAppendices, StringComparer.Ordinal);
+        _workspaceKnowledgeState = snapshot.WorkspaceKnowledgeState;
         // 防抖门槛与待测标记随草稿落盘：重启后压缩刚提交的事实不变，该等的实测照样要等。
         _autoCompactionFloorTokens = snapshot.AutoCompactionFloorTokens;
         _postCompactionMeasurePending = snapshot.PostCompactionMeasurePending;

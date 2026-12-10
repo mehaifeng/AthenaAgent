@@ -283,7 +283,11 @@ var tests = new (string Name, Func<Task> Run)[]
     ("agent-shell: ShellCommandFraming POSIX/PowerShell split sentinels, heredoc wrap, 1-byte streaming parse, and spoof immunity", TestShellCommandFramingAndStreamingParserAsync),
     ("agent-shell: persistent shell live cwd sensitive detection, shell_working_directory evidence, and state-mutation classification", TestPersistentShellRiskClassificationAndEvidenceAsync),
     ("agent-shell: real Linux bash PTY persistence, resetSession, long payload, Ctrl+C, background detach + send_input + stop, and sub-agent cleanup", TestPersistentPtyShellRealLinuxIntegrationAsync),
-    ("right-pane: SessionArtifactExtractor derives deduplicated artifacts newest-first with invoke_tool unwrap, audio skip, markdown preview, and App.Title parity", TestSessionArtifactExtractorAndBrandingAsync)
+    ("right-pane: SessionArtifactExtractor derives deduplicated artifacts newest-first with invoke_tool unwrap, audio skip, markdown preview, and App.Title parity", TestSessionArtifactExtractorAndBrandingAsync),
+    ("kv-cache: TurnWireAppendixBuilder ordering, read-only exit transition, explicit skill isolation, workspace delta, prune and digest", TestTurnWireAppendixBuilderAndLifecycleAsync),
+    ("kv-cache: TurnWireAppendices and WorkspaceKnowledgeState round-trip through archive without changing ChatMessage schema", TestKvCacheSessionStatePersistenceRoundTripAsync),
+    ("kv-cache: BackgroundJobBoundaryInjector persists hidden message with matching timestamp WireText and title generator skips it", TestBackgroundJobBoundaryPersistenceAndTitleFilterAsync),
+    ("kv-cache: OpenRouter Anthropic cache_control gating and ChatCompletionsTransport serialization", TestOpenRouterAnthropicCacheControlGatingAndSerializationAsync)
 };
 
 var failures = new List<string>();
@@ -13339,11 +13343,12 @@ partial class Program
         var cleared = ToolResultClearing.SelectNewlyClearable(active, null, keepRecentChars: 20_000);
         CollectionAssert(["t_read_old"], cleared, "Layer-1 清理应跳过 ask_user 结果，同时清理更旧的普通工具结果");
 
-        // 2) ConversationContext.ActiveTurnDirective 预留点：Clone 保留、Reset 清空
-        var ctx = new ConversationContext { ActiveTurnDirective = "Plan mode: ask_user before proposing edits." };
-        AssertEqual(ctx.ActiveTurnDirective, ctx.Clone().ActiveTurnDirective, "Clone 应保留 ActiveTurnDirective");
+        // 2) ConversationContext.TurnWireAppendices：Clone 深拷贝、Reset 清空
+        var ctx = new ConversationContext();
+        ctx.TurnWireAppendices["u1"] = "Plan mode: ask_user before proposing edits.";
+        AssertEqual(ctx.TurnWireAppendices["u1"], ctx.Clone().TurnWireAppendices["u1"], "Clone 应保留 TurnWireAppendices");
         ctx.Reset();
-        AssertEqual<string?>(null, ctx.ActiveTurnDirective, "Reset 应清空 ActiveTurnDirective");
+        AssertEqual(0, ctx.TurnWireAppendices.Count, "Reset 应清空 TurnWireAppendices");
 
         // 3) ClarificationFunctions：等待期间释放并发槽位、记录无敏感内容的 Timeline span、跳过返回 Success=true、非交互直接拒绝
         var cfg = new AppConfig { MainConversationMaxParallel = 1 };

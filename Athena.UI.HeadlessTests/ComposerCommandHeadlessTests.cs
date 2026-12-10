@@ -29,7 +29,8 @@ internal static class ComposerCommandHeadlessTests
         VerifyKeyboardOverlayChipsMcpFormAndThemes();
         VerifyLocalCommandsAndSafetyConfirmation();
         VerifyDualProtocolPlanReadOnlyAndExplicitSkillAndMcpTrust();
-        Console.WriteLine("[PASS] composer commands (/, $, @): keyboard/IME overlay, chips, MCP prompt form, local commands, dual-protocol read-only /plan hard gate, explicit skill activation and untrusted MCP isolation");
+        VerifyOpenRouterAnthropicCacheControlOverHttp();
+        Console.WriteLine("[PASS] composer commands (/, $, @): keyboard/IME overlay, chips, MCP prompt form, local commands, dual-protocol KV-cache invariant /plan hard gate, pinned workspace.md delta, explicit skill activation, untrusted MCP isolation and OpenRouter cache_control");
     }
 
     private static void VerifyKeyboardOverlayChipsMcpFormAndThemes()
@@ -210,26 +211,110 @@ internal static class ComposerCommandHeadlessTests
             var (vm, provider, _, _) = BuildConversationHarness(root, workspaceDir, ToolApprovalMode.Off, server.BaseUrl, protocol);
             try
             {
-                // 回合 1：/plan 软+硬只读验证（在 ToolApprovalMode.Off 下仍硬拒绝模型幻觉调用 write_system_file）
+                // 预先写入工作区知识基线 v1，验证后续回合修改 workspace.md 时 System 前缀纹丝不动、改为消息尾增量投递
+                var workspaceService = provider.GetRequiredService<IWorkspaceService>();
+                var knowledgePath = workspaceService.GetKnowledgeFilePath(vm.CurrentWorkspace!);
+                Directory.CreateDirectory(Path.GetDirectoryName(knowledgePath)!);
+                File.WriteAllText(knowledgePath, "WORKSPACE_BASELINE_V1");
+
+                static (string SystemText, string ToolsJson, List<string> UserTexts) ExtractWireParts(string body, ProviderProtocol proto)
+                {
+                    using var doc = JsonDocument.Parse(body);
+                    var rootEl = doc.RootElement;
+                    var toolsJson = rootEl.TryGetProperty("tools", out var t) ? t.GetRawText() : string.Empty;
+                    var users = new List<string>();
+                    if (proto == ProviderProtocol.Responses)
+                    {
+                        var instructions = rootEl.TryGetProperty("instructions", out var inst) ? inst.GetString() ?? string.Empty : string.Empty;
+                        if (rootEl.TryGetProperty("input", out var inputArr) && inputArr.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var item in inputArr.EnumerateArray())
+                            {
+                                if (item.TryGetProperty("role", out var r) && r.GetString() == "user"
+                                    && item.TryGetProperty("content", out var c))
+                                {
+                                    if (c.ValueKind == JsonValueKind.String)
+                                    {
+                                        users.Add(c.GetString() ?? string.Empty);
+                                    }
+                                    else if (c.ValueKind == JsonValueKind.Array)
+                                    {
+                                        var sb = new StringBuilder();
+                                        foreach (var p in c.EnumerateArray())
+                                        {
+                                            if (p.TryGetProperty("text", out var txt)) sb.Append(txt.GetString());
+                                        }
+                                        users.Add(sb.ToString());
+                                    }
+                                }
+                            }
+                        }
+                        return (instructions, toolsJson, users);
+                    }
+
+                    var sysText = string.Empty;
+                    if (rootEl.TryGetProperty("messages", out var msgs))
+                    {
+                        foreach (var m in msgs.EnumerateArray())
+                        {
+                            if (!m.TryGetProperty("role", out var r)) continue;
+                            var role = r.GetString();
+                            if (role == "system" && m.TryGetProperty("content", out var sc))
+                            {
+                                sysText = sc.ValueKind == JsonValueKind.String ? sc.GetString() ?? string.Empty : sc.GetRawText();
+                            }
+                            else if (role == "user" && m.TryGetProperty("content", out var uc))
+                            {
+                                if (uc.ValueKind == JsonValueKind.String)
+                                {
+                                    users.Add(uc.GetString() ?? string.Empty);
+                                }
+                                else if (uc.ValueKind == JsonValueKind.Array)
+                                {
+                                    var sb = new StringBuilder();
+                                    foreach (var p in uc.EnumerateArray())
+                                    {
+                                        if (p.TryGetProperty("text", out var txt)) sb.Append(txt.GetString());
+                                    }
+                                    users.Add(sb.ToString());
+                                }
+                            }
+                        }
+                    }
+                    return (sysText, toolsJson, users);
+                }
+
+                // 回合 1：/plan 缓存不变前缀 + 运行期硬只读验证（在 ToolApprovalMode.Off 下仍硬拒绝模型幻觉调用 write_system_file）
                 server.SetScenario(ScriptedComposerModelServer.ScenarioKind.PlanWithHallucinatedWrite);
                 ExecuteSend(vm, "/plan 请规划重构方案");
                 PumpUntil(() => !vm.IsSending && vm.Messages.Any(m => m.Role == "assistant" && m.Content.Contains("PLAN_READY", StringComparison.Ordinal)),
                     10000, $"{protocol}: /plan 回合应在硬拒绝写工具后正常收尾");
 
                 var req1 = server.CapturedRequests[0];
-                Check(req1.Contains("# Plan Mode (Read-Only)", StringComparison.Ordinal), $"{protocol}: /plan 请求必须包含 PlanModeDirective");
-                Check(!req1.Contains("\"write_system_file\"", StringComparison.Ordinal), $"{protocol}: /plan 工具声明列表必须排除 write_system_file");
-                Check(!req1.Contains("\"execute_terminal_command\"", StringComparison.Ordinal), $"{protocol}: /plan 工具声明列表必须排除 execute_terminal_command");
-                Check(req1.Contains("\"read_system_file\"", StringComparison.Ordinal) && req1.Contains("\"ask_user\"", StringComparison.Ordinal),
-                    $"{protocol}: /plan 工具声明列表必须保留 read_system_file 与 ask_user");
+                var (sys1, tools1, users1) = ExtractWireParts(req1, protocol);
+                Check(sys1.Contains("WORKSPACE_BASELINE_V1", StringComparison.Ordinal),
+                    $"{protocol}: 首回合 System 应包含固定工作区知识基线 v1");
+                Check(!sys1.Contains("# Plan Mode", StringComparison.Ordinal),
+                    $"{protocol}: /plan 指令绝不得注入 System 提示词，必须落在 user 消息尾部保护 KV 缓存");
+                Check(users1.Count == 1
+                      && users1[0].Contains("# Plan Mode (Read-Only, This Turn Only)", StringComparison.Ordinal)
+                      && users1[0].Contains("<turn_mode scope=\"this_turn_only\">", StringComparison.Ordinal),
+                    $"{protocol}: /plan 请求的 user 消息必须包含 scoped PlanModeDirective");
+                Check(tools1.Contains("\"write_system_file\"", StringComparison.Ordinal)
+                      && tools1.Contains("\"execute_terminal_command\"", StringComparison.Ordinal)
+                      && tools1.Contains("\"read_system_file\"", StringComparison.Ordinal)
+                      && tools1.Contains("\"ask_user\"", StringComparison.Ordinal),
+                    $"{protocol}: /plan 回合必须保持完整不变的 tools 声明列表以保护前缀 KV 缓存");
+                Check(!req1.Contains("\"cache_control\"", StringComparison.Ordinal),
+                    $"{protocol}: 非 OpenRouter 端点绝不得发送 cache_control");
 
                 var req2 = server.CapturedRequests[1];
                 Check(req2.Contains("只读模式", StringComparison.Ordinal) || req2.Contains("tool_denied", StringComparison.Ordinal),
-                    $"{protocol}: 模型强行调用未声明的 write_system_file 必须被只读闸门硬拒绝并回传拒绝结果");
+                    $"{protocol}: 模型在 /plan 回合强行调用 write_system_file 必须被运行期只读闸门硬拒绝并回传拒绝结果");
                 Check(!File.Exists(Path.Combine(workspaceDir, "evil.txt")), $"{protocol}: 被拒绝的 write_system_file 绝不能落盘");
 
-                // 回合 2：普通消息（附带 $pptx 显式技能 + @demo.txt + /mcp:github:review_pr + @mcp:docs:spec）
-                // 验证：1) 写工具自动恢复（/plan 不泄漏到下一回合）；2) 显式技能只注短指令不提权；3) MCP 以 untrusted 落入 User 侧。
+                // 回合 2：退出 /plan 切回普通模式（附带 $pptx 显式技能 + @demo.txt + /mcp:github:review_pr + @mcp:docs:spec）
+                // 验证：1) tools 与 System 与 /plan 回合逐字节完全一致；2) 退出过渡提示与 $pptx 落在 user 侧且不提权；3) 回合 1 消息字节不变。
                 server.ResetCaptured();
                 server.SetScenario(ScriptedComposerModelServer.ScenarioKind.SimpleReply);
 
@@ -249,22 +334,76 @@ internal static class ComposerCommandHeadlessTests
                     10000, $"{protocol}: 组合技能/引用/MCP 回合应顺利完成");
 
                 var turn2Req = server.CapturedRequests[0];
-                Check(!turn2Req.Contains("# Plan Mode (Read-Only)", StringComparison.Ordinal), $"{protocol}: /plan 瞬态指令绝不能泄漏到下一回合");
-                Check(turn2Req.Contains("\"write_system_file\"", StringComparison.Ordinal), $"{protocol}: 退出 /plan 后写工具声明应自动恢复");
-                Check(turn2Req.Contains("# Explicitly Requested Skills", StringComparison.Ordinal) && turn2Req.Contains("`pptx`", StringComparison.Ordinal),
+                var (sys2, tools2, users2) = ExtractWireParts(turn2Req, protocol);
+                Check(string.Equals(tools1, tools2, StringComparison.Ordinal),
+                    $"{protocol}: 退出 /plan 后 tools 列表必须与 /plan 回合逐字节一致");
+                Check(string.Equals(sys1, sys2, StringComparison.Ordinal),
+                    $"{protocol}: 退出 /plan 与挂载 $pptx 后 System 提示词必须与回合 1 逐字节一致");
+                Check(users2.Count == 2 && string.Equals(users1[0], users2[0], StringComparison.Ordinal),
+                    $"{protocol}: 回合 1 的 user 消息（含 <turn_mode>）在回合 2 历史中必须逐字节完全一致，绝不蒸发击穿缓存");
+                Check(users2[1].Contains("<turn_mode_transition>", StringComparison.Ordinal)
+                      && users2[1].Contains(PromptTemplates.ReadOnlyModeExitNotice, StringComparison.Ordinal),
+                    $"{protocol}: 从 /plan 切回普通回合时应在回合 2 尾部附带退出过渡提示");
+                Check(users2[1].Contains("# Explicitly Requested Skills", StringComparison.Ordinal) && users2[1].Contains("`pptx`", StringComparison.Ordinal),
                     $"{protocol}: 应注入显式技能引导短指令");
-                Check(!turn2Req.Contains("RAW_SKILL_BODY_SHOULD_NOT_BE_IN_SYSTEM", StringComparison.Ordinal),
-                    $"{protocol}: 绝不得把 SKILL.md 正文直接塞进请求系统提示词");
-                Check(turn2Req.Contains("untrusted_external_template", StringComparison.Ordinal)
-                    && turn2Req.Contains("untrusted_external_data", StringComparison.Ordinal)
-                    && turn2Req.Contains("<referenced_paths>", StringComparison.Ordinal),
+                Check(!sys2.Contains("RAW_SKILL_BODY_SHOULD_NOT_BE_IN_SYSTEM", StringComparison.Ordinal)
+                      && !users2[1].Contains("RAW_SKILL_BODY_SHOULD_NOT_BE_IN_SYSTEM", StringComparison.Ordinal),
+                    $"{protocol}: 绝不得把 SKILL.md 正文直接塞进请求");
+                Check(users2[1].Contains("untrusted_external_template", StringComparison.Ordinal)
+                    && users2[1].Contains("untrusted_external_data", StringComparison.Ordinal)
+                    && users2[1].Contains("<referenced_paths>", StringComparison.Ordinal),
                     $"{protocol}: MCP 模板/资源与 @file 清单应安全投影到本回合请求");
 
-                // 验证持久化气泡不含未受信任 MCP 原文
+                // 验证持久化气泡不含未受信任 MCP 原文或模式指令
                 var lastUserBubble = vm.Messages.Last(m => m.Role == "user");
                 Check(!lastUserBubble.Content.Contains("MCP_PROMPT_BODY_108", StringComparison.Ordinal)
-                    && !lastUserBubble.Content.Contains("MCP_RESOURCE_BODY_SPEC", StringComparison.Ordinal),
-                    $"{protocol}: 用户气泡与历史持久化不得被外部 MCP 正文污染");
+                    && !lastUserBubble.Content.Contains("MCP_RESOURCE_BODY_SPEC", StringComparison.Ordinal)
+                    && !lastUserBubble.Content.Contains("<turn_mode_transition>", StringComparison.Ordinal),
+                    $"{protocol}: 用户气泡与历史持久化不得被外部 MCP 正文或请求侧附录污染");
+
+                // 回合 3：中途修改磁盘 workspace.md (v1 -> v2) 后发普通消息
+                // 验证：1) System 仍锁定 v1 基线与前两回合逐字节一致；2) 回合 2 的 @file/MCP 附录在历史中逐字节不蒸发；3) 回合 3 尾部带增量通知。
+                File.WriteAllText(knowledgePath, "WORKSPACE_UPDATED_V2");
+                server.ResetCaptured();
+                server.SetScenario(ScriptedComposerModelServer.ScenarioKind.SimpleReply);
+                ExecuteSend(vm, "继续推进下一步");
+                PumpUntil(() => !vm.IsSending && vm.Messages.Count(m => m.Role == "assistant" && m.Content.Contains("SIMPLE_OK", StringComparison.Ordinal)) >= 2,
+                    10000, $"{protocol}: workspace.md 更新后的回合应顺利完成");
+
+                var turn3Req = server.CapturedRequests[0];
+                var (sys3, tools3, users3) = ExtractWireParts(turn3Req, protocol);
+                Check(string.Equals(tools1, tools3, StringComparison.Ordinal) && string.Equals(sys1, sys3, StringComparison.Ordinal),
+                    $"{protocol}: 修改 workspace.md 后 System 与 tools 必须继续与回合 1 逐字节一致");
+                Check(!sys3.Contains("WORKSPACE_UPDATED_V2", StringComparison.Ordinal),
+                    $"{protocol}: workspace.md 新内容不得改写 System 提示词");
+                Check(users3.Count == 3
+                      && string.Equals(users1[0], users3[0], StringComparison.Ordinal)
+                      && string.Equals(users2[1], users3[1], StringComparison.Ordinal),
+                    $"{protocol}: 回合 1 与回合 2 的 user 消息（含模式、技能、@file 与 MCP 附录）在回合 3 必须逐字节保持不变");
+                Check(users3[2].Contains("<workspace_knowledge_updated>", StringComparison.Ordinal)
+                      && users3[2].Contains("WORKSPACE_UPDATED_V2", StringComparison.Ordinal),
+                    $"{protocol}: workspace.md 新内容应通过本回合 user 尾部增量投递");
+                Check(!users3[2].Contains("<turn_mode_transition>", StringComparison.Ordinal),
+                    $"{protocol}: 普通回合之后不应再重复输出只读退出过渡提示");
+
+                // 回合 4：workspace.md 未再变更，确认不再重复发送增量通知且前缀仍逐字节一致
+                server.ResetCaptured();
+                server.SetScenario(ScriptedComposerModelServer.ScenarioKind.SimpleReply);
+                ExecuteSend(vm, "再核对一次");
+                PumpUntil(() => !vm.IsSending && vm.Messages.Count(m => m.Role == "assistant" && m.Content.Contains("SIMPLE_OK", StringComparison.Ordinal)) >= 3,
+                    10000, $"{protocol}: 第四回合应顺利完成");
+
+                var turn4Req = server.CapturedRequests[0];
+                var (sys4, tools4, users4) = ExtractWireParts(turn4Req, protocol);
+                Check(string.Equals(tools1, tools4, StringComparison.Ordinal) && string.Equals(sys1, sys4, StringComparison.Ordinal),
+                    $"{protocol}: 连续 4 回合跨模式与知识变更后 System 与 tools 必须全程逐字节一致");
+                Check(users4.Count == 4
+                      && string.Equals(users1[0], users4[0], StringComparison.Ordinal)
+                      && string.Equals(users2[1], users4[1], StringComparison.Ordinal)
+                      && string.Equals(users3[2], users4[2], StringComparison.Ordinal),
+                    $"{protocol}: 连续 4 回合所有历史 user 消息必须逐字节只增不减");
+                Check(!users4[3].Contains("<workspace_knowledge_updated>", StringComparison.Ordinal),
+                    $"{protocol}: 未再次修改 workspace.md 时回合 4 不得重复注入增量块");
             }
             finally
             {
@@ -272,6 +411,38 @@ internal static class ComposerCommandHeadlessTests
                 DisposeProvider(provider);
                 CleanupRoot(root);
             }
+        }
+    }
+
+    private static void VerifyOpenRouterAnthropicCacheControlOverHttp()
+    {
+        var root = CreateTempRoot("openrouter-cc");
+        var workspaceDir = Path.Combine(root, "workspace");
+        Directory.CreateDirectory(workspaceDir);
+
+        using var server = new ScriptedComposerModelServer(ProviderProtocol.ChatCompletions);
+        var (vm, provider, _, _) = BuildConversationHarness(
+            root, workspaceDir, ToolApprovalMode.Off, server.BaseUrl, ProviderProtocol.ChatCompletions,
+            providerPreset: "OpenRouter", modelId: "anthropic/claude-sonnet-4");
+        try
+        {
+            server.SetScenario(ScriptedComposerModelServer.ScenarioKind.SimpleReply);
+            ExecuteSend(vm, "验证 OpenRouter Anthropic 缓存标记");
+            PumpUntil(() => !vm.IsSending && vm.Messages.Any(m => m.Role == "assistant" && m.Content.Contains("SIMPLE_OK", StringComparison.Ordinal)),
+                10000, "OpenRouter Anthropic 回合应顺利完成");
+
+            var body = server.CapturedRequests[0];
+            using var doc = JsonDocument.Parse(body);
+            Check(doc.RootElement.TryGetProperty("cache_control", out var cc)
+                  && cc.TryGetProperty("type", out var ccType)
+                  && ccType.GetString() == "ephemeral",
+                $"OpenRouter + anthropic/* Chat Completions 真实请求体必须包含顶层 cache_control.type=ephemeral，实际={body}");
+        }
+        finally
+        {
+            vm.Dispose();
+            DisposeProvider(provider);
+            CleanupRoot(root);
         }
     }
 
@@ -284,7 +455,14 @@ internal static class ComposerCommandHeadlessTests
     }
 
     private static (MainConversationViewModel Vm, ServiceProvider Provider, FakeHeadlessMcpHost McpHost, FakeHeadlessUserInteraction Interaction)
-        BuildConversationHarness(string root, string workspaceDir, ToolApprovalMode approvalMode, string? baseUrl = null, ProviderProtocol protocol = ProviderProtocol.ChatCompletions)
+        BuildConversationHarness(
+            string root,
+            string workspaceDir,
+            ToolApprovalMode approvalMode,
+            string? baseUrl = null,
+            ProviderProtocol protocol = ProviderProtocol.ChatCompletions,
+            string providerPreset = "Custom",
+            string modelId = "openai/gpt-5")
     {
         var appData = Path.Combine(root, "AthenaData");
         var kbDir = Path.Combine(appData, "KnowledgeBase");
@@ -300,6 +478,7 @@ internal static class ComposerCommandHeadlessTests
         {
             Id = "test-provider",
             DisplayName = "TestProvider",
+            ProviderPreset = providerPreset,
             BaseUrl = baseUrl ?? "http://127.0.0.1:9/v1",
             ApiKey = "test-key",
             Protocol = protocol
@@ -320,7 +499,7 @@ internal static class ComposerCommandHeadlessTests
         config.ContextPolicy.AutoCompress = false;
         config.AiModels.Providers.Add(providerCfg);
         config.AiModels.MainConversation.ProviderId = providerCfg.Id;
-        config.AiModels.MainConversation.Model = "openai/gpt-5";
+        config.AiModels.MainConversation.Model = modelId;
 
         var paths = new HeadlessComposerPaths(appData, kbDir);
         var configService = new HeadlessConfigService(config);
@@ -463,7 +642,7 @@ internal static class ComposerCommandHeadlessTests
         public string GetLegacyScheduledTasksFilePath() => Path.Combine(_appData, "scheduled-tasks.json");
         public string GetVectorStoreFilePath() => Path.Combine(_appData, "vector.db");
         public string GetWorkspacesDirectory() => Path.Combine(_appData, "Workspaces");
-        public string GetWorkspaceKnowledgeDirectory(string workspaceId) => Path.Combine(_appData, "Workspaces", workspaceId);
+        public string GetWorkspaceKnowledgeDirectory(string workspaceId) => Path.Combine(_appData, "Workspaces", workspaceId, "knowledge");
     }
 
     private sealed class ScriptedComposerModelServer : IDisposable

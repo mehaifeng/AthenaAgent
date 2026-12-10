@@ -95,7 +95,8 @@ public sealed class ConversationTitleGenerator : IConversationTitleGenerator
             }
         }
 
-        var first = messages.Where(message => message.Role?.Equals("user", StringComparison.OrdinalIgnoreCase) == true)
+        var first = messages.Where(message => message.Role?.Equals("user", StringComparison.OrdinalIgnoreCase) == true
+                && !IsInternalBackgroundJobNotification(message))
             .Select(FormatMessage)
             .FirstOrDefault(content => !string.IsNullOrWhiteSpace(content));
         if (string.IsNullOrWhiteSpace(first)) return GetString("History.NewConversation", "New conversation");
@@ -111,6 +112,7 @@ public sealed class ConversationTitleGenerator : IConversationTitleGenerator
             var role = message.Role?.ToLowerInvariant();
             if (role == "user")
             {
+                if (IsInternalBackgroundJobNotification(message)) continue;
                 var content = FormatMessage(message);
                 if (!string.IsNullOrWhiteSpace(content)) entries.Add(new("user", content.Trim()));
             }
@@ -136,6 +138,11 @@ public sealed class ConversationTitleGenerator : IConversationTitleGenerator
         }
         return entries;
     }
+
+    private static bool IsInternalBackgroundJobNotification(ModelChatMessage message)
+        => message.IsHidden
+           && !string.IsNullOrEmpty(message.Content)
+           && message.Content.StartsWith("<background_job_completed", StringComparison.Ordinal);
 
     /// <summary>
     /// 部分模型（如 minimax-m2）在 Chat Completions 下把推理写进正文：<c>&lt;think&gt;…&lt;/think&gt;答案</c>，

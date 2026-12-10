@@ -17,37 +17,27 @@ public class ConversationContext
     internal string? ScheduledInstruction { get; set; }
 
     /// <summary>
-    /// 仅对本回合生效的附加系统指令（不落盘、Reset 时清空、Clone 时保留）。
-    /// 为未来斜杠命令（例如 /plan 引导先调研再经 ask_user 对齐需求）提供轻量对接点。
-    /// </summary>
-    internal string? ActiveTurnDirective { get; set; }
-
-    /// <summary>
     /// 本回合的工具权限策略（不落盘、Reset 时清空、Clone 时保留）。
     /// /plan、/ask、/review 设为 <see cref="TurnToolPolicy.ReadOnlyWithClarification"/>，
-    /// 在工具声明层与 <c>ToolApprovalService</c> 审批闸门双层强制拦截写入与副作用调用。
+    /// 由 <c>ToolApprovalService</c> 审批闸门与目录执行路径在运行期硬拦截写入与副作用调用，
+    /// 同时保持 <c>tools</c> 声明与 <c>SystemChatMessage</c> 前缀恒定以保护跨回合 KV 缓存。
     /// </summary>
     internal TurnToolPolicy TurnToolPolicy { get; set; } = TurnToolPolicy.Default;
 
     /// <summary>
-    /// 本回合用户显式指定的 Agent Skills（通过 / 或 $ 选择；不落盘、Reset 时清空、Clone 时保留）。
-    /// 仅用于通过系统短句引导模型调用 <c>activate_skill</c> 与联动 Office 工具解锁，绝不把未受信任的 SKILL.md 正文提权进 System Prompt。
+    /// 绑定在目标 user 消息 ID 上的不可变请求侧附录（/plan 等模式指令、退出过渡提示、
+    /// $skill 显式引导、workspace.md 增量、@file/@diff/@kb/@mcp 与 /mcp 不可信扩展块）。
+    /// 会话级状态：<see cref="Clear"/> 不清，<see cref="Reset"/> 清空，<see cref="Clone"/> 深拷贝；
+    /// 绝不污染可见气泡、SystemChatMessage 或 ApprovalUserRequests。
     /// </summary>
-    internal IReadOnlyList<string> ExplicitSkillNames { get; set; } = Array.Empty<string>();
+    public Dictionary<string, string> TurnWireAppendices { get; set; } = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// 仅附加在本回合目标 user 消息请求投影尾部的只读上下文与不可信外部扩展块
-    /// （@file 清单、@diff、@kb、@mcp 资源、/mcp 提示词展开）。
-    /// 不落盘、不写入 SystemChatMessage、不进入 ApprovalUserRequests。
+    /// 会话级固定的工作区知识基线与最近投递哈希。锁定后本会话的 <c>SystemChatMessage</c>
+    /// 始终使用固定基线，不再因中途修改 <c>workspace.md</c> 而击穿历史缓存；变更改由新回合尾部增量投递。
+    /// <see cref="Clear"/> 不清，<see cref="Reset"/> 置 null，<see cref="Clone"/> 保留。
     /// </summary>
-    internal string? ActiveTurnUserAppendix { get; set; }
-
-    /// <summary>
-    /// <see cref="ActiveTurnUserAppendix"/> 绑定的目标 user 消息 ID。
-    /// 回合中通过 Steer 追加新 user 消息后，若发生清理或压缩并重建请求，附录只附着于原消息，
-    /// 绝不漂移到后续 Steer 消息尾部；为 null 时回退到最后一条 user 消息以兼容直接构造上下文的单测。
-    /// </summary>
-    internal string? ActiveTurnUserAppendixMessageId { get; set; }
+    public SessionWorkspaceKnowledgeState? WorkspaceKnowledgeState { get; set; }
 
     internal void RecordApprovalUserRequest(string content)
     {
@@ -195,11 +185,9 @@ public class ConversationContext
     {
         Clear();
         ScheduledInstruction = null;
-        ActiveTurnDirective = null;
         TurnToolPolicy = TurnToolPolicy.Default;
-        ExplicitSkillNames = Array.Empty<string>();
-        ActiveTurnUserAppendix = null;
-        ActiveTurnUserAppendixMessageId = null;
+        TurnWireAppendices = new Dictionary<string, string>(StringComparer.Ordinal);
+        WorkspaceKnowledgeState = null;
         _summary = null;
         Anchors = new List<ContextAnchorRecord>();
         ClearedToolResultIds = new List<string>();
@@ -217,11 +205,9 @@ public class ConversationContext
             Revision = Revision,
             WorkspaceId = WorkspaceId,
             ScheduledInstruction = ScheduledInstruction,
-            ActiveTurnDirective = ActiveTurnDirective,
             TurnToolPolicy = TurnToolPolicy,
-            ExplicitSkillNames = ExplicitSkillNames.Count == 0 ? Array.Empty<string>() : ExplicitSkillNames.ToArray(),
-            ActiveTurnUserAppendix = ActiveTurnUserAppendix,
-            ActiveTurnUserAppendixMessageId = ActiveTurnUserAppendixMessageId,
+            TurnWireAppendices = new Dictionary<string, string>(TurnWireAppendices, StringComparer.Ordinal),
+            WorkspaceKnowledgeState = WorkspaceKnowledgeState,
             WorkspaceDirectoryPath = WorkspaceDirectoryPath,
             WorkspaceKnowledgeFilePath = WorkspaceKnowledgeFilePath,
             Anchors = new List<ContextAnchorRecord>(Anchors),
@@ -295,3 +281,13 @@ public class ContextMessage
     public DateTime Timestamp { get; set; }
     public List<ChatAttachment> Attachments { get; set; } = new();
 }
+
+/// <summary>
+/// 会话级固定的工作区知识基线与最近投递内容哈希（用于保护 SystemChatMessage 前缀缓存）。
+/// <see cref="WorkspaceId"/> 非空即表示已锁定基线（即便 <see cref="PinnedContent"/> 为 null，也代表首轮基线为空，
+/// 防止后续新建 workspace.md 突然改写 SystemChatMessage）。
+/// </summary>
+public sealed record SessionWorkspaceKnowledgeState(
+    string WorkspaceId,
+    string? PinnedContent,
+    string LastDeliveredHash);

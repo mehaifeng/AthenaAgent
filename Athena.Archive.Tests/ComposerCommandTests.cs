@@ -139,22 +139,23 @@ partial class Program
             }
         }
 
-        // 3) ConversationContext 瞬态字段 Clone 保留、Reset 清空
+        // 3) ConversationContext 瞬态只读策略与会话级不可变附录：Clone 保留、Reset 清空
         var ctx = new ConversationContext
         {
-            ActiveTurnDirective = PromptTemplates.PlanModeDirective,
-            TurnToolPolicy = TurnToolPolicy.ReadOnlyWithClarification,
-            ExplicitSkillNames = ["pptx"],
-            ActiveTurnUserAppendix = "<workspace_git_diff/>"
+            TurnToolPolicy = TurnToolPolicy.ReadOnlyWithClarification
         };
+        ctx.TurnWireAppendices["u1"] = TurnWireAppendixBuilder.Build(
+            activeTurnDirective: PromptTemplates.PlanModeDirective,
+            explicitSkillNames: ["pptx"],
+            activeTurnUserAppendix: "<workspace_git_diff/>")!;
         var cloned = ctx.Clone();
         AssertEqual(TurnToolPolicy.ReadOnlyWithClarification, cloned.TurnToolPolicy, "Clone 应保留 TurnToolPolicy");
-        AssertEqual(1, cloned.ExplicitSkillNames.Count, "Clone 应保留 ExplicitSkillNames");
-        AssertEqual("<workspace_git_diff/>", cloned.ActiveTurnUserAppendix, "Clone 应保留 ActiveTurnUserAppendix");
+        AssertTrue(cloned.TurnWireAppendices["u1"].Contains("<workspace_git_diff/>", StringComparison.Ordinal)
+                   && cloned.TurnWireAppendices["u1"].Contains("`pptx`", StringComparison.Ordinal),
+            "Clone 应保留 TurnWireAppendices");
         ctx.Reset();
         AssertEqual(TurnToolPolicy.Default, ctx.TurnToolPolicy, "Reset 应重置 TurnToolPolicy");
-        AssertEqual(0, ctx.ExplicitSkillNames.Count, "Reset 应清空 ExplicitSkillNames");
-        AssertEqual<string?>(null, ctx.ActiveTurnUserAppendix, "Reset 应清空 ActiveTurnUserAppendix");
+        AssertEqual(0, ctx.TurnWireAppendices.Count, "Reset 应清空 TurnWireAppendices");
     }
 
     static async Task TestComposerTurnResolverSecurityAndRoutingAsync()

@@ -39,8 +39,8 @@ public interface IComposerTurnResolver
 /// 1) 优先拦截既有隐藏本地指令（#GAMEMODE ON# / #GAMEMDOE OFF#）与 7 个内置本地元命令；
 /// 2) 编译 /plan、/ask、/review 只读模式（ActiveTurnDirective + TurnToolPolicy.ReadOnlyWithClarification）；
 /// 3) 校验并收集显式 Agent Skills（/skill 或 $skill，零提权引导 activate_skill）；
-/// 4) 解析 @file/@folder/@kb/@diff/@mcp 与 /mcp Prompt，按不可信边界与总字符上限（60 000）拼装进
-///    <see cref="ConversationContext.ActiveTurnUserAppendix"/>，不污染 System Prompt 与 ApprovalUserRequests。
+/// 4) 解析 @file/@folder/@kb/@diff/@mcp 与 /mcp Prompt，按不可信边界与总字符上限（60 000）拼装，
+///    由上层经 <see cref="ConversationContext.TurnWireAppendices"/> 绑定到目标 user 消息尾部，不污染 System Prompt 与 ApprovalUserRequests。
 /// </summary>
 public sealed partial class ComposerTurnResolver : IComposerTurnResolver
 {

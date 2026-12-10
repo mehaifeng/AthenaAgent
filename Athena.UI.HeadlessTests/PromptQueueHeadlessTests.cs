@@ -545,12 +545,10 @@ internal static class PromptQueueHeadlessTests
                     $"{protocol}: ActiveTurnUserAppendix 必须停留在首条用户消息上，不得漂移到 Steer 消息之后");
 
                 var chatSvc = provider.GetRequiredService<IChatService>();
-                var rebuildCtx = new ConversationContext
-                {
-                    ActiveTurnUserAppendix = "<referenced_paths>Program.cs</referenced_paths>",
-                    ActiveTurnUserAppendixMessageId = vm.Messages.First(m => m.Role == "user").Id
-                };
-                rebuildCtx.AddUserMessage("先执行初始化步骤", id: vm.Messages.First(m => m.Role == "user").Id);
+                var firstUserId = vm.Messages.First(m => m.Role == "user").Id;
+                var rebuildCtx = new ConversationContext();
+                rebuildCtx.TurnWireAppendices[firstUserId] = "<referenced_paths>Program.cs</referenced_paths>";
+                rebuildCtx.AddUserMessage("先执行初始化步骤", id: firstUserId);
                 rebuildCtx.AddUserMessage("改用只读方案并验证第三步", id: "steer-msg-check");
                 var rawEntries = chatSvc.BuildRawContext(rebuildCtx);
                 var userEntries = rawEntries.Where(e => string.Equals(e.Role, "user", StringComparison.OrdinalIgnoreCase)).ToList();

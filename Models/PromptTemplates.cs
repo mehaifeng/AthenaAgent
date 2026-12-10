@@ -100,9 +100,9 @@ public static class PromptTemplates
     /// 与 TurnToolPolicy.ReadOnlyWithClarification 搭配，确保本回合绝不发生写盘或副作用调用。
     /// </summary>
     public const string PlanModeDirective = """
-        # Plan Mode (Read-Only)
+        # Plan Mode (Read-Only, This Turn Only)
 
-        The user explicitly enabled `/plan` mode for this turn. Read-only enforcement is active: write, delete, terminal execution, external write MCP calls, computer control, and sub-agent dispatch tools are unavailable.
+        The user explicitly enabled `/plan` mode for this turn only. Read-only enforcement is active at runtime: write, delete, terminal execution, external MCP calls, computer control, and sub-agent dispatch tools are hard-blocked by the safety gate and must not be called.
 
         Rules:
         - **Investigate first**: Inspect relevant files, configuration, codebase structure, and memory using read-only tools before proposing changes.
@@ -114,9 +114,9 @@ public static class PromptTemplates
     /// /ask 模式回合指令：纯只读问答与分析。
     /// </summary>
     public const string AskModeDirective = """
-        # Ask Mode (Read-Only)
+        # Ask Mode (Read-Only, This Turn Only)
 
-        The user explicitly enabled `/ask` mode for this turn. Read-only enforcement is active: do not attempt to modify files, run terminal commands, or trigger side-effecting tools.
+        The user explicitly enabled `/ask` mode for this turn only. Read-only enforcement is active at runtime: write, delete, terminal execution, external MCP calls, computer control, and sub-agent dispatch tools are hard-blocked by the safety gate and must not be called.
 
         Rules:
         - Answer the user's question directly and thoroughly.
@@ -128,15 +128,22 @@ public static class PromptTemplates
     /// /review 模式回合指令：只读代码与改动审查。
     /// </summary>
     public const string ReviewModeDirective = """
-        # Review Mode (Read-Only)
+        # Review Mode (Read-Only, This Turn Only)
 
-        The user explicitly enabled `/review` mode for this turn. Read-only enforcement is active: inspect changes and surrounding context without modifying files or executing commands.
+        The user explicitly enabled `/review` mode for this turn only. Read-only enforcement is active at runtime: write, delete, terminal execution, external MCP calls, computer control, and sub-agent dispatch tools are hard-blocked by the safety gate and must not be called.
 
         Rules:
         - Focus on correctness bugs, security/permission boundaries, concurrency/lifecycle hazards, regression risks, and missing test coverage.
         - Prioritize findings by severity (**Critical**, **Warning**, **Suggestion**) with concrete file paths, line references, and minimal actionable fixes.
         - If a workspace Git diff was attached to the turn, review it thoroughly and inspect referenced files as needed. If no issues are found, state what was verified and any remaining risk gaps.
         """;
+
+    /// <summary>
+    /// 从只读回合（/plan、/ask、/review）切回普通回合时附着在新回合尾部的单行过渡提示，
+    /// 无需改动先前只读回合的消息字节即可明确解除只读语义。
+    /// </summary>
+    public const string ReadOnlyModeExitNotice =
+        "The previous turn's read-only mode (/plan, /ask, or /review) has ended. Normal execution tools are active again for this turn.";
 
     /// <summary>
     /// 构造显式指定 Agent Skills 的系统短引导指令（零提权：绝不把不可信 SKILL.md 原文放进 System Prompt）。

@@ -61,6 +61,19 @@ public class ConversationPersistenceSnapshot
     public List<string>? ClearedToolResultIds { get; set; }
 
     /// <summary>
+    /// 绑定在目标 user 消息 ID 上的不可变请求侧附录（/plan 等模式指令、$skill 引导、workspace.md 增量、@引用与 MCP 块）。
+    /// 会话级状态，不进 <c>ChatMessage</c> 字段白名单；null 表示无附录，落盘时整字段省掉。
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? TurnWireAppendices { get; set; }
+
+    /// <summary>
+    /// 会话级固定的工作区知识基线与最近投递哈希；null 表示尚未固定或未绑定工作区，落盘时整字段省掉。
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public SessionWorkspaceKnowledgeState? WorkspaceKnowledgeState { get; set; }
+
+    /// <summary>
     /// 上次的用量显示状态（供应商回报的 usage）；重启后打开会话直接显示它。会话状态，不进 <c>ChatMessage</c>；
     /// null 表示从未收到过 usage，整个字段不写出。
     /// </summary>

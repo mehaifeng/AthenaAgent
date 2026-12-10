@@ -529,11 +529,11 @@ public class OpenAIChatService : IChatService
             resolvedProtocol);
 
         // 主对话静态前缀只声明核心直调工具 + 统一目录元工具（search_tools / get_tool_schema / invoke_tool），
-        // 按函数名稳定排序，跨轮零启发式抖动以最大化 Prompt Cache 命中率。
+        // 按函数名稳定排序，且不随 /plan、/ask、/review 增删写工具（只读安全由 ToolApprovalService
+        // 与 FunctionRegistry 运行期硬闸门强制执行），跨回合零抖动以最大化 Prompt Cache 命中率。
         var allowInteractiveTools = context.ScheduledInstruction is null;
-        var readOnlyTurnOnly = context.TurnToolPolicy == TurnToolPolicy.ReadOnlyWithClarification;
         var tools = (_functionRegistry?.HasFunctions == true
-                ? _functionRegistry.GetToolDefinitions(allowInteractiveTools, readOnlyTurnOnly).OfType<ChatTool>()
+                ? _functionRegistry.GetToolDefinitions(allowInteractiveTools, readOnlyTurnOnly: false).OfType<ChatTool>()
                 : Enumerable.Empty<ChatTool>())
             .OrderBy(tool => tool.FunctionName, StringComparer.Ordinal)
             .ToArray();
@@ -541,6 +541,7 @@ public class OpenAIChatService : IChatService
         var includeClarificationPolicy = tools.Any(tool => ToolRiskClassifier.IsUserInteractionChannel(tool.FunctionName));
         var toolFingerprint = AgentLoopEngine.ComputeToolFingerprint(tools);
         var promptCacheKey = ComputeOfficialPromptCacheKey(mainModel, context.ConversationId, externalModelId, toolFingerprint);
+        var enableOpenRouterAnthropicCacheControl = ChatCompletionsTransport.ShouldEnableOpenRouterAnthropicCacheControl(mainModel, metadata);
         var useCustomSampling = SupportsCustomSampling(mainModel);
         var options = new ChatCompletionOptions
         {
@@ -588,7 +589,8 @@ public class OpenAIChatService : IChatService
             compressionPolicySnapshot,
             _responsesClient,
             transport,
-            promptCacheKey);
+            promptCacheKey,
+            enableOpenRouterAnthropicCacheControl);
         Log.Information(
             "ContextPolicyResolved RequestId={RequestId} Provider={ProviderId} Model={Model} CatalogRevision={CatalogRevision} W={Window} B={Budget} T={Threshold}",
             snapshot.RequestId, providerId, externalModelId, catalogSnapshot.CatalogRevision,
@@ -698,7 +700,7 @@ public class OpenAIChatService : IChatService
             ? null
             : new SteerBoundaryMessageInjector(steerHooks, BuildTimestampPrefix, onMessageAdded);
         IBoundaryMessageInjector? bgInjector = _backgroundJobService != null && !string.IsNullOrWhiteSpace(context.ConversationId)
-            ? new BackgroundJobBoundaryInjector(_backgroundJobService, context.ConversationId)
+            ? new BackgroundJobBoundaryInjector(_backgroundJobService, context.ConversationId, BuildTimestampPrefix, onMessageAdded)
             : null;
         IBoundaryMessageInjector? boundaryInjector = (steerInjector, bgInjector) switch
         {
@@ -974,9 +976,8 @@ public class OpenAIChatService : IChatService
         var config = _configService?.Load() ?? _config;
         var functionCallingEnabled = IsFunctionCallingEnabled();
         var allowInteractiveTools = context.ScheduledInstruction is null;
-        var readOnlyTurnOnly = context.TurnToolPolicy == TurnToolPolicy.ReadOnlyWithClarification;
         var includeClarificationPolicy = functionCallingEnabled
-            && _functionRegistry!.GetToolDefinitions(allowInteractiveTools, readOnlyTurnOnly)
+            && _functionRegistry!.GetToolDefinitions(allowInteractiveTools, readOnlyTurnOnly: false)
                 .OfType<ChatTool>()
                 .Any(tool => ToolRiskClassifier.IsUserInteractionChannel(tool.FunctionName));
         var baseSystemPrompt = BuildBaseSystemPrompt(
@@ -1011,8 +1012,9 @@ public class OpenAIChatService : IChatService
         var persona = _promptService.GetPrompt(PromptType.MainPersona);
 
         // 将所有 system prompt 合并为一条，避免部分 API（如 MiniMax）对多 system 消息的限制。
-        // 前缀缓存布局纪律：越静态越靠前，单回合易变指令（ActiveTurnDirective / ExplicitSkillsDirective）
-        // 严格置于最尾部，切换 /plan /ask /review 或 $skill 时绝不击穿前半段静态缓存。
+        // 前缀缓存布局纪律：SystemChatMessage 在同一会话内严格保持不变；所有单回合易变内容
+        // （/plan 等只读模式指令、退出过渡、$skill 显式引导、workspace.md 增量、@引用与 MCP 块）
+        // 统一附着在目标 user 消息的 TurnWireAppendices 中，切换模式或更新工作区知识绝不击穿历史缓存。
         var baseSystemParts = new List<string>();
         if (functionCallingEnabled)
         {
@@ -1052,31 +1054,20 @@ public class OpenAIChatService : IChatService
             }
             baseSystemParts.Add(workspacePrompt);
 
-            // 工作区知识文件全量注入（受 token 预算限制）
-            if (_workspaceService != null && !string.IsNullOrEmpty(context.WorkspaceId))
+            // 工作区知识注入（受 token 预算限制；会话内优先使用固定基线，变更经新回合消息尾增量投递，保护前缀缓存）
+            if (workspaceKnowledgeCharBudget > 0 && !string.IsNullOrEmpty(context.WorkspaceId))
             {
-                var knowledge = _workspaceService.BuildWorkspaceKnowledgeContext(
-                    context.WorkspaceId,
-                    context.WorkspaceKnowledgeFilePath,
-                    workspaceKnowledgeCharBudget);
+                string? knowledge = context.WorkspaceKnowledgeState is { } pinned
+                                    && string.Equals(pinned.WorkspaceId, context.WorkspaceId, StringComparison.Ordinal)
+                    ? pinned.PinnedContent
+                    : _workspaceService?.BuildWorkspaceKnowledgeContext(
+                        context.WorkspaceId,
+                        context.WorkspaceKnowledgeFilePath,
+                        workspaceKnowledgeCharBudget);
                 if (!string.IsNullOrEmpty(knowledge))
                 {
                     baseSystemParts.Add($"## Workspace Knowledge\n{knowledge}");
                 }
-            }
-        }
-
-        // —— 易变尾部（仅单回合生效，绝不插在静态段落之前） ——
-        if (!string.IsNullOrWhiteSpace(context.ActiveTurnDirective))
-        {
-            baseSystemParts.Add(context.ActiveTurnDirective.Trim());
-        }
-        if (enableSkills && context.ExplicitSkillNames.Count > 0)
-        {
-            var explicitSkillsDirective = PromptTemplates.BuildExplicitSkillsDirective(context.ExplicitSkillNames);
-            if (!string.IsNullOrWhiteSpace(explicitSkillsDirective))
-            {
-                baseSystemParts.Add(explicitSkillsDirective);
             }
         }
 
@@ -1137,20 +1128,6 @@ public class OpenAIChatService : IChatService
             : new HashSet<string>(context.ClearedToolResultIds, StringComparer.Ordinal);
         var clearedToolNames = clearedToolResults == null ? null : ToolResultClearing.BuildToolNameIndex(context.Messages);
 
-        var appendixTargetId = context.ActiveTurnUserAppendixMessageId;
-        var lastUserMessageIndex = -1;
-        if (string.IsNullOrWhiteSpace(appendixTargetId))
-        {
-            for (var i = context.Messages.Count - 1; i >= 0; i--)
-            {
-                if (string.Equals(context.Messages[i].Role, "user", StringComparison.OrdinalIgnoreCase))
-                {
-                    lastUserMessageIndex = i;
-                    break;
-                }
-            }
-        }
-
         for (var messageIndex = 0; messageIndex < context.Messages.Count; messageIndex++)
         {
             var msg = context.Messages[messageIndex];
@@ -1162,12 +1139,12 @@ public class OpenAIChatService : IChatService
                         ? BuildTimestampPrefix(msg.Timestamp)
                         : string.Empty;
                     // 附件只注入系统元数据；内容由模型根据任务通过可用工具或 Skill 按需读取。
-                    var isAppendixTarget = !string.IsNullOrWhiteSpace(appendixTargetId)
-                        ? string.Equals(msg.Id, appendixTargetId, StringComparison.Ordinal)
-                        : messageIndex == lastUserMessageIndex;
-                    var appendix = isAppendixTarget
-                                   && !string.IsNullOrWhiteSpace(context.ActiveTurnUserAppendix)
-                        ? "\n\n" + context.ActiveTurnUserAppendix.Trim()
+                    // 按消息 ID 绑定不可变请求侧附录（模式指令、显式技能、工作区知识增量、@引用与 MCP 扩展块），
+                    // 保证 Steer 与跨回合重建时字节严格一致、不漂移、不蒸发。
+                    var appendix = !string.IsNullOrEmpty(msg.Id)
+                                   && context.TurnWireAppendices.TryGetValue(msg.Id, out var rawAppendix)
+                                   && !string.IsNullOrWhiteSpace(rawAppendix)
+                        ? "\n\n" + rawAppendix.Trim()
                         : string.Empty;
                     var userText = timestamp + msg.Content + BuildAttachmentManifest(msg, imageProjection.IncludeImagePaths) + appendix;
                     if (imageProjection.IncludeImageBinary && HasImageAttachment(msg))

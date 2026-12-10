@@ -33,4 +33,5 @@ public sealed record EffectiveRequestRuntimeSnapshot(
     EffectiveContextPolicySnapshot? CompressionPolicySnapshot = null,
     ResponsesClient? ResponsesClient = null,
     ICompletionTransport? Transport = null,
-    string? PromptCacheKey = null);
+    string? PromptCacheKey = null,
+    bool EnableOpenRouterAnthropicCacheControl = false);

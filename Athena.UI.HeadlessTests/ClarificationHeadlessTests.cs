@@ -62,18 +62,22 @@ internal static class ClarificationHeadlessTests
                 functionRegistry: registry,
                 metadataResolver: new ModelMetadataResolver(new ModelIdentityMatcher()));
 
-            var interactiveCtx = new ConversationContext
-            {
-                ConversationId = "conv-directive",
-                ActiveTurnDirective = "# Plan Mode\nInvestigate first, then call ask_user before writing code."
-            };
-            interactiveCtx.AddUserMessage("帮我规划导出功能");
+            var baselineCtx = new ConversationContext { ConversationId = "conv-baseline" };
+            baselineCtx.AddUserMessage("普通提问", id: "u-base");
+            var baselineSystem = chatService.BuildRawContext(baselineCtx).First(e => e.Role == "system").FullText;
+
+            var interactiveCtx = new ConversationContext { ConversationId = "conv-directive" };
+            interactiveCtx.AddUserMessage("帮我规划导出功能", id: "u-plan");
+            interactiveCtx.TurnWireAppendices["u-plan"] = "<turn_mode scope=\"this_turn_only\">\n# Plan Mode\nInvestigate first, then call ask_user before writing code.\n</turn_mode>";
             var interactiveRaw = chatService.BuildRawContext(interactiveCtx);
             var interactiveSystem = interactiveRaw.First(e => e.Role == "system").FullText;
+            var interactiveUser = interactiveRaw.First(e => e.Role == "user").FullText;
             Check(interactiveSystem.Contains("# Structured Clarification (`ask_user`)", StringComparison.Ordinal),
                 "交互对话系统提示词应注入 ClarificationPolicy");
-            Check(interactiveSystem.Contains("# Plan Mode", StringComparison.Ordinal),
-                "ActiveTurnDirective 预留点应注入本回合系统提示词");
+            Check(string.Equals(baselineSystem, interactiveSystem, StringComparison.Ordinal),
+                "单回合模式指令不得改写 SystemChatMessage，以保护跨回合 KV 前缀缓存");
+            Check(interactiveUser.Contains("# Plan Mode", StringComparison.Ordinal),
+                "单回合模式指令应附着在目标 user 消息的 TurnWireAppendices 中");
 
             var scheduledCtx = new ConversationContext
             {

@@ -27,7 +27,9 @@ public sealed class ChatCompletionsTransport : ICompletionTransport
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var stream = runtime.ChatClient.CompleteChatStreamingAsync(
-            messages, PrepareOptions(runtime.ChatOptions, maxOutputTokens, runtime.PromptCacheKey), cancellationToken);
+            messages,
+            PrepareOptions(runtime.ChatOptions, maxOutputTokens, runtime.PromptCacheKey, runtime.EnableOpenRouterAnthropicCacheControl),
+            cancellationToken);
         var sawAnyResponseData = false;
         await using var enumerator = stream.GetAsyncEnumerator(cancellationToken);
         while (true)
@@ -181,14 +183,16 @@ public sealed class ChatCompletionsTransport : ICompletionTransport
     /// 完整副本——温度、TopP、工具、推理强度乃至 Patch 扩展字段都会原样带过来——只改这一个值。
     /// 值与快照一致时直接复用，省掉这次拷贝。
     /// </summary>
-    private static ChatCompletionOptions PrepareOptions(
+    internal static ChatCompletionOptions PrepareOptions(
         ChatCompletionOptions options,
         int maxOutputTokens,
-        string? promptCacheKey)
+        string? promptCacheKey,
+        bool enableOpenRouterAnthropicCacheControl = false)
     {
         var needsCapCopy = maxOutputTokens > 0 && options.MaxOutputTokenCount != maxOutputTokens;
         var needsCacheKey = !string.IsNullOrEmpty(promptCacheKey);
-        if (!needsCapCopy && !needsCacheKey)
+        var needsAnthropicCacheControl = enableOpenRouterAnthropicCacheControl;
+        if (!needsCapCopy && !needsCacheKey && !needsAnthropicCacheControl)
         {
             return options;
         }
@@ -209,8 +213,52 @@ public sealed class ChatCompletionsTransport : ICompletionTransport
             copy.Patch.Set("$.prompt_cache_key"u8, promptCacheKey!);
 #pragma warning restore SCME0001
         }
+        if (needsAnthropicCacheControl)
+        {
+#pragma warning disable SCME0001
+            copy.Patch.Set("$.cache_control"u8, "{\"type\":\"ephemeral\"}"u8);
+#pragma warning restore SCME0001
+        }
         return copy;
     }
+
+    /// <summary>
+    /// 仅对 OpenRouter 端点上的 Anthropic Claude 模型启用顶层 <c>cache_control: {"type":"ephemeral"}</c>
+    /// （Chat Completions 自动缓存断点）；绝不对 OrcaRouter、官方 OpenAI 或其他第三方端点注入，避免严格校验端点报 400。
+    /// </summary>
+    internal static bool ShouldEnableOpenRouterAnthropicCacheControl(
+        EffectiveOpenAiModel model,
+        ResolvedModelMetadata? metadata)
+    {
+        if (!IsOpenRouterEndpoint(model.ProviderPreset, model.BaseUrl))
+        {
+            return false;
+        }
+
+        return IsAnthropicModelId(model.Model)
+               || IsAnthropicModelId(metadata?.Match.SelectedOpenRouterModelId);
+    }
+
+    private static bool IsOpenRouterEndpoint(string? providerPreset, string? baseUrl)
+    {
+        if (string.Equals(providerPreset?.Trim(), "OpenRouter", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (string.IsNullOrWhiteSpace(baseUrl) || !Uri.TryCreate(baseUrl.Trim(), UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        return uri.Host is { } host
+               && (host.Equals("openrouter.ai", StringComparison.OrdinalIgnoreCase)
+                   || host.EndsWith(".openrouter.ai", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool IsAnthropicModelId(string? modelId)
+        => !string.IsNullOrWhiteSpace(modelId)
+           && modelId.Trim().StartsWith("anthropic/", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>把推理内容写回 chat 消息的 reasoning_content 扩展字段（DeepSeek 系校验要求回放）。</summary>
     internal static void ApplyReasoningContent(AssistantChatMessage message, string? reasoningContent)

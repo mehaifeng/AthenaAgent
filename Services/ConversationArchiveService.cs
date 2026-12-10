@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -98,6 +99,10 @@ public class ConversationArchiveService : IConversationArchiveService, IDisposab
             CompressionHistory = snapshot.CompressionHistory.Select(CloneCompressionCheckpoint).ToList(),
             Anchors = snapshot.Anchors.Select(CloneContextAnchor).ToList(),
             ClearedToolResultIds = snapshot.ClearedToolResultIds?.ToList(),
+            TurnWireAppendices = snapshot.TurnWireAppendices == null
+                ? null
+                : new Dictionary<string, string>(snapshot.TurnWireAppendices, StringComparer.Ordinal),
+            WorkspaceKnowledgeState = snapshot.WorkspaceKnowledgeState,
             Usage = snapshot.Usage?.Clone(),
             AutoCompactionFloorTokens = snapshot.AutoCompactionFloorTokens,
             PostCompactionMeasurePending = snapshot.PostCompactionMeasurePending,
@@ -241,6 +246,10 @@ public class ConversationArchiveService : IConversationArchiveService, IDisposab
             CompressionHistory = snapshot.CompressionHistory.Select(CloneCompressionCheckpoint).ToList(),
             Anchors = snapshot.Anchors.Select(CloneContextAnchor).ToList(),
             ClearedToolResultIds = snapshot.ClearedToolResultIds?.ToList(),
+            TurnWireAppendices = snapshot.TurnWireAppendices == null
+                ? null
+                : new Dictionary<string, string>(snapshot.TurnWireAppendices, StringComparer.Ordinal),
+            WorkspaceKnowledgeState = snapshot.WorkspaceKnowledgeState,
             Usage = snapshot.Usage?.Clone(),
             AutoCompactionFloorTokens = snapshot.AutoCompactionFloorTokens,
             PostCompactionMeasurePending = snapshot.PostCompactionMeasurePending,

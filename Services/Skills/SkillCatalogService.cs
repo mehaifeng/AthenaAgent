@@ -192,7 +192,9 @@ public sealed class SkillCatalogService : ISkillCatalogService
         try
         {
             if (!Directory.Exists(root)) return result;
-            foreach (var directory in Directory.EnumerateDirectories(root).Take(MaxSkillsPerScope))
+            foreach (var directory in Directory.EnumerateDirectories(root)
+                         .OrderBy(dir => dir, StringComparer.OrdinalIgnoreCase)
+                         .Take(MaxSkillsPerScope))
             {
                 if (IsReparsePoint(directory)) continue;
                 var skillPath = Path.Combine(directory, "SKILL.md");
