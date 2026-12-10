@@ -108,8 +108,12 @@ internal static class ShellMaterial
     public const double ModalBackdropBlurRadius = 10.0;
 
     /// <summary>
-    /// 主窗口功能/设置弹窗相对主窗体客户区的统一缩放比例（宽高均为 75%，对应 MainWindow.axaml 中的 1*:6*:1* 网格）。
+    /// 主窗口功能/设置弹窗相对主窗体内容区的统一宽高比例（宽 84% 对应 2*:21*:2*，高 90% 对应 1*:18*:1*）。
     /// 不设固定 MaxWidth/MaxHeight 上限，使所有弹窗保持完全统一，并随主窗体缩放等比例伸缩。
     /// </summary>
-    public const double ModalSizeRatio = 0.75;
+    public const double ModalWidthRatio = 0.84;
+    public const double ModalHeightRatio = 0.90;
+
+    /// <summary>主窗口功能/设置弹窗顶部标题栏高度，与主窗体标题栏（38px）保持一致。</summary>
+    public const double ModalHeaderHeight = Controls.AppTitleBar.StandardHeight;
 }

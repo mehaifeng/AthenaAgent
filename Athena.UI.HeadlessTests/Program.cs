@@ -5846,14 +5846,19 @@ partial class Program
                 var rightGap = (overlayOrigin.X + pageOverlay.Bounds.Width) - (hostOrigin.X + pageHost.Bounds.Width);
                 var topGap = hostOrigin.Y - overlayOrigin.Y;
                 var bottomGap = (overlayOrigin.Y + pageOverlay.Bounds.Height) - (hostOrigin.Y + pageHost.Bounds.Height);
-                var expectedModalWidth = pageOverlay.Bounds.Width * ShellMaterial.ModalSizeRatio;
-                var expectedModalHeight = pageOverlay.Bounds.Height * ShellMaterial.ModalSizeRatio;
+                var expectedModalWidth = pageOverlay.Bounds.Width * ShellMaterial.ModalWidthRatio;
+                var expectedModalHeight = pageOverlay.Bounds.Height * ShellMaterial.ModalHeightRatio;
                 if (Math.Abs(pageHost.Bounds.Width - expectedModalWidth) > 1.5
                     || Math.Abs(pageHost.Bounds.Height - expectedModalHeight) > 1.5
                     || Math.Abs(leftGap - rightGap) > 1.5
                     || Math.Abs(topGap - bottomGap) > 1.5)
                     throw new InvalidOperationException(
                         $"弹窗 {expectedTitle} 必须按内容区比例居中缩放（overlay={pageOverlay.Bounds.Size}, expected={expectedModalWidth:F1}x{expectedModalHeight:F1}, host={pageHost.Bounds.Size}, gaps=L{leftGap:F1}/R{rightGap:F1}/T{topGap:F1}/B{bottomGap:F1}）。");
+                var pageHeader = window.FindControl<Border>("MainPageHeader")
+                                 ?? throw new InvalidOperationException("弹窗缺少顶部标题栏 MainPageHeader。");
+                if (Math.Abs(pageHeader.Bounds.Height - ShellMaterial.ModalHeaderHeight) > 0.5)
+                    throw new InvalidOperationException(
+                        $"弹窗 {expectedTitle} 顶部标题栏高度应与主窗体标题栏一致（期望 {ShellMaterial.ModalHeaderHeight:F1}px，实际 {pageHeader.Bounds.Height:F1}px）。");
                 var titlePos = title.TranslatePoint(default, window)!.Value;
                 var closePos = closeButton.TranslatePoint(default, window)!.Value;
                 if (closePos.X <= titlePos.X)

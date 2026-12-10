@@ -334,9 +334,9 @@
             <Setter Property="Background" Value="{DynamicResource App.HoverOverlayFaded}"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Padding" Value="0"/>
-            <Setter Property="Width" Value="30"/>
-            <Setter Property="Height" Value="30"/>
-            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="Width" Value="26"/>
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="CornerRadius" Value="6"/>
             <Setter Property="HorizontalContentAlignment" Value="Center"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Transitions">
@@ -355,9 +355,10 @@
             <Setter Property="Background" Value="{DynamicResource History.PendingCardBackground}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource History.PendingCardBorderBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="12"/>
-            <Setter Property="Padding" Value="8,3"/>
-            <Setter Property="MinHeight" Value="24"/>
+            <Setter Property="CornerRadius" Value="11"/>
+            <Setter Property="Padding" Value="7,2"/>
+            <Setter Property="MinHeight" Value="22"/>
+            <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Caption}"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="Cursor" Value="Hand"/>
         </Style>
@@ -839,8 +840,8 @@
                   Grid.Row="1"
                   ZIndex="200"
                   IsVisible="{Binding !IsConversationPageActive}"
-                  ColumnDefinitions="1*,6*,1*"
-                  RowDefinitions="1*,6*,1*">
+                  ColumnDefinitions="2*,21*,2*"
+                  RowDefinitions="1*,18*,1*">
                 <Border x:Name="MainPageBackdropScrim"
                         Grid.RowSpan="3"
                         Grid.ColumnSpan="3"
@@ -855,24 +856,25 @@
                         Background="{DynamicResource App.PanelVeilBrush}"
                         BorderBrush="{DynamicResource App.ModalBorderBrush}"
                         BorderThickness="1"
-                        CornerRadius="14"
+                        CornerRadius="12"
                         BoxShadow="{DynamicResource App.ModalShadow}"
                         KeyboardNavigation.TabNavigation="Cycle"
                         Focusable="True">
-                    <Border CornerRadius="13" ClipToBounds="True">
+                    <Border CornerRadius="11" ClipToBounds="True">
                         <Grid RowDefinitions="Auto,*">
                             <Border x:Name="MainPageHeader"
+                                    Height="38"
                                     Background="{DynamicResource App.SectionBg}"
                                     BorderBrush="{DynamicResource App.SurfaceBorder}"
                                     BorderThickness="0,0,0,1"
-                                    Padding="18,12">
-                                <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
-                                    <Border Width="28" Height="28"
-                                            CornerRadius="7"
+                                    Padding="12,0,8,0">
+                                <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
+                                    <Border Width="22" Height="22"
+                                            CornerRadius="5"
                                             Background="{DynamicResource App.SelectedBackground}"
                                             VerticalAlignment="Center">
                                         <PathIcon x:Name="MainPageIcon"
-                                                  Width="15" Height="15"
+                                                  Width="13" Height="13"
                                                   Foreground="{DynamicResource App.IconAccentForeground}"
                                                   IsVisible="{Binding !IsConversationPageActive}"
                                                   Data="{Binding ActivePageIconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"/>
@@ -880,7 +882,7 @@
                                     <TextBlock x:Name="MainPageTitle"
                                                Grid.Column="1"
                                                VerticalAlignment="Center"
-                                               FontSize="{DynamicResource App.FontSize.PageTitle}"
+                                               FontSize="{DynamicResource App.FontSize.Heading}"
                                                FontWeight="SemiBold"
                                                Text="{Binding ActivePageTitle}"
                                                TextTrimming="CharacterEllipsis"/>
@@ -894,8 +896,8 @@
                                             <StackPanel x:Name="PageApprovalStatus"
                                                         Orientation="Horizontal"
                                                         VerticalAlignment="Center"
-                                                        Spacing="6">
-                                                <PathIcon Data="{StaticResource AthenaIconToolApproval}" Width="14" Height="14"
+                                                        Spacing="5">
+                                                <PathIcon Data="{StaticResource AthenaIconToolApproval}" Width="12" Height="12"
                                                           Foreground="{DynamicResource App.WarningForeground}"/>
                                                 <TextBlock Text="{loc:Loc Approval.Heading}"
                                                            Foreground="{DynamicResource App.WarningForeground}"/>
@@ -912,8 +914,8 @@
                                             <StackPanel x:Name="PageClarificationStatus"
                                                         Orientation="Horizontal"
                                                         VerticalAlignment="Center"
-                                                        Spacing="6">
-                                                <PathIcon Data="{StaticResource AthenaIconClarification}" Width="14" Height="14"
+                                                        Spacing="5">
+                                                <PathIcon Data="{StaticResource AthenaIconClarification}" Width="12" Height="12"
                                                           Foreground="{DynamicResource App.EmphasisForeground}"/>
                                                 <TextBlock Text="{loc:Loc Clarification.Heading}"
                                                            Foreground="{DynamicResource App.EmphasisForeground}"/>
@@ -928,7 +930,7 @@
                                             Command="{Binding ReturnToConversationCommand}"
                                             ToolTip.Tip="{loc:Loc MainWindow.Close}"
                                             AutomationProperties.Name="{loc:Loc MainWindow.Close}">
-                                        <PathIcon Data="{StaticResource AthenaIconClose}" Width="13" Height="13"
+                                        <PathIcon Data="{StaticResource AthenaIconClose}" Width="12" Height="12"
                                                   Foreground="{DynamicResource App.IconForeground}"/>
                                     </Button>
                                 </Grid>
