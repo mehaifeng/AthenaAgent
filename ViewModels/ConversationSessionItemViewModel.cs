@@ -901,7 +901,11 @@ public partial class WorkspaceConversationGroupViewModel : ViewModelBase
     private bool _isSearchMatch = true;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowWorkspaceMenu))]
     private bool _isRenaming;
+
+    /// <summary>工作区三点菜单仅在非重命名态显示，避免与重命名确认按钮在同列重叠。</summary>
+    public bool ShowWorkspaceMenu => IsWorkspace && !IsRenaming;
 
     [ObservableProperty]
     private string _renameText = string.Empty;

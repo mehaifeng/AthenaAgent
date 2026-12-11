@@ -179,6 +179,13 @@ public partial class MainWindow : Window
         }
     }
 
+    internal void RefreshTitleBarNativeDragSurfaces()
+    {
+        foreach (var helper in _dragHelpers)
+            helper.RefreshNativeDragSurface();
+        this.FindControl<MainConversationView>("MainConversationView")?.RefreshTitleBarNativeDragSurface();
+    }
+
     public MainWindow()
     {
         InitializeComponent();
@@ -208,9 +215,9 @@ public partial class MainWindow : Window
         _rightSideSplitter = this.FindControl<GridSplitter>("RightSideSplitter");
 
         if (_leftTitleBar != null)
-            _dragHelpers.Add(WindowTitleBarDragHelper.Attach(_leftTitleBar, _leftTitleBar));
+            _dragHelpers.Add(WindowTitleBarDragHelper.Attach(_leftTitleBar, this.FindControl<Border>("LeftTitleBarDragArea")));
         if (_rightTitleBar != null)
-            _dragHelpers.Add(WindowTitleBarDragHelper.Attach(_rightTitleBar, _rightTitleBar));
+            _dragHelpers.Add(WindowTitleBarDragHelper.Attach(_rightTitleBar, this.FindControl<Border>("RightTitleBarDragArea")));
         if (_modalTitleBarShield != null)
             _dragHelpers.Add(WindowTitleBarDragHelper.Attach(_modalTitleBarShield, _modalTitleBarShield));
 

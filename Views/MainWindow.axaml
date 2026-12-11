@@ -111,7 +111,7 @@
                         <PathIcon Data="{StaticResource AthenaIconOverflowMenu}" Width="14" Height="14" Foreground="{DynamicResource App.IconMutedForeground}"/>
                     </Button>
                 </Grid>
-                <Grid IsVisible="{Binding IsRenaming}" ColumnDefinitions="*,Auto" Margin="4,2">
+                <Grid IsVisible="{Binding IsRenaming}" ColumnDefinitions="*,Auto" ColumnSpacing="4" Margin="4,2">
                     <TextBox Text="{Binding RenameText}" FontSize="{DynamicResource App.FontSize.Body}" MinHeight="28"/>
                     <Button Grid.Column="1" Classes="icon-plain" ToolTip.Tip="{loc:Loc MainWindow.Tip.ConfirmRename}" Command="{Binding CommitRenameCommand}">
                         <PathIcon Data="{StaticResource AthenaIconConfirm}" Width="13" Height="13" Foreground="{DynamicResource App.IconAccentForeground}"/>
@@ -210,6 +210,7 @@
             <Setter Property="Margin" Value="-2,0,-2,0"/>
             <Setter Property="ZIndex" Value="45"/>
             <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="chrome:WindowDecorationProperties.ElementRole" Value="User"/>
             <Setter Property="Template">
                 <ControlTemplate>
                     <Panel Background="Transparent">
@@ -423,31 +424,35 @@
                                     Background="Transparent"
                                     BorderBrush="{DynamicResource App.TitleBarBorderBrush}"
                                     BorderThickness="0,0,0,1">
-                                <Grid x:Name="LeftTitleBarContentGrid"
-                                      ColumnDefinitions="Auto,*,Auto"
-                                      Margin="{Binding #MainWindowRoot.LeftBrandMacPadding}">
-                                    <TextBlock x:Name="LeftBrandTitle"
-                                               Grid.Column="0"
-                                               Text="{loc:Loc App.Title}"
-                                               Margin="12,0,6,0"
-                                               VerticalAlignment="Center"
-                                               FontSize="{DynamicResource App.FontSize.Subheading}"
-                                               FontWeight="SemiBold"
-                                               Foreground="{DynamicResource App.TitleBarForeground}"
-                                               IsHitTestVisible="False"/>
-                                    <Border Grid.Column="1" Background="Transparent"/>
-                                    <Button x:Name="LeftPanelToggleButton"
-                                            Grid.Column="2"
-                                            Classes="titlebar-action-btn titlebar-interactive"
-                                            Margin="0,0,6,0"
-                                            Command="{Binding ToggleLeftPanelCommand}"
-                                            ToolTip.Tip="{Binding LeftPanelToggleTip}"
-                                            AutomationProperties.Name="{Binding LeftPanelToggleTip}">
-                                        <controls:SidebarToggleIcon Side="Left"
-                                                                    IsPanelOpen="True"
-                                                                    Foreground="{DynamicResource App.TitleBarForeground}"/>
-                                    </Button>
-                                </Grid>
+                                <Panel>
+                                    <!-- 空白区拖拽/双击最大化独立底板（与交互按钮同级，避免 Windows 上 WM_NCHITTEST 被父级 TitleBar 吞掉） -->
+                                    <Border x:Name="LeftTitleBarDragArea"
+                                            Background="Transparent"/>
+                                    <Grid x:Name="LeftTitleBarContentGrid"
+                                          ColumnDefinitions="Auto,*,Auto"
+                                          Margin="{Binding #MainWindowRoot.LeftBrandMacPadding}">
+                                        <TextBlock x:Name="LeftBrandTitle"
+                                                   Grid.Column="0"
+                                                   Text="{loc:Loc App.Title}"
+                                                   Margin="12,0,6,0"
+                                                   VerticalAlignment="Center"
+                                                   FontSize="{DynamicResource App.FontSize.Subheading}"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource App.TitleBarForeground}"
+                                                   IsHitTestVisible="False"/>
+                                        <Button x:Name="LeftPanelToggleButton"
+                                                Grid.Column="2"
+                                                Classes="titlebar-action-btn titlebar-interactive"
+                                                Margin="0,0,6,0"
+                                                Command="{Binding ToggleLeftPanelCommand}"
+                                                ToolTip.Tip="{Binding LeftPanelToggleTip}"
+                                                AutomationProperties.Name="{Binding LeftPanelToggleTip}">
+                                            <controls:SidebarToggleIcon Side="Left"
+                                                                        IsPanelOpen="True"
+                                                                        Foreground="{DynamicResource App.TitleBarForeground}"/>
+                                        </Button>
+                                    </Grid>
+                                </Panel>
                             </Border>
 
                             <Grid Grid.Row="1" Margin="10" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="7" RowSpacing="7">
@@ -520,8 +525,10 @@
                                                                Margin="6,0,4,0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                                                IsVisible="{Binding !IsRenaming}"/>
                                                     <TextBox Grid.Column="2" Text="{Binding RenameText}" FontSize="{DynamicResource App.FontSize.Body}" VerticalAlignment="Center"
-                                                             Margin="6,1,0,1" IsVisible="{Binding IsRenaming}"/>
+                                                             MinHeight="24" Height="24" Padding="6,0" VerticalContentAlignment="Center"
+                                                             Margin="6,1,4,1" IsVisible="{Binding IsRenaming}"/>
                                                     <Button Grid.Column="3" Classes="icon-plain workspace-add-conversation"
+                                                            IsVisible="{Binding !IsRenaming}"
                                                             ToolTip.Tip="{loc:Loc MainWindow.Tip.NewConversation}"
                                                             Command="{Binding $parent[Window].DataContext.CreateConversationCommand}"
                                                             CommandParameter="{Binding}">
@@ -547,7 +554,7 @@
                                                     <Button Grid.Column="4" Classes="icon-plain workspace-menu" ToolTip.Tip="{loc:Loc MainWindow.Tip.WorkspaceMenu}"
                                                             HorizontalAlignment="Center" VerticalAlignment="Center"
                                                             Click="OnOverflowMenuClick"
-                                                            IsVisible="{Binding IsWorkspace}">
+                                                            IsVisible="{Binding ShowWorkspaceMenu}">
                                                         <PathIcon Data="{StaticResource AthenaIconOverflowMenu}" Width="13" Height="13" Foreground="{DynamicResource App.IconMutedForeground}"/>
                                                         <Button.ContextFlyout>
                                                             <MenuFlyout>
@@ -574,7 +581,8 @@
                                                             </MenuFlyout>
                                                         </Button.ContextFlyout>
                                                     </Button>
-                                                    <Button Grid.Column="4" Classes="icon-plain" ToolTip.Tip="{loc:Loc MainWindow.Tip.ConfirmRename}"
+                                                    <Button Grid.Column="4" Classes="icon-plain workspace-confirm-rename" ToolTip.Tip="{loc:Loc MainWindow.Tip.ConfirmRename}"
+                                                            HorizontalAlignment="Center" VerticalAlignment="Center"
                                                             IsVisible="{Binding IsRenaming}" Command="{Binding CommitRenameCommand}">
                                                         <PathIcon Data="{StaticResource AthenaIconConfirm}" Width="13" Height="13" Foreground="{DynamicResource App.IconAccentForeground}"/>
                                                     </Button>
@@ -705,48 +713,52 @@
                                 Background="Transparent"
                                 BorderBrush="{DynamicResource App.TitleBarBorderBrush}"
                                 BorderThickness="0,0,0,1">
-                            <Grid x:Name="RightTitleBarContentGrid"
-                                  ColumnDefinitions="Auto,*"
-                                  Margin="{Binding #MainWindowRoot.RightHeaderReservedMargin}">
-                                <!-- 左侧收起 + 右侧放大（全窗宽）时，由最左端接管 AthenaAgent 与展开左栏按钮 -->
-                                <StackPanel x:Name="CollapsedLeftBrandInRight"
-                                            Grid.Column="0"
-                                            Orientation="Horizontal"
-                                            Spacing="6"
-                                            Margin="{Binding #MainWindowRoot.RightCollapsedBrandMargin}"
-                                            VerticalAlignment="Center"
-                                            IsVisible="{Binding ShowCollapsedLeftBrandInRight}">
-                                    <TextBlock Text="{loc:Loc App.Title}"
-                                               FontSize="{DynamicResource App.FontSize.Subheading}"
-                                               FontWeight="SemiBold"
-                                               Foreground="{DynamicResource App.TitleBarForeground}"
-                                               VerticalAlignment="Center"
-                                               IsHitTestVisible="False"/>
-                                    <Button x:Name="RightExpandLeftPanelButton"
-                                            Classes="titlebar-action-btn titlebar-interactive"
-                                            Width="26" Height="26"
-                                            Command="{Binding ToggleLeftPanelCommand}"
-                                            ToolTip.Tip="{Binding LeftPanelToggleTip}"
-                                            AutomationProperties.Name="{Binding LeftPanelToggleTip}">
-                                        <controls:SidebarToggleIcon Side="Left"
-                                                                    IsPanelOpen="False"
-                                                                    Foreground="{DynamicResource App.TitleBarForeground}"/>
-                                    </Button>
-                                    <Border Width="1" Height="16"
-                                            Margin="2,0"
-                                            VerticalAlignment="Center"
-                                            Background="{DynamicResource App.TitleBarBorderBrush}"
-                                            IsHitTestVisible="False"/>
-                                </StackPanel>
+                            <Panel>
+                                <!-- 空白区拖拽/双击最大化独立底板（与标签条/按钮同级，避免 Windows 上 WM_NCHITTEST 被父级 TitleBar 吞掉） -->
+                                <Border x:Name="RightTitleBarDragArea"
+                                        Background="Transparent"/>
+                                <Grid x:Name="RightTitleBarContentGrid"
+                                      ColumnDefinitions="Auto,*"
+                                      Margin="{Binding #MainWindowRoot.RightHeaderReservedMargin}">
+                                    <!-- 左侧收起 + 右侧放大（全窗宽）时，由最左端接管 AthenaAgent 与展开左栏按钮 -->
+                                    <StackPanel x:Name="CollapsedLeftBrandInRight"
+                                                Grid.Column="0"
+                                                Orientation="Horizontal"
+                                                Spacing="6"
+                                                Margin="{Binding #MainWindowRoot.RightCollapsedBrandMargin}"
+                                                VerticalAlignment="Center"
+                                                IsVisible="{Binding ShowCollapsedLeftBrandInRight}">
+                                        <TextBlock Text="{loc:Loc App.Title}"
+                                                   FontSize="{DynamicResource App.FontSize.Subheading}"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource App.TitleBarForeground}"
+                                                   VerticalAlignment="Center"
+                                                   IsHitTestVisible="False"/>
+                                        <Button x:Name="RightExpandLeftPanelButton"
+                                                Classes="titlebar-action-btn titlebar-interactive"
+                                                Width="26" Height="26"
+                                                Command="{Binding ToggleLeftPanelCommand}"
+                                                ToolTip.Tip="{Binding LeftPanelToggleTip}"
+                                                AutomationProperties.Name="{Binding LeftPanelToggleTip}">
+                                            <controls:SidebarToggleIcon Side="Left"
+                                                                        IsPanelOpen="False"
+                                                                        Foreground="{DynamicResource App.TitleBarForeground}"/>
+                                        </Button>
+                                        <Border Width="1" Height="16"
+                                                Margin="2,0"
+                                                VerticalAlignment="Center"
+                                                Background="{DynamicResource App.TitleBarBorderBrush}"
+                                                IsHitTestVisible="False"/>
+                                    </StackPanel>
 
-                                <!-- 统一标签栏 + 尾随空白拖拽区 -->
-                                <Panel Grid.Column="1" Background="Transparent">
+                                    <!-- 统一标签栏（左对齐按内容收缩，右侧空白区直接穿透至 RightTitleBarDragArea 拖拽/双击最大化） -->
                                     <controls:RightPaneTabBar x:Name="RightPaneTabBar"
+                                                              Grid.Column="1"
                                                               DataContext="{Binding RightPane}"
                                                               Margin="6,0,12,0"
                                                               VerticalAlignment="Center"/>
-                                </Panel>
-                            </Grid>
+                                </Grid>
+                            </Panel>
                         </Border>
 
                         <!-- 右侧统一内容承载区（100% 完整纵向高度，无圆角、无底部二次分屏） -->

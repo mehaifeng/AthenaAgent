@@ -25,6 +25,7 @@ internal sealed class WindowTitleBarDragHelper : IDisposable
     private const long DoubleClickWindowMs = 420;
 
     private readonly Control _host;
+    private readonly Control? _nativeDragSurface;
     private readonly Func<Visual, bool>? _extraInteractivePredicate;
     private Window? _window;
     private PointerPressedEventArgs? _pendingDragArgs;
@@ -33,17 +34,32 @@ internal sealed class WindowTitleBarDragHelper : IDisposable
     private Point _lastBlankPressPoint;
     private bool _disposed;
 
-    private WindowTitleBarDragHelper(Control host, Func<Visual, bool>? extraInteractivePredicate)
+    /// <summary>
+    /// 测试专用：覆写是否启用 Windows 原生 <see cref="WindowDecorationsElementRole.TitleBar"/> 角色，
+    /// 以便在 Linux/macOS 无头测试中校验 Win32 WM_NCHITTEST 的 <see cref="IInputRoot.HitTestChromeElement"/> 语义。
+    /// </summary>
+    internal static bool? UseNativeTitleBarRoleOverride { get; set; }
+
+    internal static bool ShouldUseNativeTitleBarRole => UseNativeTitleBarRoleOverride ?? OperatingSystem.IsWindows();
+
+    private WindowTitleBarDragHelper(Control host, Control? nativeDragSurface, Func<Visual, bool>? extraInteractivePredicate)
     {
         _host = host;
+        _nativeDragSurface = nativeDragSurface;
         _extraInteractivePredicate = extraInteractivePredicate;
-        _host.AddHandler(InputElement.PointerPressedEvent, OnPointerPressed, RoutingStrategies.Bubble);
+        _host.AddHandler(InputElement.PointerPressedEvent, OnPointerPressed, RoutingStrategies.Bubble, handledEventsToo: true);
         _host.AddHandler(InputElement.PointerMovedEvent, OnPointerMoved, RoutingStrategies.Bubble);
         _host.AddHandler(InputElement.PointerReleasedEvent, OnPointerReleased, RoutingStrategies.Bubble, handledEventsToo: true);
         _host.AddHandler(InputElement.PointerCaptureLostEvent, OnPointerCaptureLost, RoutingStrategies.Bubble, handledEventsToo: true);
     }
 
-    /// <summary>将拖拽与双击最大化行为绑定到指定标题栏容器（宿主应具备透明背景以接收空白区命中）。</summary>
+    /// <summary>
+    /// 将拖拽与双击最大化行为绑定到指定标题栏容器（宿主应具备透明背景以接收空白区命中）。
+    /// 注意：<paramref name="nativeDragSurface"/> 必须是位于交互控件后方的独立背景叶子层（或仅包含
+    /// <c>IsHitTestVisible="False"</c> 装饰元素的罩层），绝不可传入包含按钮/标签/输入框的父容器；
+    /// 否则 Avalonia 的 <c>HitTestChromeElement</c> 会沿视觉树向上继承 <c>TitleBar</c> 角色，
+    /// 导致 Windows 上所有子控件在 <c>WM_NCHITTEST</c> 中被判定为 <c>HTCAPTION</c> 而无法悬停或点击。
+    /// </summary>
     public static WindowTitleBarDragHelper Attach(
         Control host,
         Control? nativeDragSurface = null,
@@ -54,7 +70,7 @@ internal sealed class WindowTitleBarDragHelper : IDisposable
             ConfigureNativeDragSurface(nativeDragSurface);
         }
 
-        return new WindowTitleBarDragHelper(host, extraInteractivePredicate);
+        return new WindowTitleBarDragHelper(host, nativeDragSurface, extraInteractivePredicate);
     }
 
     /// <summary>
@@ -63,10 +79,19 @@ internal sealed class WindowTitleBarDragHelper : IDisposable
     /// </summary>
     public static void ConfigureNativeDragSurface(Control dragSurface)
     {
-        if (OperatingSystem.IsWindows())
+        if (ShouldUseNativeTitleBarRole)
             WindowDecorationProperties.SetElementRole(dragSurface, WindowDecorationsElementRole.TitleBar);
         else
             WindowDecorationProperties.SetElementRole(dragSurface, WindowDecorationsElementRole.User);
+    }
+
+    /// <summary>重新应用当前平台的原生拖拽表面角色（供无头测试切换模拟 Windows 平台时调用）。</summary>
+    internal void RefreshNativeDragSurface()
+    {
+        if (_nativeDragSurface != null)
+        {
+            ConfigureNativeDragSurface(_nativeDragSurface);
+        }
     }
 
     /// <summary>切换窗体最大化与还原状态（尊重 CanResize / CanMaximize）。</summary>
@@ -120,16 +145,18 @@ internal sealed class WindowTitleBarDragHelper : IDisposable
 
     private void OnPointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (_disposed || e.Handled) return;
+        if (_disposed) return;
+        if (e.Handled || IsInteractiveSource(e.Source))
+        {
+            // 若前一次按下命中交互控件（例如 '+' 或标签关闭按钮触发重排后位移），清除空白区双击状态，
+            // 避免第 2 次点击落到新露出的空白处时因 e.ClickCount == 2 误触发窗口最大化。
+            _lastBlankPressTicks = 0;
+            _pendingDragArgs = null;
+            return;
+        }
         var window = ResolveWindow();
         if (window == null) return;
         if (!e.GetCurrentPoint(_host).Properties.IsLeftButtonPressed) return;
-        if (IsInteractiveSource(e.Source))
-        {
-            _lastBlankPressTicks = 0;
-            return;
-        }
-
         var now = Environment.TickCount64;
         var pos = e.GetPosition(window);
         // 两次点击都必须落在空白拖拽区，避免第 1 次点击交互按钮（如 '+' 导致标签收窄移位）后，

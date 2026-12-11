@@ -233,6 +233,8 @@ public partial class MainConversationView : UserControl
 
     private WindowTitleBarDragHelper? _centerTitleBarDragHelper;
 
+    internal void RefreshTitleBarNativeDragSurface() => _centerTitleBarDragHelper?.RefreshNativeDragSurface();
+
     /// <summary>
     /// 游戏模式（中间区域的另一种呈现），由外壳注入；与 <see cref="Workbench"/> 同一形状。为空时（设计器、单独挂载的
     /// 测试窗口）标题栏不出现切换按钮。
@@ -473,7 +475,9 @@ public partial class MainConversationView : UserControl
         InitializeComponent();
         if (this.FindControl<Border>("CenterTitleBar") is { } centerTitleBar)
         {
-            _centerTitleBarDragHelper = WindowTitleBarDragHelper.Attach(centerTitleBar, centerTitleBar);
+            _centerTitleBarDragHelper = WindowTitleBarDragHelper.Attach(
+                centerTitleBar,
+                this.FindControl<Border>("CenterTitleBarDragArea"));
         }
         var messages = this.FindControl<ItemsControl>("MessagesItemsControl")!;
         messages.ContainerPrepared += (_, e) => AcquirePreviews(e.Container, messages.ItemsView[e.Index]);

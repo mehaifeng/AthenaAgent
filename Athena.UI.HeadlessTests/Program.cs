@@ -1188,6 +1188,125 @@ partial class Program
         if (window.WindowState != WindowState.Normal)
             throw new InvalidOperationException($"Double-clicking the interactive '+' button must NOT maximize the window (state={window.WindowState}, rect={freshPlusRect}, hit={plusHit?.GetType().Name}/{(plusHit as Control)?.Name}).");
 
+        // Windows WM_NCHITTEST (Avalonia 12 PresentationSource.HitTestChromeElement) 语义回归校验：
+        // 空白拖拽底板必须命中 TitleBar（HTCAPTION），但左/中/右标题栏内的全部交互元素（左侧折叠、会话重命名、
+        // 子代理/检查器、右侧标签、标签关闭按钮、'+'、展开/折叠右侧及顶部分隔条）绝不能继承 TitleBar，
+        // 必须返回 User（HTCLIENT）；最小化/最大化/关闭按钮保留各自原生角色以维持 Win11 Snap Layouts。
+        {
+            static WindowDecorationsElementRole? HitTestChromeRole(Window hostWindow, Point pt)
+            {
+                var hit = hostWindow.GetVisualAt(pt, v =>
+                    v.IsVisible && v.IsAttachedToVisualTree()
+                    && v is IInputElement { IsEffectivelyVisible: true, IsHitTestVisible: true });
+                for (Visual? cur = hit; cur != null; cur = cur.GetVisualParent())
+                {
+                    var role = Avalonia.Controls.Chrome.WindowDecorationProperties.GetElementRole(cur);
+                    if (role != WindowDecorationsElementRole.None)
+                        return role;
+                }
+                return null;
+            }
+
+            static Point CenterInWindow(Control control, Window hostWindow)
+            {
+                var origin = control.TranslatePoint(default, hostWindow)
+                             ?? throw new InvalidOperationException($"Cannot project {control.Name ?? control.GetType().Name} into host window.");
+                return new Point(origin.X + control.Bounds.Width / 2.0, origin.Y + control.Bounds.Height / 2.0);
+            }
+
+            static void AssertChromeRole(Window hostWindow, string label, Point pt, WindowDecorationsElementRole expected)
+            {
+                var hit = hostWindow.GetVisualAt(pt, v =>
+                    v.IsVisible && v.IsAttachedToVisualTree()
+                    && v is IInputElement { IsEffectivelyVisible: true, IsHitTestVisible: true });
+                var actual = HitTestChromeRole(hostWindow, pt);
+                if (actual != expected)
+                    throw new InvalidOperationException($"Windows chrome hit-test mismatch for {label} at ({pt.X:F1},{pt.Y:F1}): expected {expected}, got {actual?.ToString() ?? "null"} (hit={hit?.GetType().Name}/{(hit as Control)?.Name}).");
+            }
+
+            var savedNativeOverride = Athena.UI.Controls.WindowTitleBarDragHelper.UseNativeTitleBarRoleOverride;
+            try
+            {
+                // 切回日志标签以激活标签体与关闭按钮，随后校验 Windows WM_NCHITTEST 命中语义
+                mainViewModel.RightPane.OpenLogsTabCommand.Execute(null);
+                Dispatcher.UIThread.RunJobs();
+                Athena.UI.Controls.WindowTitleBarDragHelper.UseNativeTitleBarRoleOverride = true;
+                window.RefreshTitleBarNativeDragSurfaces();
+                Dispatcher.UIThread.RunJobs();
+                using (window.CaptureRenderedFrame()) { }
+
+                // 1) 三区空白拖拽区必须命中 TitleBar
+                AssertChromeRole(window, "LeftTitleBar blank drag area", leftBlankPt, WindowDecorationsElementRole.TitleBar);
+                AssertChromeRole(window, "CenterTitleBar blank drag area", centerBlankPt, WindowDecorationsElementRole.TitleBar);
+                AssertChromeRole(window, "RightTitleBar trailing blank drag area", rightBlankPt, WindowDecorationsElementRole.TitleBar);
+
+                // 2) 左/中/右标题栏交互元素与标签必须命中 User（HTCLIENT），不得被父级 TitleBar 吞掉
+                var leftToggleBtn = window.FindControl<Button>("LeftPanelToggleButton")!;
+                var subAgentsBtn = mainConversationView.FindControl<Button>("SubAgentsButton")!;
+                var contextInspectorBtn = mainConversationView.FindControl<Button>("ContextInspectorButton")!;
+                var rightExpandBtn = window.FindControl<Button>("RightPanelExpandButton")!;
+                var rightToggleBtn = window.FindControl<Button>("RightPanelToggleButton")!;
+
+                AssertChromeRole(window, "LeftPanelToggleButton", CenterInWindow(leftToggleBtn, window), WindowDecorationsElementRole.User);
+                AssertChromeRole(window, "ConversationTitleButton", CenterInWindow(conversationTitleButton, window), WindowDecorationsElementRole.User);
+                AssertChromeRole(window, "SubAgentsButton", CenterInWindow(subAgentsBtn, window), WindowDecorationsElementRole.User);
+                AssertChromeRole(window, "ContextInspectorButton", CenterInWindow(contextInspectorBtn, window), WindowDecorationsElementRole.User);
+                AssertChromeRole(window, "OpenLauncherButton ('+')", CenterInWindow(openLauncherButton, window), WindowDecorationsElementRole.User);
+                AssertChromeRole(window, "RightPanelExpandButton", CenterInWindow(rightExpandBtn, window), WindowDecorationsElementRole.User);
+                AssertChromeRole(window, "RightPanelToggleButton", CenterInWindow(rightToggleBtn, window), WindowDecorationsElementRole.User);
+
+                // 活跃右侧标签本体（避开关闭按钮偏左）及其关闭按钮都必须命中 User
+                var activeTabBorder = rightTabBar.GetVisualDescendants().OfType<Border>()
+                    .FirstOrDefault(b => b.Classes.Contains("right-pane-tab") && b.Classes.Contains("active") && b.IsEffectivelyVisible)
+                    ?? throw new InvalidOperationException("Expected an active visible tab in RightPaneTabBar for Windows hit-test verification.");
+                var activeTabOrigin = activeTabBorder.TranslatePoint(default, window)!.Value;
+                var activeTabBodyPt = new Point(activeTabOrigin.X + Math.Min(24, activeTabBorder.Bounds.Width * 0.35), activeTabOrigin.Y + activeTabBorder.Bounds.Height / 2.0);
+                AssertChromeRole(window, "Active RightPaneTab body", activeTabBodyPt, WindowDecorationsElementRole.User);
+                var activeTabCloseBtn = activeTabBorder.GetVisualDescendants().OfType<Button>()
+                    .FirstOrDefault(b => b.Classes.Contains("right-tab-close") && b.IsEffectivelyVisible)
+                    ?? throw new InvalidOperationException("Expected a visible close button on the active tab in RightPaneTabBar.");
+                AssertChromeRole(window, "Active RightPaneTab close button", CenterInWindow(activeTabCloseBtn, window), WindowDecorationsElementRole.User);
+
+                // 重命名态的 ConversationTitleRenameBox 也必须命中 User
+                conversationTitleButton.Command!.Execute(null);
+                Dispatcher.UIThread.RunJobs();
+                using (window.CaptureRenderedFrame()) { }
+                AssertChromeRole(window, "ConversationTitleRenameBox", CenterInWindow(conversationTitleRenameBox, window), WindowDecorationsElementRole.User);
+                mainViewModel.CancelHeaderRenameCommand.Execute(null);
+                Dispatcher.UIThread.RunJobs();
+                using (window.CaptureRenderedFrame()) { }
+
+                // 左栏折叠后中栏展开左栏按钮也必须命中 User
+                mainViewModel.ToggleLeftPanelCommand.Execute(null);
+                Dispatcher.UIThread.RunJobs();
+                using (window.CaptureRenderedFrame()) { }
+                var centerExpandLeftBtn = mainConversationView.FindControl<Button>("CenterExpandLeftPanelButton")!;
+                AssertChromeRole(window, "CenterExpandLeftPanelButton", CenterInWindow(centerExpandLeftBtn, window), WindowDecorationsElementRole.User);
+                mainViewModel.ToggleLeftPanelCommand.Execute(null);
+                Dispatcher.UIThread.RunJobs();
+                using (window.CaptureRenderedFrame()) { }
+
+                // 3) 窗口三键保留原生角色（MinimizeButton / MaximizeButton / CloseButton）
+                AssertChromeRole(window, "TitleBarMinimizeButton", CenterInWindow(titleBarMinBtn, window), WindowDecorationsElementRole.MinimizeButton);
+                AssertChromeRole(window, "TitleBarMaximizeButton", CenterInWindow(titleBarMaxBtn, window), WindowDecorationsElementRole.MaximizeButton);
+                AssertChromeRole(window, "TitleBarCloseButton", CenterInWindow(titleBarCloseBtn, window), WindowDecorationsElementRole.CloseButton);
+
+                // 4) 顶部 38px 区域的列分隔条保持 User（HTCLIENT），确保可从顶缘拖拽列宽
+                var leftSplitter = window.FindControl<GridSplitter>("LeftSideSplitter")!;
+                var rightSplitter = window.FindControl<GridSplitter>("RightSideSplitter")!;
+                var leftSplitterTopPt = new Point(leftSplitter.TranslatePoint(default, window)!.Value.X + leftSplitter.Bounds.Width / 2.0, 19.0);
+                var rightSplitterTopPt = new Point(rightSplitter.TranslatePoint(default, window)!.Value.X + rightSplitter.Bounds.Width / 2.0, 19.0);
+                AssertChromeRole(window, "LeftSideSplitter top band", leftSplitterTopPt, WindowDecorationsElementRole.User);
+                AssertChromeRole(window, "RightSideSplitter top band", rightSplitterTopPt, WindowDecorationsElementRole.User);
+            }
+            finally
+            {
+                Athena.UI.Controls.WindowTitleBarDragHelper.UseNativeTitleBarRoleOverride = savedNativeOverride;
+                window.RefreshTitleBarNativeDragSurfaces();
+                Dispatcher.UIThread.RunJobs();
+            }
+        }
+
         // 标题栏主题色与配色方案切换校验（主窗体罩层 + 次级窗体 AppTitleBar）。
         var savedScheme = App.CurrentColorScheme;
         var savedTheme = Application.Current!.RequestedThemeVariant;
@@ -1355,6 +1474,32 @@ partial class Program
             ["重命名", "上下文设置", "重新定位文件夹…", "在文件夹中显示", "复制路径", "删除"],
             "Workspace menu commands or icons are incomplete.");
         workspaceMenuFlyout.Hide();
+
+        // 左侧工作区重命名态：确认修改按钮与新建对话/菜单按钮互斥，不得在右侧重叠。
+        var visibleWorkspaceMenu = window.GetVisualDescendants().OfType<Button>()
+            .First(button => button.Classes.Contains("workspace-menu")
+                             && button.DataContext is WorkspaceConversationGroupViewModel { IsWorkspace: true });
+        var workspaceHeader = visibleWorkspaceMenu.FindAncestorOfType<Grid>()
+                              ?? throw new InvalidOperationException("Workspace header grid was not found.");
+        var workspaceGroupVm = (WorkspaceConversationGroupViewModel)visibleWorkspaceMenu.DataContext!;
+        var workspaceAddBtn = workspaceHeader.GetVisualDescendants().OfType<Button>()
+            .Single(button => button.Classes.Contains("workspace-add-conversation"));
+        var workspaceConfirmBtn = workspaceHeader.GetVisualDescendants().OfType<Button>()
+            .Single(button => button.Classes.Contains("workspace-confirm-rename"));
+        var workspaceRenameBox = workspaceHeader.GetVisualDescendants().OfType<TextBox>().Single();
+        workspaceGroupVm.StartRenameCommand.Execute(null);
+        Dispatcher.UIThread.RunJobs();
+        using (window.CaptureRenderedFrame()) { }
+        if (workspaceAddBtn.IsEffectivelyVisible || visibleWorkspaceMenu.IsEffectivelyVisible || !workspaceConfirmBtn.IsEffectivelyVisible || !workspaceRenameBox.IsEffectivelyVisible)
+            throw new InvalidOperationException("While renaming a workspace group, 'new conversation' and overflow menu buttons must hide so they do not overlap the confirm rename button.");
+        var wsRenameOrigin = workspaceRenameBox.TranslatePoint(default, window)!.Value;
+        var wsConfirmOrigin = workspaceConfirmBtn.TranslatePoint(default, window)!.Value;
+        if (wsConfirmOrigin.X < wsRenameOrigin.X + workspaceRenameBox.Bounds.Width - 0.5)
+            throw new InvalidOperationException($"Workspace rename confirm button ({wsConfirmOrigin.X:F1}) must sit to the right of the rename TextBox ({wsRenameOrigin.X + workspaceRenameBox.Bounds.Width:F1}) without overlap.");
+        workspaceGroupVm.CommitRenameCommand.Execute(null);
+        Dispatcher.UIThread.RunJobs();
+        if (!workspaceAddBtn.IsEffectivelyVisible || !visibleWorkspaceMenu.IsEffectivelyVisible || workspaceConfirmBtn.IsEffectivelyVisible)
+            throw new InvalidOperationException("After committing workspace rename, 'new conversation' and overflow menu buttons must be restored and confirm button hidden.");
         var conversationMenus = window.GetVisualDescendants().OfType<Button>()
             .Where(button => button.Classes.Contains("conversation-menu"))
             .ToList();

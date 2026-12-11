@@ -49,6 +49,8 @@ public partial class AppTitleBar : UserControl
     /// <summary>当前是否采用 macOS 原生红绿灯布局（供测试断言与跨端校验使用）。</summary>
     internal bool IsMacOSLayout => _isMacOSLayoutOverride ?? OperatingSystem.IsMacOS();
 
+    internal void RefreshNativeDragSurface() => _dragHelper?.RefreshNativeDragSurface();
+
     /// <summary>测试专用：覆写平台布局分支，使无头套件在同一宿主上同时验证 Windows/Linux 与 macOS 两种布局。</summary>
     internal bool? IsMacOSLayoutOverride
     {

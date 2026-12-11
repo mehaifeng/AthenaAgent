@@ -420,9 +420,13 @@
                 BorderBrush="{DynamicResource App.TitleBarBorderBrush}"
                 BorderThickness="0,0,0,1"
                 CornerRadius="0">
-            <Grid x:Name="CenterTitleBarContentGrid"
-                  ColumnDefinitions="Auto,*,Auto"
-                  Margin="{Binding #ConversationRoot.CenterHeaderRightMargin}">
+            <Panel>
+                <!-- 空白区拖拽/双击最大化独立底板（与会话名称及操作按钮同级，避免 Windows 上 WM_NCHITTEST 被父级 TitleBar 吞掉） -->
+                <Border x:Name="CenterTitleBarDragArea"
+                        Background="Transparent"/>
+                <Grid x:Name="CenterTitleBarContentGrid"
+                      ColumnDefinitions="Auto,*,Auto"
+                      Margin="{Binding #ConversationRoot.CenterHeaderRightMargin}">
                 <!-- 左侧：左栏收起时接管的 AthenaAgent + 展开左栏按钮，以及单击可编辑的会话名称 -->
                 <StackPanel Grid.Column="0"
                             Orientation="Horizontal"
@@ -500,8 +504,7 @@
                              LostFocus="OnConversationTitleRenameLostFocus"/>
                 </StackPanel>
 
-                <!-- 中间空白区：透明穿透给 CenterTitleBar 拖拽/双击最大化 -->
-                <Border Grid.Column="1" Background="Transparent"/>
+                <!-- 中间空白区：Grid.Column="1" 留空，直接穿透至底层 CenterTitleBarDragArea 拖拽/双击最大化 -->
 
                 <!-- 右侧：子代理、上下文检查器与游戏模式切换 -->
                 <StackPanel Grid.Column="2"
@@ -575,6 +578,7 @@
                     </Button>
                 </StackPanel>
             </Grid>
+            </Panel>
         </Border>
 
         <!-- 聊天消息列表 -->
