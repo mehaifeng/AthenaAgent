@@ -570,9 +570,9 @@ public partial class MainWindow : Window
         var effectiveTheme = ResolveEffectiveThemeVariant();
         var isLight = effectiveTheme == ThemeVariant.Light;
         var opacity = ShellMaterial.ResolveTintOpacity(_viewModel?.ShellPanelOpacity ?? 1.0, glass, isLight);
-        var canvasColor = ResolveThemedColor("SemiColorBackground0", isLight ? "#FFFFFF" : "#16161A", effectiveTheme);
-        var sidebarColor = ResolveThemedColor("App.SurfaceBackground", isLight ? "#F4F5F7" : "#232429", effectiveTheme);
-        var accentColor = ResolveThemedColor("App.EmphasisForeground", isLight ? "#303746" : "#D2D5DE", effectiveTheme);
+        var canvasColor = ResolveThemedColor("SemiColorBackground0", isLight ? "#FFFFFF" : "#08080A", effectiveTheme);
+        var sidebarColor = ResolveThemedColor("App.SurfaceBackground", isLight ? "#F8F8F8" : "#121214", effectiveTheme);
+        var accentColor = ResolveThemedColor("App.EmphasisForeground", isLight ? "#262626" : "#E0E0E0", effectiveTheme);
         var canvasBrush = new SolidColorBrush(canvasColor, opacity);
         var sidebarBrush = new SolidColorBrush(sidebarColor, opacity);
 

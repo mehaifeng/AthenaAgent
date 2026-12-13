@@ -26,13 +26,13 @@ public sealed class ModePortalCanvas : Control
         AvaloniaProperty.Register<ModePortalCanvas, bool>(nameof(IsLightTheme));
 
     public static readonly StyledProperty<Color> ThemeCanvasColorProperty =
-        AvaloniaProperty.Register<ModePortalCanvas, Color>(nameof(ThemeCanvasColor), Color.Parse("#16161A"));
+        AvaloniaProperty.Register<ModePortalCanvas, Color>(nameof(ThemeCanvasColor), Color.Parse("#08080A"));
 
     public static readonly StyledProperty<Color> ThemeSurfaceColorProperty =
-        AvaloniaProperty.Register<ModePortalCanvas, Color>(nameof(ThemeSurfaceColor), Color.Parse("#232429"));
+        AvaloniaProperty.Register<ModePortalCanvas, Color>(nameof(ThemeSurfaceColor), Color.Parse("#121214"));
 
     public static readonly StyledProperty<Color> ThemeAccentColorProperty =
-        AvaloniaProperty.Register<ModePortalCanvas, Color>(nameof(ThemeAccentColor), Color.Parse("#D2D5DE"));
+        AvaloniaProperty.Register<ModePortalCanvas, Color>(nameof(ThemeAccentColor), Color.Parse("#E0E0E0"));
 
     public static readonly StyledProperty<AppMode?> HoveredModeProperty =
         AvaloniaProperty.Register<ModePortalCanvas, AppMode?>(nameof(HoveredMode));
@@ -89,9 +89,9 @@ public sealed class ModePortalCanvas : Control
 
     // Smoothly interpolated visual state
     private float _themeMix;
-    private float _canvasR = 0.086f, _canvasG = 0.086f, _canvasB = 0.102f;
-    private float _surfaceR = 0.137f, _surfaceG = 0.141f, _surfaceB = 0.161f;
-    private float _accentR = 0.824f, _accentG = 0.835f, _accentB = 0.871f;
+    private float _canvasR = 0.031f, _canvasG = 0.031f, _canvasB = 0.039f;
+    private float _surfaceR = 0.071f, _surfaceG = 0.071f, _surfaceB = 0.078f;
+    private float _accentR = 0.878f, _accentG = 0.878f, _accentB = 0.878f;
     private float _seamOffset;
     private float _leftSpotX = 0.26f, _leftSpotY = 0.45f, _targetLeftSpotX = 0.26f, _targetLeftSpotY = 0.45f;
     private float _rightSpotX = 0.74f, _rightSpotY = 0.45f, _targetRightSpotX = 0.74f, _targetRightSpotY = 0.45f;

@@ -24,13 +24,13 @@ public partial class ModePortalViewModel : ViewModelBase
     private bool _isLightTheme;
 
     [ObservableProperty]
-    private Color _themeCanvasColor = Color.Parse("#16161A");
+    private Color _themeCanvasColor = Color.Parse("#08080A");
 
     [ObservableProperty]
-    private Color _themeSurfaceColor = Color.Parse("#232429");
+    private Color _themeSurfaceColor = Color.Parse("#121214");
 
     [ObservableProperty]
-    private Color _themeAccentColor = Color.Parse("#D2D5DE");
+    private Color _themeAccentColor = Color.Parse("#E0E0E0");
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowOverlayChrome))]
