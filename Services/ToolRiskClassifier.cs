@@ -23,8 +23,9 @@ public static class ToolRiskClassifier
         // 表格/文档/演示只读：解析本地 OOXML 包，不落盘、不外发。
         "inspect_spreadsheet", "validate_spreadsheet", "inspect_document", "validate_document",
         "inspect_presentation", "validate_presentation",
-        // 统一工具目录只读发现元工具 + 技能读取：仅返回快照/schema/文档，无副作用。
+        // 统一工具目录只读发现元工具 + 技能读取 + 跨模式只读会话归档检索：无副作用。
         "search_tools", "get_tool_schema", "activate_skill", "read_skill_resource",
+        "list_conversations", "search_conversations", "read_conversation",
         // 纯人机澄清通道：无本地或外部副作用，仅在交互式对话弹出卡片向用户提问。
         "ask_user"
     };
@@ -54,7 +55,8 @@ public static class ToolRiskClassifier
     {
         "modify_self_configuration", "run_computer_task",
         "mcp_add_server", "mcp_remove_server", "mcp_import_json",
-        "create_task", "update_task", "cancel_task", "run_task_now"
+        "create_task", "update_task", "cancel_task", "run_task_now",
+        "create_or_update_skill"
     };
 
     /// <summary>
@@ -141,8 +143,9 @@ public static class ToolRiskClassifier
         // 保持敏感档——外网内容进入工作区是真实的信任边界；但审批键按 host 聚合，
         // 放行一次 example.com 即覆盖同批次的其余下载，不会一张图一次弹窗。
         "fetch_url_to_file",
-        // 统一目录调用（外部 MCP 或无法解包时默认 fail-safe 敏感）与 MCP 服务器增删。
-        "invoke_tool", "mcp_add_server", "mcp_remove_server", "mcp_import_json"
+        // 统一目录调用（外部 MCP 或无法解包时默认 fail-safe 敏感）与 MCP/Skill 写入。
+        "invoke_tool", "mcp_add_server", "mcp_remove_server", "mcp_import_json",
+        "create_or_update_skill"
     };
 
     /// <summary>

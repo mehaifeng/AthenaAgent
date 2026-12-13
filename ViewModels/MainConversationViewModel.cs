@@ -57,6 +57,9 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     private readonly AppConfigurationSession? _configurationSession;
     private readonly ToolApprovalModePickerViewModel? _approvalModePicker;
     private readonly IBackgroundJobService? _backgroundJobService;
+    private readonly IUserProfileService? _userProfileService;
+    private readonly IConversationReflectionService? _reflectionService;
+    private readonly IMcpToolHost? _mcpToolHost;
 
     /// <summary>输入框快捷命令（/、$、@）与芯片条编排器。</summary>
     public ComposerCommandViewModel ComposerCommands { get; }
@@ -556,6 +559,11 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     // 会话级固定的工作区知识基线与最近投递哈希；随快照落盘，防止修改 workspace.md 击穿 SystemChatMessage。
     private SessionWorkspaceKnowledgeState? _workspaceKnowledgeState;
 
+    // 漫游模式（Peripatos）锁定的个人画像基线，以及最近一次投递给模型的挂载/运行态摘要。
+    private SessionUserProfileState? _userProfileState;
+    private string? _lastDeliveredMountDigest;
+    private string? _lastDeliveredRuntimeStateDigest;
+
     // 每轮结束从请求上下文取回压缩防抖状态，随会话保存，也带入下一轮请求。
     private long _autoCompactionFloorTokens;
     private bool _postCompactionMeasurePending;
@@ -700,6 +708,225 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private void CloseSubAgentPopup() => IsSubAgentPopupOpen = false;
 
+    /// <summary>此会话所属应用模式（Peripatos / Ergasterion），创建后不可互转。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsPeripatosSession))]
+    [NotifyPropertyChangedFor(nameof(ShowMountBar))]
+    private AppMode _sessionMode = AppMode.Ergasterion;
+
+    public bool IsPeripatosSession => SessionMode == AppMode.Peripatos;
+
+    /// <summary>会话级动态挂载的目录/资源列表（漫游模式随时 0..N 追加与移除）。</summary>
+    public ObservableCollection<SessionContextMount> MountedContexts { get; } = new();
+
+    public bool HasMountedContexts => MountedContexts.Count > 0;
+
+    public bool ShowMountBar => SessionMode == AppMode.Peripatos || MountedContexts.Count > 0;
+
+    partial void OnSessionModeChanged(AppMode value)
+    {
+        _currentContext.SessionMode = value;
+        RefreshContextInspectorProperties();
+    }
+
+    /// <summary>由外壳在创建/恢复会话时固定模式归属（严格不可互转）。</summary>
+    public void AssignSessionMode(AppMode mode)
+    {
+        SessionMode = mode;
+        _currentContext.SessionMode = mode;
+    }
+
+    public IReadOnlyList<string> GetMountedDirectoryPaths()
+        => MountedContexts
+            .Where(m => m.Kind == SessionContextMountKind.Directory && !string.IsNullOrWhiteSpace(m.TargetPathOrUri))
+            .Select(m => m.TargetPathOrUri)
+            .ToArray();
+
+    [RelayCommand]
+    private async Task PickAndMountFolderAsync()
+    {
+        var owner = GetMainWindow();
+        var storageProvider = owner?.StorageProvider;
+        if (storageProvider == null) return;
+
+        var folders = await storageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = GetString("AppMode.MountBar.PickFolderTitle", "选择要追加到当前会话的本地目录"),
+            AllowMultiple = true
+        });
+        MountDroppedFolders(folders);
+    }
+
+    public void MountDroppedFolders(IReadOnlyList<IStorageFolder> folders)
+    {
+        if (folders == null || folders.Count == 0) return;
+        var mounted = 0;
+        string? lastError = null;
+        foreach (var folder in folders)
+        {
+            var localPath = folder.TryGetLocalPath();
+            if (string.IsNullOrWhiteSpace(localPath)) continue;
+            if (TryMountDirectory(localPath, out var error))
+            {
+                mounted++;
+            }
+            else if (!string.IsNullOrWhiteSpace(error))
+            {
+                lastError = error;
+            }
+        }
+
+        if (mounted > 0)
+        {
+            ComposerCommands.ShowFeedback(
+                string.Format(GetString("Composer.Feedback.MountedFolders", "已追加 {0} 个目录到当前会话上下文。"), mounted),
+                isError: false);
+        }
+        else if (!string.IsNullOrWhiteSpace(lastError))
+        {
+            ComposerCommands.ShowFeedback(lastError, isError: true);
+        }
+    }
+
+    public bool TryMountDirectory(string rawPath, out string? error)
+    {
+        error = null;
+        if (string.IsNullOrWhiteSpace(rawPath))
+        {
+            error = GetString("Composer.Error.MountPathRequired", "请指定要挂载的本地目录路径，例如：/mount ~/Documents");
+            return false;
+        }
+
+        var expanded = ExpandHomePath(rawPath.Trim().Trim('"').Trim('\''));
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(expanded);
+        }
+        catch (Exception ex)
+        {
+            error = string.Format(GetString("Composer.Error.MountInvalidPath", "目录路径无效：{0}"), ex.Message);
+            return false;
+        }
+
+        if (!Directory.Exists(fullPath))
+        {
+            error = string.Format(GetString("Composer.Error.MountDirMissing", "目录不存在：{0}"), fullPath);
+            return false;
+        }
+
+        var cfg = _configService?.Load();
+        if (cfg != null && SensitiveLocations.From(cfg.FileSystemPolicy, _configService?.ConfigFilePath).Match(fullPath, null) is not null)
+        {
+            error = string.Format(GetString("Composer.Error.MountSensitiveBlocked", "出于安全策略限制，禁止挂载受保护目录：{0}"), fullPath);
+            return false;
+        }
+
+        var comparison = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        if (MountedContexts.Any(m => m.Kind == SessionContextMountKind.Directory
+                                     && string.Equals(m.TargetPathOrUri, fullPath, comparison)))
+        {
+            return true;
+        }
+
+        var trimmed = fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var label = Path.GetFileName(trimmed);
+        if (string.IsNullOrWhiteSpace(label)) label = fullPath;
+
+        MountedContexts.Add(new SessionContextMount(
+            Id: Guid.NewGuid().ToString("N"),
+            Kind: SessionContextMountKind.Directory,
+            Label: label,
+            TargetPathOrUri: fullPath,
+            MountedAtUtc: DateTimeOffset.UtcNow));
+
+        SyncMountedContextsToContext();
+        MarkPersistenceStateChanged();
+        return true;
+    }
+
+    [RelayCommand]
+    private void UnmountContext(SessionContextMount? mount)
+    {
+        if (mount == null) return;
+        if (MountedContexts.Remove(mount))
+        {
+            SyncMountedContextsToContext();
+            MarkPersistenceStateChanged();
+        }
+    }
+
+    public bool TryUnmountByTarget(string? target, out int removedCount)
+    {
+        removedCount = 0;
+        if (MountedContexts.Count == 0) return false;
+
+        if (string.IsNullOrWhiteSpace(target)
+            || string.Equals(target.Trim(), "all", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(target.Trim(), "*", StringComparison.Ordinal))
+        {
+            removedCount = MountedContexts.Count;
+            MountedContexts.Clear();
+            SyncMountedContextsToContext();
+            MarkPersistenceStateChanged();
+            return true;
+        }
+
+        var trimmed = target.Trim().Trim('"').Trim('\'');
+        var expanded = ExpandHomePath(trimmed);
+        string? normalized = null;
+        try { normalized = Path.GetFullPath(expanded); } catch { }
+
+        var comparison = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        var matches = MountedContexts.Where(m =>
+            string.Equals(m.Label, trimmed, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(m.TargetPathOrUri, trimmed, comparison)
+            || (normalized != null && string.Equals(m.TargetPathOrUri, normalized, comparison)))
+            .ToList();
+
+        if (matches.Count == 0) return false;
+        foreach (var item in matches)
+        {
+            MountedContexts.Remove(item);
+            removedCount++;
+        }
+        SyncMountedContextsToContext();
+        MarkPersistenceStateChanged();
+        return true;
+    }
+
+    private void ReplaceMountedContexts(IEnumerable<SessionContextMount>? mounts)
+    {
+        MountedContexts.Clear();
+        if (mounts != null)
+        {
+            foreach (var mount in mounts)
+            {
+                MountedContexts.Add(mount with { });
+            }
+        }
+        SyncMountedContextsToContext();
+    }
+
+    private void SyncMountedContextsToContext()
+    {
+        _currentContext.MountedContexts = MountedContexts.Select(m => m with { }).ToList();
+        OnPropertyChanged(nameof(HasMountedContexts));
+        OnPropertyChanged(nameof(ShowMountBar));
+    }
+
+    private static string ExpandHomePath(string path)
+    {
+        if (path == "~")
+            return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (path.StartsWith("~/", StringComparison.Ordinal) || path.StartsWith("~\\", StringComparison.Ordinal))
+        {
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            return Path.Combine(home, path[2..]);
+        }
+        return path;
+    }
+
     #region Workspace
 
     /// <summary>此会话在会话树中所属的工作区。</summary>
@@ -826,7 +1053,10 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         IMcpPromptHost? mcpPromptHost = null,
         AppConfigurationSession? configurationSession = null,
         ToolApprovalModePickerViewModel? approvalModePicker = null,
-        IBackgroundJobService? backgroundJobService = null)
+        IBackgroundJobService? backgroundJobService = null,
+        IUserProfileService? userProfileService = null,
+        IConversationReflectionService? reflectionService = null,
+        IMcpToolHost? mcpToolHost = null)
     {
         _notifications = notifications;
         _foregroundProbe = foregroundProbe;
@@ -836,6 +1066,9 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         _configurationSession = configurationSession;
         _approvalModePicker = approvalModePicker;
         _backgroundJobService = backgroundJobService;
+        _userProfileService = userProfileService;
+        _reflectionService = reflectionService;
+        _mcpToolHost = mcpToolHost;
         if (_executionTimelines != null) _executionTimelines.EnabledChanged += OnExecutionTimelineEnabledChanged;
         // 宠物是装饰件，缺了它不该拖垮会话装配——但"缺"必须是显式选择的另一条路径，
         // 而不是一堆 null 条件调用（见 CLAUDE.md「Review Rules」第 1 条）。
@@ -1141,6 +1374,9 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
 
         var previousTurnWasReadOnly = turnToolPolicy == TurnToolPolicy.Default && WasPreviousUserTurnReadOnly();
         var (workspaceKnowledgeUpdated, updatedWorkspaceKnowledge) = PrepareWorkspaceKnowledgeForTurn();
+        var (userProfileUpdated, updatedUserProfile) = PrepareUserProfileForTurn();
+        var sessionContextDelta = PrepareSessionContextDeltaForTurn();
+        var runtimeStateDelta = PrepareRuntimeStateDeltaForTurn();
         var enableSkills = _configService?.Load().EnableSkills ?? true;
         var compiledAppendix = TurnWireAppendixBuilder.Build(
             activeTurnDirective: activeTurnDirective,
@@ -1149,7 +1385,11 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             enableSkills: enableSkills,
             workspaceKnowledgeUpdated: workspaceKnowledgeUpdated,
             updatedWorkspaceKnowledge: updatedWorkspaceKnowledge,
-            activeTurnUserAppendix: activeTurnUserAppendix);
+            activeTurnUserAppendix: activeTurnUserAppendix,
+            userProfileUpdated: userProfileUpdated,
+            updatedUserProfile: updatedUserProfile,
+            sessionContextDelta: sessionContextDelta,
+            runtimeStateDelta: runtimeStateDelta);
 
         var userMessage = new ChatMessage
         {
@@ -1237,6 +1477,79 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         return (true, liveContent);
     }
 
+    private (bool Updated, string? UpdatedContent) PrepareUserProfileForTurn()
+    {
+        if (SessionMode != AppMode.Peripatos || _userProfileService == null)
+        {
+            return (false, null);
+        }
+
+        var budget = _configService?.Load().UserProfileCharBudget ?? AppConfig.DefaultUserProfileCharBudget;
+        if (budget <= 0)
+        {
+            return (false, null);
+        }
+
+        var liveContent = _userProfileService.BuildUserProfileContext(budget);
+        var liveHash = _userProfileService.ComputeContentHash(liveContent);
+
+        if (_userProfileState == null)
+        {
+            _userProfileState = new SessionUserProfileState(liveContent, liveHash);
+            return (false, null);
+        }
+
+        if (string.Equals(_userProfileState.LastDeliveredHash, liveHash, StringComparison.Ordinal))
+        {
+            return (false, null);
+        }
+
+        _userProfileState = _userProfileState with { LastDeliveredHash = liveHash };
+        return (true, liveContent);
+    }
+
+    private string? PrepareSessionContextDeltaForTurn()
+    {
+        var currentDigest = AppModeExtensions.ComputeMountDigest(MountedContexts);
+        var previousDigest = _lastDeliveredMountDigest ?? string.Empty;
+        if (string.Equals(currentDigest, previousDigest, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        _lastDeliveredMountDigest = currentDigest;
+        return RuntimeSelfStateBuilder.BuildSessionContextMountsDelta(MountedContexts);
+    }
+
+    private string? PrepareRuntimeStateDeltaForTurn()
+    {
+        var config = _configService?.Load();
+        if (config == null) return null;
+
+        var connectedServers = _mcpToolHost?
+            .ListTools()
+            .Select(t => t.Server)
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var activeJobs = _backgroundJobService?.ListJobs(_conversationId)
+            .Count(j => j.State == BackgroundJobState.Running) ?? 0;
+
+        var (payload, digest) = RuntimeSelfStateBuilder.BuildVolatileRuntimeState(
+            approvalMode: config.ToolApprovalMode,
+            connectedMcpServers: connectedServers,
+            activeBackgroundJobs: activeJobs,
+            webSearchEnabled: config.WebSearchEnabled);
+
+        if (string.Equals(_lastDeliveredRuntimeStateDigest, digest, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        _lastDeliveredRuntimeStateDigest = digest;
+        return payload;
+    }
+
     private ComposerQueryContext BuildComposerQueryContext(string text, int caretIndex)
     {
         var effortOptions = ReasoningEffortPicker.Choices
@@ -1254,7 +1567,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             IsGameModeActive: IsGameModeActive,
             IsEffortAvailable: ReasoningEffortPicker.IsAvailable,
             EffortOptions: effortOptions,
-            ApprovalOptions: approvalOptions);
+            ApprovalOptions: approvalOptions,
+            MountedDirectories: GetMountedDirectoryPaths());
     }
 
     private ComposerSubmissionRequest BuildComposerSubmissionRequest(string rawInput)
@@ -1273,7 +1587,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             IsCompressing: IsCompressing,
             IsGameModeActive: IsGameModeActive,
             IsEffortAvailable: ReasoningEffortPicker.IsAvailable,
-            EffortOptions: effortOptions);
+            EffortOptions: effortOptions,
+            MountedDirectories: GetMountedDirectoryPaths());
     }
 
     private ComposerSubmissionRequest BuildComposerSubmissionRequest(QueuedPromptSnapshot snapshot)
@@ -1292,7 +1607,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             IsCompressing: IsCompressing,
             IsGameModeActive: IsGameModeActive,
             IsEffortAvailable: ReasoningEffortPicker.IsAvailable,
-            EffortOptions: effortOptions);
+            EffortOptions: effortOptions,
+            MountedDirectories: GetMountedDirectoryPaths());
     }
 
     private void ApplyComposerTextEdit(string newText, int newCaretIndex, bool requeryAfterApply)
@@ -1384,6 +1700,45 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
                     SelectedContextInspectorTab = tabIndex;
                 }
                 IsContextInspectorOpen = true;
+                return;
+
+            case ComposerLocalActionKind.MountDirectory:
+                if (string.IsNullOrWhiteSpace(action.Argument))
+                {
+                    if (clearInputOnSuccess) InputText = string.Empty;
+                    ComposerCommands.DismissPopup();
+                    await PickAndMountFolderAsync();
+                    return;
+                }
+                if (TryMountDirectory(action.Argument, out var mountError))
+                {
+                    if (clearInputOnSuccess) InputText = string.Empty;
+                    ComposerCommands.DismissPopup();
+                    ComposerCommands.ShowFeedback(
+                        string.Format(GetString("Composer.Feedback.MountAdded", "已挂载目录到当前会话：{0}"), action.Argument.Trim()),
+                        isError: false);
+                }
+                else
+                {
+                    ComposerCommands.ShowFeedback(mountError ?? GetString("Composer.Error.MountInvalidPath", "挂载目录失败。"), isError: true);
+                }
+                return;
+
+            case ComposerLocalActionKind.UnmountDirectory:
+                if (TryUnmountByTarget(action.Argument, out var removed))
+                {
+                    if (clearInputOnSuccess) InputText = string.Empty;
+                    ComposerCommands.DismissPopup();
+                    ComposerCommands.ShowFeedback(
+                        string.Format(GetString("Composer.Feedback.MountRemoved", "已移除 {0} 个会话挂载上下文。"), removed),
+                        isError: false);
+                }
+                else
+                {
+                    ComposerCommands.ShowFeedback(
+                        GetString("Composer.Error.UnmountNotFound", "当前会话没有匹配的已挂载上下文。"),
+                        isError: true);
+                }
                 return;
         }
     }
@@ -2084,13 +2439,22 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         message.Attachments.Clear();
 
         var removedWorkspaceKnowledgeUpdate = false;
+        var removedUserProfileUpdate = false;
+        var removedMountUpdate = false;
+        var removedRuntimeStateUpdate = false;
         while (Messages.Count > msgIndex)
         {
             var removed = Messages[msgIndex];
-            if (_turnWireAppendices.TryGetValue(removed.Id, out var removedAppendix)
-                && removedAppendix.Contains(TurnWireAppendixBuilder.WorkspaceKnowledgeUpdatedOpenTag, StringComparison.Ordinal))
+            if (_turnWireAppendices.TryGetValue(removed.Id, out var removedAppendix))
             {
-                removedWorkspaceKnowledgeUpdate = true;
+                if (removedAppendix.Contains(TurnWireAppendixBuilder.WorkspaceKnowledgeUpdatedOpenTag, StringComparison.Ordinal))
+                    removedWorkspaceKnowledgeUpdate = true;
+                if (removedAppendix.Contains(TurnWireAppendixBuilder.UserProfileUpdatedOpenTag, StringComparison.Ordinal))
+                    removedUserProfileUpdate = true;
+                if (removedAppendix.Contains(TurnWireAppendixBuilder.SessionContextUpdatedOpenTag, StringComparison.Ordinal))
+                    removedMountUpdate = true;
+                if (removedAppendix.Contains(TurnWireAppendixBuilder.RuntimeStateUpdatedOpenTag, StringComparison.Ordinal))
+                    removedRuntimeStateUpdate = true;
             }
             DeleteMessageAttachments(removed);
             Messages.RemoveAt(msgIndex);
@@ -2099,13 +2463,28 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         if (Messages.Count == 0)
         {
             _workspaceKnowledgeState = null;
+            _userProfileState = null;
+            _lastDeliveredMountDigest = null;
+            _lastDeliveredRuntimeStateDigest = null;
         }
-        else if (removedWorkspaceKnowledgeUpdate && _workspaceKnowledgeState != null)
+        else
         {
-            _workspaceKnowledgeState = _workspaceKnowledgeState with
+            if (removedWorkspaceKnowledgeUpdate && _workspaceKnowledgeState != null)
             {
-                LastDeliveredHash = TurnWireAppendixBuilder.ComputeContentHash(_workspaceKnowledgeState.PinnedContent)
-            };
+                _workspaceKnowledgeState = _workspaceKnowledgeState with
+                {
+                    LastDeliveredHash = TurnWireAppendixBuilder.ComputeContentHash(_workspaceKnowledgeState.PinnedContent)
+                };
+            }
+            if (removedUserProfileUpdate && _userProfileState != null)
+            {
+                _userProfileState = _userProfileState with
+                {
+                    LastDeliveredHash = TurnWireAppendixBuilder.ComputeContentHash(_userProfileState.PinnedContent)
+                };
+            }
+            if (removedMountUpdate) _lastDeliveredMountDigest = null;
+            if (removedRuntimeStateUpdate) _lastDeliveredRuntimeStateDigest = null;
         }
 
         InputText = message.Content;
@@ -2855,6 +3234,11 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         _clearedToolResultIds = new List<string>();
         _turnWireAppendices = new Dictionary<string, string>(StringComparer.Ordinal);
         _workspaceKnowledgeState = null;
+        _userProfileState = null;
+        _lastDeliveredMountDigest = null;
+        _lastDeliveredRuntimeStateDigest = null;
+        ReplaceMountedContexts(null);
+        _currentContext.SessionMode = SessionMode;
         _autoCompactionFloorTokens = 0;
         _postCompactionMeasurePending = false;
         _postClearingMeasurePending = false;
@@ -3555,6 +3939,14 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
                     _ = RunAudioGenerationAsync(assistantMsg, epoch, forcePlay: false);
                 }
 
+                // 干净完成一轮交互后通知异步对话反思服务（后台防抖并检查轮次阈值，绝不阻塞当前回复）。
+                if (outcome.Outcome == TaskExecutionOutcome.Succeeded
+                    && providerFailure == null
+                    && !cancellationToken.IsCancellationRequested)
+                {
+                    _reflectionService?.NotifyConversationTurnCompleted(_currentHistoryId ?? _conversationId, _revision);
+                }
+
                 // 中断或失败时暂停队列并保留所有待发项；仅在干净成功且未暂停时自动调度下一条。
                 if (cancellationToken.IsCancellationRequested || outcome.Outcome == TaskExecutionOutcome.Interrupted)
                 {
@@ -3678,6 +4070,11 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             ClearedToolResultIds = CaptureClearedToolResultIds(),
             TurnWireAppendices = TurnWireAppendixBuilder.CaptureForPersistence(_turnWireAppendices),
             WorkspaceKnowledgeState = _workspaceKnowledgeState,
+            SessionMode = SessionMode,
+            MountedContexts = MountedContexts.Count == 0 ? null : MountedContexts.Select(m => m with { }).ToList(),
+            UserProfileState = _userProfileState,
+            LastDeliveredMountDigest = _lastDeliveredMountDigest,
+            LastDeliveredRuntimeStateDigest = _lastDeliveredRuntimeStateDigest,
             Usage = _tokenService?.CaptureRecord(),
             AutoCompactionFloorTokens = _autoCompactionFloorTokens,
             PostCompactionMeasurePending = _postCompactionMeasurePending,
@@ -3778,6 +4175,11 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             ClearedToolResultIds = CaptureClearedToolResultIds(keptClones.Select(message => message.Id)),
             TurnWireAppendices = TurnWireAppendixBuilder.CaptureForPersistence(_turnWireAppendices, keptClones.Select(message => message.Id)),
             WorkspaceKnowledgeState = _workspaceKnowledgeState,
+            SessionMode = SessionMode,
+            MountedContexts = MountedContexts.Count == 0 ? null : MountedContexts.Select(m => m with { }).ToList(),
+            UserProfileState = _userProfileState,
+            LastDeliveredMountDigest = _lastDeliveredMountDigest,
+            LastDeliveredRuntimeStateDigest = _lastDeliveredRuntimeStateDigest,
             ForkedFromConversationId = _conversationId,
             ForkedFromHistoryId = forkedFromHistoryId,
             ForkedAtMessageId = forkPointMessage?.Id,
@@ -3894,6 +4296,11 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         _turnWireAppendices = TurnWireAppendixBuilder.Prune(_turnWireAppendices, Messages.Select(message => message.Id));
         _currentContext.TurnWireAppendices = new Dictionary<string, string>(_turnWireAppendices, StringComparer.Ordinal);
         _currentContext.WorkspaceKnowledgeState = _workspaceKnowledgeState;
+        _currentContext.SessionMode = SessionMode;
+        _currentContext.MountedContexts = MountedContexts.Select(m => m with { }).ToList();
+        _currentContext.UserProfileState = _userProfileState;
+        _currentContext.LastDeliveredMountDigest = _lastDeliveredMountDigest;
+        _currentContext.LastDeliveredRuntimeStateDigest = _lastDeliveredRuntimeStateDigest;
         _currentContext.AutoCompactionFloorTokens = _autoCompactionFloorTokens;
         _currentContext.PostCompactionMeasurePending = _postCompactionMeasurePending;
         _currentContext.PostClearingMeasurePending = _postClearingMeasurePending;
@@ -4483,6 +4890,9 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         _postClearingMeasurePending = false;
         _compactionDueAfterClearing = false;
         _workspaceKnowledgeState = null;
+        _userProfileState = null;
+        _lastDeliveredMountDigest = null;
+        _lastDeliveredRuntimeStateDigest = null;
         UpdateConversationContext();
         // 摘要的实测 output tokens 是待测期间唯一可信的数字：显示成「≥N」，而不是一个空横杠。
         MarkContextUsagePending(transition.SummaryTokens);
@@ -4757,6 +5167,11 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             ? new Dictionary<string, string>(StringComparer.Ordinal)
             : new Dictionary<string, string>(history.TurnWireAppendices, StringComparer.Ordinal);
         _workspaceKnowledgeState = history.WorkspaceKnowledgeState;
+        AssignSessionMode(history.EffectiveSessionMode);
+        ReplaceMountedContexts(history.MountedContexts);
+        _userProfileState = history.UserProfileState;
+        _lastDeliveredMountDigest = history.LastDeliveredMountDigest;
+        _lastDeliveredRuntimeStateDigest = history.LastDeliveredRuntimeStateDigest;
         // 防抖门槛与待测标记随会话落盘：重启后压缩刚提交的事实不变，该等的实测照样要等，
         // 否则第一次超阈值会在没有门槛的情况下立刻再压一轮。
         _autoCompactionFloorTokens = history.AutoCompactionFloorTokens;
@@ -4920,6 +5335,11 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             ClearedToolResultIds = CaptureClearedToolResultIds(),
             TurnWireAppendices = TurnWireAppendixBuilder.CaptureForPersistence(_turnWireAppendices),
             WorkspaceKnowledgeState = _workspaceKnowledgeState,
+            SessionMode = SessionMode,
+            MountedContexts = MountedContexts.Count == 0 ? null : MountedContexts.Select(m => m with { }).ToList(),
+            UserProfileState = _userProfileState,
+            LastDeliveredMountDigest = _lastDeliveredMountDigest,
+            LastDeliveredRuntimeStateDigest = _lastDeliveredRuntimeStateDigest,
             Usage = _tokenService?.CaptureRecord(),
             AutoCompactionFloorTokens = _autoCompactionFloorTokens,
             PostCompactionMeasurePending = _postCompactionMeasurePending,
@@ -4988,6 +5408,14 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             ? new Dictionary<string, string>(StringComparer.Ordinal)
             : new Dictionary<string, string>(snapshot.TurnWireAppendices, StringComparer.Ordinal);
         _workspaceKnowledgeState = snapshot.WorkspaceKnowledgeState;
+        if (snapshot.SessionMode.HasValue)
+        {
+            AssignSessionMode(snapshot.SessionMode.Value);
+        }
+        ReplaceMountedContexts(snapshot.MountedContexts);
+        _userProfileState = snapshot.UserProfileState;
+        _lastDeliveredMountDigest = snapshot.LastDeliveredMountDigest;
+        _lastDeliveredRuntimeStateDigest = snapshot.LastDeliveredRuntimeStateDigest;
         // 防抖门槛与待测标记随草稿落盘：重启后压缩刚提交的事实不变，该等的实测照样要等。
         _autoCompactionFloorTokens = snapshot.AutoCompactionFloorTokens;
         _postCompactionMeasurePending = snapshot.PostCompactionMeasurePending;

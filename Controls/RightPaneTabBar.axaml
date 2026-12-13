@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Athena.UI.ViewModels"
+             xmlns:chrome="using:Avalonia.Controls.Chrome"
              xmlns:loc="using:Athena.UI.Markup"
              x:Class="Athena.UI.Controls.RightPaneTabBar"
              x:DataType="vm:RightPaneViewModel"
@@ -16,6 +17,7 @@
             <Setter Property="MaxWidth" Value="168"/>
             <Setter Property="Padding" Value="8,0,6,0"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="chrome:WindowDecorationProperties.ElementRole" Value="User"/>
             <Setter Property="Transitions">
                 <Transitions>
                     <BrushTransition Property="Background" Duration="0:0:0.14" Easing="CubicEaseOut"/>
@@ -41,6 +43,7 @@
             <Setter Property="HorizontalContentAlignment" Value="Center"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Focusable" Value="False"/>
+            <Setter Property="chrome:WindowDecorationProperties.ElementRole" Value="User"/>
         </Style>
         <Style Selector="Button.right-tab-close:pointerover">
             <Setter Property="Background" Value="{DynamicResource App.HoverOverlay}"/>

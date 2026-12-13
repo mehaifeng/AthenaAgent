@@ -179,6 +179,13 @@ public partial class MainWindow : Window
         }
     }
 
+    internal void RefreshTitleBarNativeDragSurfaces()
+    {
+        foreach (var helper in _dragHelpers)
+            helper.RefreshNativeDragSurface();
+        this.FindControl<MainConversationView>("MainConversationView")?.RefreshTitleBarNativeDragSurface();
+    }
+
     public MainWindow()
     {
         InitializeComponent();
@@ -208,9 +215,9 @@ public partial class MainWindow : Window
         _rightSideSplitter = this.FindControl<GridSplitter>("RightSideSplitter");
 
         if (_leftTitleBar != null)
-            _dragHelpers.Add(WindowTitleBarDragHelper.Attach(_leftTitleBar, _leftTitleBar));
+            _dragHelpers.Add(WindowTitleBarDragHelper.Attach(_leftTitleBar, this.FindControl<Border>("LeftTitleBarDragArea")));
         if (_rightTitleBar != null)
-            _dragHelpers.Add(WindowTitleBarDragHelper.Attach(_rightTitleBar, _rightTitleBar));
+            _dragHelpers.Add(WindowTitleBarDragHelper.Attach(_rightTitleBar, this.FindControl<Border>("RightTitleBarDragArea")));
         if (_modalTitleBarShield != null)
             _dragHelpers.Add(WindowTitleBarDragHelper.Attach(_modalTitleBarShield, _modalTitleBarShield));
 
@@ -380,7 +387,7 @@ public partial class MainWindow : Window
         }
 
         var chat = _viewModel.MainConversationViewModel;
-        if (chat is null) return;
+        if (chat is null || _viewModel.IsModePortalVisible) return;
 
         if (e.Key != Key.Escape)
         {
@@ -494,7 +501,7 @@ public partial class MainWindow : Window
         if (_backdropLayer != null)
             _backdropLayer.Effect = modalOpen ? _modalBackdropBlur : null;
         if (_captionButtonsDivider != null)
-            _captionButtonsDivider.IsVisible = !IsMacOSLayout && !modalOpen;
+            _captionButtonsDivider.IsVisible = !IsMacOSLayout && !modalOpen && _viewModel?.IsModePortalVisible != true;
         UpdateHeaderReservedMargins();
 
         if (!modalOpen || _mainPageHost == null) return;
@@ -519,7 +526,8 @@ public partial class MainWindow : Window
     {
         if (e.PropertyName is nameof(MainWindowViewModel.IsLeftPanelCollapsed)
             or nameof(MainWindowViewModel.IsRightPanelCollapsed)
-            or nameof(MainWindowViewModel.IsRightPanelExpanded))
+            or nameof(MainWindowViewModel.IsRightPanelExpanded)
+            or nameof(MainWindowViewModel.ActiveAppMode))
         {
             ApplySavedLayout();
             UpdateHeaderReservedMargins();
@@ -529,7 +537,8 @@ public partial class MainWindow : Window
         {
             ApplyShellPanelMaterial();
         }
-        else if (e.PropertyName == nameof(MainWindowViewModel.IsConversationPageActive))
+        else if (e.PropertyName is nameof(MainWindowViewModel.IsConversationPageActive)
+                 or nameof(MainWindowViewModel.IsModePortalVisible))
         {
             UpdateGameRenderVisibility();
             UpdateModalBackdropState();
@@ -561,8 +570,9 @@ public partial class MainWindow : Window
         var effectiveTheme = ResolveEffectiveThemeVariant();
         var isLight = effectiveTheme == ThemeVariant.Light;
         var opacity = ShellMaterial.ResolveTintOpacity(_viewModel?.ShellPanelOpacity ?? 1.0, glass, isLight);
-        var canvasColor = ResolveThemedColor("SemiColorBackground0", isLight ? "#FFFFFF" : "#16161A", effectiveTheme);
-        var sidebarColor = ResolveThemedColor("App.SurfaceBackground", isLight ? "#F4F5F7" : "#232429", effectiveTheme);
+        var canvasColor = ResolveThemedColor("SemiColorBackground0", isLight ? "#FFFFFF" : "#08080A", effectiveTheme);
+        var sidebarColor = ResolveThemedColor("App.SurfaceBackground", isLight ? "#F8F8F8" : "#121214", effectiveTheme);
+        var accentColor = ResolveThemedColor("App.EmphasisForeground", isLight ? "#262626" : "#E0E0E0", effectiveTheme);
         var canvasBrush = new SolidColorBrush(canvasColor, opacity);
         var sidebarBrush = new SolidColorBrush(sidebarColor, opacity);
 
@@ -581,6 +591,11 @@ public partial class MainWindow : Window
         Resources["App.PanelShadow"] = glass ? GlassPanelShadow : default(BoxShadows);
 
         ApplyGlassBackdrop(glass, isLight);
+        _viewModel?.SyncModePortalTheme(
+            liveShellIsLight: isLight,
+            canvasColorOverride: canvasColor,
+            surfaceColorOverride: sidebarColor,
+            accentColorOverride: accentColor);
     }
 
     private static readonly BoxShadows GlassPanelShadow = BoxShadows.Parse("0 6 22 0 #26000000");
@@ -673,9 +688,9 @@ public partial class MainWindow : Window
             || _leftShellColumn == null || _rightShellColumn == null
             || _leftSplitterColumn == null || _rightSplitterColumn == null) return;
 
-        var leftCollapsed = layout.LeftPanelCollapsed;
-        var rightCollapsed = layout.RightPanelCollapsed;
-        var rightExpanded = _viewModel?.IsRightPanelExpanded == true;
+        var leftCollapsed = _viewModel!.IsLeftPanelCollapsed;
+        var rightCollapsed = _viewModel.IsRightPanelCollapsed;
+        var rightExpanded = _viewModel.IsRightPanelExpanded;
         var hideRightColumn = rightCollapsed || rightExpanded;
 
         var leftMinWidth = leftCollapsed ? 0 : LeftPanelMinWidth;
@@ -699,8 +714,8 @@ public partial class MainWindow : Window
             Width = contentMinWidth;
         }
 
-        var leftWidth = leftCollapsed ? 0 : Math.Max(LeftPanelMinWidth, layout.LeftWidth);
-        var rightWidth = hideRightColumn ? 0 : Math.Max(RightPanelMinWidth, layout.RightWidth);
+        var leftWidth = leftCollapsed ? 0 : Math.Max(LeftPanelMinWidth, _viewModel.GetActiveLeftWidth());
+        var rightWidth = hideRightColumn ? 0 : Math.Max(RightPanelMinWidth, _viewModel.GetActiveRightWidth());
 
         ConstrainSideWidths(
             ref leftWidth,
@@ -809,10 +824,10 @@ public partial class MainWindow : Window
 
         var layout = _viewModel?.Config?.MainLayout;
         if (layout == null || _viewModel == null || _leftShellColumn == null || _rightShellColumn == null) return;
-        if (!layout.LeftPanelCollapsed)
-            layout.LeftWidth = _leftShellColumn.ActualWidth;
-        if (!layout.RightPanelCollapsed && !_viewModel.IsRightPanelExpanded && !triggeredExpand)
-            layout.RightWidth = _rightShellColumn.ActualWidth;
+        if (!_viewModel.IsLeftPanelCollapsed)
+            _viewModel.SetActiveLeftWidth(_leftShellColumn.ActualWidth);
+        if (!_viewModel.IsRightPanelCollapsed && !_viewModel.IsRightPanelExpanded && !triggeredExpand)
+            _viewModel.SetActiveRightWidth(_rightShellColumn.ActualWidth);
         await _viewModel.SaveConfigurationNowAsync();
     }
 

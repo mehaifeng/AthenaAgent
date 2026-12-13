@@ -43,13 +43,22 @@ public static class ToolApprovalContext
 
     private sealed record State(ExecutionMode Mode, string? UserTask, string? WorkspaceDirectory,
         string? AgentInstruction = null, TrustedRoutineGrant? Grant = null, bool IsReadOnlyTurn = false,
-        IApprovalPromptBarrier? PromptBarrier = null, string? ShellWorkingDirectory = null);
+        IApprovalPromptBarrier? PromptBarrier = null, string? ShellWorkingDirectory = null,
+        IReadOnlyList<string>? ActiveScopeDirectories = null,
+        Athena.UI.Models.AppMode SessionMode = Athena.UI.Models.AppMode.Ergasterion);
     private static readonly AsyncLocal<State?> Current = new();
 
     public static ExecutionMode CurrentMode => Current.Value?.Mode ?? ExecutionMode.Unset;
     public static TrustedRoutineGrant? CurrentTrustedGrant => Current.Value?.Grant;
     public static string? CurrentDelegatedTask => Current.Value?.UserTask;
     public static string? CurrentWorkspaceDirectory => Current.Value?.WorkspaceDirectory;
+    public static IReadOnlyList<string> CurrentActiveScopeDirectories =>
+        Current.Value?.ActiveScopeDirectories is { Count: > 0 } list
+            ? list
+            : string.IsNullOrWhiteSpace(Current.Value?.WorkspaceDirectory)
+                ? Array.Empty<string>()
+                : new[] { Current.Value!.WorkspaceDirectory! };
+    public static Athena.UI.Models.AppMode CurrentSessionMode => Current.Value?.SessionMode ?? Athena.UI.Models.AppMode.Ergasterion;
     public static string? CurrentAgentInstruction => Current.Value?.AgentInstruction;
     public static bool CurrentIsReadOnlyTurn => Current.Value?.IsReadOnlyTurn ?? false;
     public static IApprovalPromptBarrier? CurrentPromptBarrier => Current.Value?.PromptBarrier;
@@ -92,12 +101,44 @@ public static class ToolApprovalContext
     }
 
     /// <summary>进入交互式作用域（主对话循环）。Dispose 时恢复先前值。</summary>
-    public static IDisposable EnterInteractive(string? delegatedTask = null, string? workspaceDirectory = null, bool isReadOnlyTurn = false) =>
-        Enter(new(ExecutionMode.Interactive, delegatedTask, workspaceDirectory, IsReadOnlyTurn: isReadOnlyTurn));
+    public static IDisposable EnterInteractive(
+        string? delegatedTask = null,
+        string? workspaceDirectory = null,
+        bool isReadOnlyTurn = false,
+        IReadOnlyList<string>? activeScopeDirectories = null,
+        Athena.UI.Models.AppMode sessionMode = Athena.UI.Models.AppMode.Ergasterion)
+    {
+        var scopes = NormalizeScopes(workspaceDirectory, activeScopeDirectories);
+        var primary = !string.IsNullOrWhiteSpace(workspaceDirectory)
+            ? workspaceDirectory
+            : scopes.Count > 0 ? scopes[0] : null;
+        return Enter(new(ExecutionMode.Interactive, delegatedTask, primary, IsReadOnlyTurn: isReadOnlyTurn,
+            ActiveScopeDirectories: scopes, SessionMode: sessionMode));
+    }
 
     /// <summary>子任务继承用户授权的来源，派发模型编写的指令独立传递。</summary>
     public static IDisposable EnterNonInteractive(string? instruction = null) =>
-        Enter(new(ExecutionMode.NonInteractive, CurrentDelegatedTask, CurrentWorkspaceDirectory, instruction, IsReadOnlyTurn: CurrentIsReadOnlyTurn));
+        Enter(new(ExecutionMode.NonInteractive, CurrentDelegatedTask, CurrentWorkspaceDirectory, instruction,
+            IsReadOnlyTurn: CurrentIsReadOnlyTurn,
+            ActiveScopeDirectories: CurrentActiveScopeDirectories,
+            SessionMode: CurrentSessionMode));
+
+    private static IReadOnlyList<string> NormalizeScopes(string? workspaceDirectory, IReadOnlyList<string>? extraScopes)
+    {
+        var result = new List<string>();
+        var seen = new HashSet<string>(OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(workspaceDirectory) && seen.Add(workspaceDirectory.Trim()))
+            result.Add(workspaceDirectory.Trim());
+        if (extraScopes != null)
+        {
+            foreach (var dir in extraScopes)
+            {
+                if (!string.IsNullOrWhiteSpace(dir) && seen.Add(dir.Trim()))
+                    result.Add(dir.Trim());
+            }
+        }
+        return result;
+    }
 
     /// <summary>子任务在显式捕获的父上下文快照上进入非交互作用域（供跨异步任务/后台子代理恢复来源）。</summary>
     internal static IDisposable EnterNonInteractive(

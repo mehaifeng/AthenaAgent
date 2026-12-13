@@ -108,8 +108,13 @@ public sealed class ToolCatalogFunctions
             ["mcp_add_server"] = ("mcp-admin", ["mcp", "server", "connector", "add", "install", "连接器", "服务器", "新增"]),
             ["mcp_import_json"] = ("mcp-admin", ["mcp", "server", "connector", "import", "json", "连接器", "导入"]),
             ["mcp_remove_server"] = ("mcp-admin", ["mcp", "server", "connector", "remove", "delete", "连接器", "移除", "删除"]),
-            // Skill resources (1)
+            // Skill resources & authoring (2)
             ["read_skill_resource"] = ("skills", ["skill", "resource", "reference", "template", "script", "技能", "资源", "模板"]),
+            ["create_or_update_skill"] = ("skills", ["skill", "create", "author", "workflow", "save", "技能", "创建", "保存", "沉淀"]),
+            // Cross-mode read-only conversation archive tools (3, Peripatos / Reflection)
+            ["list_conversations"] = ("history", ["conversation", "history", "archive", "sessions", "workspace", "peripatos", "历史", "会话", "归档", "列表"]),
+            ["search_conversations"] = ("history", ["conversation", "history", "search", "find", "archive", "历史", "会话", "搜索", "查找"]),
+            ["read_conversation"] = ("history", ["conversation", "history", "read", "messages", "summary", "历史", "会话", "读取", "摘要"]),
         }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
     private readonly Func<bool, IReadOnlyList<ToolCatalogEntry>> _builtInProvider;

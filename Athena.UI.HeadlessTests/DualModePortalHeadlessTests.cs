@@ -1,0 +1,408 @@
+using System.Reflection;
+using Athena.UI;
+using Athena.UI.Controls;
+using Athena.UI.Models;
+using Athena.UI.Services;
+using Athena.UI.Services.Interfaces;
+using Athena.UI.ViewModels;
+using Athena.UI.Views;
+using Avalonia.Controls;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using Microsoft.Extensions.DependencyInjection;
+using Serilog;
+
+internal static class DualModePortalHeadlessTests
+{
+    public static void Run()
+    {
+        VerifyPortalTriggerDirectSwitchSessionIsolationAndLayout();
+        VerifySessionMountBarAndDynamicMountsInView();
+        VerifyAutonomousSkillCreationAndFunctionRegistryGating();
+        Console.WriteLine("[PASS] dual-mode (Peripatos × Ergasterion): first-launch portal & non-repeat gate, in-shell direct switch without portal animation, strict session & pinned isolation, per-mode layout collapse, zero workbench overhead in Peripatos, SessionMountBar mount/unmount UI, and autonomous skill creation + tool gating");
+    }
+
+    private static void VerifyPortalTriggerDirectSwitchSessionIsolationAndLayout()
+    {
+        var root = CreateTempRoot("portal-shell");
+        var wsDir = Path.Combine(root, "ws-alpha");
+        Directory.CreateDirectory(wsDir);
+        File.WriteAllText(Path.Combine(wsDir, "README.md"), "# Alpha");
+
+        var config = new AppConfig
+        {
+            OnboardingCompleted = true,
+            ModePortalCompleted = false,
+            ActiveAppMode = AppMode.Ergasterion,
+            Theme = "Dark",
+            ColorScheme = "Solarized"
+        };
+        config.MainLayout.RightPanelCollapsed = false;
+        config.MainLayout.PeripatosRightPanelCollapsed = true;
+
+        var configService = new DualModeTestConfigService(config, Path.Combine(root, "config.json"));
+        var pathService = new TemporaryPathService(root);
+        var localization = new LocalizationService();
+        localization.SwitchLanguage("zh-CN");
+        using var store = new ConversationArchiveStore(pathService, Log.Logger);
+        var workspaceService = new WorkspaceService(pathService, Log.Logger, configService);
+
+        var ws = new WorkspaceProfile { Id = Guid.NewGuid().ToString(), Name = "AlphaProject", DirectoryPath = wsDir };
+        PumpTask(workspaceService.SaveAsync(ws), "保存测试工作区");
+
+        // Seed one Peripatos session and one Ergasterion workspace session before opening MainWindow.
+        var periHistoryId = Guid.NewGuid().ToString();
+        var ergHistoryId = Guid.NewGuid().ToString();
+        PumpTask(store.SaveAsync(new ConversationHistoryItem
+        {
+            Id = periHistoryId,
+            ConversationId = "conv-peri-1",
+            Summary = "漫游思想笔记",
+            SessionMode = AppMode.Peripatos,
+            IsPinned = true,
+            UpdatedAt = DateTime.Now.AddMinutes(-2),
+            Messages = [new ChatMessage { Role = "user", Content = "跨目录整理资料" }]
+        }), "写入漫游测试会话");
+
+        PumpTask(store.SaveAsync(new ConversationHistoryItem
+        {
+            Id = ergHistoryId,
+            ConversationId = "conv-erg-1",
+            WorkspaceId = ws.Id,
+            Summary = "工坊代码评审",
+            SessionMode = AppMode.Ergasterion,
+            IsPinned = true,
+            UpdatedAt = DateTime.Now.AddMinutes(-1),
+            Messages = [new ChatMessage { Role = "user", Content = "检查 PR 差异" }]
+        }), "写入工坊测试会话");
+
+        using var configSession = new AppConfigurationSession(configService);
+        using var watcher = new WorkspaceWatcherService();
+        using var workbench = new WorkspaceWorkbenchViewModel(
+            new WorkspaceOperationCoordinator(),
+            pathService,
+            new HeadlessInteractionService(confirmResult: true),
+            watcher,
+            new GitBranchService(new RepositoryActivityGate()));
+
+        using var vm = new MainWindowViewModel(
+            chatService: null,
+            configService: configService,
+            promptService: null,
+            logService: null,
+            knowledgeBaseService: null,
+            localizationService: localization,
+            fileSystemService: null,
+            platformPathService: pathService,
+            functionRegistry: null,
+            tokenService: new TokenService(),
+            attachmentStoreService: null,
+            systemAudioService: null,
+            archiveService: null,
+            imageGenerationSessionService: null,
+            workspaceService: workspaceService,
+            conversationStore: store,
+            workbench: workbench,
+            configurationSession: configSession);
+
+        Window? window = null;
+        try
+        {
+            PumpUntil(() => !vm.IsConversationTreeLoading, 5000, "会话树应加载完成");
+
+            // Default constructor must NOT auto-open portal (protects existing headless suites).
+            Check(!vm.IsModePortalVisible, "默认构造不应自动显示模式门廊");
+
+            // Explicit startup portal gate: no persisted config yet -> follows system theme (Light)!
+            Check(vm.TryActivateStartupModePortal(forceOverride: false, systemPrefersLightOverride: true),
+                "首次未选择过模式时 TryActivateStartupModePortal 应返回 true");
+            Check(vm.ModePortal.IsLightTheme, "尚无配置文件时门廊应自动跟随系统浅色主题");
+
+            // Once persisted config exists with Dark Solarized theme -> portal follows persisted app theme & palette colors!
+            File.WriteAllText(configService.ConfigFilePath, "{}");
+            vm.SyncModePortalTheme(systemPrefersLightOverride: true);
+            Check(!vm.ModePortal.IsLightTheme, "存在主应用深色配置时门廊应跟随主应用深色主题");
+            Check(vm.ModePortal.ThemeCanvasColor == Avalonia.Media.Color.Parse("#002B36"),
+                "门廊应同步主窗口配色方案的 Canvas 主题色用于过渡衔接");
+            Check(vm.ModePortal.ThemeSurfaceColor == Avalonia.Media.Color.Parse("#073642"),
+                "门廊应同步主窗口配色方案的 Surface 主题色用于过渡衔接");
+            Check(vm.ModePortal.ThemeAccentColor == Avalonia.Media.Color.Parse("#8DD2DB"),
+                "门廊应同步主窗口配色方案的 Accent 强调色用于过渡衔接");
+
+            Check(vm.IsModePortalVisible, "门廊应显示");
+            Check(!vm.ShowTopRightChatControls, "门廊显示期间应隐藏右上角聊天辅助按钮");
+
+            window = new MainWindow { DataContext = vm, Width = 1280, Height = 820 };
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var portalOverlay = window.GetVisualDescendants().OfType<ModePortalOverlayView>().FirstOrDefault();
+            Check(portalOverlay != null && portalOverlay.IsVisible, "MainWindow 中应渲染可见的 ModePortalOverlayView");
+            Check(portalOverlay!.FindControl<Button>("PortalThemeToggleButton") == null,
+                "门廊界面不得包含独立的深/浅主题切换按钮");
+            var canvas = window.GetVisualDescendants().OfType<ModePortalCanvas>().FirstOrDefault();
+            Check(canvas != null, "ModePortalOverlayView 应包含原生 ModePortalCanvas");
+            Check(canvas!.ThemeCanvasColor == Avalonia.Media.Color.Parse("#002B36"),
+                "ModePortalCanvas 必须绑定并接收主窗口主题色");
+            Check(ModePortalShaders.PortalEffect != null,
+                "统一非放大主题色衔接 SkiaSharp SkSL 门廊着色器必须成功编译（无回退）");
+
+            // Simulate user choosing Peripatos from the portal (immediate completion for deterministic headless verification).
+            canvas!.CompleteImmediately(AppMode.Peripatos);
+            PumpUntil(() => !vm.IsModePortalVisible && vm.ActiveAppMode == AppMode.Peripatos, 3000,
+                "从门廊选择 Peripatos 后应切入漫游模式并隐藏门廊");
+
+            Check(configService.Load().ModePortalCompleted, "选择完成后应持久化 ModePortalCompleted=true");
+            Check(configService.Load().ActiveAppMode == AppMode.Peripatos, "选择完成后应持久化 ActiveAppMode=Peripatos");
+
+            // Second launch check: must NOT trigger portal again!
+            Check(!vm.TryActivateStartupModePortal(forceOverride: false),
+                "再次启动（ModePortalCompleted=true）不应再次弹出门廊");
+
+            // Verify Peripatos strict isolation & layout defaults
+            Check(vm.IsPeripatosMode && !vm.IsErgasterionMode, "当前应处于 Peripatos 模式");
+            Check(vm.PeripatosConversations.Any(s => s.HistoryId == periHistoryId), "漫游时间轴应包含 peri-1");
+            Check(vm.PeripatosConversations.All(s => s.SessionMode == AppMode.Peripatos), "漫游列表不得混入工坊会话");
+            Check(vm.PinnedConversations.All(s => s.SessionMode == AppMode.Peripatos), "置顶列表应严格按当前模式隔离");
+            Check(vm.IsRightPanelCollapsed, "漫游模式默认应收起右侧栏以保持纯粹双栏专注态");
+            Check(vm.SelectedConversation?.SessionMode == AppMode.Peripatos, "当前选中会话必须为 Peripatos");
+            Check(!workbench.HasWorkspace, "漫游模式不得挂载 WorkspaceWorkbench");
+
+            // Switch directly to Ergasterion inside the shell -> NO portal animation!
+            vm.SwitchToErgasterionCommand.Execute(null);
+            PumpUntil(() => vm.IsErgasterionMode && vm.SelectedConversation?.SessionMode == AppMode.Ergasterion, 3000,
+                "应用内直切工坊模式应成功切换且自动选中工坊会话");
+            Check(!vm.IsModePortalVisible, "应用内直接切换模式不得触发门廊覆盖层");
+            Check(!vm.IsRightPanelCollapsed, "切回工坊模式应恢复工坊独立的右侧栏展开状态");
+            Check(vm.PinnedConversations.All(s => s.SessionMode == AppMode.Ergasterion), "工坊置顶列表应仅包含工坊会话");
+            Check(vm.ConversationGroups.SelectMany(g => g.Conversations).Any(s => s.HistoryId == ergHistoryId),
+                "工坊会话树应包含 erg-1");
+
+            // Switch directly back to Peripatos -> remembers Peripatos right panel collapsed & Peripatos session!
+            vm.SwitchToPeripatosCommand.Execute(null);
+            PumpUntil(() => vm.IsPeripatosMode && vm.SelectedConversation?.HistoryId == periHistoryId, 3000,
+                "切回漫游模式应记住上次选中的漫游会话 peri-1");
+            Check(vm.IsRightPanelCollapsed, "切回漫游模式应恢复漫游独立布局（右侧收起）");
+            Check(!vm.IsModePortalVisible, "切回漫游模式同样不触发门廊动画");
+        }
+        finally
+        {
+            window?.Close();
+            Dispatcher.UIThread.RunJobs();
+            TryDeleteDir(root);
+        }
+    }
+
+    private static void VerifySessionMountBarAndDynamicMountsInView()
+    {
+        var root = CreateTempRoot("mount-bar");
+        var mountDirA = Path.Combine(root, "research-a");
+        var mountDirB = Path.Combine(root, "research-b");
+        Directory.CreateDirectory(mountDirA);
+        Directory.CreateDirectory(mountDirB);
+
+        var config = new AppConfig();
+        var configService = new DualModeTestConfigService(config, Path.Combine(root, "config.json"));
+        var localization = new LocalizationService();
+        localization.SwitchLanguage("zh-CN");
+
+        using var chat = new MainConversationViewModel(
+            chatService: null,
+            configService: configService,
+            promptService: null,
+            functionRegistry: null,
+            tokenService: new TokenService(),
+            localizationService: localization);
+
+        Window? window = null;
+        try
+        {
+            chat.AssignSessionMode(AppMode.Peripatos);
+            var view = new MainConversationView { DataContext = chat };
+            window = new Window { Width = 780, Height = 640, Content = view };
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            var mountBar = window.GetVisualDescendants().OfType<SessionMountBarView>().FirstOrDefault();
+            Check(mountBar != null && mountBar.IsVisible, "漫游模式会话下 SessionMountBarView 必须可见");
+            Check(!chat.HasMountedContexts, "新漫游会话初始应为 0 挂载");
+
+            Check(chat.TryMountDirectory(mountDirA, out var errA) && errA == null, "挂载有效目录 A 应成功");
+            Check(chat.TryMountDirectory(mountDirB, out var errB) && errB == null, "挂载有效目录 B 应成功");
+            Check(chat.MountedContexts.Count == 2 && chat.HasMountedContexts, "应成功动态挂载 2 个目录");
+
+            // Duplicate mount is idempotent
+            Check(chat.TryMountDirectory(mountDirA, out _), "重复挂载同一目录应幂等");
+            Check(chat.MountedContexts.Count == 2, "重复挂载不应产生重复条目");
+
+            // Non-existent directory rejected cleanly
+            Check(!chat.TryMountDirectory(Path.Combine(root, "does-not-exist"), out var missingErr) && !string.IsNullOrWhiteSpace(missingErr),
+                "不存在的目录应返回明确错误");
+
+            // Snapshot persistence carries SessionMode and MountedContexts
+            var snap = chat.CapturePersistenceSnapshot("h-mount", "动态挂载测试", DateTime.Now, isPinned: false, workspaceId: null);
+            Check(snap.SessionMode == AppMode.Peripatos, "快照应记录 Peripatos 模式");
+            Check(snap.MountedContexts?.Count == 2, "快照应携带 2 个动态挂载目录");
+
+            // Unmount single item & unmount all
+            chat.UnmountContextCommand.Execute(chat.MountedContexts[0]);
+            Check(chat.MountedContexts.Count == 1, "点击卸载后应剩余 1 个目录");
+            Check(chat.TryUnmountByTarget("all", out var removed) && removed == 1 && chat.MountedContexts.Count == 0,
+                "/unmount all 应清空全部挂载");
+        }
+        finally
+        {
+            window?.Close();
+            Dispatcher.UIThread.RunJobs();
+            TryDeleteDir(root);
+        }
+    }
+
+    private static void VerifyAutonomousSkillCreationAndFunctionRegistryGating()
+    {
+        var root = CreateTempRoot("skills-registry");
+        var paths = new TemporaryPathService(root);
+        var config = new AppConfig
+        {
+            EnableSkills = true,
+            ToolApprovalMode = ToolApprovalMode.Off
+        };
+        var configService = new DualModeTestConfigService(config, Path.Combine(root, "config.json"));
+        var localization = new LocalizationService();
+        localization.SwitchLanguage("zh-CN");
+        var sessionAccessor = new ConversationSessionAccessor();
+
+        var services = new ServiceCollection();
+        var configure = typeof(App).GetMethod("ConfigureServices", BindingFlags.NonPublic | BindingFlags.Static)!;
+        configure.Invoke(null, [services]);
+        services.AddSingleton<IConfigService>(configService);
+        services.AddSingleton<IPlatformPathService>(paths);
+        services.AddSingleton<IConversationSessionAccessor>(sessionAccessor);
+        services.AddSingleton<ILocalizationService>(localization);
+        var sp = services.BuildServiceProvider();
+
+        try
+        {
+            // 1) SkillCatalogService.CreateOrUpdateSkillAsync validation + hot-reload
+            var catalog = sp.GetRequiredService<ISkillCatalogService>();
+            var badSlug = PumpTask(catalog.CreateOrUpdateSkillAsync("../escape", "desc", "body"), "校验非法 Skill 名称");
+            Check(!badSlug.Success, "非法路径穿越 slug 必须被拒绝");
+
+            var created = PumpTask(catalog.CreateOrUpdateSkillAsync(
+                name: "morning-brief",
+                description: "Summarize daily highlights cleanly.",
+                instructions: "# Morning Brief\n\n1. Check pending priorities.\n2. Present 3 bullet takeaways."), "创建 Skill");
+            Check(created.Success && created.Skill != null && File.Exists(created.Skill.SkillFilePath),
+                $"合法 Skill 创建应落盘成功：{created.Message}");
+
+            var snapshot = catalog.GetSnapshot(workspaceDirectory: null);
+            Check(snapshot.Skills.Any(s => string.Equals(s.Name, "morning-brief", StringComparison.Ordinal)),
+                "新建的 Skill 应在下一次 GetSnapshot 自动热加载发现");
+
+            // 2) FunctionRegistry gating: archive tools only in Peripatos (or Trusted), never in interactive Ergasterion!
+            var registry = sp.GetRequiredService<IFunctionRegistry>();
+
+            using (ToolApprovalContext.EnterInteractive(delegatedTask: "erg task", workspaceDirectory: null, sessionMode: AppMode.Ergasterion))
+            {
+                var ergTools = registry.GetAllAvailableToolDefinitions(allowInteractiveTools: true, readOnlyTurnOnly: false)
+                    .OfType<OpenAI.Chat.ChatTool>().Select(t => t.FunctionName).ToHashSet(StringComparer.Ordinal);
+                Check(!ergTools.Contains("list_conversations") && !ergTools.Contains("search_conversations"),
+                    "工坊交互模式下默认不暴露跨模式会话归档工具");
+                Check(ergTools.Contains("create_or_update_skill"),
+                    "EnableSkills=true 时应注册 create_or_update_skill");
+            }
+
+            using (ToolApprovalContext.EnterInteractive(delegatedTask: "peri task", workspaceDirectory: null, sessionMode: AppMode.Peripatos))
+            {
+                var periTools = registry.GetAllAvailableToolDefinitions(allowInteractiveTools: true, readOnlyTurnOnly: false)
+                    .OfType<OpenAI.Chat.ChatTool>().Select(t => t.FunctionName).ToHashSet(StringComparer.Ordinal);
+                Check(periTools.Contains("list_conversations")
+                      && periTools.Contains("search_conversations")
+                      && periTools.Contains("read_conversation")
+                      && periTools.Contains("create_or_update_skill"),
+                    "漫游交互模式下应向模型开放跨会话检索工具与 create_or_update_skill");
+
+                // Read-only /plan turn must exclude create_or_update_skill while keeping read-only archive tools.
+                var planTools = registry.GetAllAvailableToolDefinitions(allowInteractiveTools: true, readOnlyTurnOnly: true)
+                    .OfType<OpenAI.Chat.ChatTool>().Select(t => t.FunctionName).ToHashSet(StringComparer.Ordinal);
+                Check(!planTools.Contains("create_or_update_skill"), "/plan 只读回合必须移除 create_or_update_skill");
+                Check(planTools.Contains("search_conversations"), "/plan 只读回合应保留只读 search_conversations");
+            }
+
+            // 3) Verify UserProfileService & IConversationReflectionService resolve cleanly from production DI!
+            var userProfileSvc = sp.GetRequiredService<IUserProfileService>();
+            var reflectionSvc = sp.GetRequiredService<IConversationReflectionService>();
+            var archiveReader = sp.GetRequiredService<IConversationArchiveReader>();
+            Check(userProfileSvc != null && reflectionSvc != null && archiveReader != null,
+                "生产 DI 容器应完整装配 IUserProfileService、IConversationReflectionService 与 IConversationArchiveReader");
+        }
+        finally
+        {
+            PumpTask(sp.DisposeAsync().AsTask(), "异步释放 DI 容器");
+            TryDeleteDir(root);
+        }
+    }
+
+    private static string CreateTempRoot(string tag)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"athena-headless-dualmode-{tag}-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    private static void TryDeleteDir(string path)
+    {
+        try { if (Directory.Exists(path)) Directory.Delete(path, recursive: true); } catch { }
+    }
+
+    private static void PumpTask(Task task, string label, int timeoutMs = 15000)
+    {
+        PumpUntil(() => task.IsCompleted, timeoutMs, $"等待异步任务超时：{label}");
+        task.GetAwaiter().GetResult();
+    }
+
+    private static T PumpTask<T>(Task<T> task, string label, int timeoutMs = 15000)
+    {
+        PumpUntil(() => task.IsCompleted, timeoutMs, $"等待异步任务超时：{label}");
+        return task.GetAwaiter().GetResult();
+    }
+
+    private static void PumpUntil(Func<bool> predicate, int timeoutMs, string message)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (Environment.TickCount64 < deadline)
+        {
+            Dispatcher.UIThread.RunJobs();
+            if (predicate()) return;
+            Thread.Sleep(15);
+        }
+        Dispatcher.UIThread.RunJobs();
+        if (!predicate())
+            throw new InvalidOperationException($"[DualModePortalHeadlessTests] {message}");
+    }
+
+    private static void Check(bool condition, string message)
+    {
+        if (!condition)
+            throw new InvalidOperationException($"[DualModePortalHeadlessTests] {message}");
+    }
+
+    private sealed class DualModeTestConfigService(AppConfig initial, string filePath) : IConfigService
+    {
+        private AppConfig _current = initial;
+        public string ConfigFilePath => filePath;
+        public event EventHandler<AppConfig>? ConfigChanged;
+        public AppConfig Load() => _current;
+        public Task<AppConfig> LoadAsync() => Task.FromResult(_current);
+        public void Save(AppConfig config)
+        {
+            _current = config;
+            ConfigChanged?.Invoke(this, config);
+        }
+        public Task SaveAsync(AppConfig config)
+        {
+            Save(config);
+            return Task.CompletedTask;
+        }
+    }
+}

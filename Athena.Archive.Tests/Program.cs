@@ -290,7 +290,13 @@ var tests = new (string Name, Func<Task> Run)[]
     ("kv-cache: OpenRouter Anthropic cache_control gating and ChatCompletionsTransport serialization", TestOpenRouterAnthropicCacheControlGatingAndSerializationAsync),
     ("side-chat: read-only exploration allowlist and all-modes approval auto-allow vs non-read-only hard-deny", TestSideChatReadOnlyToolBoundaryAndAllModesApprovalAsync),
     ("side-chat: protocol-safe snapshot builder, mid-turn truncation, staleness fingerprint, and interrupted context repair", TestSideChatSnapshotBuilderProtocolBoundariesAsync),
-    ("side-chat: zh-CN and en-US locale dictionaries maintain exact key parity", TestLocaleParityForSideChatKeysAsync)
+    ("side-chat: zh-CN and en-US locale dictionaries maintain exact key parity", TestLocaleParityForSideChatKeysAsync),
+    ("dual-mode: ModePortalGate shows only before manual choice and honors force override", TestDualModePortalGateAsync),
+    ("dual-mode: SQLite legacy migration routes workspace-less rows to Peripatos, keeps session_mode immutable, and serves cross-mode queries", TestDualModeArchiveMigrationAndIsolationAsync),
+    ("dual-mode: ConversationHistoryFunctions lists, searches, and reads across modes while stripping bulky tool outputs", TestDualModeConversationHistoryFunctionsAsync),
+    ("dual-mode: UserProfileService, RuntimeSelfStateBuilder, and TurnWireAppendixBuilder preserve KV prefix cache", TestDualModeUserProfileRuntimeStateAndAppendicesAsync),
+    ("dual-mode: multi-dir WorkspaceMentionIndex, local @/ path browsing, /mount & /unmount, and ToolApprovalContext scope", TestDualModeDynamicMountsMentionAndApprovalScopeAsync),
+    ("dual-mode: ToolRiskClassifier, ToolCatalogFunctions, ConversationReflectionRunner grant boundaries, and locale parity", TestDualModeRiskCatalogReflectionAndLocaleParityAsync)
 };
 
 var failures = new List<string>();

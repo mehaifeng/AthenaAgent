@@ -2172,4 +2172,29 @@
     <system:String x:Key="Chat.Queue.SteerBlocked.Command">Contains a slash command or skill tag and must run as a new turn.</system:String>
     <system:String x:Key="Chat.Queue.SteerBlocked.Attachments">Contains attachments and must run as a new turn.</system:String>
     <system:String x:Key="Chat.Queue.ModeHintWhileSending">(will be queued)</system:String>
+
+    <!-- Dual-Mode Portal & Peripatos / Ergasterion -->
+    <system:String x:Key="ModePortal.Peripatos.Subtitle">Roaming · Cross-Domain Inquiry</system:String>
+    <system:String x:Key="ModePortal.Peripatos.Description">Start chatting without locking to a folder; attach files or directories only when needed for everyday tasks.</system:String>
+    <system:String x:Key="ModePortal.Ergasterion.Subtitle">Workshop · Focused Craft</system:String>
+    <system:String x:Key="ModePortal.Ergasterion.Description">Work inside a dedicated project folder with a file tree, diff review, and terminal for focused building.</system:String>
+    <system:String x:Key="AppMode.Peripatos">Peripatos</system:String>
+    <system:String x:Key="AppMode.Ergasterion">Ergasterion</system:String>
+    <system:String x:Key="AppMode.Peripatos.Tooltip">Peripatos (Roaming Mode): isolated sessions, dynamic folder mounts, and cross-session insight</system:String>
+    <system:String x:Key="AppMode.Ergasterion.Tooltip">Ergasterion (Workshop Mode): workspace-centered coding, review, and building</system:String>
+    <system:String x:Key="AppMode.Peripatos.NewChat">New Roaming Chat</system:String>
+    <system:String x:Key="AppMode.Peripatos.SectionTitle">Roaming Chats</system:String>
+    <system:String x:Key="AppMode.MountBar.Label">Mounted</system:String>
+    <system:String x:Key="AppMode.MountBar.AddFolder">Mount folder</system:String>
+    <system:String x:Key="AppMode.MountBar.AddFolderTip">Dynamically mount a local directory into this session</system:String>
+    <system:String x:Key="AppMode.MountBar.RemoveTip">Unmount from this session</system:String>
+    <system:String x:Key="AppMode.MountBar.PickFolderTitle">Choose a folder to mount into this session</system:String>
+    <system:String x:Key="Composer.Feedback.MountedFolders">Mounted {0} folder(s) into this session.</system:String>
+    <system:String x:Key="Composer.Feedback.MountAdded">Mounted folder into this session: {0}</system:String>
+    <system:String x:Key="Composer.Feedback.MountRemoved">Removed {0} mounted context(s) from this session.</system:String>
+    <system:String x:Key="Composer.Error.MountPathRequired">Please specify a folder path to mount, e.g. /mount ~/Documents</system:String>
+    <system:String x:Key="Composer.Error.MountInvalidPath">Invalid folder path: {0}</system:String>
+    <system:String x:Key="Composer.Error.MountDirMissing">Folder does not exist: {0}</system:String>
+    <system:String x:Key="Composer.Error.MountSensitiveBlocked">Mounting a protected directory is blocked by security policy: {0}</system:String>
+    <system:String x:Key="Composer.Error.UnmountNotFound">No matching mounted context was found in this session.</system:String>
 </ResourceDictionary>

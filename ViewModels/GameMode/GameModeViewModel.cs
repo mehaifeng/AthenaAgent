@@ -263,16 +263,34 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
         else Dispatcher.UIThread.Post(() => { if (!_disposed) RefreshModeAvailability(); });
     }
 
+    private bool _isModeAllowed = true;
+
+    public void SetModeAllowed(bool allowed)
+    {
+        if (_isModeAllowed == allowed) return;
+        _isModeAllowed = allowed;
+        OnPropertyChanged(nameof(IsAvailable));
+        ToggleModeCommand.NotifyCanExecuteChanged();
+        if (!_isModeAllowed && IsGameMode)
+        {
+            IsGameMode = false;
+        }
+        else if (_isModeAllowed && _layout.GameModeEnabled && _layout.GameMode)
+        {
+            IsGameMode = true;
+        }
+    }
+
     private void RefreshModeAvailability()
     {
         OnPropertyChanged(nameof(IsAvailable));
         ToggleModeCommand.NotifyCanExecuteChanged();
-        if (!IsAvailable) _layout.GameMode = false;
+        if (!_layout.GameModeEnabled) _layout.GameMode = false;
         IsGameMode = IsAvailable && _layout.GameMode;
     }
 
     /// <summary>Whether the user has enabled the game-mode entry using a local composer command.</summary>
-    public bool IsAvailable => _layout.GameModeEnabled;
+    public bool IsAvailable => _isModeAllowed && _layout.GameModeEnabled;
 
     // ———————————————————————— 模式 ————————————————————————
 

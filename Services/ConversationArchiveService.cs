@@ -103,6 +103,11 @@ public class ConversationArchiveService : IConversationArchiveService, IDisposab
                 ? null
                 : new Dictionary<string, string>(snapshot.TurnWireAppendices, StringComparer.Ordinal),
             WorkspaceKnowledgeState = snapshot.WorkspaceKnowledgeState,
+            SessionMode = snapshot.SessionMode,
+            MountedContexts = snapshot.MountedContexts?.Select(m => m with { }).ToList(),
+            UserProfileState = snapshot.UserProfileState,
+            LastDeliveredMountDigest = snapshot.LastDeliveredMountDigest,
+            LastDeliveredRuntimeStateDigest = snapshot.LastDeliveredRuntimeStateDigest,
             Usage = snapshot.Usage?.Clone(),
             AutoCompactionFloorTokens = snapshot.AutoCompactionFloorTokens,
             PostCompactionMeasurePending = snapshot.PostCompactionMeasurePending,
@@ -250,6 +255,13 @@ public class ConversationArchiveService : IConversationArchiveService, IDisposab
                 ? null
                 : new Dictionary<string, string>(snapshot.TurnWireAppendices, StringComparer.Ordinal),
             WorkspaceKnowledgeState = snapshot.WorkspaceKnowledgeState,
+            SessionMode = existing?.SessionMode ?? snapshot.SessionMode ?? AppModeExtensions.ResolveEffectiveSessionMode(null, snapshot.WorkspaceId ?? existing?.WorkspaceId),
+            MountedContexts = snapshot.MountedContexts is { Count: > 0 }
+                ? snapshot.MountedContexts.Select(m => m with { }).ToList()
+                : null,
+            UserProfileState = snapshot.UserProfileState,
+            LastDeliveredMountDigest = snapshot.LastDeliveredMountDigest,
+            LastDeliveredRuntimeStateDigest = snapshot.LastDeliveredRuntimeStateDigest,
             Usage = snapshot.Usage?.Clone(),
             AutoCompactionFloorTokens = snapshot.AutoCompactionFloorTokens,
             PostCompactionMeasurePending = snapshot.PostCompactionMeasurePending,

@@ -54,7 +54,8 @@ public class FunctionRegistry : IFunctionRegistry
         IMcpToolHost? mcpToolHost = null,
         McpManagementFunctions? mcpManagementFunctions = null,
         SkillFunctions? skillFunctions = null,
-        BackgroundJobFunctions? backgroundJobFunctions = null)
+        BackgroundJobFunctions? backgroundJobFunctions = null,
+        ConversationHistoryFunctions? conversationHistoryFunctions = null)
     {
         _computerUseFunctions = computerUseFunctions;
         _configService = configService;
@@ -1015,6 +1016,71 @@ public class FunctionRegistry : IFunctionRegistry
                     },
                     required = new[] { "name", "relativePath" }
                 });
+
+            RegisterFunction("create_or_update_skill", skillFunctions.CreateOrUpdateSkillAsync,
+                "Creates or updates a reusable Agent Skill (SKILL.md) in AthenaData/Skills so repeatable workflows can be activated automatically on future turns. Always passes through the approval gate and never bypasses system instructions or safety boundaries.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        name = new { type = "string", minLength = 1, maxLength = 64, pattern = "^[a-z0-9]+(-[a-z0-9]+)*$", description = "Lowercase kebab-case Skill slug, e.g. 'bid-score-audit'." },
+                        description = new { type = "string", minLength = 1, maxLength = 480, description = "Concise description stating when and why to activate this Skill." },
+                        instructions = new { type = "string", minLength = 1, maxLength = 200000, description = "Full Markdown workflow instructions written as the body of SKILL.md." },
+                        compatibility = new { type = "string", maxLength = 200, description = "Optional environment or tool compatibility note." },
+                        overwrite = new { type = "boolean", @default = false, description = "Set true only when intentionally replacing an existing Skill of the same name." }
+                    },
+                    required = new[] { "name", "description", "instructions" }
+                });
+        }
+
+        if (conversationHistoryFunctions is not null)
+        {
+            RegisterFunction("list_conversations", conversationHistoryFunctions.ListConversationsAsync,
+                "Lists recent conversation metadata across Peripatos (roaming) and Ergasterion (workspace) modes without side effects. Use this first to discover historyId values before calling read_conversation.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        mode = new { type = "string", @enum = new[] { "peripatos", "ergasterion" }, description = "Optional filter by session mode." },
+                        workspaceId = new { type = "string", maxLength = 128, description = "Optional filter by workspace ID." },
+                        query = new { type = "string", maxLength = 200, description = "Optional title substring filter." },
+                        sinceDays = new { type = "integer", minimum = 1, maximum = 3650, description = "Optional lookback window in days." },
+                        limit = new { type = "integer", minimum = 1, maximum = 50, @default = 20, description = "Maximum conversations to return." }
+                    }
+                });
+
+            RegisterFunction("search_conversations", conversationHistoryFunctions.SearchConversationsAsync,
+                "Searches conversation titles, summaries, and user/assistant messages across Peripatos and Ergasterion modes without side effects, returning matching historyIds and bounded snippets.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        query = new { type = "string", minLength = 1, maxLength = 500, description = "Keyword or phrase to search for." },
+                        mode = new { type = "string", @enum = new[] { "peripatos", "ergasterion" }, description = "Optional filter by session mode." },
+                        workspaceId = new { type = "string", maxLength = 128, description = "Optional filter by workspace ID." },
+                        limit = new { type = "integer", minimum = 1, maximum = 25, @default = 10, description = "Maximum matches to return." }
+                    },
+                    required = new[] { "query" }
+                });
+
+            RegisterFunction("read_conversation", conversationHistoryFunctions.ReadConversationAsync,
+                "Reads a sanitized, paginated slice of a past conversation by historyId (summary + user/assistant messages + tool call names, stripping raw bulky tool outputs by default).",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        historyId = new { type = "string", minLength = 1, maxLength = 128, description = "Conversation historyId returned by list_conversations or search_conversations." },
+                        includeSummary = new { type = "boolean", @default = true, description = "Include stored compressed context summary when available." },
+                        offset = new { type = "integer", minimum = 0, @default = 0, description = "Zero-based starting index among visible user/assistant messages." },
+                        limit = new { type = "integer", minimum = 1, maximum = 40, @default = 20, description = "Number of visible messages to return." },
+                        includeToolNamesOnly = new { type = "boolean", @default = true, description = "Include called tool names per assistant turn without bulky payloads." }
+                    },
+                    required = new[] { "historyId" }
+                });
         }
 
         _logger.Information("FunctionRegistry initialized with {Count} functions", _tools.Count);
@@ -1444,8 +1510,16 @@ public class FunctionRegistry : IFunctionRegistry
             return false;
 
         if ((string.Equals(toolName, "activate_skill", StringComparison.OrdinalIgnoreCase)
-             || string.Equals(toolName, "read_skill_resource", StringComparison.OrdinalIgnoreCase))
+             || string.Equals(toolName, "read_skill_resource", StringComparison.OrdinalIgnoreCase)
+             || string.Equals(toolName, "create_or_update_skill", StringComparison.OrdinalIgnoreCase))
             && config?.EnableSkills != true)
+            return false;
+
+        if ((string.Equals(toolName, "list_conversations", StringComparison.OrdinalIgnoreCase)
+             || string.Equals(toolName, "search_conversations", StringComparison.OrdinalIgnoreCase)
+             || string.Equals(toolName, "read_conversation", StringComparison.OrdinalIgnoreCase))
+            && ToolApprovalContext.CurrentSessionMode != AppMode.Peripatos
+            && ToolApprovalContext.CurrentMode != ToolApprovalContext.ExecutionMode.Trusted)
             return false;
 
         return true;

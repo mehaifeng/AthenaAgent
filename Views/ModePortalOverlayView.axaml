@@ -1,0 +1,152 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Athena.UI.ViewModels"
+             xmlns:controls="using:Athena.UI.Controls"
+             xmlns:loc="using:Athena.UI.Markup"
+             x:Class="Athena.UI.Views.ModePortalOverlayView"
+             x:DataType="vm:ModePortalViewModel"
+             Focusable="True">
+    <Panel x:Name="PortalRoot" Background="Transparent">
+        <!-- 原生 SkiaSharp 60fps 主题色衔接与缓韵揭幕画布（零放大、零跳切） -->
+        <controls:ModePortalCanvas x:Name="PortalCanvas"
+                                   IsLightTheme="{Binding IsLightTheme}"
+                                   ThemeCanvasColor="{Binding ThemeCanvasColor}"
+                                   ThemeSurfaceColor="{Binding ThemeSurfaceColor}"
+                                   ThemeAccentColor="{Binding ThemeAccentColor}"
+                                   HoveredMode="{Binding HoveredMode, Mode=TwoWay}" />
+
+        <!-- 顶栏品牌标识 + 左右模式标题与简洁说明层（选中后缓慢淡出，不拦截点击） -->
+        <Panel x:Name="PortalTypographyLayer"
+               Opacity="{Binding ChromeOpacity}"
+               IsHitTestVisible="False">
+            <Panel.Transitions>
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.56" Easing="SineEaseOut" />
+                </Transitions>
+            </Panel.Transitions>
+
+            <TextBlock Margin="28,18,0,0"
+                       VerticalAlignment="Top"
+                       HorizontalAlignment="Left"
+                       Text="{loc:Loc App.Title}"
+                       FontFamily="Georgia, Palatino Linotype, Songti SC, Noto Serif CJK SC, serif"
+                       FontSize="14"
+                       LetterSpacing="4"
+                       Opacity="0.82"
+                       Foreground="{DynamicResource App.TextPrimary}" />
+
+            <Grid ColumnDefinitions="*,*">
+                <!-- 左侧：Peripatos（漫游） -->
+                <StackPanel Grid.Column="0"
+                            VerticalAlignment="Bottom"
+                            HorizontalAlignment="Left"
+                            Margin="56,0,64,64"
+                            Spacing="6"
+                            Opacity="{Binding PeripatosTextOpacity}">
+                    <StackPanel.Transitions>
+                        <Transitions>
+                            <DoubleTransition Property="Opacity" Duration="0:0:0.38" Easing="CubicEaseOut" />
+                        </Transitions>
+                    </StackPanel.Transitions>
+                    <TextBlock Text="ΠΕΡΙΠΑΤΟΣ · ATHENA PRONOIA"
+                               FontFamily="Georgia, Palatino Linotype, serif"
+                               FontSize="12"
+                               LetterSpacing="3.5"
+                               Foreground="{DynamicResource App.TextSecondary}" />
+                    <TextBlock Text="PERIPATOS"
+                               FontFamily="Georgia, Palatino Linotype, serif"
+                               FontSize="40"
+                               LetterSpacing="5"
+                               Foreground="{DynamicResource App.TextPrimary}" />
+                    <TextBlock Text="{loc:Loc ModePortal.Peripatos.Subtitle}"
+                               FontFamily="Georgia, Songti SC, Noto Serif CJK SC, serif"
+                               FontSize="16"
+                               LetterSpacing="3"
+                               Foreground="{DynamicResource App.TextPrimary}"
+                               Opacity="0.88" />
+                    <Border Height="1" Width="64" HorizontalAlignment="Left" Margin="0,8,0,4"
+                            Background="{DynamicResource App.TextPrimary}" Opacity="0.45" />
+                    <TextBlock Text="{loc:Loc ModePortal.Peripatos.Description}"
+                               MaxWidth="340"
+                               TextWrapping="Wrap"
+                               FontSize="13"
+                               LineHeight="22"
+                               Foreground="{DynamicResource App.TextSecondary}"
+                               Opacity="{Binding PeripatosDescOpacity}">
+                        <TextBlock.Transitions>
+                            <Transitions>
+                                <DoubleTransition Property="Opacity" Duration="0:0:0.42" Easing="CubicEaseOut" />
+                            </Transitions>
+                        </TextBlock.Transitions>
+                    </TextBlock>
+                </StackPanel>
+
+                <!-- 右侧：Ergasterion（工坊） -->
+                <StackPanel Grid.Column="1"
+                            VerticalAlignment="Bottom"
+                            HorizontalAlignment="Right"
+                            Margin="64,0,56,64"
+                            Spacing="6"
+                            Opacity="{Binding ErgasterionTextOpacity}">
+                    <StackPanel.Transitions>
+                        <Transitions>
+                            <DoubleTransition Property="Opacity" Duration="0:0:0.38" Easing="CubicEaseOut" />
+                        </Transitions>
+                    </StackPanel.Transitions>
+                    <TextBlock Text="ΕΡΓΑΣΤΗΡΙΟΝ · ATHENA ERGANE"
+                               HorizontalAlignment="Right"
+                               FontFamily="Georgia, Palatino Linotype, serif"
+                               FontSize="12"
+                               LetterSpacing="3.5"
+                               Foreground="{DynamicResource App.TextSecondary}" />
+                    <TextBlock Text="ERGASTERION"
+                               HorizontalAlignment="Right"
+                               FontFamily="Georgia, Palatino Linotype, serif"
+                               FontSize="40"
+                               LetterSpacing="5"
+                               Foreground="{DynamicResource App.TextPrimary}" />
+                    <TextBlock Text="{loc:Loc ModePortal.Ergasterion.Subtitle}"
+                               HorizontalAlignment="Right"
+                               FontFamily="Georgia, Songti SC, Noto Serif CJK SC, serif"
+                               FontSize="16"
+                               LetterSpacing="3"
+                               Foreground="{DynamicResource App.TextPrimary}"
+                               Opacity="0.88" />
+                    <Border Height="1" Width="64" HorizontalAlignment="Right" Margin="0,8,0,4"
+                            Background="{DynamicResource App.TextPrimary}" Opacity="0.45" />
+                    <TextBlock Text="{loc:Loc ModePortal.Ergasterion.Description}"
+                               HorizontalAlignment="Right"
+                               TextAlignment="Right"
+                               MaxWidth="340"
+                               TextWrapping="Wrap"
+                               FontSize="13"
+                               LineHeight="22"
+                               Foreground="{DynamicResource App.TextSecondary}"
+                               Opacity="{Binding ErgasterionDescOpacity}">
+                        <TextBlock.Transitions>
+                            <Transitions>
+                                <DoubleTransition Property="Opacity" Duration="0:0:0.42" Easing="CubicEaseOut" />
+                            </Transitions>
+                        </TextBlock.Transitions>
+                    </TextBlock>
+                </StackPanel>
+            </Grid>
+        </Panel>
+
+        <!-- 精确 50/50 交互命中层（过渡开始后立即让出点击，避免重复触发） -->
+        <Grid x:Name="PortalHitGrid"
+              ColumnDefinitions="*,*"
+              IsVisible="{Binding ShowOverlayChrome}">
+            <Border x:Name="PeripatosHitZone"
+                    Grid.Column="0"
+                    Background="Transparent"
+                    Cursor="Hand"
+                    AutomationProperties.Name="Peripatos" />
+            <Border x:Name="ErgasterionHitZone"
+                    Grid.Column="1"
+                    Background="Transparent"
+                    Cursor="Hand"
+                    AutomationProperties.Name="Ergasterion" />
+        </Grid>
+    </Panel>
+</UserControl>

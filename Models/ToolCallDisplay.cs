@@ -23,7 +23,7 @@ public static class ToolCallDisplay
     {
         // 检索与记忆
         "web_search" => "AthenaIconWebSearch",
-        "recall_from_memory" => "AthenaIconMemoryRecall",
+        "recall_from_memory" or "list_conversations" or "search_conversations" or "read_conversation" => "AthenaIconMemoryRecall",
         "create_new_memory" => "AthenaIconSave",
 
         // 文件系统
@@ -53,7 +53,7 @@ public static class ToolCallDisplay
         "run_computer_task" => "AthenaIconComputerUse",
         "dispatch_subagents" => "AthenaIconSubAgents",
         "manage_background_jobs" => "AthenaIconScheduledRun",
-        "activate_skill" or "read_skill_resource" => "AthenaIconSkills",
+        "activate_skill" or "read_skill_resource" or "create_or_update_skill" => "AthenaIconSkills",
         "search_tools" or "get_tool_schema" => "AthenaIconSearch",
         "invoke_tool" or "mcp_add_server" or "mcp_remove_server" or "mcp_import_json" => "AthenaIconConnectors",
 

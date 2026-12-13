@@ -186,6 +186,13 @@ public class CliFunctions
 
     private static string ResolveDefaultWorkingDirectory()
     {
+        var scopes = ToolApprovalContext.CurrentActiveScopeDirectories;
+        for (var i = scopes.Count - 1; i >= 0; i--)
+        {
+            var dir = scopes[i];
+            if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
+                return dir;
+        }
         var workspaceDir = ToolApprovalContext.CurrentWorkspaceDirectory;
         if (!string.IsNullOrWhiteSpace(workspaceDir) && Directory.Exists(workspaceDir))
             return workspaceDir;

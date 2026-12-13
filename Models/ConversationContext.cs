@@ -39,6 +39,28 @@ public class ConversationContext
     /// </summary>
     public SessionWorkspaceKnowledgeState? WorkspaceKnowledgeState { get; set; }
 
+    /// <summary>
+    /// 会话所属运行模式（不可变）：<see cref="AppMode.Peripatos"/>（漫游）或 <see cref="AppMode.Ergasterion"/>（工坊）。
+    /// </summary>
+    public AppMode SessionMode { get; set; } = AppMode.Ergasterion;
+
+    /// <summary>
+    /// 本会话动态追加的上下文挂载集合（目录、文件、知识库专题、MCP 资源）。
+    /// 会话级状态：<see cref="Clear"/> 不清，<see cref="Reset"/> 清空，<see cref="Clone"/> 深拷贝。
+    /// </summary>
+    public List<SessionContextMount> MountedContexts { get; set; } = new();
+
+    /// <summary>
+    /// 会话级锁定的个人画像基线（UserProfile.md）与最近投递哈希（仅漫游模式使用）。
+    /// </summary>
+    public SessionUserProfileState? UserProfileState { get; set; }
+
+    /// <summary>上一次向模型投递时的动态挂载列表摘要（用于检测变更并仅在下轮尾发增量）。</summary>
+    public string? LastDeliveredMountDigest { get; set; }
+
+    /// <summary>上一次向模型投递时的易变运行状态摘要（审批模式/MCP/挂载等变化时按需增量更新）。</summary>
+    public string? LastDeliveredRuntimeStateDigest { get; set; }
+
     internal void RecordApprovalUserRequest(string content)
     {
         if (string.IsNullOrWhiteSpace(content)) return;
@@ -188,6 +210,10 @@ public class ConversationContext
         TurnToolPolicy = TurnToolPolicy.Default;
         TurnWireAppendices = new Dictionary<string, string>(StringComparer.Ordinal);
         WorkspaceKnowledgeState = null;
+        MountedContexts = new List<SessionContextMount>();
+        UserProfileState = null;
+        LastDeliveredMountDigest = null;
+        LastDeliveredRuntimeStateDigest = null;
         _summary = null;
         Anchors = new List<ContextAnchorRecord>();
         ClearedToolResultIds = new List<string>();
@@ -204,6 +230,11 @@ public class ConversationContext
             ConversationId = ConversationId,
             Revision = Revision,
             WorkspaceId = WorkspaceId,
+            SessionMode = SessionMode,
+            MountedContexts = MountedContexts.Select(m => m with { }).ToList(),
+            UserProfileState = UserProfileState,
+            LastDeliveredMountDigest = LastDeliveredMountDigest,
+            LastDeliveredRuntimeStateDigest = LastDeliveredRuntimeStateDigest,
             ScheduledInstruction = ScheduledInstruction,
             TurnToolPolicy = TurnToolPolicy,
             TurnWireAppendices = new Dictionary<string, string>(TurnWireAppendices, StringComparer.Ordinal),

@@ -266,6 +266,33 @@ public partial class AppConfig : ObservableObject
     [ObservableProperty]
     private bool _onboardingCompleted;
 
+    // 启动模式门廊：记录用户是否已手动选择过模式（false 表示初次启动或老配置首次升级，将触发一次门廊选择）。
+    [ObservableProperty]
+    private bool _modePortalCompleted;
+
+    // 当前应用所处主模式：Ergasterion（工坊，围绕工作区）或 Peripatos（漫游，会话中心 + 动态上下文挂载）。
+    [ObservableProperty]
+    private AppMode _activeAppMode = AppMode.Ergasterion;
+
+    // Peripatos 漫游模式个人画像（AthenaData/KnowledgeBase/UserProfile.md）字符预算上限。
+    public const int DefaultUserProfileCharBudget = 4000;
+    public const int MaxUserProfileCharBudget = 60_000;
+
+    [ObservableProperty]
+    private int _userProfileCharBudget = DefaultUserProfileCharBudget;
+
+    // Peripatos 漫游模式单次全局记忆检索默认上限（高于常规模式的 5）。
+    [ObservableProperty]
+    private int _peripatosMemoryRecallMaxResults = 10;
+
+    // 后台异步对话反思例程：定期/空闲时复盘历次会话并更新个人画像与长期知识。
+    [ObservableProperty]
+    private bool _conversationReflectionEnabled = true;
+
+    // 累计未反思的新增用户消息轮次达到该阈值后允许触发一轮后台反思。
+    [ObservableProperty]
+    private int _conversationReflectionMinTurns = 6;
+
     // 工作区知识文件全量注入 system prompt 时的字符预算上限。用字符而不是 token：这个预算控制的是材料大小，
     // 不是用量统计，而本地已经没有任何按字符猜 token 的东西。旧配置的 token 预算迁移时按 ×3 换算。
     public const int DefaultWorkspaceKnowledgeCharBudget = 6000;
@@ -301,6 +328,20 @@ public partial class MainLayoutSettings : ObservableObject
     // 用户主动要看文件/diff/网页时会自动展开并写回这里。
     [ObservableProperty]
     private bool _rightPanelCollapsed;
+
+    // Peripatos（漫游模式）独立布局记忆：切换模式时不污染 Ergasterion 的三栏宽度与右栏展开态。
+    [ObservableProperty]
+    private double _peripatosLeftWidth = 268;
+
+    [ObservableProperty]
+    private bool _peripatosLeftPanelCollapsed;
+
+    [ObservableProperty]
+    private double _peripatosRightWidth = 440;
+
+    // 漫游模式右栏默认收起（仅在预览 Artifact/网页/挂载文件时按需滑出）。
+    [ObservableProperty]
+    private bool _peripatosRightPanelCollapsed = true;
 
     // 三块 shell-panel 的背景透明度：0 = 完全不透明（图像被压住，与原观感一致），
     // 0.8 = 80% 透明（雅典娜图像从面板后透出）。标题栏与设置窗口不受影响。

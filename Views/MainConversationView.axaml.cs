@@ -233,6 +233,8 @@ public partial class MainConversationView : UserControl
 
     private WindowTitleBarDragHelper? _centerTitleBarDragHelper;
 
+    internal void RefreshTitleBarNativeDragSurface() => _centerTitleBarDragHelper?.RefreshNativeDragSurface();
+
     /// <summary>
     /// 游戏模式（中间区域的另一种呈现），由外壳注入；与 <see cref="Workbench"/> 同一形状。为空时（设计器、单独挂载的
     /// 测试窗口）标题栏不出现切换按钮。
@@ -473,7 +475,9 @@ public partial class MainConversationView : UserControl
         InitializeComponent();
         if (this.FindControl<Border>("CenterTitleBar") is { } centerTitleBar)
         {
-            _centerTitleBarDragHelper = WindowTitleBarDragHelper.Attach(centerTitleBar, centerTitleBar);
+            _centerTitleBarDragHelper = WindowTitleBarDragHelper.Attach(
+                centerTitleBar,
+                this.FindControl<Border>("CenterTitleBarDragArea"));
         }
         var messages = this.FindControl<ItemsControl>("MessagesItemsControl")!;
         messages.ContainerPrepared += (_, e) => AcquirePreviews(e.Container, messages.ItemsView[e.Index]);
@@ -978,8 +982,12 @@ public partial class MainConversationView : UserControl
 
     private void OnFilesDragOver(object? sender, DragEventArgs e)
     {
-        var hasFiles = e.DataTransfer.TryGetFiles()?.OfType<IStorageFile>().Any() == true;
-        e.DragEffects = _viewModel?.CanAcceptAttachments == true && hasFiles
+        var items = e.DataTransfer.TryGetFiles()?.ToList();
+        var hasFiles = items?.OfType<IStorageFile>().Any() == true;
+        var hasFolders = items?.OfType<IStorageFolder>().Any() == true;
+        var canAccept = _viewModel != null
+            && ((hasFiles && _viewModel.CanAcceptAttachments) || (hasFolders && !_viewModel.IsResetting));
+        e.DragEffects = canAccept
             ? DragDropEffects.Copy
             : DragDropEffects.None;
         e.Handled = true;
@@ -990,20 +998,32 @@ public partial class MainConversationView : UserControl
 
     private async Task OnFilesDropAsync(object? sender, DragEventArgs e)
     {
-        if (_viewModel?.CanAcceptAttachments != true)
+        if (_viewModel == null || _viewModel.IsResetting)
         {
             e.DragEffects = DragDropEffects.None;
             e.Handled = true;
             return;
         }
 
-        var files = e.DataTransfer.TryGetFiles()?.OfType<IStorageFile>().ToList();
-        if (files?.Count > 0)
+        var items = e.DataTransfer.TryGetFiles()?.ToList();
+        var folders = items?.OfType<IStorageFolder>().ToList();
+        var files = items?.OfType<IStorageFile>().ToList();
+        var handled = false;
+
+        if (folders?.Count > 0)
         {
-            e.DragEffects = DragDropEffects.Copy;
-            e.Handled = true;
-            await _viewModel.AddStorageFilesAsync(files);
+            _viewModel.MountDroppedFolders(folders);
+            handled = true;
         }
+
+        if (files?.Count > 0 && _viewModel.CanAcceptAttachments)
+        {
+            await _viewModel.AddStorageFilesAsync(files);
+            handled = true;
+        }
+
+        e.DragEffects = handled ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
     }
 
     private void OnScrollChanged(object? sender, ScrollChangedEventArgs e)

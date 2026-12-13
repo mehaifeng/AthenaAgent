@@ -24,6 +24,7 @@ public class FileSystemFunctions
     private readonly IKnowledgeBaseService _knowledgeBaseService;
     private readonly IWorkspaceService? _workspaceService;
     private readonly IDocumentParserService? _documentParserService;
+    private readonly IUserProfileService? _userProfileService;
     private readonly ILogger _logger;
 
     public FileSystemFunctions(
@@ -31,13 +32,15 @@ public class FileSystemFunctions
         IKnowledgeBaseService knowledgeBaseService,
         ILogger logger,
         IWorkspaceService? workspaceService = null,
-        IDocumentParserService? documentParserService = null)
+        IDocumentParserService? documentParserService = null,
+        IUserProfileService? userProfileService = null)
     {
         _fileSystemService = fileSystemService;
         _knowledgeBaseService = knowledgeBaseService;
         _logger = logger.ForContext<FileSystemFunctions>();
         _workspaceService = workspaceService;
         _documentParserService = documentParserService;
+        _userProfileService = userProfileService;
     }
 
     private async Task TryUpdateKnowledgeBaseVectorsAsync(string path)
@@ -60,6 +63,11 @@ public class FileSystemFunctions
             if (_workspaceService != null)
             {
                 await _workspaceService.EnforceKnowledgeFileBudgetAsync(absolutePath);
+            }
+
+            if (_userProfileService != null && _userProfileService.IsUserProfileFile(absolutePath))
+            {
+                await _userProfileService.EnforceBudgetAsync(absolutePath);
             }
         }
         catch (Exception ex)

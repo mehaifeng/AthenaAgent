@@ -273,10 +273,19 @@ public partial class App : Application, IAsyncDisposable
         // 桌面平台使用经典桌面生命周期
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            // 获取配置服务并加载初始主题
+            // 获取配置服务并加载初始主题（尚无配置文件时自动跟随系统主题）
             var configService = Services.GetRequiredService<IConfigService>();
             var config = configService.Load();
-            var initialTheme = config.Theme;
+            var hasPersistedConfig = !string.IsNullOrWhiteSpace(configService.ConfigFilePath)
+                                     && File.Exists(configService.ConfigFilePath);
+            var systemPrefersLight = PlatformSettings?.GetColorValues()?.ThemeVariant == Avalonia.Platform.PlatformThemeVariant.Light;
+            var initialTheme = ModePortalGate.ResolvePortalIsLightTheme(config, hasPersistedConfig, systemPrefersLight)
+                ? "Light"
+                : "Dark";
+            if (!hasPersistedConfig)
+            {
+                config.Theme = initialTheme;
+            }
             SetTheme(initialTheme);
             // 配色方案必须在创建任何窗口之前应用（Applier 只在主窗口 ViewModel 解析后才构造，
             // 首次引导走 OnboardingWindow 时不会触发它）。
@@ -461,6 +470,9 @@ public partial class App : Application, IAsyncDisposable
         // 启动知识库定期整理后台服务（单例惰性创建，须显式解析以启动计时器）
         Services!.GetRequiredService<IKnowledgeBaseMaintenanceService>().Start();
 
+        // 若配置未手动选择过模式（或设置了调试覆盖环境变量），仅触发一次模式选择门廊。
+        var portalShown = mainViewModel.TryActivateStartupModePortal();
+
         var mainWindow = new MainWindow
         {
             DataContext = mainViewModel,
@@ -474,13 +486,13 @@ public partial class App : Application, IAsyncDisposable
             PendingStarterPrompt = null;
         }
 
-        if (onboardingHandoff)
+        if (onboardingHandoff && !portalShown)
         {
             // Show 前准备透明度；第一帧就绪后启动一次入场。没有满幕版画或额外停留，
             // 也不携带旧主题值，托盘恢复不会重播或回滚运行期间的主题。
             mainWindow.PrepareOnboardingEntrance();
         }
-        else
+        else if (!portalShown)
         {
             var initialEntranceShown = false;
             mainWindow.Opened += (_, _) => AsyncEventGuard.Run(async () =>
@@ -1031,9 +1043,17 @@ public partial class App : Application, IAsyncDisposable
         services.AddSingleton<KnowledgeBaseFunctions>(sp =>
         {
             var knowledgeBase = sp.GetRequiredService<IKnowledgeBaseService>();
+            var configService = sp.GetService<IConfigService>();
             var logger = Log.ForContext<KnowledgeBaseFunctions>();
-            return new KnowledgeBaseFunctions(knowledgeBase, logger);
+            return new KnowledgeBaseFunctions(knowledgeBase, logger, configService);
         });
+
+        services.AddSingleton<IUserProfileService>(sp =>
+            new UserProfileService(
+                sp.GetRequiredService<IPlatformPathService>(),
+                sp.GetRequiredService<IConfigService>(),
+                Log.ForContext<UserProfileService>(),
+                sp.GetService<IWorkspaceKnowledgeCompressor>()));
 
         services.AddSingleton<ConfigurationFunctions>(sp =>
         {
@@ -1049,8 +1069,9 @@ public partial class App : Application, IAsyncDisposable
             var knowledgeBaseService = sp.GetRequiredService<IKnowledgeBaseService>();
             var workspaceService = sp.GetService<IWorkspaceService>();
             var documentParserService = sp.GetService<IDocumentParserService>();
+            var userProfileService = sp.GetService<IUserProfileService>();
             var logger = Log.ForContext<FileSystemFunctions>();
-            return new FileSystemFunctions(fileSystemService, knowledgeBaseService, logger, workspaceService, documentParserService);
+            return new FileSystemFunctions(fileSystemService, knowledgeBaseService, logger, workspaceService, documentParserService, userProfileService);
         });
 
         services.AddSingleton<IAgentShellSessionService>(sp =>
@@ -1104,7 +1125,13 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetRequiredService<IPlatformPathService>(),
                 Log.ForContext<ConversationArchiveStore>()));
         services.AddSingleton<IConversationArchiveStore>(sp => sp.GetRequiredService<ConversationArchiveStore>());
+        services.AddSingleton<IConversationArchiveReader>(sp => sp.GetRequiredService<ConversationArchiveStore>());
         services.AddSingleton<IConversationDraftStore>(sp => sp.GetRequiredService<ConversationArchiveStore>());
+        services.AddSingleton<ConversationHistoryFunctions>(sp =>
+            new ConversationHistoryFunctions(
+                sp.GetRequiredService<IConversationArchiveReader>(),
+                Log.ForContext<ConversationHistoryFunctions>(),
+                sp.GetService<IWorkspaceService>()));
         services.AddSingleton<IConversationTitleGenerator>(sp =>
             new ConversationTitleGenerator(
                 sp.GetRequiredService<OpenAiModelRuntimeFactory>(),
@@ -1384,9 +1411,10 @@ public partial class App : Application, IAsyncDisposable
             var mcpManagementFunctions = sp.GetService<Athena.UI.Services.Mcp.McpManagementFunctions>();
             var skillFunctions = sp.GetService<SkillFunctions>();
             var backgroundJobFunctions = sp.GetRequiredService<BackgroundJobFunctions>();
+            var conversationHistoryFunctions = sp.GetService<ConversationHistoryFunctions>();
             var logger = Log.ForContext<FunctionRegistry>();
 
-            return new FunctionRegistry(cronTaskFunctions, knowledgeFunctions, configFunctions, fileSystemFunctions, cliFunctions, webSearchFunctions, webFetchFunctions, imageGenerationFunctions, computerUseFunctions, subAgentFunctions, documentParserFunctions, spreadsheetFunctions, documentFunctions, presentationFunctions, sp.GetRequiredService<PtcFunctions>(), sp.GetRequiredService<ClarificationFunctions>(), configService, logger, approvalService, mcpToolHost, mcpManagementFunctions, skillFunctions, backgroundJobFunctions);
+            return new FunctionRegistry(cronTaskFunctions, knowledgeFunctions, configFunctions, fileSystemFunctions, cliFunctions, webSearchFunctions, webFetchFunctions, imageGenerationFunctions, computerUseFunctions, subAgentFunctions, documentParserFunctions, spreadsheetFunctions, documentFunctions, presentationFunctions, sp.GetRequiredService<PtcFunctions>(), sp.GetRequiredService<ClarificationFunctions>(), configService, logger, approvalService, mcpToolHost, mcpManagementFunctions, skillFunctions, backgroundJobFunctions, conversationHistoryFunctions);
         });
 
         // 统一 Agent Loop 编排引擎（主对话、子代理、知识库维护共用；无 UI 类型依赖）。
@@ -1425,6 +1453,25 @@ public partial class App : Application, IAsyncDisposable
             var logger = Log.ForContext<KnowledgeBaseMaintenanceService>();
             return new KnowledgeBaseMaintenanceService(configService, knowledgeBase, embeddingService, pathService, runner, logger);
         });
+
+        // 漫游模式（Peripatos）异步对话反思运行器与后台服务
+        services.AddSingleton<ConversationReflectionRunner>(sp =>
+            new ConversationReflectionRunner(
+                sp.GetRequiredService<IConfigService>(),
+                sp.GetRequiredService<IFunctionRegistry>(),
+                sp.GetRequiredService<IPlatformPathService>(),
+                Log.ForContext<ConversationReflectionRunner>(),
+                sp.GetService<ILocalizationService>(),
+                sp.GetRequiredService<Athena.UI.Services.AgentLoop.AgentLoopEngine>()));
+        services.AddSingleton<IConversationReflectionService>(sp =>
+            new ConversationReflectionService(
+                sp.GetRequiredService<IConfigService>(),
+                sp.GetRequiredService<IConversationArchiveReader>(),
+                sp.GetRequiredService<IKnowledgeBaseService>(),
+                sp.GetRequiredService<IUserProfileService>(),
+                sp.GetRequiredService<IPlatformPathService>(),
+                sp.GetRequiredService<ConversationReflectionRunner>(),
+                Log.ForContext<ConversationReflectionService>()));
 
         // Prompt 服务（单例）
         services.AddSingleton<IPromptService, PromptService>();
@@ -1526,7 +1573,8 @@ public partial class App : Application, IAsyncDisposable
                 contextPolicyProvider,
                 sp.GetRequiredService<Athena.UI.Services.AgentLoop.AgentLoopEngine>(),
                 sp.GetRequiredService<IBackgroundJobService>(),
-                sp.GetRequiredService<ConversationExecutionCoordinator>());
+                sp.GetRequiredService<ConversationExecutionCoordinator>(),
+                sp.GetService<IUserProfileService>());
             return service;
         });
 

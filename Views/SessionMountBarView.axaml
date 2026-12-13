@@ -1,0 +1,91 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Athena.UI.ViewModels"
+             xmlns:models="using:Athena.UI.Models"
+             xmlns:loc="using:Athena.UI.Markup"
+             x:Class="Athena.UI.Views.SessionMountBarView"
+             x:Name="MountBarRoot"
+             x:DataType="vm:MainConversationViewModel"
+             IsVisible="{Binding ShowMountBar}">
+    <UserControl.Styles>
+        <Style Selector="Border.session-mount-chip">
+            <Setter Property="Background" Value="{DynamicResource SemiGrey0}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource SemiGreyLowBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="12"/>
+            <Setter Property="Padding" Value="8,2"/>
+            <Setter Property="Margin" Value="0,0,6,5"/>
+        </Style>
+        <Style Selector="Button.mount-add-chip">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource SemiGreyLowBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="12"/>
+            <Setter Property="Padding" Value="8,2"/>
+            <Setter Property="Margin" Value="0,0,6,5"/>
+            <Setter Property="MinHeight" Value="0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style Selector="Button.mount-close">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="2"/>
+            <Setter Property="MinWidth" Value="0"/>
+            <Setter Property="MinHeight" Value="0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+    </UserControl.Styles>
+
+    <WrapPanel Orientation="Horizontal" Margin="0,0,0,2">
+        <ItemsControl x:Name="MountedContextsItemsControl"
+                      ItemsSource="{Binding MountedContexts}"
+                      IsVisible="{Binding HasMountedContexts}">
+            <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <WrapPanel Orientation="Horizontal"/>
+                </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="models:SessionContextMount">
+                    <Border Classes="session-mount-chip"
+                            ToolTip.Tip="{Binding TargetPathOrUri}">
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <PathIcon Width="12" Height="12"
+                                      Data="{StaticResource AthenaIconFolder}"
+                                      Foreground="{DynamicResource App.IconAccentForeground}"/>
+                            <TextBlock Text="{Binding Label}"
+                                       FontSize="{DynamicResource App.FontSize.Caption}"
+                                       Foreground="{DynamicResource App.TextPrimary}"
+                                       MaxWidth="200"
+                                       TextTrimming="CharacterEllipsis"
+                                       VerticalAlignment="Center"/>
+                            <Button Classes="mount-close"
+                                    Command="{Binding #MountBarRoot.((vm:MainConversationViewModel)DataContext).UnmountContextCommand}"
+                                    CommandParameter="{Binding}"
+                                    ToolTip.Tip="{loc:Loc AppMode.MountBar.RemoveTip}"
+                                    AutomationProperties.Name="{loc:Loc AppMode.MountBar.RemoveTip}">
+                                <PathIcon Data="{StaticResource AthenaIconClose}" Width="10" Height="10"
+                                          Foreground="{DynamicResource App.TextMuted}"/>
+                            </Button>
+                        </StackPanel>
+                    </Border>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
+        <Button x:Name="AddSessionMountButton"
+                Classes="mount-add-chip"
+                Command="{Binding PickAndMountFolderCommand}"
+                ToolTip.Tip="{loc:Loc AppMode.MountBar.AddFolderTip}"
+                AutomationProperties.Name="{loc:Loc AppMode.MountBar.AddFolderTip}">
+            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                <PathIcon Data="{StaticResource AthenaIconFolder}" Width="11" Height="11"
+                          Foreground="{DynamicResource App.TextMuted}"/>
+                <TextBlock Text="{loc:Loc AppMode.MountBar.AddFolder}"
+                           FontSize="{DynamicResource App.FontSize.Caption}"
+                           Foreground="{DynamicResource App.TextMuted}"
+                           VerticalAlignment="Center"/>
+            </StackPanel>
+        </Button>
+    </WrapPanel>
+</UserControl>

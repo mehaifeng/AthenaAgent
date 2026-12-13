@@ -27,7 +27,8 @@ public sealed record ComposerSubmissionRequest(
     bool IsCompressing,
     bool IsGameModeActive,
     bool IsEffortAvailable,
-    IReadOnlyList<ComposerEffortOption> EffortOptions);
+    IReadOnlyList<ComposerEffortOption> EffortOptions,
+    IReadOnlyList<string>? MountedDirectories = null);
 
 public interface IComposerTurnResolver
 {
@@ -340,7 +341,10 @@ public sealed partial class ComposerTurnResolver : IComposerTurnResolver
 
                 case ComposerChipKind.GitDiff:
                 {
-                    var snapshot = await _workspaceIndex.GetBoundedGitDiffAsync(request.WorkspaceDirectoryPath, cancellationToken).ConfigureAwait(false);
+                    var effectiveDiffRoot = !string.IsNullOrWhiteSpace(request.WorkspaceDirectoryPath)
+            ? request.WorkspaceDirectoryPath
+            : request.MountedDirectories?.FirstOrDefault(Directory.Exists);
+        var snapshot = await _workspaceIndex.GetBoundedGitDiffAsync(effectiveDiffRoot, cancellationToken).ConfigureAwait(false);
                     if (!snapshot.IsGitRepository)
                     {
                         // 显式挂 @diff 时报错；自动追加的不会走到这里
@@ -516,6 +520,14 @@ public sealed partial class ComposerTurnResolver : IComposerTurnResolver
             case ComposerBuiltInCommands.InspectorId:
                 return ResolveInspectorOpen(arg);
 
+            case ComposerBuiltInCommands.MountId:
+                return ResolveMountDirectory(arg);
+
+            case ComposerBuiltInCommands.UnmountId:
+                return ComposerTurnPlan.ForLocalAction(new ComposerLocalAction(
+                    ComposerLocalActionKind.UnmountDirectory,
+                    Argument: string.IsNullOrWhiteSpace(arg) ? null : arg.Trim()));
+
             default:
                 return ComposerTurnPlan.ForError(string.Format(
                     L("Composer.Error.UnknownCommand", "未知命令 /{0}。"), cmd.Id));
@@ -619,6 +631,37 @@ public sealed partial class ComposerTurnResolver : IComposerTurnResolver
         return ComposerTurnPlan.ForLocalAction(new ComposerLocalAction(
             ComposerLocalActionKind.SetApprovalMode,
             Argument: normalized));
+    }
+
+    private ComposerTurnPlan ResolveMountDirectory(string arg)
+    {
+        if (string.IsNullOrWhiteSpace(arg))
+        {
+            return ComposerTurnPlan.ForError(L("Composer.Error.MountUsage", "请指定要挂载的本地目录路径，例如：/mount ~/Sources/MyProject"));
+        }
+
+        try
+        {
+            var raw = arg.Trim().Trim('"', '\'');
+            var secureDir = _fileSystem.GetAbsoluteSecureDirectoryPath(raw);
+            var config = _configService.Load();
+            var sensitive = SensitiveLocations.From(config.FileSystemPolicy, _configService.ConfigFilePath);
+            if (IsSensitivePath(secureDir, null, sensitive))
+            {
+                return ComposerTurnPlan.ForError(L("Composer.Error.MountSensitive", "安全策略禁止挂载受保护的系统或敏感目录。"));
+            }
+            if (!Directory.Exists(secureDir))
+            {
+                return ComposerTurnPlan.ForError(string.Format(L("Composer.Error.FolderNotFound", "目录不存在：{0}"), raw));
+            }
+            return ComposerTurnPlan.ForLocalAction(new ComposerLocalAction(
+                ComposerLocalActionKind.MountDirectory,
+                Argument: secureDir));
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or ArgumentException)
+        {
+            return ComposerTurnPlan.ForError(string.Format(L("Composer.Error.MountFailed", "无法挂载目录：{0}"), ex.Message));
+        }
     }
 
     private ComposerTurnPlan ResolveInspectorOpen(string arg)

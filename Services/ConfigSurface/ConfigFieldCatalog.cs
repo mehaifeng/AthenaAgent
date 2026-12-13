@@ -319,7 +319,10 @@ public static class ConfigFieldCatalog
             // —— Runtime（只读）——
             Field("Runtime.ConfigSchemaVersion", "Runtime", ConfigFieldType.Integer,
                 c => c.ConfigSchemaVersion, (_, _) => { },
-                "Persisted config schema version (read-only).", readOnly: true)
+                "Persisted config schema version (read-only).", readOnly: true),
+            Field("Runtime.ActiveAppMode", "Runtime", ConfigFieldType.String,
+                c => c.ActiveAppMode.ToString(), (_, _) => { },
+                "Current active application mode: Ergasterion (workspace studio) or Peripatos (roaming mode) (read-only).", readOnly: true)
         ]);
         return fields;
     }

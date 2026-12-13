@@ -93,6 +93,125 @@ public sealed class WorkspaceMentionIndexService : IDisposable
         }, cancellationToken);
     }
 
+    /// <summary>
+    /// 聚合多个活跃作用域目录（工作区 + 漫游会话动态挂载目录）的联合文件索引。
+    /// 单目录保持无前缀相对路径；多目录时用目录名作为前缀（如 <c>RepoA/src/App.cs</c>）避免重名歧义。
+    /// </summary>
+    public async Task<IReadOnlyList<WorkspaceMentionEntry>> GetEntriesForScopesAsync(
+        IReadOnlyList<string> scopeDirectories,
+        CancellationToken cancellationToken)
+    {
+        var validDirs = new List<string>();
+        var seen = new HashSet<string>(OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in scopeDirectories)
+        {
+            if (string.IsNullOrWhiteSpace(raw) || !Directory.Exists(raw)) continue;
+            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(raw));
+            if (seen.Add(full)) validDirs.Add(full);
+        }
+
+        if (validDirs.Count == 0) return Array.Empty<WorkspaceMentionEntry>();
+        if (validDirs.Count == 1) return await GetEntriesAsync(validDirs[0], cancellationToken).ConfigureAwait(false);
+
+        return await Task.Run<IReadOnlyList<WorkspaceMentionEntry>>(() =>
+        {
+            var combined = new List<WorkspaceMentionEntry>(512);
+            var perRootCap = Math.Max(400, MaxIndexedEntries / validDirs.Count);
+            foreach (var root in validDirs)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var rootLabel = Path.GetFileName(root);
+                if (string.IsNullOrWhiteSpace(rootLabel)) rootLabel = root;
+                var scanned = ScanWorkspace(root, cancellationToken, perRootCap);
+                foreach (var entry in scanned)
+                {
+                    combined.Add(entry with { RelativePath = $"{rootLabel}/{entry.RelativePath}" });
+                }
+            }
+            return combined;
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 无工作区/无挂载时的本地绝对路径（如 <c>@/home/...</c>、<c>@~/...</c>）即时单层浏览，
+    /// 严守 <see cref="SensitiveLocations"/> 黑名单与 60 条上限。
+    /// </summary>
+    public Task<IReadOnlyList<WorkspaceMentionEntry>> BrowseLocalPathAsync(
+        string rawPathQuery,
+        SensitiveLocations? sensitiveLocations,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(rawPathQuery))
+            return Task.FromResult<IReadOnlyList<WorkspaceMentionEntry>>(Array.Empty<WorkspaceMentionEntry>());
+
+        return Task.Run<IReadOnlyList<WorkspaceMentionEntry>>(() =>
+        {
+            var expanded = rawPathQuery.Trim();
+            if (expanded.StartsWith("~/", StringComparison.Ordinal) || expanded == "~")
+            {
+                var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (string.IsNullOrEmpty(home)) return Array.Empty<WorkspaceMentionEntry>();
+                expanded = expanded.Length <= 2
+                    ? home + Path.DirectorySeparatorChar
+                    : Path.Combine(home, expanded[2..]);
+            }
+
+            if (!Path.IsPathRooted(expanded))
+                return Array.Empty<WorkspaceMentionEntry>();
+
+            string parentDir;
+            string prefix;
+            if (expanded.EndsWith('/') || expanded.EndsWith('\\'))
+            {
+                parentDir = expanded;
+                prefix = string.Empty;
+            }
+            else if (Directory.Exists(expanded))
+            {
+                parentDir = expanded;
+                prefix = string.Empty;
+            }
+            else
+            {
+                parentDir = Path.GetDirectoryName(expanded) ?? string.Empty;
+                prefix = Path.GetFileName(expanded) ?? string.Empty;
+            }
+
+            if (string.IsNullOrWhiteSpace(parentDir) || !Directory.Exists(parentDir))
+                return Array.Empty<WorkspaceMentionEntry>();
+
+            var results = new List<WorkspaceMentionEntry>(32);
+            const int MaxBrowseEntries = 60;
+            try
+            {
+                foreach (var entryPath in Directory.EnumerateFileSystemEntries(parentDir))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (results.Count >= MaxBrowseEntries) break;
+                    var name = Path.GetFileName(entryPath);
+                    if (string.IsNullOrEmpty(name)) continue;
+                    if (!string.IsNullOrEmpty(prefix) && !name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (IgnoredDirectoryNames.Contains(name)) continue;
+                    if (sensitiveLocations != null && sensitiveLocations.Match(entryPath, null) is not null) continue;
+
+                    var isDir = Directory.Exists(entryPath);
+                    long size = 0;
+                    if (!isDir)
+                    {
+                        try { size = new FileInfo(entryPath).Length; } catch { /* ignore */ }
+                    }
+                    results.Add(new WorkspaceMentionEntry(entryPath.Replace('\\', '/'), entryPath, isDir, size));
+                }
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                _logger.Debug(ex, "Local path browse skipped unreadable directory: {Dir}", parentDir);
+            }
+
+            return results;
+        }, cancellationToken);
+    }
+
     public void InvalidateCache()
     {
         lock (_cacheLock)
@@ -175,13 +294,13 @@ public sealed class WorkspaceMentionIndexService : IDisposable
             WasTruncated: truncated);
     }
 
-    private IReadOnlyList<WorkspaceMentionEntry> ScanWorkspace(string normalizedRoot, CancellationToken cancellationToken)
+    private IReadOnlyList<WorkspaceMentionEntry> ScanWorkspace(string normalizedRoot, CancellationToken cancellationToken, int maxEntries = MaxIndexedEntries)
     {
         var results = new List<WorkspaceMentionEntry>(256);
         var queue = new Queue<string>();
         queue.Enqueue(normalizedRoot);
 
-        while (queue.Count > 0 && results.Count < MaxIndexedEntries)
+        while (queue.Count > 0 && results.Count < maxEntries)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var currentDir = queue.Dequeue();
@@ -196,7 +315,7 @@ public sealed class WorkspaceMentionIndexService : IDisposable
 
             foreach (var dir in subDirs)
             {
-                if (results.Count >= MaxIndexedEntries) break;
+                if (results.Count >= maxEntries) break;
                 var name = Path.GetFileName(dir);
                 if (string.IsNullOrEmpty(name) || IgnoredDirectoryNames.Contains(name)) continue;
                 try

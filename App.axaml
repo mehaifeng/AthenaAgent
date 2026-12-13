@@ -5,6 +5,7 @@
              xmlns:loc="using:Athena.UI.Markup"
              xmlns:conv="using:Athena.UI.Converters"
              xmlns:media="using:Avalonia.Media.Imaging"
+             xmlns:chrome="using:Avalonia.Controls.Chrome"
              xmlns:semi="https://irihi.tech/semi"
              xmlns:u-semi="https://irihi.tech/ursa/themes/semi"
              xmlns:lmd="clr-namespace:LiveMarkdown.Avalonia;assembly=LiveMarkdown.Avalonia"
@@ -461,6 +462,11 @@
         <Style Selector="lmd|MarkdownRenderer SelectableTextBlock">
             <Setter Property="FontFamily" Value="{DynamicResource MainFontFamily}"/>
             <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Body}"/>
+        </Style>
+
+        <!-- 标题栏内的交互控件显式标注 User 角色，确保 Windows WM_NCHITTEST 直接返回 HTCLIENT -->
+        <Style Selector=":is(Control).titlebar-interactive">
+            <Setter Property="chrome:WindowDecorationProperties.ElementRole" Value="User"/>
         </Style>
 
         <!-- 旋转动画 -->
