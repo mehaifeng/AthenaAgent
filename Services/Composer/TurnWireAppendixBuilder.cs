@@ -25,6 +25,12 @@ public static class TurnWireAppendixBuilder
     public const string ExplicitSkillsCloseTag = "</explicit_skills>";
     public const string WorkspaceKnowledgeUpdatedOpenTag = "<workspace_knowledge_updated>";
     public const string WorkspaceKnowledgeUpdatedCloseTag = "</workspace_knowledge_updated>";
+    public const string UserProfileUpdatedOpenTag = "<user_profile_updated>";
+    public const string UserProfileUpdatedCloseTag = "</user_profile_updated>";
+    public const string SessionContextUpdatedOpenTag = "<session_context_updated>";
+    public const string SessionContextUpdatedCloseTag = "</session_context_updated>";
+    public const string RuntimeStateUpdatedOpenTag = "<runtime_state_updated>";
+    public const string RuntimeStateUpdatedCloseTag = "</runtime_state_updated>";
     public const string SideChatModeOpenTag = "<side_chat_mode scope=\"side_chat_session\">";
     public const string SideChatModeCloseTag = "</side_chat_mode>";
 
@@ -36,9 +42,13 @@ public static class TurnWireAppendixBuilder
         bool enableSkills = true,
         bool workspaceKnowledgeUpdated = false,
         string? updatedWorkspaceKnowledge = null,
-        string? activeTurnUserAppendix = null)
+        string? activeTurnUserAppendix = null,
+        bool userProfileUpdated = false,
+        string? updatedUserProfile = null,
+        string? sessionContextDelta = null,
+        string? runtimeStateDelta = null)
     {
-        var blocks = new List<string>(4);
+        var blocks = new List<string>(6);
 
         if (!string.IsNullOrWhiteSpace(activeTurnDirective))
         {
@@ -65,6 +75,25 @@ public static class TurnWireAppendixBuilder
                 : "The workspace knowledge file has been updated since the session baseline in the system prompt. Treat the content below as the latest workspace knowledge:\n\n"
                   + updatedWorkspaceKnowledge.Trim();
             blocks.Add($"{WorkspaceKnowledgeUpdatedOpenTag}\n{body}\n{WorkspaceKnowledgeUpdatedCloseTag}");
+        }
+
+        if (userProfileUpdated)
+        {
+            var body = string.IsNullOrWhiteSpace(updatedUserProfile)
+                ? "The user profile (UserProfile.md) was cleared since the session baseline in the system prompt."
+                : "The user profile (UserProfile.md) has been updated since the session baseline in the system prompt. Treat the profile below as the latest user personality, habits, and preferences:\n\n"
+                  + updatedUserProfile.Trim();
+            blocks.Add($"{UserProfileUpdatedOpenTag}\n{body}\n{UserProfileUpdatedCloseTag}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(sessionContextDelta))
+        {
+            blocks.Add($"{SessionContextUpdatedOpenTag}\n{sessionContextDelta.Trim()}\n{SessionContextUpdatedCloseTag}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(runtimeStateDelta))
+        {
+            blocks.Add($"{RuntimeStateUpdatedOpenTag}\n{runtimeStateDelta.Trim()}\n{RuntimeStateUpdatedCloseTag}");
         }
 
         if (!string.IsNullOrWhiteSpace(activeTurnUserAppendix))

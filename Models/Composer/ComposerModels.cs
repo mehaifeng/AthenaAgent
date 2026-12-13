@@ -92,7 +92,9 @@ public enum ComposerLocalActionKind
     SwitchModel,
     SetReasoningEffort,
     SetApprovalMode,
-    OpenInspector
+    OpenInspector,
+    MountDirectory,
+    UnmountDirectory
 }
 
 /// <summary>本地元命令执行载荷。</summary>

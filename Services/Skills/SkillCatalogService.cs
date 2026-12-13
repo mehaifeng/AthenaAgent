@@ -47,13 +47,27 @@ public sealed class SkillCatalogService : ISkillCatalogService
     public string ApplicationSkillsDirectory { get; }
 
     public SkillCatalogSnapshot GetSnapshot(string? workspaceDirectory = null, bool forceRefresh = false)
+        => GetSnapshotForDirectories(
+            string.IsNullOrWhiteSpace(workspaceDirectory) ? null : new[] { workspaceDirectory },
+            forceRefresh);
+
+    public SkillCatalogSnapshot GetSnapshotForDirectories(IReadOnlyList<string>? scopeDirectories, bool forceRefresh = false)
     {
         var config = _configService.Load();
         var application = DiscoverScope(ApplicationSkillsDirectory, SkillSourceScope.Application, config);
-        var projectRoot = GetProjectSkillsDirectory(workspaceDirectory);
-        var project = projectRoot == null
-            ? new List<SkillDescriptor>()
-            : DiscoverScope(projectRoot, SkillSourceScope.Project, config);
+        var project = new List<SkillDescriptor>();
+        if (scopeDirectories != null)
+        {
+            var seenRoots = new HashSet<string>(OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+            foreach (var dir in scopeDirectories)
+            {
+                var projectRoot = GetProjectSkillsDirectory(dir);
+                if (projectRoot != null && seenRoots.Add(projectRoot))
+                {
+                    project.AddRange(DiscoverScope(projectRoot, SkillSourceScope.Project, config));
+                }
+            }
+        }
 
         // Project skills override same-name Athena skills. Invalid entries remain visible for diagnostics.
         var resolvedProject = ResolveScopeCollisions(project, "another project skill");
@@ -158,6 +172,107 @@ public sealed class SkillCatalogService : ISkillCatalogService
         }
         finally { prepared.Dispose(); }
     }
+
+    public Task<SkillAuthoringResult> CreateOrUpdateSkillAsync(
+        string name,
+        string description,
+        string instructions,
+        string? compatibility = null,
+        bool overwrite = false)
+    {
+        var slug = (name ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(slug) || slug.Length > 64 || !IsValidSkillSlug(slug))
+        {
+            return Task.FromResult(new SkillAuthoringResult(
+                false,
+                "Invalid Skill name. Use 1-64 lowercase ASCII letters, digits, or single hyphens (e.g. 'bid-score-audit')."));
+        }
+
+        var cleanDesc = (description ?? string.Empty).Replace("\r", " ").Replace("\n", " ").Trim();
+        if (string.IsNullOrEmpty(cleanDesc))
+            return Task.FromResult(new SkillAuthoringResult(false, "Skill description is required."));
+        if (cleanDesc.Length > DescriptionModelLimit)
+            return Task.FromResult(new SkillAuthoringResult(false, $"Skill description exceeds {DescriptionModelLimit} characters."));
+
+        var cleanBody = (instructions ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(cleanBody))
+            return Task.FromResult(new SkillAuthoringResult(false, "Skill instructions cannot be empty."));
+
+        var appRoot = Path.GetFullPath(ApplicationSkillsDirectory);
+        Directory.CreateDirectory(appRoot);
+        var skillDir = Path.GetFullPath(Path.Combine(appRoot, slug));
+        var comparison = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        var prefix = appRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        if (!skillDir.StartsWith(prefix, comparison))
+            return Task.FromResult(new SkillAuthoringResult(false, "Skill path escaped ApplicationSkillsDirectory."));
+
+        var skillFile = Path.Combine(skillDir, "SKILL.md");
+        if (File.Exists(skillFile) && !overwrite)
+        {
+            return Task.FromResult(new SkillAuthoringResult(
+                false,
+                $"Skill '{slug}' already exists. Pass overwrite=true to intentionally update it."));
+        }
+
+        var sb = new StringBuilder();
+        sb.AppendLine("---");
+        sb.Append("name: ").AppendLine(slug);
+        sb.Append("description: ").AppendLine(QuoteYamlScalar(cleanDesc));
+        if (!string.IsNullOrWhiteSpace(compatibility))
+        {
+            sb.Append("compatibility: ").AppendLine(QuoteYamlScalar(compatibility.Trim()));
+        }
+        sb.AppendLine("---");
+        sb.AppendLine();
+        sb.AppendLine(cleanBody);
+        var markdown = sb.ToString();
+        if (Encoding.UTF8.GetByteCount(markdown) > MaxSkillFileBytes)
+            return Task.FromResult(new SkillAuthoringResult(false, $"SKILL.md exceeds size limit ({MaxSkillFileBytes} bytes)."));
+
+        try
+        {
+            Directory.CreateDirectory(skillDir);
+            var tmp = Path.Combine(skillDir, $".SKILL.{Guid.NewGuid():N}.tmp");
+            File.WriteAllText(tmp, markdown, new UTF8Encoding(false));
+            File.Move(tmp, skillFile, overwrite: true);
+
+            var snapshot = GetSnapshot();
+            var created = snapshot.Skills.FirstOrDefault(s =>
+                s.SourceScope == SkillSourceScope.Application
+                && string.Equals(s.Name, slug, StringComparison.OrdinalIgnoreCase));
+            if (created == null || created.HasErrors)
+            {
+                var err = created?.ValidationIssues.FirstOrDefault()?.Message ?? "Validation failed after write.";
+                return Task.FromResult(new SkillAuthoringResult(false, $"Skill wrote but failed validation: {err}"));
+            }
+
+            _logger.Information("Created/updated Agent Skill {Skill} at {Path}", slug, skillFile);
+            return Task.FromResult(new SkillAuthoringResult(
+                true,
+                $"Skill '{slug}' saved at {skillFile} and is ready to activate on the next turn.",
+                created));
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(ex, "Failed to write Agent Skill {Skill}", slug);
+            return Task.FromResult(new SkillAuthoringResult(false, $"Failed to write Skill: {ex.Message}"));
+        }
+    }
+
+    private static bool IsValidSkillSlug(string slug)
+    {
+        if (slug.StartsWith('-') || slug.EndsWith('-') || slug.Contains("--", StringComparison.Ordinal))
+            return false;
+        foreach (var ch in slug)
+        {
+            if (!(ch is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '-'))
+                return false;
+        }
+        return true;
+    }
+
+    private static string QuoteYamlScalar(string value)
+        => "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
 
     public Task<bool> DeleteSkillAsync(SkillDescriptor skill)
     {

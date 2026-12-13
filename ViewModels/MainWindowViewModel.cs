@@ -58,16 +58,72 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     public WorkspaceWorkbenchViewModel? Workbench { get; }
     public EmbeddedBrowserViewModel? Browser { get; }
     public RightPaneViewModel RightPane { get; }
+    public ModePortalViewModel ModePortal { get; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsPeripatosMode))]
+    [NotifyPropertyChangedFor(nameof(IsErgasterionMode))]
+    private AppMode _activeAppMode = AppMode.Ergasterion;
+
+    public bool IsPeripatosMode => ActiveAppMode == AppMode.Peripatos;
+    public bool IsErgasterionMode => ActiveAppMode == AppMode.Ergasterion;
+
+    /// <summary>启动模式选择门廊是否可见（默认关闭，仅在桌面启动门禁命中时开启，避免干扰无头测试）。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowTopRightChatControls))]
+    private bool _isModePortalVisible;
+
+    public bool ShowTopRightChatControls => IsConversationPageActive && !IsModePortalVisible;
+
+    private ConversationSessionItemViewModel? _lastSelectedPeripatosConversation;
+    private ConversationSessionItemViewModel? _lastSelectedErgasterionConversation;
+    private WorkspaceProfile? _pendingWorkbenchWorkspace;
+    private bool _hasPendingWorkbenchWorkspace;
+    private bool _workbenchHasActiveWorkspace;
 
     [ObservableProperty]
     private bool _isRightPanelExpanded;
 
-    public bool IsLeftPanelCollapsed => Config?.MainLayout.LeftPanelCollapsed == true;
+    public bool IsLeftPanelCollapsed => IsPeripatosMode
+        ? Config?.MainLayout.PeripatosLeftPanelCollapsed == true
+        : Config?.MainLayout.LeftPanelCollapsed == true;
     public bool ShowLeftPanel => !IsLeftPanelCollapsed;
     public bool ShowLeftSideSplitter => !IsLeftPanelCollapsed;
 
     /// <summary>语义右栏（统一标签工作台）是否整体收起。</summary>
-    public bool IsRightPanelCollapsed => Config?.MainLayout.RightPanelCollapsed == true;
+    public bool IsRightPanelCollapsed => IsPeripatosMode
+        ? Config?.MainLayout.PeripatosRightPanelCollapsed ?? true
+        : Config?.MainLayout.RightPanelCollapsed == true;
+
+    public double GetActiveLeftWidth()
+    {
+        var layout = Config?.MainLayout;
+        if (layout == null) return 292;
+        return IsPeripatosMode ? layout.PeripatosLeftWidth : layout.LeftWidth;
+    }
+
+    public double GetActiveRightWidth()
+    {
+        var layout = Config?.MainLayout;
+        if (layout == null) return 470;
+        return IsPeripatosMode ? layout.PeripatosRightWidth : layout.RightWidth;
+    }
+
+    public void SetActiveLeftWidth(double width)
+    {
+        var layout = Config?.MainLayout;
+        if (layout == null) return;
+        if (IsPeripatosMode) layout.PeripatosLeftWidth = width;
+        else layout.LeftWidth = width;
+    }
+
+    public void SetActiveRightWidth(double width)
+    {
+        var layout = Config?.MainLayout;
+        if (layout == null) return;
+        if (IsPeripatosMode) layout.PeripatosRightWidth = width;
+        else layout.RightWidth = width;
+    }
     public bool ShowRightPanelGrid => !IsRightPanelCollapsed;
     public bool ShowRightExpandButton => !IsRightPanelCollapsed;
     public bool ShowRightSideSplitter => !IsRightPanelCollapsed && !IsRightPanelExpanded;
@@ -176,15 +232,18 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         {
             OnPropertyChanged(nameof(PanelGlassEnabled));
         }
-        else if (e.PropertyName == nameof(MainLayoutSettings.LeftPanelCollapsed))
+        else if (e.PropertyName is nameof(MainLayoutSettings.LeftPanelCollapsed)
+                 or nameof(MainLayoutSettings.PeripatosLeftPanelCollapsed))
         {
             RaiseShellLayoutPropertiesChanged();
         }
-        else if (e.PropertyName == nameof(MainLayoutSettings.RightPanelCollapsed))
+        else if (e.PropertyName is nameof(MainLayoutSettings.RightPanelCollapsed)
+                 or nameof(MainLayoutSettings.PeripatosRightPanelCollapsed))
         {
             if (IsRightPanelCollapsed && IsRightPanelExpanded)
                 IsRightPanelExpanded = false;
             RaiseShellLayoutPropertiesChanged();
+            FlushPendingWorkbenchIfVisible();
         }
     }
 
@@ -224,7 +283,22 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
 
     public ObservableCollection<WorkspaceConversationGroupViewModel> ConversationGroups { get; } = new();
 
+    /// <summary>漫游模式（Peripatos）独立扁平时间轴会话列表（与工坊模式严格隔离）。</summary>
+    public ObservableCollection<ConversationSessionItemViewModel> PeripatosConversations { get; } = new();
+
     public ObservableCollection<ConversationSessionItemViewModel> PinnedConversations { get; } = new();
+
+    private IEnumerable<ConversationSessionItemViewModel> AllConversations
+        => PeripatosConversations.Concat(ConversationGroups.SelectMany(group => group.Conversations));
+
+    private IEnumerable<ConversationSessionItemViewModel> ActiveModeConversations
+        => IsPeripatosMode
+            ? PeripatosConversations
+            : ConversationGroups.SelectMany(group => group.Conversations);
+
+    private bool ContainsConversation(ConversationSessionItemViewModel session)
+        => PeripatosConversations.Contains(session)
+           || ConversationGroups.Any(group => group.Conversations.Contains(session));
 
     public bool HasPinnedConversations => PinnedConversations.Count > 0;
 
@@ -251,7 +325,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
                 await Task.Delay(100, cancellation.Token);
                 // Snapshot immutable strings on the UI thread. Parse formatted text off screen,
                 // leaving closed conversations in SQLite and live message collections on the UI.
-                var pending = ConversationGroups.SelectMany(g => g.Conversations).Where(s => !s.IsSearchMatch).ToArray();
+                var pending = AllConversations.Where(s => !s.IsSearchMatch).ToArray();
                 var closed = pending.Where(s => s.SearchableMessages == null).Select(s => s.HistoryId).ToHashSet();
                 var loaded = pending.Where(s => s.SearchableMessages != null).Select(s => (s.HistoryId,
                     Sources: SearchSources(s.SearchableMessages!).Where(Markup.ChatMarkdownDocuments.MayContainFormatting).ToArray())).ToArray();
@@ -290,6 +364,15 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
 
     private void ApplySearch(string query, HashSet<string>? contentMatches)
     {
+        foreach (var session in PeripatosConversations)
+        {
+            session.IsSearchMatch = string.IsNullOrEmpty(query)
+                                    || session.Title.Contains(query, StringComparison.OrdinalIgnoreCase)
+                                    || contentMatches?.Contains(session.HistoryId) == true
+                                    || (session.SearchableMessages is { } messages && SearchSources(messages)
+                                        .Any(text => text.Contains(query, StringComparison.OrdinalIgnoreCase)));
+        }
+
         foreach (var group in ConversationGroups)
         {
             var groupMatches = string.IsNullOrEmpty(query)
@@ -341,6 +424,10 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         if (oldValue != null) oldValue.IsSelected = false;
         if (newValue == null) return;
         newValue.IsSelected = true;
+        if (newValue.SessionMode == AppMode.Peripatos)
+            _lastSelectedPeripatosConversation = newValue;
+        else
+            _lastSelectedErgasterionConversation = newValue;
         // 连切时会攒下多个待退场会话（A→B→C 要各自结算 A 和 B），所以是队列而不是单个字段。
         if (oldValue != null && !ReferenceEquals(oldValue, newValue)) _pendingRetirement.Add(oldValue);
         GameMode?.OnSelectionChanged(newValue);
@@ -374,8 +461,19 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             if (ReferenceEquals(session, current) || session.LoadedChat == null) continue;
             if (session.Chat.Messages.Count == 0 && string.IsNullOrWhiteSpace(session.Chat.InputText))
             {
-                var group = ConversationGroups.FirstOrDefault(candidate => candidate.Conversations.Contains(session));
-                group?.Conversations.Remove(session);
+                if (session.SessionMode == AppMode.Peripatos)
+                {
+                    PeripatosConversations.Remove(session);
+                    if (ReferenceEquals(_lastSelectedPeripatosConversation, session))
+                        _lastSelectedPeripatosConversation = null;
+                }
+                else
+                {
+                    var group = ConversationGroups.FirstOrDefault(candidate => candidate.Conversations.Contains(session));
+                    group?.Conversations.Remove(session);
+                    if (ReferenceEquals(_lastSelectedErgasterionConversation, session))
+                        _lastSelectedErgasterionConversation = null;
+                }
                 PinnedConversations.Remove(session);
                 OnPropertyChanged(nameof(HasPinnedConversations));
                 session.Dispose();
@@ -383,7 +481,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
                 continue;
             }
             // 静默生成/更新标题（无 UI 提示，仅日志）。已摘除的空会话不在树中，不会触发。
-            if (ConversationGroups.Any(group => group.Conversations.Contains(session)))
+            if (ContainsConversation(session))
                 _ = GenerateSilentTitleAsync(session);
         }
     }
@@ -401,11 +499,63 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
 
     private void ActivateConversationScope(ConversationSessionItemViewModel session)
     {
+        if (session.SessionMode == AppMode.Peripatos)
+        {
+            // 漫游模式零工作区监视开销：不挂 WorkspaceWorkbench，若此前挂着工坊工作区则显式释放以停止 Watcher 与 Git 轮询。
+            _workspaceService?.SetActiveWorkspace(null);
+            _hasPendingWorkbenchWorkspace = false;
+            _pendingWorkbenchWorkspace = null;
+            if (Workbench != null && _workbenchHasActiveWorkspace)
+            {
+                _workbenchHasActiveWorkspace = false;
+                _ = Workbench.SetWorkspaceAsync(null);
+            }
+            var latestMountedDir = session.LoadedChat?.GetMountedDirectoryPaths().LastOrDefault();
+            TerminalPanelViewModel.ActivateScope(null, latestMountedDir);
+            if (RightPane.ShowTerminalContent)
+                _ = TerminalPanelViewModel.EnsureTerminalAsync();
+            return;
+        }
+
         _workspaceService?.SetActiveWorkspace(session.Workspace);
-        if (Workbench != null) _ = Workbench.SetWorkspaceAsync(session.Workspace);
+        if (Workbench != null)
+        {
+            if (ShowRightPanelGrid && RightPane.ShowWorkbenchContent)
+            {
+                _hasPendingWorkbenchWorkspace = false;
+                _pendingWorkbenchWorkspace = null;
+                _workbenchHasActiveWorkspace = session.Workspace != null;
+                _ = Workbench.SetWorkspaceAsync(session.Workspace);
+            }
+            else if (session.Workspace == null && _workbenchHasActiveWorkspace)
+            {
+                _hasPendingWorkbenchWorkspace = false;
+                _pendingWorkbenchWorkspace = null;
+                _workbenchHasActiveWorkspace = false;
+                _ = Workbench.SetWorkspaceAsync(null);
+            }
+            else
+            {
+                // 惰性激活：右栏未展示工作台时不提前启动递归文件监视器，待切到 Files/Review/Editor 时一次性落位。
+                _pendingWorkbenchWorkspace = session.Workspace;
+                _hasPendingWorkbenchWorkspace = true;
+            }
+        }
         TerminalPanelViewModel.ActivateScope(session.Workspace?.Id, session.Workspace?.DirectoryPath);
         if (RightPane.ShowTerminalContent)
             _ = TerminalPanelViewModel.EnsureTerminalAsync();
+    }
+
+    private void FlushPendingWorkbenchIfVisible()
+    {
+        if (!IsErgasterionMode || Workbench == null || !_hasPendingWorkbenchWorkspace) return;
+        if (!ShowRightPanelGrid || !RightPane.ShowWorkbenchContent) return;
+
+        var workspace = _pendingWorkbenchWorkspace;
+        _hasPendingWorkbenchWorkspace = false;
+        _pendingWorkbenchWorkspace = null;
+        _workbenchHasActiveWorkspace = workspace != null;
+        _ = Workbench.SetWorkspaceAsync(workspace);
     }
 
 
@@ -459,7 +609,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
                 if (generation == _conversationSurfaceGeneration && !_disposed)
                 {
                     target.SetArchiveFailed(L("History.FailedStatus", "Failed to load conversation"));
-                    var previous = ConversationGroups.SelectMany(group => group.Conversations)
+                    var previous = AllConversations
                         .FirstOrDefault(session => ReferenceEquals(session.LoadedChat, DisplayedConversation));
                     SelectedConversation = previous;
                     EndConversationSurfaceSwap(generation);
@@ -473,8 +623,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             _approvalQueue?.ShowConversation(target.ConversationId);
             _clarificationQueue?.ShowConversation(target.ConversationId);
             if (!ReferenceEquals(previousConversation, target.Chat)
-                && ConversationGroups.SelectMany(group => group.Conversations)
-                    .All(session => !ReferenceEquals(session.LoadedChat, previousConversation)))
+                && AllConversations.All(session => !ReferenceEquals(session.LoadedChat, previousConversation)))
             {
                 previousConversation.Dispose();
             }
@@ -520,7 +669,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 // 生成期间会话可能已被删除：已不在树中则放弃写入（含持久化复活）。
-                if (!ConversationGroups.Any(group => group.Conversations.Contains(session))) return;
+                if (!ContainsConversation(session)) return;
                 // 生成期间用户改了名或消息已变：这批结果代表的是旧状态，作废。
                 // 入口只查一次拦不住在飞行中的覆盖。
                 if (!session.ShouldGenerateTitleSilently || session.TitleGenerationEpoch != epoch) return;
@@ -588,6 +737,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     /// </summary>
     public MainWindowViewModel()
     {
+        ModePortal = new ModePortalViewModel();
         _mainConversationViewModel = new MainConversationViewModel();
         _displayedConversation = _mainConversationViewModel;
         _tasksViewModel = new TasksViewModel();
@@ -679,6 +829,14 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         _approvalQueue = approvalQueue;
         _clarificationQueue = clarificationQueue;
         ApprovalModePicker = approvalModePicker;
+        ModePortal = new ModePortalViewModel();
+        ModePortal.ModeEntering += OnModePortalEntering;
+        ModePortal.ModeEntered += OnModePortalEntered;
+        var initialMode = configurationSession?.Current?.ActiveAppMode
+                          ?? configService?.Load().ActiveAppMode
+                          ?? AppMode.Ergasterion;
+        _activeAppMode = initialMode;
+        GameMode?.SetModeAllowed(_activeAppMode == AppMode.Ergasterion);
         _logService = logService;
         _skillsConnectorsFactory = skillsConnectorsFactory;
         _appSettingsFactory = appSettingsFactory;
@@ -766,6 +924,168 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         OnPropertyChanged(nameof(IsBrowserPreviewActive));
         OnPropertyChanged(nameof(IsNativeOfficePreviewSuppressed));
         OnPropertyChanged(nameof(IsPetSuppressedByExpandedRight));
+        FlushPendingWorkbenchIfVisible();
+    }
+
+    /// <summary>
+    /// 桌面启动时按配置检查是否应展示一次模式选择门廊（ModePortalCompleted == false 或环境变量覆盖）。
+    /// 无头测试不会在构造时自动弹出，可显式调用此方法验证首启与再次启动门禁。
+    /// 门廊主题严格按「已有配置跟随主应用主题；尚无配置跟随系统主题」自动选择，不提供独立切换按钮。
+    /// </summary>
+    public bool TryActivateStartupModePortal(bool? forceOverride = null, bool? systemPrefersLightOverride = null)
+    {
+        var cfg = Config ?? _configService?.Load();
+        if (!ModePortalGate.ShouldShowPortal(cfg, forceOverride))
+        {
+            return false;
+        }
+
+        SyncModePortalTheme(systemPrefersLightOverride);
+        ModePortal.ResetForPresentation();
+        IsModePortalVisible = true;
+        return true;
+    }
+
+    public void SyncModePortalTheme(
+        bool? systemPrefersLightOverride = null,
+        bool? liveShellIsLight = null,
+        Avalonia.Media.Color? canvasColorOverride = null,
+        Avalonia.Media.Color? surfaceColorOverride = null,
+        Avalonia.Media.Color? accentColorOverride = null)
+    {
+        var cfg = Config ?? _configService?.Load();
+        var hasPersistedConfig = !string.IsNullOrWhiteSpace(_configService?.ConfigFilePath)
+                                 && File.Exists(_configService.ConfigFilePath);
+        var systemPrefersLight = systemPrefersLightOverride ?? DetectSystemPrefersLight();
+        var (isLight, canvas, surface, accent) = ModePortalGate.ResolvePortalTheme(
+            cfg, hasPersistedConfig, systemPrefersLight, fallbackColorScheme: App.CurrentColorScheme);
+        var useLiveColors = liveShellIsLight == null || liveShellIsLight == isLight;
+        ModePortal.SyncTheme(
+            isLight,
+            useLiveColors && canvasColorOverride is { } liveCanvas ? liveCanvas : canvas,
+            useLiveColors && surfaceColorOverride is { } liveSurface ? liveSurface : surface,
+            useLiveColors && accentColorOverride is { } liveAccent ? liveAccent : accent);
+    }
+
+    private static bool DetectSystemPrefersLight()
+    {
+        try
+        {
+            var colorValues = Avalonia.Application.Current?.PlatformSettings?.GetColorValues();
+            if (colorValues != null)
+            {
+                return colorValues.ThemeVariant == Avalonia.Platform.PlatformThemeVariant.Light;
+            }
+        }
+        catch
+        {
+            // Headless or platform without color-value listener falls back to actual theme variant.
+        }
+
+        return Avalonia.Application.Current?.ActualThemeVariant == Avalonia.Styling.ThemeVariant.Light;
+    }
+
+    private void OnModePortalEntering(object? sender, AppMode mode)
+    {
+        // 在门廊彩墨苏醒与渐隐揭幕期间提前切好底层模式并标记已选择，揭幕完成时直接显露目标模式的真实界面。
+        AsyncEventGuard.Run(() => SwitchAppModeCoreAsync(mode, persistConfig: true), nameof(OnModePortalEntering));
+    }
+
+    private void OnModePortalEntered(object? sender, AppMode mode)
+    {
+        IsModePortalVisible = false;
+    }
+
+    /// <summary>在主界面内直接切换到漫游模式（Peripatos），不播放门廊过渡动画。</summary>
+    [RelayCommand]
+    private Task SwitchToPeripatosAsync() => SwitchAppModeCoreAsync(AppMode.Peripatos, persistConfig: true);
+
+    /// <summary>在主界面内直接切换到工坊模式（Ergasterion），不播放门廊过渡动画。</summary>
+    [RelayCommand]
+    private Task SwitchToErgasterionAsync() => SwitchAppModeCoreAsync(AppMode.Ergasterion, persistConfig: true);
+
+    public Task SwitchAppModeAsync(AppMode targetMode) => SwitchAppModeCoreAsync(targetMode, persistConfig: true);
+
+    private async Task SwitchAppModeCoreAsync(AppMode targetMode, bool persistConfig)
+    {
+        var modeChanged = ActiveAppMode != targetMode;
+        if (IsRightPanelExpanded && modeChanged)
+        {
+            IsRightPanelExpanded = false;
+        }
+
+        if (modeChanged)
+        {
+            ActiveAppMode = targetMode;
+            GameMode?.SetModeAllowed(targetMode == AppMode.Ergasterion);
+        }
+
+        if (persistConfig)
+        {
+            await PersistAppModeSelectionAsync(targetMode);
+        }
+
+        if (modeChanged)
+        {
+            RaiseShellLayoutPropertiesChanged();
+            RefreshPinnedConversations();
+            OnConversationSearchTextChanged(ConversationSearchText);
+        }
+
+        EnsureSelectedConversationMatchesMode(targetMode);
+        FlushPendingWorkbenchIfVisible();
+    }
+
+    private async Task PersistAppModeSelectionAsync(AppMode mode)
+    {
+        try
+        {
+            if (_configurationSession != null)
+            {
+                _configurationSession.Current.ActiveAppMode = mode;
+                _configurationSession.Current.ModePortalCompleted = true;
+                await _configurationSession.SaveNowAsync();
+            }
+            else if (_configService != null)
+            {
+                var cfg = _configService.Load();
+                cfg.ActiveAppMode = mode;
+                cfg.ModePortalCompleted = true;
+                await _configService.SaveAsync(cfg);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(ex, "Failed to persist active app mode selection {Mode}", mode);
+        }
+    }
+
+    private void EnsureSelectedConversationMatchesMode(AppMode targetMode)
+    {
+        if (SelectedConversation != null && SelectedConversation.SessionMode == targetMode)
+        {
+            return;
+        }
+
+        if (targetMode == AppMode.Peripatos)
+        {
+            var candidate = _lastSelectedPeripatosConversation != null && PeripatosConversations.Contains(_lastSelectedPeripatosConversation)
+                ? _lastSelectedPeripatosConversation
+                : PeripatosConversations.OrderByDescending(s => s.UpdatedAt).FirstOrDefault()
+                  ?? CreatePeripatosConversationCore();
+            SelectedConversation = candidate;
+            return;
+        }
+
+        var ergCandidate = _lastSelectedErgasterionConversation != null
+                           && ConversationGroups.Any(g => g.Conversations.Contains(_lastSelectedErgasterionConversation))
+            ? _lastSelectedErgasterionConversation
+            : ConversationGroups.SelectMany(g => g.Conversations).OrderByDescending(s => s.UpdatedAt).FirstOrDefault()
+              ?? (ConversationGroups.Count > 0 ? CreateConversationCore(GlobalConversationGroup ?? ConversationGroups[0]) : null);
+        if (ergCandidate != null)
+        {
+            SelectedConversation = ergCandidate;
+        }
     }
 
     private void OnLanguageChanged(object? sender, EventArgs e)
@@ -928,13 +1248,21 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
 
     private bool TryNavigateToConversationCore(string? historyId, string? conversationId)
     {
-        var session = ConversationGroups
-            .SelectMany(group => group.Conversations)
+        var session = AllConversations
             .FirstOrDefault(candidate =>
                 (!string.IsNullOrWhiteSpace(historyId) && string.Equals(candidate.HistoryId, historyId, StringComparison.Ordinal))
                 || (!string.IsNullOrWhiteSpace(conversationId) && string.Equals(candidate.ConversationId, conversationId, StringComparison.Ordinal)));
 
         if (session == null) return false;
+
+        if (session.SessionMode != ActiveAppMode)
+        {
+            ActiveAppMode = session.SessionMode;
+            GameMode?.SetModeAllowed(ActiveAppMode == AppMode.Ergasterion);
+            RaiseShellLayoutPropertiesChanged();
+            RefreshPinnedConversations();
+            _ = PersistAppModeSelectionAsync(ActiveAppMode);
+        }
 
         SelectedConversation = session;
         ReturnToConversation();
@@ -990,8 +1318,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     }
 
     private ConversationSessionItemViewModel? FindConversation(ConversationArchiveSnapshot snapshot) =>
-        ConversationGroups
-            .SelectMany(group => group.Conversations)
+        AllConversations
             .FirstOrDefault(session =>
                 (!string.IsNullOrWhiteSpace(snapshot.HistoryId)
                  && string.Equals(session.HistoryId, snapshot.HistoryId, StringComparison.Ordinal))
@@ -1002,8 +1329,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         ConversationHistoryItem history,
         ConversationArchiveSnapshot? snapshot = null)
     {
-        var session = ConversationGroups
-            .SelectMany(group => group.Conversations)
+        var session = AllConversations
             .FirstOrDefault(candidate =>
                 string.Equals(candidate.HistoryId, history.Id, StringComparison.Ordinal)
                 || (!string.IsNullOrWhiteSpace(history.ConversationId)
@@ -1023,6 +1349,19 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             return;
         }
 
+        var effectiveMode = history.EffectiveSessionMode;
+        if (effectiveMode == AppMode.Peripatos)
+        {
+            _logger.Information("Peripatos timeline inserting external archive: {HistoryId}", history.Id);
+            session = RestoreConversationSession(ArchivedConversation.FromHistory(history), workspace: null, ResolveForkDepth(history));
+            session.SetArchiveCompleted();
+            WireSession(session);
+            PeripatosConversations.Insert(0, session);
+            RefreshPinnedConversations();
+            OnConversationSearchTextChanged(ConversationSearchText);
+            return;
+        }
+
         var group = ConversationGroups.FirstOrDefault(candidate => candidate.Workspace?.Id == history.WorkspaceId)
                     ?? GlobalConversationGroup;
         if (group == null) return;
@@ -1037,7 +1376,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         _logger.Information("Session tree inserted external archive: {HistoryId}", history.Id);
     }
 
-    private MainConversationViewModel CreateChatSession(WorkspaceProfile? workspace, bool useInitial = false)
+    private MainConversationViewModel CreateChatSession(WorkspaceProfile? workspace, bool useInitial = false, AppMode sessionMode = AppMode.Ergasterion)
     {
         // The initial surface already owns a fully composed session. Give it to the
         // first conversation while it is still empty; subsequent sessions are independent.
@@ -1056,25 +1395,27 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
                 workspaceService: _workspaceService,
                 userInteractionService: _userInteractionService,
                 browser: Browser);
-        chat.AssignWorkspace(workspace);
+        chat.AssignSessionMode(sessionMode);
+        chat.AssignWorkspace(sessionMode == AppMode.Peripatos ? null : workspace);
         return chat;
     }
 
     private ConversationSessionItemViewModel RestoreConversationSession(
         ArchivedConversation history, WorkspaceProfile? workspace, int forkDepth)
     {
+        var effectiveWorkspace = history.SessionMode == AppMode.Peripatos ? null : workspace;
         MainConversationViewModel Restore(ConversationHistoryItem item)
         {
             var useInitial = IsConversationTreeLoading && SelectedConversation?.HistoryId == history.Id &&
                 MainConversationViewModel is { IsSending: false, Messages.Count: 0, PendingAttachments.Count: 0 } &&
                 string.IsNullOrEmpty(MainConversationViewModel.InputText);
-            var chat = CreateChatSession(workspace, useInitial);
+            var chat = CreateChatSession(effectiveWorkspace, useInitial, history.SessionMode);
             chat.RestorePersistedConversation(item, history.OwnsReadMessages);
             chat.InputText = item.Draft;
             return chat;
         }
 
-        return new ConversationSessionItemViewModel(history, Restore, workspace, _conversationStore, _localizationService)
+        return new ConversationSessionItemViewModel(history, Restore, effectiveWorkspace, _conversationStore, _localizationService)
         {
             Title = string.IsNullOrWhiteSpace(history.Summary) ? _localizationService?.GetString("Session.Title.NewConversation", "New chat") ?? "New chat" : history.Summary,
             IsPinned = history.IsPinned,
@@ -1096,8 +1437,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         // 线程池任务等待 UI 线程取快照”的互等死锁（旧实现 GetAwaiter().GetResult()
         // 会把 UI 线程阻塞死，导致应用退出只能强杀）。
         // 退出保存是尽力而为：一个会话写失败不该连累其余会话，更不该把异常抛进退出流程。
-        var saves = ConversationGroups
-            .SelectMany(group => group.Conversations)
+        var saves = AllConversations
             .Select(session => ObserveSessionCommandAsync(
                 session.PersistNowAsync(), nameof(session.PersistNowAsync), session));
         await Task.WhenAll(saves);
@@ -1145,8 +1485,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     {
         if (string.IsNullOrWhiteSpace(history.ForkedFromHistoryId)) return 0;
 
-        var parent = ConversationGroups
-            .SelectMany(group => group.Conversations)
+        var parent = AllConversations
             .FirstOrDefault(session => session.HistoryId == history.ForkedFromHistoryId);
         return parent?.ForkDepth + 1 ?? 1;
     }
@@ -1157,6 +1496,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         try
         {
             DisposeConversationGroups();
+            DisposePeripatosConversations();
             var globalGroup = new WorkspaceConversationGroupViewModel(null, _platformPathService?.GetHistoryDirectory() ?? string.Empty, _localizationService);
             WireGroup(globalGroup);
             ConversationGroups.Add(globalGroup);
@@ -1177,17 +1517,32 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             var forkDepths = BuildForkDepthMap(histories);
             foreach (var history in histories.OrderByDescending(item => item.IsPinned).ThenByDescending(item => item.UpdatedAt))
             {
-                var group = ConversationGroups.FirstOrDefault(candidate => candidate.Workspace?.Id == history.WorkspaceId) ?? globalGroup;
-                var session = RestoreConversationSession(history, group.Workspace, forkDepths.GetValueOrDefault(history.Id));
-                WireSession(session);
-                group.Conversations.Add(session);
+                if (history.SessionMode == AppMode.Peripatos)
+                {
+                    var peripatosSession = RestoreConversationSession(history, workspace: null, forkDepths.GetValueOrDefault(history.Id));
+                    WireSession(peripatosSession);
+                    PeripatosConversations.Add(peripatosSession);
+                }
+                else
+                {
+                    var group = ConversationGroups.FirstOrDefault(candidate => candidate.Workspace?.Id == history.WorkspaceId) ?? globalGroup;
+                    var session = RestoreConversationSession(history, group.Workspace, forkDepths.GetValueOrDefault(history.Id));
+                    WireSession(session);
+                    group.Conversations.Add(session);
+                }
             }
             RefreshPinnedConversations();
 
-            var initial = ConversationGroups.SelectMany(group => group.Conversations).OrderByDescending(session => session.UpdatedAt).FirstOrDefault();
-            if (initial == null)
+            ConversationSessionItemViewModel initial;
+            if (ActiveAppMode == AppMode.Peripatos)
             {
-                initial = CreateConversationCore(globalGroup);
+                initial = PeripatosConversations.OrderByDescending(session => session.UpdatedAt).FirstOrDefault()
+                          ?? CreatePeripatosConversationCore();
+            }
+            else
+            {
+                initial = ConversationGroups.SelectMany(group => group.Conversations).OrderByDescending(session => session.UpdatedAt).FirstOrDefault()
+                          ?? CreateConversationCore(globalGroup);
             }
             SelectedConversation = initial;
         }
@@ -1200,7 +1555,9 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
                 WireGroup(globalGroup);
                 ConversationGroups.Add(globalGroup);
             }
-            SelectedConversation = CreateConversationCore(ConversationGroups[0]);
+            SelectedConversation = ActiveAppMode == AppMode.Peripatos
+                ? CreatePeripatosConversationCore()
+                : CreateConversationCore(ConversationGroups[0]);
         }
         finally
         {
@@ -1226,8 +1583,31 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     }
 
     [RelayCommand]
+    private void CreatePeripatosConversation()
+    {
+        SelectedConversation = CreatePeripatosConversationCore();
+    }
+
+    private ConversationSessionItemViewModel CreatePeripatosConversationCore()
+    {
+        var chat = CreateChatSession(
+            workspace: null,
+            useInitial: IsConversationTreeLoading && SelectedConversation == null && !IsGameModeActive,
+            sessionMode: AppMode.Peripatos);
+        var session = new ConversationSessionItemViewModel(chat, workspace: null, _conversationStore, null, _localizationService, AppMode.Peripatos);
+        WireSession(session);
+        PeripatosConversations.Insert(0, session);
+        return session;
+    }
+
+    [RelayCommand]
     private void CreateConversation(WorkspaceConversationGroupViewModel? group)
     {
+        if (IsPeripatosMode && group == null)
+        {
+            CreatePeripatosConversation();
+            return;
+        }
         group ??= GlobalConversationGroup;
         if (group == null) return;
         SelectedConversation = CreateConversationCore(group);
@@ -1236,8 +1616,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     private ConversationSessionItemViewModel CreateConversationCore(WorkspaceConversationGroupViewModel group)
     {
         // A newly created chat keeps anything typed into the startup surface.
-        var chat = CreateChatSession(group.Workspace, IsConversationTreeLoading && SelectedConversation == null && !IsGameModeActive);
-        var session = new ConversationSessionItemViewModel(chat, group.Workspace, _conversationStore, null, _localizationService);
+        var chat = CreateChatSession(group.Workspace, IsConversationTreeLoading && SelectedConversation == null && !IsGameModeActive, AppMode.Ergasterion);
+        var session = new ConversationSessionItemViewModel(chat, group.Workspace, _conversationStore, null, _localizationService, AppMode.Ergasterion);
         WireSession(session);
         group.Conversations.Insert(0, session);
         return session;
@@ -1308,8 +1688,19 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         if (session == null) return;
         _logger.Information("MainWindow deleting conversation: Id={Id}, Title={Title}", session.HistoryId, session.Title);
         if (session.IsRunning) session.Chat.StopResponseCommand.Execute(null);
-        var group = ConversationGroups.FirstOrDefault(candidate => candidate.Conversations.Contains(session));
-        group?.Conversations.Remove(session);
+        if (session.SessionMode == AppMode.Peripatos)
+        {
+            PeripatosConversations.Remove(session);
+            if (ReferenceEquals(_lastSelectedPeripatosConversation, session))
+                _lastSelectedPeripatosConversation = null;
+        }
+        else
+        {
+            var group = ConversationGroups.FirstOrDefault(candidate => candidate.Conversations.Contains(session));
+            group?.Conversations.Remove(session);
+            if (ReferenceEquals(_lastSelectedErgasterionConversation, session))
+                _lastSelectedErgasterionConversation = null;
+        }
         RefreshPinnedConversations();
         if (_conversationStore != null)
         {
@@ -1323,8 +1714,16 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         session.Dispose();
         if (ReferenceEquals(SelectedConversation, session))
         {
-            SelectedConversation = ConversationGroups.SelectMany(candidate => candidate.Conversations).OrderByDescending(candidate => candidate.UpdatedAt).FirstOrDefault()
-                ?? CreateConversationCore(GlobalConversationGroup ?? ConversationGroups[0]);
+            if (ActiveAppMode == AppMode.Peripatos)
+            {
+                SelectedConversation = PeripatosConversations.OrderByDescending(candidate => candidate.UpdatedAt).FirstOrDefault()
+                    ?? CreatePeripatosConversationCore();
+            }
+            else
+            {
+                SelectedConversation = ConversationGroups.SelectMany(candidate => candidate.Conversations).OrderByDescending(candidate => candidate.UpdatedAt).FirstOrDefault()
+                    ?? CreateConversationCore(GlobalConversationGroup ?? ConversationGroups[0]);
+            }
         }
     }
 
@@ -1421,6 +1820,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         OnPropertyChanged(nameof(ActivePageTitle));
         OnPropertyChanged(nameof(ActivePageIconKey));
         OnPropertyChanged(nameof(IsConversationPageActive));
+        OnPropertyChanged(nameof(ShowTopRightChatControls));
         OnPropertyChanged(nameof(IsBrowserPreviewActive));
         OnPropertyChanged(nameof(IsNativeOfficePreviewSuppressed));
 
@@ -1443,8 +1843,11 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     private async Task ToggleLeftPanelAsync()
     {
         if (Config == null || _configurationSession == null) return;
-        Config.MainLayout.LeftPanelCollapsed = !Config.MainLayout.LeftPanelCollapsed;
-        _logger.Information("MainWindow toggled left panel: Collapsed={Value}", Config.MainLayout.LeftPanelCollapsed);
+        if (IsPeripatosMode)
+            Config.MainLayout.PeripatosLeftPanelCollapsed = !Config.MainLayout.PeripatosLeftPanelCollapsed;
+        else
+            Config.MainLayout.LeftPanelCollapsed = !Config.MainLayout.LeftPanelCollapsed;
+        _logger.Information("MainWindow toggled left panel ({Mode}): Collapsed={Value}", ActiveAppMode, IsLeftPanelCollapsed);
         await _configurationSession.SaveNowAsync();
     }
 
@@ -1455,8 +1858,11 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         if (IsRightPanelExpanded)
             IsRightPanelExpanded = false;
         // 通知由 OnMainLayoutPropertyChanged 统一抛出，这里只改值和落盘。
-        Config.MainLayout.RightPanelCollapsed = !Config.MainLayout.RightPanelCollapsed;
-        _logger.Information("MainWindow toggled right panel: Collapsed={Value}", Config.MainLayout.RightPanelCollapsed);
+        if (IsPeripatosMode)
+            Config.MainLayout.PeripatosRightPanelCollapsed = !Config.MainLayout.PeripatosRightPanelCollapsed;
+        else
+            Config.MainLayout.RightPanelCollapsed = !Config.MainLayout.RightPanelCollapsed;
+        _logger.Information("MainWindow toggled right panel ({Mode}): Collapsed={Value}", ActiveAppMode, IsRightPanelCollapsed);
         await _configurationSession.SaveNowAsync();
     }
 
@@ -1479,9 +1885,12 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     /// </summary>
     private async Task ExpandRightPanelAsync(string reason)
     {
-        if (Config == null || _configurationSession == null || !Config.MainLayout.RightPanelCollapsed) return;
-        Config.MainLayout.RightPanelCollapsed = false;
-        _logger.Information("MainWindow auto-expanded right panel: Reason={Reason}", reason);
+        if (Config == null || _configurationSession == null || !IsRightPanelCollapsed) return;
+        if (IsPeripatosMode)
+            Config.MainLayout.PeripatosRightPanelCollapsed = false;
+        else
+            Config.MainLayout.RightPanelCollapsed = false;
+        _logger.Information("MainWindow auto-expanded right panel ({Mode}): Reason={Reason}", ActiveAppMode, reason);
         await _configurationSession.SaveNowAsync();
     }
 
@@ -1561,14 +1970,35 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         var fork = ConversationSessionItemViewModel.ToHistoryItem(snapshot);
         await _conversationStore.SaveAsync(fork);
 
-        // 4. 新分支会话（不修改父会话任何状态）。
+        // 4. 新分支会话（不修改父会话任何状态，严格继承源会话模式）。
+        if (source.SessionMode == AppMode.Peripatos)
+        {
+            var peripatosChat = CreateChatSession(workspace: null, sessionMode: AppMode.Peripatos);
+            peripatosChat.RestorePersistedConversation(fork);
+            peripatosChat.MarkPersistenceMetadataChanged();
+            var peripatosFork = new ConversationSessionItemViewModel(peripatosChat, null, _conversationStore, fork.Id, _localizationService, AppMode.Peripatos)
+            {
+                Title = fork.Summary,
+                UpdatedAt = fork.UpdatedAt,
+                ForkedFromConversationId = fork.ForkedFromConversationId,
+                ForkedFromHistoryId = fork.ForkedFromHistoryId,
+                ForkDepth = source.ForkDepth + 1
+            };
+            peripatosFork.DisableSilentTitleGeneration();
+            WireSession(peripatosFork);
+            var peripatosIndex = PeripatosConversations.IndexOf(source);
+            PeripatosConversations.Insert(peripatosIndex < 0 ? 0 : peripatosIndex + 1, peripatosFork);
+            SelectedConversation = peripatosFork;
+            return;
+        }
+
         var group = ConversationGroups.First(candidate => candidate.Conversations.Contains(source));
-        var chat = CreateChatSession(group.Workspace);
+        var chat = CreateChatSession(group.Workspace, sessionMode: AppMode.Ergasterion);
         chat.RestorePersistedConversation(fork);
         chat.MarkPersistenceMetadataChanged();
 
         // 5. 插入源下方并选中。
-        var session = new ConversationSessionItemViewModel(chat, group.Workspace, _conversationStore, fork.Id, _localizationService)
+        var session = new ConversationSessionItemViewModel(chat, group.Workspace, _conversationStore, fork.Id, _localizationService, AppMode.Ergasterion)
         {
             Title = fork.Summary,
             UpdatedAt = fork.UpdatedAt,
@@ -1611,8 +2041,31 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         await _conversationStore.SaveAsync(fork);
 
         // 4. 新分支会话。
+        if (source.SessionMode == AppMode.Peripatos)
+        {
+            var peripatosChat = CreateChatSession(workspace: null, sessionMode: AppMode.Peripatos);
+            peripatosChat.RestorePersistedConversation(fork);
+            peripatosChat.InputText = message.Content ?? string.Empty;
+            peripatosChat.RestoreAttachmentsToPending(pendingClones, deleteOverflowFiles: false);
+            peripatosChat.MarkPersistenceMetadataChanged();
+            var peripatosFork = new ConversationSessionItemViewModel(peripatosChat, null, _conversationStore, fork.Id, _localizationService, AppMode.Peripatos)
+            {
+                Title = fork.Summary,
+                UpdatedAt = fork.UpdatedAt,
+                ForkedFromConversationId = fork.ForkedFromConversationId,
+                ForkedFromHistoryId = fork.ForkedFromHistoryId,
+                ForkDepth = source.ForkDepth + 1
+            };
+            peripatosFork.DisableSilentTitleGeneration();
+            WireSession(peripatosFork);
+            var peripatosIndex = PeripatosConversations.IndexOf(source);
+            PeripatosConversations.Insert(peripatosIndex < 0 ? 0 : peripatosIndex + 1, peripatosFork);
+            SelectedConversation = peripatosFork;
+            return;
+        }
+
         var group = ConversationGroups.First(candidate => candidate.Conversations.Contains(source));
-        var chat = CreateChatSession(group.Workspace);
+        var chat = CreateChatSession(group.Workspace, sessionMode: AppMode.Ergasterion);
         chat.RestorePersistedConversation(fork);
 
         // 5. 回填 fork 点：内容进输入框、附件克隆挂回待发送列表。
@@ -1626,7 +2079,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         chat.MarkPersistenceMetadataChanged();
 
         // 7. 插入源下方并选中。
-        var session = new ConversationSessionItemViewModel(chat, group.Workspace, _conversationStore, fork.Id, _localizationService)
+        var session = new ConversationSessionItemViewModel(chat, group.Workspace, _conversationStore, fork.Id, _localizationService, AppMode.Ergasterion)
         {
             Title = fork.Summary,
             UpdatedAt = fork.UpdatedAt,
@@ -1653,6 +2106,11 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         session.MessageForkRequested += (_, e) => RunSessionCommand(ForkFromMessageAsync(session, e.Message), nameof(ForkFromMessageAsync), session);
         session.NewConversationRequested += (_, _) =>
         {
+            if (session.SessionMode == AppMode.Peripatos)
+            {
+                CreatePeripatosConversation();
+                return;
+            }
             var group = ConversationGroups.FirstOrDefault(candidate => candidate.Conversations.Contains(session))
                 ?? GlobalConversationGroup
                 ?? ConversationGroups.FirstOrDefault();
@@ -1834,8 +2292,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
 
     private void RefreshPinnedConversations()
     {
-        var pinned = ConversationGroups
-            .SelectMany(group => group.Conversations)
+        var pinned = ActiveModeConversations
             .Where(session => session.IsPinned)
             .OrderByDescending(session => session.UpdatedAt)
             .ToList();
@@ -1956,7 +2413,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     {
         var approvalsByConversation = _approvalQueue?.Pending.ToLookup(item => item.ConversationId);
         var clarificationsByConversation = _clarificationQueue?.Pending.ToLookup(item => item.ConversationId);
-        foreach (var session in ConversationGroups.SelectMany(group => group.Conversations))
+        foreach (var session in AllConversations)
         {
             var pendingApprovals = approvalsByConversation?[session.ConversationId];
             session.IsWaitingForApproval = pendingApprovals?.Any() == true;
@@ -2019,12 +2476,14 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         if (_logService != null)
             _logService.LogsChanged -= OnLogsChanged;
 
-        foreach (var session in ConversationGroups
-                     .SelectMany(group => group.Conversations)
-                     .Distinct())
+        ModePortal.ModeEntering -= OnModePortalEntering;
+        ModePortal.ModeEntered -= OnModePortalEntered;
+
+        foreach (var session in AllConversations.Distinct())
         {
             session.Dispose();
         }
+        DisposePeripatosConversations();
         DisposeConversationGroups();
         PinnedConversations.Clear();
         KnowledgeBaseViewModel.Dispose();
@@ -2032,6 +2491,12 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         LogsViewModel.Dispose();
         TerminalPanelViewModel.AllTerminalsClosed -= OnAllTerminalsClosed;
         TerminalPanelViewModel.Dispose();
+    }
+
+    private void DisposePeripatosConversations()
+    {
+        foreach (var session in PeripatosConversations) session.Dispose();
+        PeripatosConversations.Clear();
     }
 
     private void DisposeConversationGroups()

@@ -369,6 +369,41 @@
         <Style Selector="Button.modal-approval-pill:pressed">
             <Setter Property="Background" Value="{DynamicResource History.PendingCardSelectedBackground}"/>
         </Style>
+
+        <!-- 双模式分段直切器（Peripatos 漫游 × Ergasterion 工坊） -->
+        <Style Selector="Border.mode-switcher">
+            <Setter Property="Background" Value="{DynamicResource SemiGrey0}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.PanelBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="Padding" Value="2"/>
+        </Style>
+        <Style Selector="Button.mode-segment">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Padding" Value="8,5"/>
+            <Setter Property="MinHeight" Value="28"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Caption}"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.TextSecondary}"/>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.16" Easing="CubicEaseOut"/>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.mode-segment:pointerover">
+            <Setter Property="Background" Value="{DynamicResource App.HoverOverlay}"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.TextPrimary}"/>
+        </Style>
+        <Style Selector="Button.mode-segment.active">
+            <Setter Property="Background" Value="{DynamicResource App.SelectedBackground}"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.TextPrimary}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
     </Window.Styles>
 
     <!-- 窗体四角 5px 圆角根裁剪框（Normal=5px, Maximized/FullScreen=0px，由 WindowCornerRounding 同步） -->
@@ -455,39 +490,75 @@
                                 </Panel>
                             </Border>
 
-                            <Grid Grid.Row="1" Margin="10" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="7" RowSpacing="7">
-                                <Button Classes="launcher" Command="{Binding OpenProviderModelsCommand}">
-                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                        <PathIcon Data="{StaticResource AthenaIconModelProvider}" Width="16" Height="16" Foreground="{DynamicResource App.IconAccentForeground}"/>
-                                        <TextBlock Text="{loc:Loc MainWindow.Launcher.Providers}"/>
-                                    </StackPanel>
-                                </Button>
-                                <Button Grid.Column="1" Classes="launcher" Command="{Binding OpenKnowledgeBaseCommand}">
-                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                        <PathIcon Data="{StaticResource AthenaIconKnowledgeBase}" Width="16" Height="16" Foreground="{DynamicResource App.IconAccentForeground}"/>
-                                        <TextBlock Text="{loc:Loc MainWindow.Launcher.KnowledgeBase}"/>
-                                    </StackPanel>
-                                </Button>
-                                <Button Grid.Row="1" Classes="launcher" Command="{Binding OpenTasksCommand}">
-                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                        <PathIcon Data="{StaticResource AthenaIconScheduledMessages}" Width="16" Height="16" Foreground="{DynamicResource App.IconAccentForeground}"/>
-                                        <TextBlock Text="{loc:Loc MainWindow.Launcher.Tasks}"/>
-                                    </StackPanel>
-                                </Button>
-                                <Button Grid.Row="1" Grid.Column="1" Classes="launcher" Command="{Binding OpenSkillsConnectorsCommand}">
-                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                        <PathIcon Data="{StaticResource AthenaIconSkillsConnectors}" Width="16" Height="16" Foreground="{DynamicResource App.IconAccentForeground}"/>
-                                        <TextBlock Text="{loc:Loc MainWindow.Launcher.Skills}"/>
-                                    </StackPanel>
-                                </Button>
-                            </Grid>
+                            <StackPanel Grid.Row="1" Margin="10,8,10,10" Spacing="8">
+                                <!-- Peripatos（漫游）× Ergasterion（工坊）直切分段开关（不播门廊动画） -->
+                                <Border x:Name="AppModeSwitcher" Classes="mode-switcher">
+                                    <Grid ColumnDefinitions="*,*" ColumnSpacing="2">
+                                        <Button x:Name="SwitchToPeripatosButton"
+                                                Grid.Column="0"
+                                                Classes="mode-segment"
+                                                Classes.active="{Binding IsPeripatosMode}"
+                                                Command="{Binding SwitchToPeripatosCommand}"
+                                                ToolTip.Tip="{loc:Loc AppMode.Peripatos.Tooltip}"
+                                                AutomationProperties.Name="Peripatos">
+                                            <TextBlock Text="{loc:Loc AppMode.Peripatos}" TextTrimming="CharacterEllipsis"/>
+                                        </Button>
+                                        <Button x:Name="SwitchToErgasterionButton"
+                                                Grid.Column="1"
+                                                Classes="mode-segment"
+                                                Classes.active="{Binding IsErgasterionMode}"
+                                                Command="{Binding SwitchToErgasterionCommand}"
+                                                ToolTip.Tip="{loc:Loc AppMode.Ergasterion.Tooltip}"
+                                                AutomationProperties.Name="Ergasterion">
+                                            <TextBlock Text="{loc:Loc AppMode.Ergasterion}" TextTrimming="CharacterEllipsis"/>
+                                        </Button>
+                                    </Grid>
+                                </Border>
+
+                                <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="7" RowSpacing="7">
+                                    <Button Classes="launcher" Command="{Binding OpenProviderModelsCommand}">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <PathIcon Data="{StaticResource AthenaIconModelProvider}" Width="16" Height="16" Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                            <TextBlock Text="{loc:Loc MainWindow.Launcher.Providers}"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Grid.Column="1" Classes="launcher" Command="{Binding OpenKnowledgeBaseCommand}">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <PathIcon Data="{StaticResource AthenaIconKnowledgeBase}" Width="16" Height="16" Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                            <TextBlock Text="{loc:Loc MainWindow.Launcher.KnowledgeBase}"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Grid.Row="1" Classes="launcher" Command="{Binding OpenTasksCommand}">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <PathIcon Data="{StaticResource AthenaIconScheduledMessages}" Width="16" Height="16" Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                            <TextBlock Text="{loc:Loc MainWindow.Launcher.Tasks}"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Grid.Row="1" Grid.Column="1" Classes="launcher" Command="{Binding OpenSkillsConnectorsCommand}">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <PathIcon Data="{StaticResource AthenaIconSkillsConnectors}" Width="16" Height="16" Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                            <TextBlock Text="{loc:Loc MainWindow.Launcher.Skills}"/>
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+                            </StackPanel>
 
                             <Grid Grid.Row="2" Margin="10,0,10,7" ColumnDefinitions="*,Auto" ColumnSpacing="6">
                                 <TextBox x:Name="WorkspaceSearchBox"
                                          PlaceholderText="{loc:Loc MainWindow.Search.Placeholder}"
                                          Text="{Binding ConversationSearchText}"/>
-                                <Button x:Name="AddWorkspaceButton" Grid.Column="1" Classes="icon-plain" ToolTip.Tip="{loc:Loc MainWindow.Tip.AddWorkspace}" Command="{Binding AddWorkspaceCommand}">
+                                <Button x:Name="AddWorkspaceButton" Grid.Column="1" Classes="icon-plain"
+                                        IsVisible="{Binding IsErgasterionMode}"
+                                        ToolTip.Tip="{loc:Loc MainWindow.Tip.AddWorkspace}"
+                                        Command="{Binding AddWorkspaceCommand}">
                                     <PathIcon Data="{StaticResource AthenaIconWorkspaceAdd}" Width="16" Height="16"
+                                              Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                </Button>
+                                <Button x:Name="PeripatosQuickNewChatButton" Grid.Column="1" Classes="icon-plain"
+                                        IsVisible="{Binding IsPeripatosMode}"
+                                        ToolTip.Tip="{loc:Loc AppMode.Peripatos.NewChat}"
+                                        Command="{Binding CreatePeripatosConversationCommand}">
+                                    <PathIcon Data="{StaticResource AthenaIconConversationAdd}" Width="16" Height="16"
                                               Foreground="{DynamicResource App.IconAccentForeground}"/>
                                 </Button>
                             </Grid>
@@ -505,7 +576,29 @@
                             </StackPanel>
 
                             <ScrollViewer Grid.Row="4" Margin="6,0">
-                                <ItemsControl ItemsSource="{Binding ConversationGroups}">
+                                <Panel>
+                                    <!-- 漫游模式（Peripatos）：纯净扁平时间轴会话列表 -->
+                                    <StackPanel x:Name="PeripatosTimelineSection"
+                                                IsVisible="{Binding IsPeripatosMode}"
+                                                Spacing="2">
+                                        <TextBlock Foreground="{DynamicResource App.TextMuted}"
+                                                   Text="{loc:Loc AppMode.Peripatos.SectionTitle}"
+                                                   FontSize="{DynamicResource App.FontSize.Caption}"
+                                                   FontWeight="SemiBold"
+                                                   Margin="8,2,0,3"/>
+                                        <ItemsControl x:Name="PeripatosConversationsList"
+                                                      ItemsSource="{Binding PeripatosConversations}"
+                                                      ItemTemplate="{StaticResource ConversationSessionItemTemplate}">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                        </ItemsControl>
+                                    </StackPanel>
+
+                                    <!-- 工坊模式（Ergasterion）：工作区分组会话树 -->
+                                    <ItemsControl x:Name="ErgasterionConversationGroups"
+                                                  IsVisible="{Binding IsErgasterionMode}"
+                                                  ItemsSource="{Binding ConversationGroups}">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate x:DataType="vm:WorkspaceConversationGroupViewModel">
                                             <StackPanel Classes="nav-group" IsVisible="{Binding IsSearchMatch}" Margin="0,0,0,1">
@@ -599,17 +692,28 @@
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
+                                </Panel>
                             </ScrollViewer>
 
-                            <!-- 左栏底栏：全局对话、主题、Computer Use、设置 -->
+                            <!-- 左栏底栏：新建对话、主题、Computer Use、设置 -->
                             <Border Grid.Row="5" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource App.PanelBorderBrush}">
                                 <Grid Margin="10,7" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="4">
-                                    <Button x:Name="GlobalConversationButton" HorizontalAlignment="Stretch"
+                                    <Button x:Name="GlobalConversationButton" Grid.Column="0" HorizontalAlignment="Stretch"
+                                            IsVisible="{Binding IsErgasterionMode}"
                                             Command="{Binding CreateConversationCommand}" CommandParameter="{Binding GlobalConversationGroup}">
                                         <StackPanel Orientation="Horizontal" Spacing="7">
                                             <PathIcon Data="{StaticResource AthenaIconConversationAdd}" Width="16" Height="16"
                                                       Foreground="{DynamicResource App.IconAccentForeground}"/>
                                             <TextBlock Text="{loc:Loc MainWindow.Launcher.GlobalChat}"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="NewPeripatosConversationButton" Grid.Column="0" HorizontalAlignment="Stretch"
+                                            IsVisible="{Binding IsPeripatosMode}"
+                                            Command="{Binding CreatePeripatosConversationCommand}">
+                                        <StackPanel Orientation="Horizontal" Spacing="7">
+                                            <PathIcon Data="{StaticResource AthenaIconConversationAdd}" Width="16" Height="16"
+                                                      Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                            <TextBlock Text="{loc:Loc AppMode.Peripatos.NewChat}"/>
                                         </StackPanel>
                                     </Button>
                                     <Button x:Name="ThemeToggleButton"
@@ -996,6 +1100,17 @@
                            IsHitTestVisible="False"/>
             </Border>
 
+            <!-- 双模式初次启动选择门廊（Peripatos × Ergasterion，覆盖主界面且低于右上系统窗控） -->
+            <Panel x:Name="ModePortalHost"
+                   Grid.Row="0"
+                   Grid.RowSpan="2"
+                   ZIndex="208"
+                   IsVisible="{Binding IsModePortalVisible}">
+                <views:ModePortalOverlayView x:Name="ModePortalOverlay"
+                                             DataContext="{Binding ModePortal}"
+                                             IsVisible="{Binding #ModePortalHost.IsVisible}"/>
+            </Panel>
+
             <!-- 窗口最右上角固定锚点：放大/还原 + 右侧收起/展开 + 竖直居中的最小化/最大化/关闭按钮（零坐标漂移、不被模态模糊） -->
             <StackPanel x:Name="TopRightChromeCluster"
                         Grid.Row="0"
@@ -1037,12 +1152,12 @@
                     </Button>
                 </StackPanel>
 
-                <!-- 右侧工作区控制（仅主对话页显示；右侧显示时始终呈现放大按钮） -->
+                <!-- 右侧工作区控制（仅主对话页且未开启门廊时显示；右侧显示时始终呈现放大按钮） -->
                 <StackPanel x:Name="RightPaneChromeButtons"
                             Orientation="Horizontal"
                             Spacing="2"
                             VerticalAlignment="Center"
-                            IsVisible="{Binding IsConversationPageActive}">
+                            IsVisible="{Binding ShowTopRightChatControls}">
                     <Button x:Name="RightPanelExpandButton"
                             Classes="titlebar-action-btn titlebar-interactive"
                             IsVisible="{Binding ShowRightExpandButton}"
@@ -1071,7 +1186,7 @@
                         Margin="4,0"
                         VerticalAlignment="Center"
                         Background="{DynamicResource App.TitleBarBorderBrush}"
-                        IsVisible="{Binding IsConversationPageActive}"
+                        IsVisible="{Binding ShowTopRightChatControls}"
                         IsHitTestVisible="False"/>
 
                 <!-- Windows & Linux 窗口按钮（macOS 隐藏，保留原生左上红绿灯） -->

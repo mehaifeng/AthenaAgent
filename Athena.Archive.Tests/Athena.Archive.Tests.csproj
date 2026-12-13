@@ -248,5 +248,17 @@
     <Compile Include="../Services/Composer/*.cs" Link="Source/Services/Composer/%(Filename)%(Extension)" />
     <Compile Include="../Services/SessionArtifactExtractor.cs" Link="Source/Services/SessionArtifactExtractor.cs" />
     <Compile Include="../ViewModels/PendingPromptQueueViewModel.cs" Link="Source/ViewModels/PendingPromptQueueViewModel.cs" />
+    <!-- 双模式（Peripatos × Ergasterion）纯模型与服务层 -->
+    <Compile Include="../Models/AppMode.cs" Link="Source/Models/AppMode.cs" />
+    <Compile Include="../Models/AppPalettes.cs" Link="Source/Models/AppPalettes.cs" />
+    <Compile Include="../Models/ConversationReflectionModels.cs" Link="Source/Models/ConversationReflectionModels.cs" />
+    <Compile Include="../Services/ModePortalGate.cs" Link="Source/Services/ModePortalGate.cs" />
+    <Compile Include="../Services/Interfaces/IUserProfileService.cs" Link="Source/Services/Interfaces/IUserProfileService.cs" />
+    <Compile Include="../Services/UserProfileService.cs" Link="Source/Services/UserProfileService.cs" />
+    <Compile Include="../Services/RuntimeSelfStateBuilder.cs" Link="Source/Services/RuntimeSelfStateBuilder.cs" />
+    <Compile Include="../Services/Functions/ConversationHistoryFunctions.cs" Link="Source/Services/Functions/ConversationHistoryFunctions.cs" />
+    <Compile Include="../Services/Interfaces/IConversationReflectionService.cs" Link="Source/Services/Interfaces/IConversationReflectionService.cs" />
+    <Compile Include="../Services/ConversationReflectionRunner.cs" Link="Source/Services/ConversationReflectionRunner.cs" />
+    <Compile Include="../Services/ConversationReflectionService.cs" Link="Source/Services/ConversationReflectionService.cs" />
   </ItemGroup>
 </Project>

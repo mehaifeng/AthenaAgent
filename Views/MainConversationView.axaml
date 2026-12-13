@@ -1136,10 +1136,12 @@
                     </Border>
                 </StackPanel>
 
-                <!-- 已挂载的模式/技能/上下文引用芯片条与命令反馈 -->
-                <views:ComposerChipBarView x:Name="ComposerChipBar"
-                                           Grid.Row="3"
-                                           DataContext="{Binding ComposerCommands}"/>
+                <!-- 会话动态挂载条 + 模式/技能/上下文引用芯片条与命令反馈 -->
+                <StackPanel Grid.Row="3" Spacing="0">
+                    <views:SessionMountBarView x:Name="SessionMountBar"/>
+                    <views:ComposerChipBarView x:Name="ComposerChipBar"
+                                               DataContext="{Binding ComposerCommands}"/>
+                </StackPanel>
 
                 <!-- 文本输入：无边框，融入外层卡片 -->
                 <TextBox x:Name="MessageInputTextBox"

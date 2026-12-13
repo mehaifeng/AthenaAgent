@@ -10,6 +10,8 @@ public interface ISkillCatalogService
 
     SkillCatalogSnapshot GetSnapshot(string? workspaceDirectory = null, bool forceRefresh = false);
 
+    SkillCatalogSnapshot GetSnapshotForDirectories(IReadOnlyList<string>? scopeDirectories, bool forceRefresh = false);
+
     Task<SkillDescriptor?> FindEffectiveSkillAsync(string name, string? workspaceId);
 
     Task<SkillActivationResult?> ActivateAsync(string name, string? workspaceId);
@@ -20,8 +22,20 @@ public interface ISkillCatalogService
 
     Task<SkillImportValidationResult> ImportAsync(string sourcePath, bool isArchive);
 
+    Task<SkillAuthoringResult> CreateOrUpdateSkillAsync(
+        string name,
+        string description,
+        string instructions,
+        string? compatibility = null,
+        bool overwrite = false);
+
     Task<bool> DeleteSkillAsync(SkillDescriptor skill);
 }
+
+public sealed record SkillAuthoringResult(
+    bool Success,
+    string Message,
+    SkillDescriptor? Skill = null);
 
 public sealed record SkillActivationResult(
     SkillDescriptor Skill,

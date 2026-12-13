@@ -267,6 +267,11 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "side-chat")
     SideChatHeadlessTests.Run();
     Environment.Exit(0);
 }
+if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "dual-mode")
+{
+    DualModePortalHeadlessTests.Run();
+    Environment.Exit(0);
+}
 if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "computer-use")
 {
     TestComputerUseToolPolicy();
@@ -422,6 +427,7 @@ TestConversationSwitchScrollsToBottom();
 TestRightPanelAutoExpand();
 TestRightPaneArtifactsAndReviewInlineDiff();
 SideChatHeadlessTests.Run();
+DualModePortalHeadlessTests.Run();
 GtkWebViewFocusBridgeTests.Run();
 TestGameModeSwitchAndFailures();
 TestGameModeCityLifecycle();

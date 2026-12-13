@@ -34,6 +34,8 @@ public static class ComposerBuiltInCommands
     public const string EffortId = "effort";
     public const string ApprovalId = "approval";
     public const string InspectorId = "inspector";
+    public const string MountId = "mount";
+    public const string UnmountId = "unmount";
 
     public static IReadOnlyList<BuiltInCommandDefinition> All { get; } =
     [
@@ -77,6 +79,14 @@ public static class ComposerBuiltInCommands
             InspectorId, "/inspector", ["context"], ComposerSuggestionCategory.Command, "[overview|summary|compact|raw]",
             "Composer.Command.Inspector.Desc", "打开当前会话上下文检查器",
             "AthenaIconContextInspector", AllowWhileSending: true, AllowInGameMode: false, IsTurnMode: false),
+        new(
+            MountId, "/mount", ["cd"], ComposerSuggestionCategory.Command, "<本地目录路径>",
+            "Composer.Command.Mount.Desc", "动态追加一个本地目录到当前会话上下文（支持 ~/ 相对主目录）",
+            "AthenaIconWorkspaceAdd", AllowWhileSending: true, AllowInGameMode: false, IsTurnMode: false),
+        new(
+            UnmountId, "/unmount", [], ComposerSuggestionCategory.Command, "[目录名或路径]",
+            "Composer.Command.Unmount.Desc", "卸载当前会话的动态挂载目录（留空则清空全部挂载）",
+            "AthenaIconRemove", AllowWhileSending: true, AllowInGameMode: false, IsTurnMode: false),
     ];
 
     public static BuiltInCommandDefinition? FindByToken(string token)

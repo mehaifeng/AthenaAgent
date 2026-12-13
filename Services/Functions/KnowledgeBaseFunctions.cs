@@ -1,3 +1,4 @@
+using Athena.UI.Models;
 using Athena.UI.Services.Interfaces;
 using Serilog;
 using System;
@@ -14,6 +15,7 @@ namespace Athena.UI.Services.Functions;
 public class KnowledgeBaseFunctions
 {
     private readonly IKnowledgeBaseService _knowledgeBase;
+    private readonly IConfigService? _configService;
     private readonly ILogger _logger;
 
     /// <summary>
@@ -24,9 +26,11 @@ public class KnowledgeBaseFunctions
 
     public KnowledgeBaseFunctions(
         IKnowledgeBaseService knowledgeBase,
-        ILogger logger)
+        ILogger logger,
+        IConfigService? configService = null)
     {
         _knowledgeBase = knowledgeBase;
+        _configService = configService;
         _logger = logger.ForContext<KnowledgeBaseFunctions>();
     }
 
@@ -34,10 +38,6 @@ public class KnowledgeBaseFunctions
     /// 创建知识文件。带路径查重 + 语义查重双重护栏：命中已有同类记录时拒绝新建、引导改用修改，
     /// 从根本上避免同类信息散落到多个不同文件。
     /// </summary>
-    /// <param name="filePath">相对路径，如 'user_preferences/coding_style.md'</param>
-    /// <param name="content">Markdown 格式的文件内容</param>
-    /// <param name="allowDuplicate">确认这是独立新主题、需绕过语义查重时置 true</param>
-    /// <returns>操作结果</returns>
     public async Task<FunctionResult> CreateKnowledgeFile(
         string filePath,
         string content,
@@ -47,13 +47,11 @@ public class KnowledgeBaseFunctions
         {
             if (string.IsNullOrWhiteSpace(filePath) || string.IsNullOrWhiteSpace(content))
                 return FunctionResult.FailureResult("filePath and non-empty content are required.");
-            // 确保文件扩展名
             if (!filePath.EndsWith(".md"))
             {
                 filePath += ".md";
             }
 
-            // 路径查重：同名文件已存在
             if (await _knowledgeBase.FileExistsAsync(filePath))
             {
                 return FunctionResult.FailureResult(
@@ -61,7 +59,6 @@ public class KnowledgeBaseFunctions
                     new { filePath, scope = "global" });
             }
 
-            // 语义查重护栏
             if (!allowDuplicate)
             {
                 var similar = await _knowledgeBase.FindSimilarFilesAsync(content, DuplicateGuardThreshold, 3);
@@ -96,23 +93,24 @@ public class KnowledgeBaseFunctions
     }
 
     /// <summary>
-    /// 搜索知识库（Embedding 可用时混合检索，否则使用本地 FTS/BM25）
+    /// 搜索知识库（Embedding 可用时混合检索，否则使用本地 FTS/BM25）。
+    /// Peripatos（漫游模式）下未显式传 maxResults 时自动采用更高全局记忆检索预算。
     /// </summary>
-    /// <param name="query">搜索关键词或自然语言问题</param>
-    /// <param name="maxResults">最大返回结果数，默认 3</param>
-    /// <returns>搜索结果</returns>
     public async Task<FunctionResult> SearchKnowledgeBase(
         string query,
-        int maxResults = 5)
+        int? maxResults = null)
     {
         var stopwatch = Stopwatch.StartNew();
         try
         {
             if (string.IsNullOrWhiteSpace(query))
                 return FunctionResult.FailureResult("query cannot be empty.");
-            if (maxResults is < 1 or > 20)
+            var effectiveMax = maxResults ?? (ToolApprovalContext.CurrentSessionMode == AppMode.Peripatos
+                ? Math.Clamp(_configService?.Load().PeripatosMemoryRecallMaxResults ?? 10, 1, 20)
+                : 5);
+            if (effectiveMax is < 1 or > 20)
                 return FunctionResult.FailureResult("maxResults must be between 1 and 20.");
-            var results = await _knowledgeBase.SearchAsync(query, maxResults);
+            var results = await _knowledgeBase.SearchAsync(query, effectiveMax);
             stopwatch.Stop();
 
             if (results.Count == 0)
@@ -129,7 +127,6 @@ public class KnowledgeBaseFunctions
                 matchCount = r.MatchCount,
                 snippet = r.Snippet,
                 retrievalMode = r.RetrievalMode,
-                // RRF 的绝对值不是概率或可信度；仅在混合检索时输出可解释的余弦相似度。
                 semanticSimilarity = r.RetrievalMode == "hybrid"
                     ? Math.Round(r.RelevanceScore, 2)
                     : (double?)null

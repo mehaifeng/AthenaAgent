@@ -1,0 +1,111 @@
+using Athena.UI.Controls;
+using Athena.UI.Models;
+using Athena.UI.ViewModels;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+
+namespace Athena.UI.Views;
+
+public partial class ModePortalOverlayView : UserControl
+{
+    private ModePortalCanvas? _canvas;
+
+    public ModePortalOverlayView()
+    {
+        InitializeComponent();
+        _canvas = this.FindControl<ModePortalCanvas>("PortalCanvas");
+        if (_canvas != null)
+        {
+            _canvas.TransitionStarted += OnCanvasTransitionStarted;
+            _canvas.TransitionCompleted += OnCanvasTransitionCompleted;
+        }
+
+        var hitGrid = this.FindControl<Grid>("PortalHitGrid");
+        if (hitGrid != null)
+        {
+            hitGrid.PointerMoved += OnHitGridPointerMoved;
+            hitGrid.PointerExited += OnHitGridPointerExited;
+        }
+
+        var leftZone = this.FindControl<Border>("PeripatosHitZone");
+        if (leftZone != null)
+        {
+            leftZone.PointerPressed += (_, e) => OnZonePressed(AppMode.Peripatos, e);
+        }
+
+        var rightZone = this.FindControl<Border>("ErgasterionHitZone");
+        if (rightZone != null)
+        {
+            rightZone.PointerPressed += (_, e) => OnZonePressed(AppMode.Ergasterion, e);
+        }
+
+        KeyDown += OnPortalKeyDown;
+    }
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == IsVisibleProperty)
+        {
+            _canvas?.SetActive(change.GetNewValue<bool>());
+        }
+    }
+
+    private void OnHitGridPointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (_canvas == null) return;
+        _canvas.UpdatePointer(e.GetPosition(_canvas));
+    }
+
+    private void OnHitGridPointerExited(object? sender, PointerEventArgs e)
+    {
+        _canvas?.ClearPointer();
+    }
+
+    private void OnZonePressed(AppMode mode, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        e.Handled = true;
+        if (_canvas == null) return;
+        _canvas.BeginSelection(mode, e.GetPosition(_canvas));
+    }
+
+    private void OnPortalKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (_canvas == null || DataContext is not ModePortalViewModel vm || vm.IsTransitioning) return;
+
+        if (e.Key == Key.Left)
+        {
+            _canvas.SetKeyboardPreview(AppMode.Peripatos);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Right)
+        {
+            _canvas.SetKeyboardPreview(AppMode.Ergasterion);
+            e.Handled = true;
+        }
+        else if (e.Key is Key.Enter or Key.Space)
+        {
+            var chosen = vm.HoveredMode ?? AppMode.Peripatos;
+            _canvas.BeginSelection(chosen);
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>无头测试直接选择并无等待完成门廊过渡。</summary>
+    internal void SelectModeImmediatelyForTest(AppMode mode)
+        => _canvas?.CompleteImmediately(mode);
+
+    private void OnCanvasTransitionStarted(object? sender, AppMode mode)
+    {
+        if (DataContext is ModePortalViewModel vm)
+            vm.NotifyTransitionStarted(mode);
+    }
+
+    private void OnCanvasTransitionCompleted(object? sender, AppMode mode)
+    {
+        if (DataContext is ModePortalViewModel vm)
+            vm.NotifyTransitionCompleted(mode);
+    }
+}

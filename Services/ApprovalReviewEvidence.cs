@@ -56,6 +56,10 @@ internal sealed class ApprovalReviewEvidence
             "manage_background_jobs" => "Lists, inspects, waits on, sends stdin to, or stops conversation background jobs.",
             "generate_image" => "Sends a generation request to the configured image service.",
             "create_new_memory" => "Creates a persistent entry in the local knowledge base.",
+            "create_or_update_skill" => "Creates or updates a reusable Agent Skill (SKILL.md) under AthenaData/Skills, which can guide future turns once activated.",
+            "list_conversations" => "Lists conversation history metadata across modes without side effects.",
+            "search_conversations" => "Searches conversation titles and messages across modes without side effects.",
+            "read_conversation" => "Reads a sanitized, paginated slice of a past conversation without side effects.",
             "create_document" or "edit_document" or "convert_document" or "create_spreadsheet" or "edit_spreadsheet"
                 or "convert_spreadsheet" or "modify_spreadsheet_structure" or "create_presentation" or "edit_presentation"
                 => "Writes an Office document at the requested output path.",
@@ -65,12 +69,20 @@ internal sealed class ApprovalReviewEvidence
         {
             ["user_requests"] = evidence.Text(ToolApprovalContext.CurrentDelegatedTask),
             ["workspace_directory"] = evidence.Text(ToolApprovalContext.CurrentWorkspaceDirectory),
+            ["session_mode"] = ToolApprovalContext.CurrentSessionMode.ToString(),
             ["process_directory"] = evidence.Text(Environment.CurrentDirectory),
             ["execution_mode"] = ToolApprovalContext.CurrentMode.ToString(),
             ["agent_instruction"] = evidence.Text(ToolApprovalContext.CurrentAgentInstruction),
             ["tool"] = evidence.Text(request.FunctionName),
             ["effect"] = evidence.Text(effect)
         };
+        var scopes = ToolApprovalContext.CurrentActiveScopeDirectories;
+        if (scopes.Count > 0)
+        {
+            var scopeArray = new JsonArray();
+            foreach (var dir in scopes) scopeArray.Add(evidence.Text(dir));
+            input["active_scope_directories"] = scopeArray;
+        }
         if (string.Equals(request.FunctionName, "execute_terminal_command", StringComparison.OrdinalIgnoreCase)
             && !string.IsNullOrWhiteSpace(ToolApprovalContext.CurrentShellWorkingDirectory))
         {

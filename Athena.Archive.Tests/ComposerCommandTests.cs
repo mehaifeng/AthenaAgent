@@ -404,6 +404,7 @@ partial class Program
 
         public string ApplicationSkillsDirectory => Path.GetTempPath();
         public SkillCatalogSnapshot GetSnapshot(string? workspaceDirectory = null, bool forceRefresh = false) => new(_skills);
+        public SkillCatalogSnapshot GetSnapshotForDirectories(IReadOnlyList<string>? scopeDirectories, bool forceRefresh = false) => new(_skills);
         public Task<SkillDescriptor?> FindEffectiveSkillAsync(string name, string? workspaceId)
             => Task.FromResult(_skills.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase)));
         public Task<SkillActivationResult?> ActivateAsync(string name, string? workspaceId)
@@ -414,6 +415,8 @@ partial class Program
             => Task.FromResult(new SkillImportValidationResult(false, "stub"));
         public Task<SkillImportValidationResult> ImportAsync(string sourcePath, bool isArchive)
             => Task.FromResult(new SkillImportValidationResult(false, "stub"));
+        public Task<SkillAuthoringResult> CreateOrUpdateSkillAsync(string name, string description, string instructions, string? compatibility = null, bool overwrite = false)
+            => Task.FromResult(new SkillAuthoringResult(false, "stub"));
         public Task<bool> DeleteSkillAsync(SkillDescriptor skill) => Task.FromResult(false);
     }
 

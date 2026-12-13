@@ -1,8 +1,32 @@
 using Athena.UI.Models;
+using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Athena.UI.Services.Interfaces;
+
+/// <summary>跨模式只读会话归档目录项（用于漫游模式检索工具与后台反思例程）。</summary>
+public sealed record ConversationDirectorySummary(
+    string HistoryId,
+    string ConversationId,
+    AppMode SessionMode,
+    string? WorkspaceId,
+    string Title,
+    DateTime UpdatedAt,
+    bool IsPinned,
+    long Revision);
+
+/// <summary>跨模式只读会话检索命中片段。</summary>
+public sealed record ConversationSearchSnippet(
+    string HistoryId,
+    string ConversationId,
+    AppMode SessionMode,
+    string? WorkspaceId,
+    string Title,
+    DateTime UpdatedAt,
+    string MatchRole,
+    string Snippet);
 
 public interface IConversationArchiveStore
 {
@@ -17,6 +41,27 @@ public interface IConversationArchiveStore
     /// </summary>
     Task<long> SaveLatestAsync(ConversationHistoryItem item);
     Task DeleteAsync(string id);
+}
+
+/// <summary>只读跨模式会话查询接口（不触发任何写锁或完整 JSON 反序列化列表）。</summary>
+public interface IConversationArchiveReader
+{
+    Task<IReadOnlyList<ConversationDirectorySummary>> QueryDirectoryAsync(
+        AppMode? mode = null,
+        string? workspaceId = null,
+        string? keyword = null,
+        DateTimeOffset? sinceUtc = null,
+        int limit = 20,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<ConversationSearchSnippet>> SearchSnippetsAsync(
+        string query,
+        AppMode? mode = null,
+        string? workspaceId = null,
+        int limit = 10,
+        CancellationToken cancellationToken = default);
+
+    Task<ConversationHistoryItem?> LoadConversationAsync(string historyId, CancellationToken cancellationToken = default);
 }
 
 internal interface IConversationDirectory

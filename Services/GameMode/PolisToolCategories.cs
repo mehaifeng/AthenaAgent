@@ -76,6 +76,9 @@ public static class PolisToolCategories
         // 图书馆
         ["recall_from_memory"] = PolisActionCategory.Memory,
         ["create_new_memory"] = PolisActionCategory.Memory,
+        ["list_conversations"] = PolisActionCategory.Memory,
+        ["search_conversations"] = PolisActionCategory.Memory,
+        ["read_conversation"] = PolisActionCategory.Memory,
 
         // 黄金侍女
         ["dispatch_subagents"] = PolisActionCategory.SubAgents,
@@ -94,6 +97,7 @@ public static class PolisToolCategories
         ["generate_image"] = PolisActionCategory.Workshop,
         ["activate_skill"] = PolisActionCategory.Workshop,
         ["read_skill_resource"] = PolisActionCategory.Workshop,
+        ["create_or_update_skill"] = PolisActionCategory.Workshop,
         ["search_tools"] = PolisActionCategory.Workshop,
         ["get_tool_schema"] = PolisActionCategory.Workshop,
         ["invoke_tool"] = PolisActionCategory.Workshop,

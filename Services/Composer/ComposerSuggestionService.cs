@@ -27,7 +27,8 @@ public sealed record ComposerQueryContext(
     bool IsGameModeActive,
     bool IsEffortAvailable,
     IReadOnlyList<ComposerEffortOption> EffortOptions,
-    IReadOnlyList<ComposerApprovalOption> ApprovalOptions);
+    IReadOnlyList<ComposerApprovalOption> ApprovalOptions,
+    IReadOnlyList<string>? MountedDirectories = null);
 
 public sealed record ComposerSuggestionResult(
     ComposerTriggerMatch? Trigger,
@@ -439,14 +440,15 @@ public sealed class ComposerSuggestionService : IComposerSuggestionService
             : onlyFolders ? rawQuery[7..]
             : rawQuery;
 
-        var hasWorkspace = !string.IsNullOrWhiteSpace(context.WorkspaceDirectoryPath)
-            && Directory.Exists(context.WorkspaceDirectoryPath);
+        var scopeDirs = CollectScopeDirectories(context.WorkspaceDirectoryPath, context.MountedDirectories);
+        var hasScope = scopeDirs.Count > 0;
+        var primaryGitDir = scopeDirs.FirstOrDefault();
 
-        // 1) @diff（Git 变更快照）
-        if (!onlyKb && !onlyMcp && !onlyFiles && !onlyFolders && hasWorkspace)
+        // 1) @diff（Git 变更快照：工作区或首个已挂载 Git 目录）
+        if (!onlyKb && !onlyMcp && !onlyFiles && !onlyFolders && hasScope)
         {
             var diffScore = ComposerFuzzyMatcher.Score(effectiveQuery, "diff", "git", L("Composer.Mention.Diff.Desc", "附带当前工作区 Git 未提交变更摘要与差异"), ["git-diff", "changes"]);
-            if (diffScore >= 0 && await _workspaceIndex.IsGitRepositoryAsync(context.WorkspaceDirectoryPath, cancellationToken).ConfigureAwait(false))
+            if (diffScore >= 0 && await _workspaceIndex.IsGitRepositoryAsync(primaryGitDir, cancellationToken).ConfigureAwait(false))
             {
                 scored.Add((diffScore + 950, order++, new ComposerSuggestionItem(
                     Id: "at:diff",
@@ -459,10 +461,33 @@ public sealed class ComposerSuggestionService : IComposerSuggestionService
             }
         }
 
-        // 2) 工作区文件与目录
-        if (!onlyKb && !onlyMcp && hasWorkspace)
+        // 2) 本地绝对路径浏览（支持无工作区/漫游会话输入 @/ 或 @~/ 即时定位任意文件/目录）
+        var looksLikeLocalPath = !onlyKb && !onlyMcp && IsLocalPathPrefix(effectiveQuery);
+        if (looksLikeLocalPath)
         {
-            var entries = await _workspaceIndex.GetEntriesAsync(context.WorkspaceDirectoryPath, cancellationToken).ConfigureAwait(false);
+            var sensitive = SensitiveLocations.From(config.FileSystemPolicy, _configService.ConfigFilePath);
+            var localEntries = await _workspaceIndex.BrowseLocalPathAsync(effectiveQuery, sensitive, cancellationToken).ConfigureAwait(false);
+            foreach (var entry in localEntries)
+            {
+                if (onlyFiles && entry.IsDirectory) continue;
+                if (onlyFolders && !entry.IsDirectory) continue;
+                var kindBoost = entry.IsDirectory ? (onlyFolders ? 880 : 760) : 820;
+                scored.Add((kindBoost, order++, new ComposerSuggestionItem(
+                    Id: (entry.IsDirectory ? "at:folder:" : "at:file:") + entry.FullPath,
+                    Category: entry.IsDirectory ? ComposerSuggestionCategory.WorkspaceFolder : ComposerSuggestionCategory.WorkspaceFile,
+                    PrimaryText: "@" + entry.RelativePath + (entry.IsDirectory ? "/" : string.Empty),
+                    SecondaryText: entry.IsDirectory ? L("Composer.Mention.Folder", "目录") : FormatSize(entry.SizeBytes),
+                    Description: entry.FullPath,
+                    IconKey: entry.IsDirectory ? "AthenaIconWorkspace" : "AthenaIconOpenFile",
+                    TargetKey: entry.FullPath,
+                    ExtraPayload: entry.RelativePath)));
+            }
+        }
+
+        // 3) 工作区与已挂载目录联合索引
+        if (!onlyKb && !onlyMcp && hasScope && !looksLikeLocalPath)
+        {
+            var entries = await _workspaceIndex.GetEntriesForScopesAsync(scopeDirs, cancellationToken).ConfigureAwait(false);
             foreach (var entry in entries)
             {
                 if (onlyFiles && entry.IsDirectory) continue;
@@ -609,6 +634,31 @@ public sealed class ComposerSuggestionService : IComposerSuggestionService
     }
 
     private string L(string key, string fallback) => _localization.GetString(key, fallback);
+
+    private static IReadOnlyList<string> CollectScopeDirectories(string? workspaceDir, IReadOnlyList<string>? mountedDirs)
+    {
+        var list = new List<string>();
+        var seen = new HashSet<string>(OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(workspaceDir) && Directory.Exists(workspaceDir) && seen.Add(workspaceDir))
+            list.Add(workspaceDir);
+        if (mountedDirs != null)
+        {
+            foreach (var dir in mountedDirs)
+            {
+                if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir) && seen.Add(dir))
+                    list.Add(dir);
+            }
+        }
+        return list;
+    }
+
+    private static bool IsLocalPathPrefix(string query)
+    {
+        if (string.IsNullOrWhiteSpace(query)) return false;
+        var q = query.Trim();
+        if (q.StartsWith('/') || q.StartsWith("~/", StringComparison.Ordinal) || q == "~") return true;
+        return q.Length >= 3 && char.IsAsciiLetter(q[0]) && q[1] == ':' && (q[2] == '\\' || q[2] == '/');
+    }
 
     private static string FormatSize(long bytes)
     {

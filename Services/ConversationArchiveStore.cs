@@ -15,7 +15,7 @@ using System.Threading.Tasks;
 namespace Athena.UI.Services;
 
 /// <summary>SQLite 对话存储；消息 JSON 保留完整领域结构，索引字段独立列出。</summary>
-public sealed class ConversationArchiveStore : IConversationArchiveStore, IConversationDraftStore, IConversationDirectory, IDisposable
+public sealed class ConversationArchiveStore : IConversationArchiveStore, IConversationArchiveReader, IConversationDraftStore, IConversationDirectory, IDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -106,14 +106,14 @@ public sealed class ConversationArchiveStore : IConversationArchiveStore, IConve
         connection.Open();
         using var cmd = connection.CreateCommand();
         cmd.CommandText = $"""
-            CREATE INDEX IF NOT EXISTS ix_conversation_directory
-            ON conversations(updated_at DESC,id,conversation_id,workspace_id,parent_conversation_id,title,{DirectoryMetadata})
+            CREATE INDEX IF NOT EXISTS ix_conversation_directory_v2
+            ON conversations(updated_at DESC,id,conversation_id,workspace_id,parent_conversation_id,title,session_mode,{DirectoryMetadata})
             WHERE json_valid(payload)
             """;
         cmd.ExecuteNonQuery();
         cmd.CommandText = $"""
-            SELECT id,conversation_id,workspace_id,parent_conversation_id,title,updated_at,{DirectoryMetadata}
-            FROM conversations INDEXED BY ix_conversation_directory WHERE json_valid(payload) ORDER BY updated_at DESC
+            SELECT id,conversation_id,workspace_id,parent_conversation_id,title,updated_at,session_mode,{DirectoryMetadata}
+            FROM conversations INDEXED BY ix_conversation_directory_v2 WHERE json_valid(payload) ORDER BY updated_at DESC
             """;
         using var reader = cmd.ExecuteReader();
         var entries = new List<ArchivedConversation>();
@@ -122,15 +122,20 @@ public sealed class ConversationArchiveStore : IConversationArchiveStore, IConve
             var id = reader.GetString(0);
             try
             {
-                using var metadata = JsonDocument.Parse(reader.GetString(6));
+                var workspaceId = reader.IsDBNull(2) ? null : reader.GetString(2);
+                var rawMode = reader.IsDBNull(6) ? null : reader.GetString(6);
+                var sessionMode = AppModeExtensions.TryParseStorageValue(rawMode, out var parsedMode)
+                    ? parsedMode
+                    : AppModeExtensions.ResolveEffectiveSessionMode(null, workspaceId);
+                using var metadata = JsonDocument.Parse(reader.GetString(7));
                 var fields = metadata.RootElement;
                 var pinned = fields[0].ValueKind == JsonValueKind.True ||
                     fields[0].ValueKind == JsonValueKind.Number && fields[0].GetInt32() != 0;
-                entries.Add(new ArchivedConversation(id, reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2),
+                entries.Add(new ArchivedConversation(id, reader.GetString(1), workspaceId,
                     reader.GetString(4), reader.GetDateTime(5).ToLocalTime(), pinned, fields[1].GetString() ?? "idle",
                     reader.IsDBNull(3) ? null : reader.GetString(3), fields[2].GetString(), fields[3].GetString(), fields[4].GetString(),
                     () => ReadById(id) ?? throw new InvalidOperationException($"Conversation {id} is no longer available."))
-                    { OwnsReadMessages = true });
+                    { SessionMode = sessionMode, OwnsReadMessages = true });
             }
             catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException)
             {
@@ -280,8 +285,8 @@ public sealed class ConversationArchiveStore : IConversationArchiveStore, IConve
     {
         using var command = connection.CreateCommand();
         command.CommandText = """
-            INSERT INTO conversations (id, conversation_id, workspace_id, parent_conversation_id, title, created_at, updated_at, revision, payload_hash, payload)
-            VALUES ($id, $conversationId, $workspaceId, $parentId, $title, $createdAt, $updatedAt, $revision, $payloadHash, $payload)
+            INSERT INTO conversations (id, conversation_id, workspace_id, parent_conversation_id, title, created_at, updated_at, revision, payload_hash, session_mode, payload)
+            VALUES ($id, $conversationId, $workspaceId, $parentId, $title, $createdAt, $updatedAt, $revision, $payloadHash, $sessionMode, $payload)
             ON CONFLICT(id) DO UPDATE SET
                 conversation_id = excluded.conversation_id,
                 workspace_id = excluded.workspace_id,
@@ -290,6 +295,7 @@ public sealed class ConversationArchiveStore : IConversationArchiveStore, IConve
                 updated_at = excluded.updated_at,
                 revision = excluded.revision,
                 payload_hash = excluded.payload_hash,
+                session_mode = COALESCE(NULLIF(conversations.session_mode, ''), excluded.session_mode),
                 payload = excluded.payload
             WHERE excluded.revision > conversations.revision
             """;
@@ -302,6 +308,7 @@ public sealed class ConversationArchiveStore : IConversationArchiveStore, IConve
         command.Parameters.AddWithValue("$updatedAt", item.UpdatedAt.ToUniversalTime().ToString("O"));
         command.Parameters.AddWithValue("$revision", item.Revision);
         command.Parameters.AddWithValue("$payloadHash", payloadHash);
+        command.Parameters.AddWithValue("$sessionMode", item.EffectiveSessionMode.ToStorageValue());
         command.Parameters.AddWithValue("$payload", payload);
         return command.ExecuteNonQuery();
     }
@@ -460,6 +467,215 @@ public sealed class ConversationArchiveStore : IConversationArchiveStore, IConve
         command.ExecuteNonQuery();
         EnsureColumn(connection, "conversations", "revision", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumn(connection, "conversations", "payload_hash", "TEXT NULL");
+        EnsureColumn(connection, "conversations", "session_mode", "TEXT NULL");
+
+        // 老版本历史会话一次性回填：无工作区会话归入漫游（peripatos），绑定工作区会话归入工坊（ergasterion）。
+        using var backfill = connection.CreateCommand();
+        backfill.CommandText = """
+            UPDATE conversations
+            SET session_mode = CASE
+                WHEN workspace_id IS NULL OR trim(workspace_id) = '' THEN 'peripatos'
+                ELSE 'ergasterion'
+            END
+            WHERE session_mode IS NULL OR trim(session_mode) = '';
+            CREATE INDEX IF NOT EXISTS ix_conversations_mode_updated
+                ON conversations(session_mode, updated_at DESC);
+            """;
+        backfill.ExecuteNonQuery();
+    }
+
+    public Task<IReadOnlyList<ConversationDirectorySummary>> QueryDirectoryAsync(
+        AppMode? mode = null,
+        string? workspaceId = null,
+        string? keyword = null,
+        DateTimeOffset? sinceUtc = null,
+        int limit = 20,
+        CancellationToken cancellationToken = default)
+    {
+        var boundedLimit = Math.Clamp(limit, 1, 100);
+        return Task.Run<IReadOnlyList<ConversationDirectorySummary>>(() =>
+        {
+            var results = new List<ConversationDirectorySummary>(boundedLimit);
+            using var connection = new SqliteConnection(_connectionString);
+            connection.Open();
+            using var cmd = connection.CreateCommand();
+
+            var conditions = new List<string> { "json_valid(payload)" };
+            if (mode.HasValue)
+            {
+                conditions.Add("session_mode = $mode");
+                cmd.Parameters.AddWithValue("$mode", mode.Value.ToStorageValue());
+            }
+            if (!string.IsNullOrWhiteSpace(workspaceId))
+            {
+                conditions.Add("workspace_id = $workspaceId");
+                cmd.Parameters.AddWithValue("$workspaceId", workspaceId.Trim());
+            }
+            if (!string.IsNullOrWhiteSpace(keyword))
+            {
+                conditions.Add("title LIKE $keyword ESCAPE '\\'");
+                cmd.Parameters.AddWithValue("$keyword", $"%{EscapeLike(keyword.Trim())}%");
+            }
+            if (sinceUtc.HasValue)
+            {
+                conditions.Add("updated_at >= $sinceUtc");
+                cmd.Parameters.AddWithValue("$sinceUtc", sinceUtc.Value.UtcDateTime.ToString("O"));
+            }
+
+            cmd.CommandText = $"""
+                SELECT id, conversation_id, session_mode, workspace_id, title, updated_at,
+                       coalesce(json_extract(payload, '$.isPinned'), 0), revision
+                FROM conversations
+                WHERE {string.Join(" AND ", conditions)}
+                ORDER BY updated_at DESC
+                LIMIT $limit
+                """;
+            cmd.Parameters.AddWithValue("$limit", boundedLimit);
+
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var wsId = reader.IsDBNull(3) ? null : reader.GetString(3);
+                var rawMode = reader.IsDBNull(2) ? null : reader.GetString(2);
+                var effectiveMode = AppModeExtensions.TryParseStorageValue(rawMode, out var parsed)
+                    ? parsed
+                    : AppModeExtensions.ResolveEffectiveSessionMode(null, wsId);
+                var isPinned = !reader.IsDBNull(6) && reader.GetInt64(6) != 0;
+                results.Add(new ConversationDirectorySummary(
+                    HistoryId: reader.GetString(0),
+                    ConversationId: reader.GetString(1),
+                    SessionMode: effectiveMode,
+                    WorkspaceId: wsId,
+                    Title: reader.GetString(4),
+                    UpdatedAt: reader.GetDateTime(5).ToLocalTime(),
+                    IsPinned: isPinned,
+                    Revision: reader.IsDBNull(7) ? 0 : reader.GetInt64(7)));
+            }
+            return results;
+        }, cancellationToken);
+    }
+
+    public Task<IReadOnlyList<ConversationSearchSnippet>> SearchSnippetsAsync(
+        string query,
+        AppMode? mode = null,
+        string? workspaceId = null,
+        int limit = 10,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+            return Task.FromResult<IReadOnlyList<ConversationSearchSnippet>>(Array.Empty<ConversationSearchSnippet>());
+
+        var needle = query.Trim();
+        var boundedLimit = Math.Clamp(limit, 1, 30);
+
+        return Task.Run<IReadOnlyList<ConversationSearchSnippet>>(() =>
+        {
+            var results = new List<ConversationSearchSnippet>(boundedLimit);
+            using var connection = new SqliteConnection(_connectionString);
+            connection.Open();
+            using var cmd = connection.CreateCommand();
+
+            var conditions = new List<string> { "json_valid(payload)" };
+            if (mode.HasValue)
+            {
+                conditions.Add("session_mode = $mode");
+                cmd.Parameters.AddWithValue("$mode", mode.Value.ToStorageValue());
+            }
+            if (!string.IsNullOrWhiteSpace(workspaceId))
+            {
+                conditions.Add("workspace_id = $workspaceId");
+                cmd.Parameters.AddWithValue("$workspaceId", workspaceId.Trim());
+            }
+
+            cmd.CommandText = $"""
+                SELECT id, conversation_id, session_mode, workspace_id, title, updated_at, payload
+                FROM conversations
+                WHERE {string.Join(" AND ", conditions)}
+                ORDER BY updated_at DESC
+                LIMIT 250
+                """;
+
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read() && results.Count < boundedLimit)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var id = reader.GetString(0);
+                var convId = reader.GetString(1);
+                var rawMode = reader.IsDBNull(2) ? null : reader.GetString(2);
+                var wsId = reader.IsDBNull(3) ? null : reader.GetString(3);
+                var title = reader.GetString(4);
+                var updatedAt = reader.GetDateTime(5).ToLocalTime();
+                var effectiveMode = AppModeExtensions.TryParseStorageValue(rawMode, out var parsed)
+                    ? parsed
+                    : AppModeExtensions.ResolveEffectiveSessionMode(null, wsId);
+
+                if (title.Contains(needle, StringComparison.OrdinalIgnoreCase))
+                {
+                    results.Add(new ConversationSearchSnippet(id, convId, effectiveMode, wsId, title, updatedAt, "title", TruncateSnippet(title, needle, 240)));
+                    continue;
+                }
+
+                var payload = reader.GetString(6);
+                if (!payload.Contains(needle, StringComparison.OrdinalIgnoreCase)) continue;
+
+                try
+                {
+                    using var doc = JsonDocument.Parse(payload);
+                    if (doc.RootElement.TryGetProperty("contextSummary", out var summaryEl)
+                        && summaryEl.ValueKind == JsonValueKind.String
+                        && summaryEl.GetString() is { } summaryText
+                        && summaryText.Contains(needle, StringComparison.OrdinalIgnoreCase))
+                    {
+                        results.Add(new ConversationSearchSnippet(id, convId, effectiveMode, wsId, title, updatedAt, "summary", TruncateSnippet(summaryText, needle, 300)));
+                        continue;
+                    }
+
+                    if (!doc.RootElement.TryGetProperty("messages", out var msgs) || msgs.ValueKind != JsonValueKind.Array)
+                        continue;
+
+                    foreach (var msg in msgs.EnumerateArray())
+                    {
+                        var role = msg.TryGetProperty("role", out var rEl) && rEl.ValueKind == JsonValueKind.String ? rEl.GetString() ?? "" : "";
+                        if (string.Equals(role, "tool", StringComparison.OrdinalIgnoreCase)) continue;
+                        var content = msg.TryGetProperty("content", out var cEl) && cEl.ValueKind == JsonValueKind.String ? cEl.GetString() : null;
+                        if (!string.IsNullOrEmpty(content) && content.Contains(needle, StringComparison.OrdinalIgnoreCase))
+                        {
+                            results.Add(new ConversationSearchSnippet(id, convId, effectiveMode, wsId, title, updatedAt, role, TruncateSnippet(content, needle, 300)));
+                            break;
+                        }
+                    }
+                }
+                catch (JsonException)
+                {
+                    // Skip malformed record safely.
+                }
+            }
+
+            return results;
+        }, cancellationToken);
+    }
+
+    public Task<ConversationHistoryItem?> LoadConversationAsync(string historyId, CancellationToken cancellationToken = default)
+        => Task.Run(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return ReadById(historyId);
+        }, cancellationToken);
+
+    private static string EscapeLike(string value)
+        => value.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+
+    private static string TruncateSnippet(string text, string needle, int maxChars)
+    {
+        var compact = text.Replace("\r", " ").Replace("\n", " ").Trim();
+        if (compact.Length <= maxChars) return compact;
+        var idx = compact.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
+        if (idx < 0) return compact[..maxChars] + "…";
+        var start = Math.Max(0, idx - maxChars / 3);
+        var len = Math.Min(maxChars, compact.Length - start);
+        var slice = compact.Substring(start, len);
+        return (start > 0 ? "…" : "") + slice + (start + len < compact.Length ? "…" : "");
     }
 
     private static void EnsureColumn(SqliteConnection connection, string table, string column, string definition)

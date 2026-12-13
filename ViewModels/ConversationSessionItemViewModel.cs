@@ -51,21 +51,23 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
         WorkspaceProfile? workspace,
         IConversationArchiveStore? store,
         string? historyId = null,
-        ILocalizationService? localizationService = null)
-        : this(workspace, store, historyId, localizationService) => AttachChat(chat);
+        ILocalizationService? localizationService = null,
+        AppMode? sessionMode = null)
+        : this(workspace, store, historyId, localizationService, sessionMode ?? chat.SessionMode) => AttachChat(chat);
 
     internal ConversationSessionItemViewModel(ArchivedConversation history, Func<ConversationHistoryItem, MainConversationViewModel> restore,
         WorkspaceProfile? workspace, IConversationArchiveStore? store, ILocalizationService? localizationService)
-        : this(workspace, store, history.Id, localizationService)
+        : this(workspace, store, history.Id, localizationService, history.SessionMode)
     {
         _archive = history;
         _restore = restore;
     }
 
     private ConversationSessionItemViewModel(WorkspaceProfile? workspace, IConversationArchiveStore? store,
-        string? historyId, ILocalizationService? localizationService)
+        string? historyId, ILocalizationService? localizationService, AppMode sessionMode)
     {
         Workspace = workspace;
+        SessionMode = sessionMode;
         HistoryId = string.IsNullOrWhiteSpace(historyId) ? Guid.NewGuid().ToString() : historyId;
         _store = store;
         _localizationService = localizationService;
@@ -108,6 +110,7 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
     private void AttachChat(MainConversationViewModel chat)
     {
         _chat = chat;
+        chat.AssignSessionMode(SessionMode);
         chat.PropertyChanged += OnChatPropertyChanged;
         chat.Messages.CollectionChanged += OnMessagesChanged;
         chat.PersistenceStateChanged += OnPersistenceStateChanged;
@@ -155,6 +158,9 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
     }
 
     public WorkspaceProfile? Workspace { get; }
+
+    /// <summary>此会话所属应用模式（创建后严格不可互转）。</summary>
+    public AppMode SessionMode { get; }
 
     public string HistoryId { get; }
 
@@ -759,6 +765,11 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
             ClearedToolResultIds = snapshot.ClearedToolResultIds,
             TurnWireAppendices = snapshot.TurnWireAppendices,
             WorkspaceKnowledgeState = snapshot.WorkspaceKnowledgeState,
+            SessionMode = snapshot.SessionMode,
+            MountedContexts = snapshot.MountedContexts,
+            UserProfileState = snapshot.UserProfileState,
+            LastDeliveredMountDigest = snapshot.LastDeliveredMountDigest,
+            LastDeliveredRuntimeStateDigest = snapshot.LastDeliveredRuntimeStateDigest,
             Usage = snapshot.Usage,
             AutoCompactionFloorTokens = snapshot.AutoCompactionFloorTokens,
             PostCompactionMeasurePending = snapshot.PostCompactionMeasurePending,

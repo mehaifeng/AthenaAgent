@@ -81,6 +81,27 @@ public class ConversationHistoryItem
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public SessionWorkspaceKnowledgeState? WorkspaceKnowledgeState { get; set; }
 
+    /// <summary>会话所属模式（不可变）；null 表示老版本归档，按 <see cref="ResolveSessionMode"/> 归类。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public AppMode? SessionMode { get; set; }
+
+    [JsonIgnore]
+    public AppMode EffectiveSessionMode => AppModeExtensions.ResolveEffectiveSessionMode(SessionMode, WorkspaceId);
+
+    /// <summary>会话级动态挂载上下文集合；为空时不写出。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public List<SessionContextMount>? MountedContexts { get; set; }
+
+    /// <summary>漫游模式锁定的个人画像基线；null 时不写出。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public SessionUserProfileState? UserProfileState { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? LastDeliveredMountDigest { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? LastDeliveredRuntimeStateDigest { get; set; }
+
     /// <summary>
     /// 上次的用量显示状态（供应商回报的 usage）；重启后打开会话直接显示它。会话状态，不进 <c>ChatMessage</c>；
     /// null 表示从未收到过 usage，整个字段不写出。

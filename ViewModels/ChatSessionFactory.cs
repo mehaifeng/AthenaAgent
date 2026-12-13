@@ -46,6 +46,9 @@ public sealed class ChatSessionFactory
     private readonly AppConfigurationSession _configurationSession;
     private readonly ToolApprovalModePickerViewModel _approvalModePicker;
     private readonly IBackgroundJobService _backgroundJobService;
+    private readonly IUserProfileService? _userProfileService;
+    private readonly IConversationReflectionService? _reflectionService;
+    private readonly IMcpToolHost? _mcpToolHost;
 
     public ChatSessionFactory(
         IChatService chatService,
@@ -78,7 +81,10 @@ public sealed class ChatSessionFactory
         IMcpPromptHost mcpPromptHost,
         AppConfigurationSession configurationSession,
         ToolApprovalModePickerViewModel approvalModePicker,
-        IBackgroundJobService backgroundJobService)
+        IBackgroundJobService backgroundJobService,
+        IUserProfileService? userProfileService = null,
+        IConversationReflectionService? reflectionService = null,
+        IMcpToolHost? mcpToolHost = null)
     {
         _chatService = chatService;
         _configService = configService;
@@ -111,6 +117,9 @@ public sealed class ChatSessionFactory
         _configurationSession = configurationSession ?? throw new System.ArgumentNullException(nameof(configurationSession));
         _approvalModePicker = approvalModePicker ?? throw new System.ArgumentNullException(nameof(approvalModePicker));
         _backgroundJobService = backgroundJobService ?? throw new System.ArgumentNullException(nameof(backgroundJobService));
+        _userProfileService = userProfileService;
+        _reflectionService = reflectionService;
+        _mcpToolHost = mcpToolHost;
     }
 
     public MainConversationViewModel Create()
@@ -148,6 +157,9 @@ public sealed class ChatSessionFactory
             _mcpPromptHost,
             _configurationSession,
             _approvalModePicker,
-            _backgroundJobService);
+            _backgroundJobService,
+            _userProfileService,
+            _reflectionService,
+            _mcpToolHost);
     }
 }
