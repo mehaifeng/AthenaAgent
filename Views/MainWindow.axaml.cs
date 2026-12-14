@@ -362,6 +362,22 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
+    private void OnOpenModePortalClick(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel == null) return;
+        Point? origin = null;
+        if (sender is Control button && Bounds.Width > 1 && Bounds.Height > 1)
+        {
+            var center = button.TranslatePoint(new Point(button.Bounds.Width * 0.5, button.Bounds.Height * 0.5), this);
+            if (center is { } pt)
+            {
+                origin = new Point(Math.Clamp(pt.X / Bounds.Width, 0.0, 1.0), Math.Clamp(pt.Y / Bounds.Height, 0.0, 1.0));
+            }
+        }
+        _viewModel.OpenModePortalFromShell(origin);
+        e.Handled = true;
+    }
+
     private void OnWindowKeyDownBubble(object? sender, KeyEventArgs e)
     {
         if (_viewModel is null || !_viewModel.IsConversationPageActive) return;
@@ -387,7 +403,16 @@ public partial class MainWindow : Window
         }
 
         var chat = _viewModel.MainConversationViewModel;
-        if (chat is null || _viewModel.IsModePortalVisible) return;
+        if (_viewModel.IsModePortalVisible)
+        {
+            if (e.Key == Key.Escape && _viewModel.ModePortal.CanDismiss && !_viewModel.ModePortal.IsTransitioning)
+            {
+                this.FindControl<ModePortalOverlayView>("ModePortalOverlay")?.RequestAnimatedDismiss();
+                e.Handled = true;
+            }
+            return;
+        }
+        if (chat is null) return;
 
         if (e.Key != Key.Escape)
         {

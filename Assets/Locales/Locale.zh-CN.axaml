@@ -2178,6 +2178,10 @@
     <system:String x:Key="ModePortal.Peripatos.Description">不绑定固定文件夹，随时开启对话；需要时临时加入目录或文件，适合日常问答与跨目录整理。</system:String>
     <system:String x:Key="ModePortal.Ergasterion.Subtitle">工坊 · 精密造物</system:String>
     <system:String x:Key="ModePortal.Ergasterion.Description">围绕指定项目文件夹开展工作，配备文件树、改动对比与内置终端，适合长期维护项目与开发。</system:String>
+    <system:String x:Key="ModePortal.Back">返回</system:String>
+    <system:String x:Key="ModePortal.BackTip">返回当前会话（Esc）</system:String>
+    <system:String x:Key="AppMode.OpenPortal">选择会话模式</system:String>
+    <system:String x:Key="AppMode.OpenPortal.Tooltip">打开模式选择门廊，在漫游模式与工坊模式之间切换</system:String>
     <system:String x:Key="AppMode.Peripatos">漫游</system:String>
     <system:String x:Key="AppMode.Ergasterion">工坊</system:String>
     <system:String x:Key="AppMode.Peripatos.Tooltip">Peripatos（漫游模式）：独立会话空间、动态挂载目录与跨会话洞察</system:String>

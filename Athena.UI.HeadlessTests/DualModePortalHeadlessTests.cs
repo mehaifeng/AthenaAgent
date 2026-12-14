@@ -155,9 +155,21 @@ internal static class DualModePortalHeadlessTests
             Check(configService.Load().ModePortalCompleted, "选择完成后应持久化 ModePortalCompleted=true");
             Check(configService.Load().ActiveAppMode == AppMode.Peripatos, "选择完成后应持久化 ActiveAppMode=Peripatos");
 
-            // Second launch check: must NOT trigger portal again!
+            // Second launch check: must NOT trigger startup portal automatically again!
             Check(!vm.TryActivateStartupModePortal(forceOverride: false),
-                "再次启动（ModePortalCompleted=true）不应再次弹出门廊");
+                "再次启动（ModePortalCompleted=true）不应再次自动弹出门廊");
+
+            // Permanent left-sidebar entry ("选择会话模式") opens portal on demand with reverse theme-veil entrance and Esc/Back dismiss!
+            var openPortalBtn = window.FindControl<Button>("OpenModePortalButton");
+            Check(openPortalBtn != null && openPortalBtn.IsVisible, "主窗口左侧会话区顶部应常驻可见的「选择会话模式」按钮");
+            vm.OpenModePortalCommand.Execute(null);
+            Dispatcher.UIThread.RunJobs();
+            Check(vm.IsModePortalVisible && vm.ModePortal.CanDismiss && vm.ModePortal.IsEntering,
+                "点击常驻入口唤起门廊时应启用反向主题色薄雾入场并允许返回当前会话");
+            vm.ModePortal.DismissCommand.Execute(null);
+            Dispatcher.UIThread.RunJobs();
+            Check(!vm.IsModePortalVisible && vm.ActiveAppMode == AppMode.Peripatos,
+                "取消返回门廊后应关闭覆盖层并保持当前漫游模式不变");
 
             // Verify Peripatos strict isolation & layout defaults
             Check(vm.IsPeripatosMode && !vm.IsErgasterionMode, "当前应处于 Peripatos 模式");

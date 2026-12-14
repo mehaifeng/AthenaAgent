@@ -5,12 +5,13 @@ using SkiaSharp;
 namespace Athena.UI.Controls;
 
 /// <summary>
-/// 启动模式门廊统一 SkiaSharp SkSL 运行期着色器（零放大、零跳切、缓慢自然衔接主窗口主题色）：
-/// - 静息/悬停态：左右 50/50 羽化模糊中缝拼接 + 暗调静谧底色 + 光标圆形聚光唤醒写实雕版光影与点睛彩线；
-/// - 选中过渡态（约 1.82s 三段叠化）：
-///   1) 选定侧自点击处舒缓点亮，微融主窗口主题强调色；未选侧柔和沉入主窗口主题底色；
-///   2) 选定侧按「底色阴影 → 排线 → 主题色水印般的雕版高光与彩线」缓慢融汇为主窗口真实的 Canvas/Surface 主题色薄雾；
-///   3) 统一的主窗口主题色薄雾由点击中心向外缓慢轻散（alpha 1→0），与底层已切换就绪的雅典主窗口无缝衔接。
+/// 模式选择门廊统一 SkiaSharp SkSL 运行期着色器（零放大、零跳切、进退完全镜像对称）：
+/// - 常驻入口入场态（约 1.56s，退出动效的精确时间镜像）：
+///   先由点击处向外柔和浮起与底层主窗口完全同色的 Canvas/Surface/Accent 主题色薄雾，
+///   随后雅典娜双像按「沾染主题强调色的雕版高光与彩线 → 排线 → 纸底暗部」由雾中浮现定格；
+/// - 静息/悬停态：左右 50/50 羽化模糊中缝拼接 + 暗调静谧底色 + 光标圆形聚光唤醒写实雕版光影与点睛色；
+/// - 选中退出态（约 1.82s 三段叠化）：零放大原地唤醒、按「纸底暗部 → 排线 → 雕版高光」融汇为主窗口主题色薄雾并缓韵揭幕；
+/// - 返回取消态（约 0.68s）：同款主题色薄雾收回并轻散回当前会话界面。
 /// 若在无 GPU/特殊 Skia 环境中编译失败，调用方自动回退原生绘制，不抛出异常。
 /// </summary>
 internal static class ModePortalShaders
@@ -42,12 +43,14 @@ internal static class ModePortalShaders
         uniform float2 uRightParallax; // px
         uniform float uLeftScale;      // gently relaxes back to 1.0 on click (zero zoom-in)
         uniform float uRightScale;     // gently relaxes back to 1.0 on click (zero zoom-in)
-        uniform float uChosenSide;     // 0 = idle/hover, -1 = Peripatos, +1 = Ergasterion
-        uniform float2 uOrigin;        // normalized 0..1 click origin
+        uniform float uChosenSide;     // 0 = idle/hover/enter/dismiss, -1 = Peripatos, +1 = Ergasterion
+        uniform float2 uOrigin;        // normalized 0..1 click/entry origin
         uniform float uAwaken;         // 0..1 slow atmospheric illumination on chosen half
         uniform float uUnchosenWash;   // 0..1 gentle submersion of unchosen half into theme atmosphere
         uniform float uThemeWash;      // 0..1 organic filigree wash of chosen half into theme atmosphere
         uniform float uVeilLift;       // 0..1 serene radial lift of theme-colored atmospheric veil
+        uniform float uEnterFog;       // 0..1 reverse theme-veil breath-in over live main window (1.0 when settled)
+        uniform float uEnterReveal;    // 0..1 reverse filigree emergence out of theme mist (1.0 when settled)
 
         float2 mapHalfUv(float2 fragCoord, float halfStartX, float halfWidth, float focusX, float focusY, float scale, float2 parallax) {
             float2 local = float2((fragCoord.x - halfStartX) / max(1.0, halfWidth), fragCoord.y / max(1.0, uRes.y));
@@ -128,8 +131,8 @@ internal static class ModePortalShaders
             float seamX = uRes.x * (0.5 + uSeamOffset);
             float halfW = uRes.x * 0.57;
 
-            float2 uvL = mapHalfUv(fragCoord, 0.0, halfW, 0.44, 0.28, uLeftScale, uLeftParallax);
-            float2 uvR = mapHalfUv(fragCoord, uRes.x - halfW, halfW, 0.56, 0.28, uRightScale, uRightParallax);
+            float2 uvL = mapHalfUv(fragCoord, 0.0, halfW, 0.44, 0.36, uLeftScale, uLeftParallax);
+            float2 uvR = mapHalfUv(fragCoord, uRes.x - halfW, halfW, 0.56, 0.36, uRightScale, uRightParallax);
 
             float dL = length(fragCoord - uLeftSpot * uRes);
             float spotL = (1.0 - smoothstep(uLeftRadius * 0.28, max(1.0, uLeftRadius), dL)) * uLeftLit;
@@ -167,7 +170,7 @@ internal static class ModePortalShaders
             // Harmonize seam mist & subtle vignettes with the active main window theme color
             float3 defaultMist = mix(float3(0.039, 0.043, 0.055), float3(0.86, 0.84, 0.80), uThemeMix);
             float3 mistTint = mix(defaultMist, uThemeCanvas, 0.58);
-            float chromeFade = 1.0 - clamp(uUnchosenWash * 1.15, 0.0, 1.0);
+            float chromeFade = (1.0 - clamp(uUnchosenWash * 1.15, 0.0, 1.0)) * smoothstep(0.32, 1.0, uEnterReveal);
             float seamDist = abs(fragCoord.x - seamX);
             float mist = exp(-pow(seamDist / (seamBand * 0.62), 2.0));
             color = mix(color, mistTint, mist * 0.34 * chromeFade);
@@ -178,25 +181,20 @@ internal static class ModePortalShaders
             float3 lineCol = mix(defaultLine, uThemeAccent, 0.35);
             color = mix(color, lineCol, hairline);
 
-            // Subtle top/bottom vignette for typography legibility (lifts calmly as typography exhales)
-            float vigKeep = 1.0 - clamp(uAwaken * 0.92, 0.0, 1.0);
-            float topVig = (1.0 - smoothstep(0.0, 0.24, vUv.y)) * 0.48 * vigKeep;
-            float botVig = smoothstep(0.62, 1.0, vUv.y) * 0.74 * vigKeep;
-            float3 defaultVig = mix(float3(0.031, 0.035, 0.047), float3(0.92, 0.905, 0.875), uThemeMix);
-            float3 vigCol = mix(defaultVig, uThemeCanvas, 0.55);
-            color = mix(color, vigCol, clamp(topVig + botVig, 0.0, 0.84));
+            // Deeper, high-contrast bottom vignette for crisp typography legibility
+            float vigKeep = (1.0 - clamp(uAwaken * 0.92, 0.0, 1.0)) * smoothstep(0.24, 1.0, uEnterReveal);
+            float topVig = (1.0 - smoothstep(0.0, 0.24, vUv.y)) * 0.52 * vigKeep;
+            float botVig = smoothstep(0.54, 1.0, vUv.y) * 0.88 * vigKeep;
+            float3 defaultVig = mix(float3(0.024, 0.027, 0.036), float3(0.95, 0.935, 0.905), uThemeMix);
+            float3 vigCol = mix(defaultVig, uThemeCanvas, 0.60);
+            color = mix(color, vigCol, clamp(topVig + botVig, 0.0, 0.91));
 
-            // Slow, natural theme-color-bridged transition (zero zoom, zero abrupt cut):
-            // 1) Construct a spatial atmospheric tone matching the underlying MainWindow
-            //    (sidebar Surface on the left + Canvas across the main stage + a gentle Accent breath).
-            // 2) Unchosen half calmly submerges into this theme atmosphere first.
-            // 3) Chosen Athena portrait washes organically (shadows -> hatching -> lingering accent-tinted filigree)
-            //    into the same theme atmosphere.
-            // 4) Once harmonized, the unified theme-colored mist breathes open radially to reveal the live MainWindow.
+            float sidebarBand = 1.0 - smoothstep(0.14, 0.27, vUv.x);
+            float3 baseThemeRgb = mix(uThemeCanvas, uThemeSurface, sidebarBand * 0.82);
+
             float finalAlpha = 1.0;
             if (isSelecting > 0.5) {
-                float sidebarBand = 1.0 - smoothstep(0.14, 0.27, vUv.x);
-                float3 baseThemeRgb = mix(uThemeCanvas, uThemeSurface, sidebarBand * 0.82);
+                // Slow, natural theme-color-bridged exit transition (Portal -> MainWindow)
                 float accentWave = sin(clamp(uAwaken * 0.22 + uThemeWash * 0.78, 0.0, 1.0) * 3.14159);
                 float accentHalo = exp(-pow(clickDist * 1.10, 2.0)) * accentWave;
                 float accentAmt = mix(0.13, 0.08, uThemeMix) * (1.0 - uVeilLift * 0.82);
@@ -204,20 +202,17 @@ internal static class ModePortalShaders
 
                 float chosenMask = leftChosen > 0.5 ? (1.0 - blend) : blend;
 
-                // Unchosen half: slow drift from outer edge inward into the theme atmosphere
                 float unchosenEdge = leftChosen > 0.5 ? (1.0 - vUv.x) : vUv.x;
                 float unchosenProgress = clamp(uUnchosenWash * 1.32 - unchosenEdge * 0.28, 0.0, 1.0);
                 float unchosenMix = smoothstep(0.0, 1.0, unchosenProgress);
                 float3 unchosenWashed = mix(color, themeAtmosphere, unchosenMix);
 
-                // Chosen half: continuous C1 filigree-ordered wash into themeAtmosphere (exact 1.0 at t=0, 0.0 at t=1)
                 float outerBias = clamp(clickDist * 0.20, 0.0, 0.22) * smoothstep(0.0, 0.26, uThemeWash);
                 float washSweep = mix(-0.10, 1.38, uThemeWash) + outerBias;
                 float filigreeRemain = smoothstep(washSweep - 0.44, washSweep + 0.06, filigree * 0.84 + 0.08);
                 float washTail = 1.0 - smoothstep(0.86, 1.0, uThemeWash);
                 float portraitKeep = filigreeRemain * washTail;
 
-                // Lingering fine engraving lines gently harmonize toward the active theme accent before melting away
                 float watermarkTintAmt = smoothstep(0.24, 0.86, uThemeWash) * 0.46;
                 float3 accentWatermark = mix(themeAtmosphere, uThemeAccent, mix(0.54, 0.36, uThemeMix));
                 float3 harmonizedPortrait = mix(color, accentWatermark, watermarkTintAmt);
@@ -225,10 +220,34 @@ internal static class ModePortalShaders
 
                 color = mix(unchosenWashed, chosenWashed, chosenMask);
 
-                // Final serene veil lift: unified theme-colored mist breathes open from click origin outward
                 float liftProgress = clamp(uVeilLift * 1.34 - clickDist * 0.26, 0.0, 1.0);
                 float liftTail = 1.0 - smoothstep(0.88, 1.0, uVeilLift);
                 finalAlpha = clamp((1.0 - smoothstep(0.0, 1.0, liftProgress)) * liftTail, 0.0, 1.0);
+            } else if (uEnterFog < 0.999 || uEnterReveal < 0.999) {
+                // Exact time-mirror reverse of the exit transition (MainWindow -> Portal, and Dismiss back):
+                // 1) MainWindow's exact theme-colored mist breathes in softly from the entry button outward (alpha 0 -> 1).
+                // 2) Both Athena engravings emerge out of the mist filigree-first (accent-tinted highlights -> hatching -> substrate).
+                float revWash = 1.0 - uEnterReveal;
+                float accentWave = sin(clamp(uEnterFog * 0.35 + uEnterReveal * 0.65, 0.0, 1.0) * 3.14159);
+                float accentHalo = exp(-pow(clickDist * 1.10, 2.0)) * accentWave;
+                float accentAmt = mix(0.13, 0.08, uThemeMix) * smoothstep(0.0, 0.35, uEnterFog);
+                float3 enterAtmosphere = mix(baseThemeRgb, uThemeAccent, clamp(accentHalo * accentAmt, 0.0, 0.16));
+
+                float outerBias = clamp(clickDist * 0.16, 0.0, 0.22) * smoothstep(0.0, 0.26, revWash);
+                float washSweep = mix(-0.10, 1.38, revWash) + outerBias;
+                float filigreeKeep = smoothstep(washSweep - 0.44, washSweep + 0.06, filigree * 0.84 + 0.08);
+                float revealGate = smoothstep(0.0, 0.14, uEnterReveal);
+                float portraitShow = clamp(filigreeKeep * revealGate, 0.0, 1.0);
+
+                float watermarkTintAmt = smoothstep(0.24, 0.86, revWash) * 0.46;
+                float3 accentWatermark = mix(enterAtmosphere, uThemeAccent, mix(0.54, 0.36, uThemeMix));
+                float3 harmonizedPortrait = mix(color, accentWatermark, watermarkTintAmt);
+                color = mix(enterAtmosphere, harmonizedPortrait, portraitShow);
+
+                float fogProgress = clamp(uEnterFog * 1.56 - clickDist * 0.26, 0.0, 1.0);
+                float fogStart = smoothstep(0.0, 0.14, uEnterFog);
+                float fogComplete = smoothstep(0.86, 1.0, uEnterFog);
+                finalAlpha = clamp(max(smoothstep(0.0, 1.0, fogProgress) * fogStart, fogComplete), 0.0, 1.0);
             }
 
             // Premultiplied alpha output required by SkiaSharp

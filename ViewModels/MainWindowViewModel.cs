@@ -832,6 +832,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         ModePortal = new ModePortalViewModel();
         ModePortal.ModeEntering += OnModePortalEntering;
         ModePortal.ModeEntered += OnModePortalEntered;
+        ModePortal.DismissRequested += OnModePortalDismissed;
         var initialMode = configurationSession?.Current?.ActiveAppMode
                           ?? configService?.Load().ActiveAppMode
                           ?? AppMode.Ergasterion;
@@ -941,9 +942,24 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         }
 
         SyncModePortalTheme(systemPrefersLightOverride);
-        ModePortal.ResetForPresentation();
+        ModePortal.ResetForPresentation(canDismiss: false, playReverseEntrance: false);
         IsModePortalVisible = true;
         return true;
+    }
+
+    /// <summary>由主窗口左侧会话区顶部的常驻「选择会话模式」按钮触发，以与退出镜像对称的主题色薄雾反向唤出模式选择门廊。</summary>
+    [RelayCommand]
+    private void OpenModePortal() => OpenModePortalFromShell(entranceOriginNormalized: null);
+
+    public void OpenModePortalFromShell(Avalonia.Point? entranceOriginNormalized = null)
+    {
+        if (IsModePortalVisible) return;
+        SyncModePortalTheme();
+        ModePortal.ResetForPresentation(
+            canDismiss: true,
+            playReverseEntrance: true,
+            entranceOriginNormalized: entranceOriginNormalized ?? new Avalonia.Point(0.11, 0.08));
+        IsModePortalVisible = true;
     }
 
     public void SyncModePortalTheme(
@@ -992,6 +1008,11 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     }
 
     private void OnModePortalEntered(object? sender, AppMode mode)
+    {
+        IsModePortalVisible = false;
+    }
+
+    private void OnModePortalDismissed(object? sender, EventArgs e)
     {
         IsModePortalVisible = false;
     }
@@ -2478,6 +2499,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
 
         ModePortal.ModeEntering -= OnModePortalEntering;
         ModePortal.ModeEntered -= OnModePortalEntered;
+        ModePortal.DismissRequested -= OnModePortalDismissed;
 
         foreach (var session in AllConversations.Distinct())
         {

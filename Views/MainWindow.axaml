@@ -370,39 +370,40 @@
             <Setter Property="Background" Value="{DynamicResource History.PendingCardSelectedBackground}"/>
         </Style>
 
-        <!-- 双模式分段直切器（Peripatos 漫游 × Ergasterion 工坊） -->
-        <Style Selector="Border.mode-switcher">
+        <!-- 左侧会话区顶部常驻「选择会话模式」门廊入口 -->
+        <Style Selector="Button.mode-portal-entry">
             <Setter Property="Background" Value="{DynamicResource SemiGrey0}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource App.PanelBorderBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="CornerRadius" Value="8"/>
-            <Setter Property="Padding" Value="2"/>
-        </Style>
-        <Style Selector="Button.mode-segment">
-            <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="CornerRadius" Value="6"/>
-            <Setter Property="Padding" Value="8,5"/>
-            <Setter Property="MinHeight" Value="28"/>
+            <Setter Property="Padding" Value="10,7"/>
+            <Setter Property="MinHeight" Value="34"/>
             <Setter Property="HorizontalAlignment" Value="Stretch"/>
-            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
-            <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Caption}"/>
-            <Setter Property="Foreground" Value="{DynamicResource App.TextSecondary}"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.TextPrimary}"/>
+            <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Transitions">
                 <Transitions>
                     <BrushTransition Property="Background" Duration="0:0:0.16" Easing="CubicEaseOut"/>
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.16" Easing="CubicEaseOut"/>
                 </Transitions>
             </Setter>
         </Style>
-        <Style Selector="Button.mode-segment:pointerover">
+        <Style Selector="Button.mode-portal-entry:pointerover">
             <Setter Property="Background" Value="{DynamicResource App.HoverOverlay}"/>
-            <Setter Property="Foreground" Value="{DynamicResource App.TextPrimary}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.EmphasisForeground}"/>
         </Style>
-        <Style Selector="Button.mode-segment.active">
+        <Style Selector="Button.mode-portal-entry:pressed">
             <Setter Property="Background" Value="{DynamicResource App.SelectedBackground}"/>
-            <Setter Property="Foreground" Value="{DynamicResource App.TextPrimary}"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style Selector="Border.mode-portal-badge">
+            <Setter Property="Background" Value="{DynamicResource App.SelectedBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.PanelBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="999"/>
+            <Setter Property="Padding" Value="7,2"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
         </Style>
     </Window.Styles>
 
@@ -491,29 +492,40 @@
                             </Border>
 
                             <StackPanel Grid.Row="1" Margin="10,8,10,10" Spacing="8">
-                                <!-- Peripatos（漫游）× Ergasterion（工坊）直切分段开关（不播门廊动画） -->
-                                <Border x:Name="AppModeSwitcher" Classes="mode-switcher">
-                                    <Grid ColumnDefinitions="*,*" ColumnSpacing="2">
-                                        <Button x:Name="SwitchToPeripatosButton"
-                                                Grid.Column="0"
-                                                Classes="mode-segment"
-                                                Classes.active="{Binding IsPeripatosMode}"
-                                                Command="{Binding SwitchToPeripatosCommand}"
-                                                ToolTip.Tip="{loc:Loc AppMode.Peripatos.Tooltip}"
-                                                AutomationProperties.Name="Peripatos">
-                                            <TextBlock Text="{loc:Loc AppMode.Peripatos}" TextTrimming="CharacterEllipsis"/>
-                                        </Button>
-                                        <Button x:Name="SwitchToErgasterionButton"
-                                                Grid.Column="1"
-                                                Classes="mode-segment"
-                                                Classes.active="{Binding IsErgasterionMode}"
-                                                Command="{Binding SwitchToErgasterionCommand}"
-                                                ToolTip.Tip="{loc:Loc AppMode.Ergasterion.Tooltip}"
-                                                AutomationProperties.Name="Ergasterion">
-                                            <TextBlock Text="{loc:Loc AppMode.Ergasterion}" TextTrimming="CharacterEllipsis"/>
-                                        </Button>
+                                <!-- 常驻「选择会话模式」门廊入口（点击后以与退出镜像对称的主题色薄雾反向唤出选择门廊） -->
+                                <Button x:Name="OpenModePortalButton"
+                                        Classes="mode-portal-entry"
+                                        Click="OnOpenModePortalClick"
+                                        ToolTip.Tip="{loc:Loc AppMode.OpenPortal.Tooltip}"
+                                        AutomationProperties.Name="{loc:Loc AppMode.OpenPortal}">
+                                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                                        <PathIcon Grid.Column="0"
+                                                  Data="{StaticResource AthenaIconModePortal}"
+                                                  Width="14" Height="14"
+                                                  VerticalAlignment="Center"
+                                                  Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                        <TextBlock Grid.Column="1"
+                                                   Text="{loc:Loc AppMode.OpenPortal}"
+                                                   FontSize="{DynamicResource App.FontSize.Body}"
+                                                   FontWeight="SemiBold"
+                                                   VerticalAlignment="Center"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                        <Border Grid.Column="2" Classes="mode-portal-badge">
+                                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                                <TextBlock Text="{loc:Loc AppMode.Peripatos}"
+                                                           IsVisible="{Binding IsPeripatosMode}"
+                                                           FontSize="11"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource App.TextPrimary}"/>
+                                                <TextBlock Text="{loc:Loc AppMode.Ergasterion}"
+                                                           IsVisible="{Binding IsErgasterionMode}"
+                                                           FontSize="11"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource App.TextPrimary}"/>
+                                            </StackPanel>
+                                        </Border>
                                     </Grid>
-                                </Border>
+                                </Button>
 
                                 <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="7" RowSpacing="7">
                                     <Button Classes="launcher" Command="{Binding OpenProviderModelsCommand}">

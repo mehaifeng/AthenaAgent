@@ -1,9 +1,11 @@
+using System;
 using Athena.UI.Controls;
 using Athena.UI.Models;
 using Athena.UI.ViewModels;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 
 namespace Athena.UI.Views;
 
@@ -17,8 +19,10 @@ public partial class ModePortalOverlayView : UserControl
         _canvas = this.FindControl<ModePortalCanvas>("PortalCanvas");
         if (_canvas != null)
         {
+            _canvas.EntranceChromeReady += OnCanvasEntranceChromeReady;
             _canvas.TransitionStarted += OnCanvasTransitionStarted;
             _canvas.TransitionCompleted += OnCanvasTransitionCompleted;
+            _canvas.DismissCompleted += OnCanvasDismissCompleted;
         }
 
         var hitGrid = this.FindControl<Grid>("PortalHitGrid");
@@ -48,8 +52,34 @@ public partial class ModePortalOverlayView : UserControl
         base.OnPropertyChanged(change);
         if (change.Property == IsVisibleProperty)
         {
-            _canvas?.SetActive(change.GetNewValue<bool>());
+            var visible = change.GetNewValue<bool>();
+            if (visible && DataContext is ModePortalViewModel vm)
+            {
+                var (playReverseEntrance, origin) = vm.ConsumeEntranceRequest();
+                _canvas?.SetActive(true, playReverseEntrance, origin);
+                Focus();
+            }
+            else
+            {
+                _canvas?.SetActive(visible);
+            }
         }
+    }
+
+    /// <summary>触发同款主题色薄雾柔和退回当前会话（供返回按钮与 Esc 键调用）。</summary>
+    internal void RequestAnimatedDismiss()
+    {
+        if (_canvas == null || DataContext is not ModePortalViewModel vm || !vm.CanDismiss || vm.IsTransitioning)
+            return;
+
+        vm.NotifyDismissStarted();
+        _canvas.BeginDismiss();
+    }
+
+    private void OnPortalBackClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        RequestAnimatedDismiss();
     }
 
     private void OnHitGridPointerMoved(object? sender, PointerEventArgs e)
@@ -75,6 +105,15 @@ public partial class ModePortalOverlayView : UserControl
     {
         if (_canvas == null || DataContext is not ModePortalViewModel vm || vm.IsTransitioning) return;
 
+        if (e.Key == Key.Escape && vm.CanDismiss)
+        {
+            RequestAnimatedDismiss();
+            e.Handled = true;
+            return;
+        }
+
+        if (vm.IsEntering) return;
+
         if (e.Key == Key.Left)
         {
             _canvas.SetKeyboardPreview(AppMode.Peripatos);
@@ -97,6 +136,12 @@ public partial class ModePortalOverlayView : UserControl
     internal void SelectModeImmediatelyForTest(AppMode mode)
         => _canvas?.CompleteImmediately(mode);
 
+    private void OnCanvasEntranceChromeReady(object? sender, EventArgs e)
+    {
+        if (DataContext is ModePortalViewModel vm)
+            vm.NotifyEntranceChromeReady();
+    }
+
     private void OnCanvasTransitionStarted(object? sender, AppMode mode)
     {
         if (DataContext is ModePortalViewModel vm)
@@ -107,5 +152,11 @@ public partial class ModePortalOverlayView : UserControl
     {
         if (DataContext is ModePortalViewModel vm)
             vm.NotifyTransitionCompleted(mode);
+    }
+
+    private void OnCanvasDismissCompleted(object? sender, EventArgs e)
+    {
+        if (DataContext is ModePortalViewModel vm)
+            vm.NotifyDismissCompleted();
     }
 }

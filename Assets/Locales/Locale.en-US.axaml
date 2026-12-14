@@ -2178,6 +2178,10 @@
     <system:String x:Key="ModePortal.Peripatos.Description">Start chatting without locking to a folder; attach files or directories only when needed for everyday tasks.</system:String>
     <system:String x:Key="ModePortal.Ergasterion.Subtitle">Workshop · Focused Craft</system:String>
     <system:String x:Key="ModePortal.Ergasterion.Description">Work inside a dedicated project folder with a file tree, diff review, and terminal for focused building.</system:String>
+    <system:String x:Key="ModePortal.Back">Back</system:String>
+    <system:String x:Key="ModePortal.BackTip">Return to current session (Esc)</system:String>
+    <system:String x:Key="AppMode.OpenPortal">Choose Session Mode</system:String>
+    <system:String x:Key="AppMode.OpenPortal.Tooltip">Open the mode portal to switch between Peripatos and Ergasterion</system:String>
     <system:String x:Key="AppMode.Peripatos">Peripatos</system:String>
     <system:String x:Key="AppMode.Ergasterion">Ergasterion</system:String>
     <system:String x:Key="AppMode.Peripatos.Tooltip">Peripatos (Roaming Mode): isolated sessions, dynamic folder mounts, and cross-session insight</system:String>

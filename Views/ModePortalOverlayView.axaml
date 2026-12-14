@@ -6,8 +6,31 @@
              x:Class="Athena.UI.Views.ModePortalOverlayView"
              x:DataType="vm:ModePortalViewModel"
              Focusable="True">
+    <UserControl.Styles>
+        <Style Selector="Button.portal-back-btn">
+            <Setter Property="Background" Value="{DynamicResource App.PanelVeilBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.PanelBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="999"/>
+            <Setter Property="Padding" Value="14,7"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.TextPrimary}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.18" Easing="CubicEaseOut"/>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.portal-back-btn:pointerover">
+            <Setter Property="Background" Value="{DynamicResource App.SelectedBackground}"/>
+        </Style>
+        <Style Selector="Button.portal-back-btn:pressed">
+            <Setter Property="Background" Value="{DynamicResource App.SelectedBackgroundActive}"/>
+        </Style>
+    </UserControl.Styles>
+
     <Panel x:Name="PortalRoot" Background="Transparent">
-        <!-- 原生 SkiaSharp 60fps 主题色衔接与缓韵揭幕画布（零放大、零跳切） -->
+        <!-- 原生 SkiaSharp 60fps 进退镜像对称的主题色薄雾过渡画布（零放大、零跳切） -->
         <controls:ModePortalCanvas x:Name="PortalCanvas"
                                    IsLightTheme="{Binding IsLightTheme}"
                                    ThemeCanvasColor="{Binding ThemeCanvasColor}"
@@ -15,7 +38,7 @@
                                    ThemeAccentColor="{Binding ThemeAccentColor}"
                                    HoveredMode="{Binding HoveredMode, Mode=TwoWay}" />
 
-        <!-- 顶栏品牌标识 + 左右模式标题与简洁说明层（选中后缓慢淡出，不拦截点击） -->
+        <!-- 顶栏品牌标识 + 左右模式标题与简洁说明层（入场定焦后浮现，选中后缓慢淡出，不拦截点击） -->
         <Panel x:Name="PortalTypographyLayer"
                Opacity="{Binding ChromeOpacity}"
                IsHitTestVisible="False">
@@ -31,8 +54,9 @@
                        Text="{loc:Loc App.Title}"
                        FontFamily="Georgia, Palatino Linotype, Songti SC, Noto Serif CJK SC, serif"
                        FontSize="14"
+                       FontWeight="SemiBold"
                        LetterSpacing="4"
-                       Opacity="0.82"
+                       Opacity="0.92"
                        Foreground="{DynamicResource App.TextPrimary}" />
 
             <Grid ColumnDefinitions="*,*">
@@ -40,8 +64,8 @@
                 <StackPanel Grid.Column="0"
                             VerticalAlignment="Bottom"
                             HorizontalAlignment="Left"
-                            Margin="56,0,64,64"
-                            Spacing="6"
+                            Margin="56,0,64,60"
+                            Spacing="7"
                             Opacity="{Binding PeripatosTextOpacity}">
                     <StackPanel.Transitions>
                         <Transitions>
@@ -50,28 +74,33 @@
                     </StackPanel.Transitions>
                     <TextBlock Text="ΠΕΡΙΠΑΤΟΣ · ATHENA PRONOIA"
                                FontFamily="Georgia, Palatino Linotype, serif"
-                               FontSize="12"
+                               FontSize="12.5"
+                               FontWeight="SemiBold"
                                LetterSpacing="3.5"
-                               Foreground="{DynamicResource App.TextSecondary}" />
+                               Opacity="0.86"
+                               Foreground="{DynamicResource App.TextPrimary}" />
                     <TextBlock Text="PERIPATOS"
                                FontFamily="Georgia, Palatino Linotype, serif"
-                               FontSize="40"
+                               FontSize="41"
+                               FontWeight="Bold"
                                LetterSpacing="5"
                                Foreground="{DynamicResource App.TextPrimary}" />
                     <TextBlock Text="{loc:Loc ModePortal.Peripatos.Subtitle}"
                                FontFamily="Georgia, Songti SC, Noto Serif CJK SC, serif"
-                               FontSize="16"
+                               FontSize="17"
+                               FontWeight="SemiBold"
                                LetterSpacing="3"
                                Foreground="{DynamicResource App.TextPrimary}"
-                               Opacity="0.88" />
-                    <Border Height="1" Width="64" HorizontalAlignment="Left" Margin="0,8,0,4"
-                            Background="{DynamicResource App.TextPrimary}" Opacity="0.45" />
+                               Opacity="0.96" />
+                    <Border Height="1.5" Width="68" HorizontalAlignment="Left" Margin="0,8,0,4"
+                            Background="{DynamicResource App.TextPrimary}" Opacity="0.68" />
                     <TextBlock Text="{loc:Loc ModePortal.Peripatos.Description}"
-                               MaxWidth="340"
+                               MaxWidth="350"
                                TextWrapping="Wrap"
-                               FontSize="13"
+                               FontSize="13.5"
+                               FontWeight="Medium"
                                LineHeight="22"
-                               Foreground="{DynamicResource App.TextSecondary}"
+                               Foreground="{DynamicResource App.TextPrimary}"
                                Opacity="{Binding PeripatosDescOpacity}">
                         <TextBlock.Transitions>
                             <Transitions>
@@ -85,8 +114,8 @@
                 <StackPanel Grid.Column="1"
                             VerticalAlignment="Bottom"
                             HorizontalAlignment="Right"
-                            Margin="64,0,56,64"
-                            Spacing="6"
+                            Margin="64,0,56,60"
+                            Spacing="7"
                             Opacity="{Binding ErgasterionTextOpacity}">
                     <StackPanel.Transitions>
                         <Transitions>
@@ -96,32 +125,37 @@
                     <TextBlock Text="ΕΡΓΑΣΤΗΡΙΟΝ · ATHENA ERGANE"
                                HorizontalAlignment="Right"
                                FontFamily="Georgia, Palatino Linotype, serif"
-                               FontSize="12"
+                               FontSize="12.5"
+                               FontWeight="SemiBold"
                                LetterSpacing="3.5"
-                               Foreground="{DynamicResource App.TextSecondary}" />
+                               Opacity="0.86"
+                               Foreground="{DynamicResource App.TextPrimary}" />
                     <TextBlock Text="ERGASTERION"
                                HorizontalAlignment="Right"
                                FontFamily="Georgia, Palatino Linotype, serif"
-                               FontSize="40"
+                               FontSize="41"
+                               FontWeight="Bold"
                                LetterSpacing="5"
                                Foreground="{DynamicResource App.TextPrimary}" />
                     <TextBlock Text="{loc:Loc ModePortal.Ergasterion.Subtitle}"
                                HorizontalAlignment="Right"
                                FontFamily="Georgia, Songti SC, Noto Serif CJK SC, serif"
-                               FontSize="16"
+                               FontSize="17"
+                               FontWeight="SemiBold"
                                LetterSpacing="3"
                                Foreground="{DynamicResource App.TextPrimary}"
-                               Opacity="0.88" />
-                    <Border Height="1" Width="64" HorizontalAlignment="Right" Margin="0,8,0,4"
-                            Background="{DynamicResource App.TextPrimary}" Opacity="0.45" />
+                               Opacity="0.96" />
+                    <Border Height="1.5" Width="68" HorizontalAlignment="Right" Margin="0,8,0,4"
+                            Background="{DynamicResource App.TextPrimary}" Opacity="0.68" />
                     <TextBlock Text="{loc:Loc ModePortal.Ergasterion.Description}"
                                HorizontalAlignment="Right"
                                TextAlignment="Right"
-                               MaxWidth="340"
+                               MaxWidth="350"
                                TextWrapping="Wrap"
-                               FontSize="13"
+                               FontSize="13.5"
+                               FontWeight="Medium"
                                LineHeight="22"
-                               Foreground="{DynamicResource App.TextSecondary}"
+                               Foreground="{DynamicResource App.TextPrimary}"
                                Opacity="{Binding ErgasterionDescOpacity}">
                         <TextBlock.Transitions>
                             <Transitions>
@@ -133,7 +167,7 @@
             </Grid>
         </Panel>
 
-        <!-- 精确 50/50 交互命中层（过渡开始后立即让出点击，避免重复触发） -->
+        <!-- 精确 50/50 交互命中层（入场与退出期间禁用点击，避免误触） -->
         <Grid x:Name="PortalHitGrid"
               ColumnDefinitions="*,*"
               IsVisible="{Binding ShowOverlayChrome}">
@@ -148,5 +182,25 @@
                     Cursor="Hand"
                     AutomationProperties.Name="Ergasterion" />
         </Grid>
+
+        <!-- 常驻入口手动唤起时提供的克制「返回」胶囊（置于 38px 标题栏下方右上角，避让三端系统窗口按钮） -->
+        <Button x:Name="PortalBackButton"
+                Classes="portal-back-btn"
+                VerticalAlignment="Top"
+                HorizontalAlignment="Right"
+                Margin="0,48,28,0"
+                IsVisible="{Binding ShowDismissButton}"
+                Click="OnPortalBackClick"
+                ToolTip.Tip="{loc:Loc ModePortal.BackTip}"
+                AutomationProperties.Name="{loc:Loc ModePortal.Back}">
+            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <PathIcon Data="{StaticResource AthenaIconRewind}" Width="12" Height="12"
+                          Foreground="{DynamicResource App.TextPrimary}"/>
+                <TextBlock Text="{loc:Loc ModePortal.Back}"
+                           FontSize="12.5"
+                           FontWeight="SemiBold"
+                           VerticalAlignment="Center"/>
+            </StackPanel>
+        </Button>
     </Panel>
 </UserControl>
