@@ -338,6 +338,18 @@ create_app_bundle() {
 	<string>????</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Athena uses Bluetooth in its built-in browser for passkeys, security keys, and web pages that request Bluetooth device access.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>Athena uses Bluetooth in its built-in browser for passkeys, security keys, and web pages that request Bluetooth device access.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Athena uses the camera when a web page in the built-in browser requests camera access.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Athena uses the microphone when a web page in the built-in browser requests microphone access.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>Athena uses your location when a web page in the built-in browser requests location access.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Athena accesses the local network when connecting to local services or when a web page in the built-in browser requests local network access.</string>
 </dict>
 </plist>
 PLIST

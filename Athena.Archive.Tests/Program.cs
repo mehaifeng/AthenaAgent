@@ -220,6 +220,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("recognizes a macOS bundle install directory", TestUpdaterResolvesBundleLayoutAsync),
     ("the updater preserves identical macOS files and installs changed bytes and modes", TestUpdaterCopyAsync),
     ("an in-app update writes the installed version into the bundle's Info.plist", TestUpdaterRewritesBundleVersionAsync),
+    ("an in-app update backfills missing macOS Info.plist privacy usage descriptions without breaking DOCTYPE", TestUpdaterEnsuresBundlePrivacyDescriptionsAsync),
     ("the updater preserves BrowserRuntime on incremental updates and cleanly swaps CEF + symlinks on runtime updates", TestUpdaterIncrementalAndRuntimeSwapAsync),
     ("OrcaRouter PKCE material is S256-derived, url-safe and never reused", TestOrcaRouterPkceAsync),
     ("the shipped OrcaRouter endpoints parse, and a foreign host or plaintext url does not", TestOrcaRouterEndpointsAsync),
@@ -9924,6 +9925,155 @@ partial class Program
             catch (IOException)
             {
                 // 临时目录清理失败不影响断言结论，留给操作系统回收。
+            }
+        }
+    }
+
+    static Task TestUpdaterEnsuresBundlePrivacyDescriptionsAsync()
+    {
+        const string LegacyPlistTemplate = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0">
+    <dict>
+    	<key>CFBundleExecutable</key>
+    	<string>Athena.UI</string>
+    	<key>CFBundleIdentifier</key>
+    	<string>com.athena.ai</string>
+    	<key>CFBundleVersion</key>
+    	<string>1.13.1</string>
+    	<key>CFBundleShortVersionString</key>
+    	<string>1.13.1</string>
+    	<key>NSHighResolutionCapable</key>
+    	<true/>
+    </dict>
+    </plist>
+    """;
+
+        var root = Path.Combine(Path.GetTempPath(), "athena-plist-privacy-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var bundle = Path.Combine(root, "Athena.app");
+            var macOs = Path.Combine(bundle, "Contents", "MacOS");
+            Directory.CreateDirectory(macOs);
+            var plistPath = Path.Combine(bundle, "Contents", "Info.plist");
+            var legacyPlist = LegacyPlistTemplate.Replace("\r\n", "\n", StringComparison.Ordinal);
+            File.WriteAllText(plistPath, legacyPlist);
+
+            // 1. Combined metadata update rewrites version and inserts every missing TCC usage description.
+            AssertTrue(
+                Athena.Updater.MacAppBundle.TryUpdateBundleMetadata(macOs, "1.13.2"),
+                "旧版 Info.plist 缺失隐私描述键时，TryUpdateBundleMetadata 必须报告改写");
+
+            var updated = File.ReadAllText(plistPath);
+            AssertTrue(
+                updated.Contains("<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">", StringComparison.Ordinal),
+                "DOCTYPE 必须原样保留，不得被 XmlWriter 改写成 []>");
+            AssertFalse(updated.Contains("[]>", StringComparison.Ordinal), "不得引入空的 DTD 内部子集");
+            AssertTrue(updated.Contains("<key>CFBundleVersion</key>\n\t<string>1.13.2</string>", StringComparison.Ordinal), "CFBundleVersion 应更新");
+            AssertTrue(updated.Contains("<key>CFBundleShortVersionString</key>\n\t<string>1.13.2</string>", StringComparison.Ordinal), "CFBundleShortVersionString 应更新");
+            AssertFalse(updated.Contains("\r\n", StringComparison.Ordinal), "LF 模板写入后应保持 LF 换行");
+
+            foreach (var (key, description) in Athena.Updater.MacAppBundle.RequiredPrivacyUsageDescriptions)
+            {
+                var expectedEntry = $"\t<key>{key}</key>\n\t<string>{description}</string>\n";
+                AssertTrue(
+                    updated.Contains(expectedEntry, StringComparison.Ordinal),
+                    $"改写后的 Info.plist 必须包含 {key} 且保持制表符缩进");
+            }
+
+            if (OperatingSystem.IsMacOS())
+            {
+                using var lint = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "/usr/bin/plutil",
+                    ArgumentList = { "-lint", plistPath },
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false
+                })!;
+                lint.WaitForExit(5000);
+                var lintOutput = lint.StandardOutput.ReadToEnd() + lint.StandardError.ReadToEnd();
+                AssertEqual(0, lint.ExitCode, $"Apple plutil -lint 必须通过：{lintOutput}");
+            }
+
+            // 2. Idempotency: second call does nothing.
+            AssertFalse(
+                Athena.Updater.MacAppBundle.TryUpdateBundleMetadata(macOs, "1.13.2"),
+                "版本和隐私键都齐全时再次更新不应重写 Info.plist");
+            AssertFalse(
+                Athena.Updater.MacAppBundle.TryEnsurePrivacyUsageDescriptions(macOs),
+                "隐私键已齐全时 TryEnsurePrivacyUsageDescriptions 不应重写 Info.plist");
+
+            // 3. Partial backfill preserves existing custom value without duplicating the key.
+            var partialPlist = legacyPlist.Replace(
+                "</dict>",
+                "\t<key>NSBluetoothAlwaysUsageDescription</key>\n\t<string>Custom Bluetooth reason</string>\n</dict>",
+                StringComparison.Ordinal);
+            File.WriteAllText(plistPath, partialPlist);
+
+            AssertTrue(
+                Athena.Updater.MacAppBundle.TryEnsurePrivacyUsageDescriptions(macOs),
+                "已有部分隐私键时仍应补全剩余缺失键");
+            var backfilled = File.ReadAllText(plistPath);
+            AssertTrue(
+                backfilled.Contains("<string>Custom Bluetooth reason</string>", StringComparison.Ordinal),
+                "已存在的自定义隐私描述字符串必须保留");
+            var firstBt = backfilled.IndexOf("<key>NSBluetoothAlwaysUsageDescription</key>", StringComparison.Ordinal);
+            var lastBt = backfilled.LastIndexOf("<key>NSBluetoothAlwaysUsageDescription</key>", StringComparison.Ordinal);
+            AssertEqual(firstBt, lastBt, "不得重复插入已存在的 NSBluetoothAlwaysUsageDescription");
+            foreach (var (key, _) in Athena.Updater.MacAppBundle.RequiredPrivacyUsageDescriptions)
+            {
+                AssertTrue(backfilled.Contains($"<key>{key}</key>", StringComparison.Ordinal), $"补全后必须存在 {key}");
+            }
+
+            // 4. Even when version is empty/unusable, TryUpdateBundleMetadata still backfills missing privacy keys.
+            File.WriteAllText(plistPath, legacyPlist);
+            AssertTrue(
+                Athena.Updater.MacAppBundle.TryUpdateBundleMetadata(macOs, ""),
+                "版本号为空时仍应补齐缺失的隐私描述键");
+            var noVersionBackfill = File.ReadAllText(plistPath);
+            AssertTrue(noVersionBackfill.Contains("<string>1.13.1</string>", StringComparison.Ordinal), "版本号为空时原版本不得被改动");
+            AssertTrue(noVersionBackfill.Contains("<key>NSBluetoothAlwaysUsageDescription</key>", StringComparison.Ordinal), "版本号为空时也必须补齐 NSBluetoothAlwaysUsageDescription");
+
+            // 5. Flat install and non-dict plist are safely skipped.
+            var flat = Path.Combine(root, "flat");
+            Directory.CreateDirectory(flat);
+            AssertFalse(Athena.Updater.MacAppBundle.TryEnsurePrivacyUsageDescriptions(flat), "平铺安装不得尝试写入 Info.plist");
+            AssertFalse(Athena.Updater.MacAppBundle.TryUpdateBundleMetadata(flat, "1.13.2"), "平铺安装不得尝试写入 Info.plist");
+
+            File.WriteAllText(plistPath, "<plist/>");
+            AssertFalse(Athena.Updater.MacAppBundle.TryEnsurePrivacyUsageDescriptions(macOs), "无 <dict> 节点时应跳过而不是破坏文件");
+            AssertEqual("<plist/>", File.ReadAllText(plistPath), "无 <dict> 节点的 Info.plist 不得被改动");
+
+            // 6. Keep release.sh and Scripts/stage-browser-runtime.py in sync with MacAppBundle.
+            var repoCursor = new DirectoryInfo(AppContext.BaseDirectory);
+            while (repoCursor != null && !File.Exists(Path.Combine(repoCursor.FullName, "release.sh")))
+            {
+                repoCursor = repoCursor.Parent;
+            }
+
+            if (repoCursor != null)
+            {
+                var releaseSh = File.ReadAllText(Path.Combine(repoCursor.FullName, "release.sh"));
+                var stagePy = File.ReadAllText(Path.Combine(repoCursor.FullName, "Scripts", "stage-browser-runtime.py"));
+                foreach (var (key, _) in Athena.Updater.MacAppBundle.RequiredPrivacyUsageDescriptions)
+                {
+                    AssertTrue(releaseSh.Contains($"<key>{key}</key>", StringComparison.Ordinal), $"release.sh 必须声明 {key}");
+                    AssertTrue(stagePy.Contains($"<key>{key}</key>", StringComparison.Ordinal), $"Scripts/stage-browser-runtime.py 必须声明 {key}");
+                }
+            }
+
+            return Task.CompletedTask;
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(root, true);
+            }
+            catch (IOException)
+            {
             }
         }
     }

@@ -34,7 +34,7 @@ internal static class Program
 
             await WaitForProcessExitAsync(session.MainProcessId, timeoutSeconds: 60);
             UpdateApplier.ApplyUpdate(session);
-            UpdateBundleVersion(session);
+            UpdateBundleMetadata(session);
             StartMainApp(session);
             return 0;
         }
@@ -84,7 +84,7 @@ internal static class Program
         }
     }
 
-    private static void UpdateBundleVersion(UpdaterSession session)
+    private static void UpdateBundleMetadata(UpdaterSession session)
     {
         try
         {
@@ -92,16 +92,15 @@ internal static class Program
                 ? session.Version
                 : StagedPayload.ResolveVersion(session.StagingDirectory, session.EntryExecutable);
 
-            if (MacAppBundle.TryUpdateBundleVersion(session.InstallDirectory, version))
+            if (MacAppBundle.TryUpdateBundleMetadata(session.InstallDirectory, version))
             {
-                Console.WriteLine($"Updated the bundle version to {version}.");
+                Console.WriteLine($"Updated the bundle Info.plist metadata (version={version}).");
             }
         }
         catch (Exception ex)
         {
-            // Same reasoning: a stale version string in Info.plist is cosmetic next to
-            // losing the restart.
-            Console.Error.WriteLine($"Could not update the bundle version: {ex.Message}");
+            // Same reasoning: a stale Info.plist is cosmetic next to losing the restart.
+            Console.Error.WriteLine($"Could not update the bundle metadata: {ex.Message}");
         }
     }
 

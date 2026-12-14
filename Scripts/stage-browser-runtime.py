@@ -313,6 +313,18 @@ def stage_mac(sdk_dir: Path, build_dir: Path, dest: Path, version: str) -> None:
 \t<string>{version}</string>
 \t<key>CFBundleVersion</key>
 \t<string>{version}</string>
+\t<key>NSBluetoothAlwaysUsageDescription</key>
+\t<string>Athena uses Bluetooth in its built-in browser for passkeys, security keys, and web pages that request Bluetooth device access.</string>
+\t<key>NSBluetoothPeripheralUsageDescription</key>
+\t<string>Athena uses Bluetooth in its built-in browser for passkeys, security keys, and web pages that request Bluetooth device access.</string>
+\t<key>NSCameraUsageDescription</key>
+\t<string>Athena uses the camera when a web page in the built-in browser requests camera access.</string>
+\t<key>NSMicrophoneUsageDescription</key>
+\t<string>Athena uses the microphone when a web page in the built-in browser requests microphone access.</string>
+\t<key>NSLocationUsageDescription</key>
+\t<string>Athena uses your location when a web page in the built-in browser requests location access.</string>
+\t<key>NSLocalNetworkUsageDescription</key>
+\t<string>Athena accesses the local network when connecting to local services or when a web page in the built-in browser requests local network access.</string>
 </dict>
 </plist>
 """

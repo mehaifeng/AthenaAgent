@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text;
 
 namespace Athena.Updater;
 
@@ -10,6 +11,26 @@ internal static class MacAppBundle
 {
     // create_app_bundle writes the release version into both of these.
     private static readonly string[] VersionKeys = ["CFBundleVersion", "CFBundleShortVersionString"];
+
+    // Kept in sync with release.sh (create_app_bundle) and Scripts/stage-browser-runtime.py.
+    // macOS TCC terminates the whole process (SIGABRT) when Chromium/CEF invokes a protected
+    // framework API (such as IOBluetooth during WebAuthn/passkey discovery or WebRTC camera/mic)
+    // without the matching usage description in the main bundle's Info.plist.
+    internal static readonly (string Key, string Description)[] RequiredPrivacyUsageDescriptions =
+    [
+        ("NSBluetoothAlwaysUsageDescription",
+            "Athena uses Bluetooth in its built-in browser for passkeys, security keys, and web pages that request Bluetooth device access."),
+        ("NSBluetoothPeripheralUsageDescription",
+            "Athena uses Bluetooth in its built-in browser for passkeys, security keys, and web pages that request Bluetooth device access."),
+        ("NSCameraUsageDescription",
+            "Athena uses the camera when a web page in the built-in browser requests camera access."),
+        ("NSMicrophoneUsageDescription",
+            "Athena uses the microphone when a web page in the built-in browser requests microphone access."),
+        ("NSLocationUsageDescription",
+            "Athena uses your location when a web page in the built-in browser requests location access."),
+        ("NSLocalNetworkUsageDescription",
+            "Athena accesses the local network when connecting to local services or when a web page in the built-in browser requests local network access.")
+    ];
 
     /// <summary>
     /// Returns the enclosing <c>.app</c> directory when <paramref name="installDirectory"/>
@@ -72,21 +93,175 @@ internal static class MacAppBundle
         var plistPath = Path.Combine(bundleRoot, "Contents", "Info.plist");
         var original = File.ReadAllText(plistPath);
         var updated = original;
-        foreach (var key in VersionKeys)
-        {
-            TrySetPlistString(ref updated, key, version);
-        }
+        ApplyVersionUpdate(ref updated, version);
 
         if (string.Equals(updated, original, StringComparison.Ordinal))
         {
             return false;
         }
 
+        WritePlistAtomically(plistPath, updated);
+        return true;
+    }
+
+    /// <summary>
+    /// Ensures the bundle's <c>Info.plist</c> declares every macOS privacy usage description
+    /// required by Athena and its embedded Chromium runtime, inserting only missing entries
+    /// without altering existing keys, values, or the XML DOCTYPE.
+    /// </summary>
+    public static bool TryEnsurePrivacyUsageDescriptions(string installDirectory)
+    {
+        var bundleRoot = ResolveBundleRoot(installDirectory);
+        if (bundleRoot == null)
+        {
+            return false;
+        }
+
+        var plistPath = Path.Combine(bundleRoot, "Contents", "Info.plist");
+        var original = File.ReadAllText(plistPath);
+        var updated = original;
+        if (!TryInsertMissingPrivacyUsageDescriptions(ref updated) ||
+            string.Equals(updated, original, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        WritePlistAtomically(plistPath, updated);
+        return true;
+    }
+
+    /// <summary>
+    /// Updates both the bundle version (when <paramref name="version"/> is writable) and any
+    /// missing macOS privacy usage descriptions in a single atomic <c>Info.plist</c> swap.
+    /// </summary>
+    public static bool TryUpdateBundleMetadata(string installDirectory, string? version)
+    {
+        var bundleRoot = ResolveBundleRoot(installDirectory);
+        if (bundleRoot == null)
+        {
+            return false;
+        }
+
+        var plistPath = Path.Combine(bundleRoot, "Contents", "Info.plist");
+        var original = File.ReadAllText(plistPath);
+        var updated = original;
+        if (!string.IsNullOrWhiteSpace(version) && IsWritableVersion(version))
+        {
+            ApplyVersionUpdate(ref updated, version);
+        }
+
+        TryInsertMissingPrivacyUsageDescriptions(ref updated);
+
+        if (string.Equals(updated, original, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        WritePlistAtomically(plistPath, updated);
+        return true;
+    }
+
+    private static void ApplyVersionUpdate(ref string text, string version)
+    {
+        foreach (var key in VersionKeys)
+        {
+            TrySetPlistString(ref text, key, version);
+        }
+    }
+
+    private static void WritePlistAtomically(string plistPath, string content)
+    {
         // Write through a temp file: a half-written Info.plist is an app macOS refuses to
-        // launch at all, which is far worse than a stale version string.
+        // launch at all, which is far worse than stale metadata.
         var temp = plistPath + $".tmp-{Guid.NewGuid():N}";
-        File.WriteAllText(temp, updated);
+        File.WriteAllText(temp, content);
         File.Move(temp, plistPath, true);
+    }
+
+    private static bool TryInsertMissingPrivacyUsageDescriptions(ref string text)
+    {
+        const string OpenDict = "<dict>";
+        const string CloseDict = "</dict>";
+
+        var openDictIndex = text.IndexOf(OpenDict, StringComparison.Ordinal);
+        var closeDictIndex = text.LastIndexOf(CloseDict, StringComparison.Ordinal);
+        if (openDictIndex < 0 || closeDictIndex <= openDictIndex)
+        {
+            return false;
+        }
+
+        var newline = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var indent = DetectEntryIndent(text, openDictIndex + OpenDict.Length, closeDictIndex);
+        var insertion = new StringBuilder();
+        var missingCount = 0;
+
+        foreach (var (key, description) in RequiredPrivacyUsageDescriptions)
+        {
+            var keyMarker = $"<key>{key}</key>";
+            if (text.IndexOf(keyMarker, StringComparison.Ordinal) >= 0)
+            {
+                continue;
+            }
+
+            insertion.Append(indent).Append(keyMarker).Append(newline);
+            insertion.Append(indent).Append("<string>").Append(description).Append("</string>").Append(newline);
+            missingCount++;
+        }
+
+        if (missingCount == 0)
+        {
+            return false;
+        }
+
+        var closeLineStart = FindLineStart(text, closeDictIndex);
+        if (closeLineStart > 0 && IsHorizontalWhitespace(text, closeLineStart, closeDictIndex))
+        {
+            text = string.Concat(text.AsSpan(0, closeLineStart), insertion.ToString(), text.AsSpan(closeLineStart));
+        }
+        else
+        {
+            text = string.Concat(text.AsSpan(0, closeDictIndex), newline, insertion.ToString(), text.AsSpan(closeDictIndex));
+        }
+
+        return true;
+    }
+
+    private static string DetectEntryIndent(string text, int searchStart, int searchEnd)
+    {
+        var keyIndex = text.IndexOf("<key>", searchStart, searchEnd - searchStart, StringComparison.Ordinal);
+        if (keyIndex > 0)
+        {
+            var lineStart = FindLineStart(text, keyIndex);
+            if (keyIndex > lineStart && IsHorizontalWhitespace(text, lineStart, keyIndex))
+            {
+                return text.Substring(lineStart, keyIndex - lineStart);
+            }
+        }
+
+        return "\t";
+    }
+
+    private static int FindLineStart(string text, int index)
+    {
+        var cursor = index;
+        while (cursor > 0 && text[cursor - 1] is not ('\n' or '\r'))
+        {
+            cursor--;
+        }
+
+        return cursor;
+    }
+
+    private static bool IsHorizontalWhitespace(string text, int start, int end)
+    {
+        for (var i = start; i < end; i++)
+        {
+            if (text[i] is not (' ' or '\t'))
+            {
+                return false;
+            }
+        }
+
         return true;
     }
 
