@@ -126,7 +126,6 @@ public static class ConversationPersistenceHelper
             segment.UserToggled = false;
             segment.IsExpanded = false;
             segment.IsAppending = false;
-            segment.IsClamped = true;
         }
 
         msg.ResolveSegmentAttachments();

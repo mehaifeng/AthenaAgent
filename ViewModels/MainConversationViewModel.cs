@@ -3661,10 +3661,11 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
                         return;
                     }
 
-                    // 工具调用参数已经开始输出，说明当前推理增量阶段已结束。
+                    // 工具调用参数已经开始输出，说明当前推理阶段已结束：
+                    // 立即先收起（未手动切换时）再关流式态，避免在 onMessageAdded 到来前先解除 MaxHeight 全展开再折叠。
                     if (activeReasoning != null)
                     {
-                        activeReasoning.IsAppending = false;
+                        FinishReasoningStreaming(activeReasoning);
                     }
 
                     if (functionName != "write_system_file" && functionName != "modify_system_file") return;
@@ -3690,7 +3691,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
                         activeReasoning = AppendReasoningSegment(
                             assistantMsg,
                             string.Empty,
-                            expanded: _configService?.Load().AutoExpandReasoning ?? true);
+                            expanded: _configService?.Load().AutoExpandReasoning ?? true,
+                            appending: true);
                         reasoningSealedByText = false;
                     }
 
@@ -3782,10 +3784,11 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
 
                 if (!string.IsNullOrEmpty(contentDelta))
                 {
-                    // 正文开始追加后，灯泡不再闪烁；思考段仍按既有回合收尾逻辑自动收起。
+                    // 正文开始追加，说明本段推理已结束：立即先收起（未手动切换时）再关流式态，
+                    // 保留 activeReasoning 引用直到回合收尾，避免 onMessageAdded 重复补建思考段。
                     if (activeReasoning != null)
                     {
-                        activeReasoning.IsAppending = false;
+                        FinishReasoningStreaming(activeReasoning);
                         // 正文已经排在这段思考之后，这段就此封口：再来的推理增量另起一段。
                         reasoningSealedByText = true;
                     }
@@ -6036,7 +6039,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     // （首轮 AppendAssistantMarkdownSegment 会跳过建段），此时必须先固化成 Markdown 段——
     // 一旦有了任何 segment，UsesSegmentLayout 就为真、legacy 渲染器关闭，
     // 已经流出来的正文会当场从界面消失。
-    private ChatMessageSegment AppendReasoningSegment(ChatMessage message, string text, bool expanded)
+    private ChatMessageSegment AppendReasoningSegment(ChatMessage message, string text, bool expanded, bool appending = false)
     {
         EnsureSegmentLayout(message);
 
@@ -6044,6 +6047,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         {
             Kind = ChatMessageSegmentKind.Reasoning,
             Text = text,
+            IsAppending = appending,
             IsExpanded = expanded
         };
 
@@ -6088,7 +6092,18 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         return success;
     }
 
-    // 本回合推理收尾：停灯泡、收起（除非用户手动展开过）。返回 null，让调用方顺手清空活动段。
+    // 结束思考流式态：必须先收起再关闭 IsAppending，避免先解除 MaxHeight 全展开、下一拍又被折叠的闪烁。
+    private static void FinishReasoningStreaming(ChatMessageSegment segment)
+    {
+        if (!segment.UserToggled)
+        {
+            segment.IsExpanded = false;
+        }
+
+        segment.IsAppending = false;
+    }
+
+    // 本回合推理收尾：收起（除非用户手动展开过）并停灯泡。返回 null，让调用方顺手清空活动段。
     private static ChatMessageSegment? EndReasoningRound(ChatMessageSegment? segment)
     {
         if (segment == null)
@@ -6096,12 +6111,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             return null;
         }
 
-        segment.IsAppending = false;
-        if (!segment.UserToggled)
-        {
-            segment.IsExpanded = false;
-        }
-
+        FinishReasoningStreaming(segment);
         return null;
     }
 
@@ -6116,11 +6126,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
                 continue;
             }
 
-            seg.IsAppending = false;
-            if (!seg.UserToggled)
-            {
-                seg.IsExpanded = false;
-            }
+            FinishReasoningStreaming(seg);
         }
     }
 

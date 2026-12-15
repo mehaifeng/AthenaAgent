@@ -9543,7 +9543,6 @@ partial class Program
             IsExpanded = true,
             UserToggled = true,
             IsAppending = true,
-            IsClamped = false,
         };
         segment.ToolCalls.Add(new ToolCallEntry
         {

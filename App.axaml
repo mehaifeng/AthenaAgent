@@ -277,16 +277,16 @@
                 </Animation>
             </Style.Animations>
         </Style>
-        <Style Selector="Button.clamp-toggle">
-            <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Padding" Value="0"/>
-            <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Caption}"/>
-            <Setter Property="Foreground" Value="{DynamicResource SemiColorText2}"/>
-            <Setter Property="HorizontalAlignment" Value="Left"/>
+        <!-- 思考正文视口：非流式时不限高、不拦截滚动；流式期间在 MaxHeight 内自然生长，超限后固定高度并在内部自动滚底。 -->
+        <Style Selector="ScrollViewer.reasoning-scroll">
+            <Setter Property="VerticalScrollBarVisibility" Value="Disabled"/>
         </Style>
-        <Style Selector="Button.clamp-toggle:pointerover">
-            <Setter Property="Foreground" Value="{DynamicResource App.EmphasisForeground}"/>
+        <Style Selector="ScrollViewer.reasoning-scroll.streaming">
+            <Setter Property="MaxHeight" Value="180"/>
+            <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+        </Style>
+        <Style Selector="TextBlock.reasoning-text.streaming">
+            <Setter Property="Padding" Value="0,0,8,0"/>
         </Style>
 
 

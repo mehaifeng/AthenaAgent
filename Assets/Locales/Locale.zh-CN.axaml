@@ -999,8 +999,6 @@
     <system:String x:Key="Chat.Context.Boundary">上下文已压缩 · {0} 条 → 摘要</system:String>
     <system:String x:Key="Chat.Context.BoundaryAt">上下文已压缩 · {0} 条 → 摘要 · {1:t}</system:String>
     <system:String x:Key="Chat.Reasoning.Header">思考过程</system:String>
-    <system:String x:Key="Chat.Reasoning.ShowAll">显示全部</system:String>
-    <system:String x:Key="Chat.Reasoning.ShowLess">收起长文</system:String>
     <system:String x:Key="Chat.ProcessRun.Reasoning">思考 {0} 次</system:String>
     <system:String x:Key="Chat.ProcessRun.Tools">调用 {0} 个工具</system:String>
     <system:String x:Key="Chat.ProcessRun.Tip">展开或收起这段过程</system:String>

@@ -80,7 +80,7 @@ public sealed partial class SideChatView : UserControl
 
     private void OnScrollChanged(object? sender, ScrollChangedEventArgs e)
     {
-        if (_scrollViewer == null) return;
+        if (_scrollViewer == null || !ReferenceEquals(e.Source, _scrollViewer)) return;
         var maxOffset = Math.Max(0, _scrollViewer.Extent.Height - _scrollViewer.Viewport.Height);
         _userScrolledUp = maxOffset - _scrollViewer.Offset.Y > 36;
     }

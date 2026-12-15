@@ -429,7 +429,7 @@ public sealed partial class SideChatViewModel : ViewModelBase, IDisposable
         if (_disposed || session.RunGeneration != generation) return;
         if (turnState.ActiveReasoning != null)
         {
-            turnState.ActiveReasoning.IsAppending = false;
+            FinishReasoningStreaming(turnState.ActiveReasoning);
         }
     }
 
@@ -454,7 +454,8 @@ public sealed partial class SideChatViewModel : ViewModelBase, IDisposable
                 assistantMsg,
                 turnState,
                 string.Empty,
-                expanded: _configService?.Load().AutoExpandReasoning ?? false);
+                expanded: _configService?.Load().AutoExpandReasoning ?? false,
+                appending: true);
             turnState.ReasoningSealedByText = false;
         }
 
@@ -482,7 +483,7 @@ public sealed partial class SideChatViewModel : ViewModelBase, IDisposable
 
         if (turnState.ActiveReasoning != null)
         {
-            turnState.ActiveReasoning = EndReasoningRound(turnState.ActiveReasoning);
+            FinishReasoningStreaming(turnState.ActiveReasoning);
             turnState.ReasoningSealedByText = true;
         }
 
@@ -603,13 +604,15 @@ public sealed partial class SideChatViewModel : ViewModelBase, IDisposable
         ChatMessage message,
         TurnRenderState turnState,
         string text,
-        bool expanded)
+        bool expanded,
+        bool appending = false)
     {
         EnsureSegmentLayout(message, turnState);
         var segment = new ChatMessageSegment
         {
             Kind = ChatMessageSegmentKind.Reasoning,
             Text = text,
+            IsAppending = appending,
             IsExpanded = expanded
         };
         message.Segments.Add(segment);
@@ -640,12 +643,17 @@ public sealed partial class SideChatViewModel : ViewModelBase, IDisposable
         entry.Result = preview;
     }
 
+    private static void FinishReasoningStreaming(ChatMessageSegment segment)
+    {
+        if (!segment.UserToggled)
+            segment.IsExpanded = false;
+        segment.IsAppending = false;
+    }
+
     private static ChatMessageSegment? EndReasoningRound(ChatMessageSegment? segment)
     {
         if (segment == null) return null;
-        segment.IsAppending = false;
-        if (!segment.UserToggled)
-            segment.IsExpanded = false;
+        FinishReasoningStreaming(segment);
         return null;
     }
 
@@ -654,9 +662,7 @@ public sealed partial class SideChatViewModel : ViewModelBase, IDisposable
         foreach (var seg in message.Segments)
         {
             if (!seg.IsReasoning) continue;
-            seg.IsAppending = false;
-            if (!seg.UserToggled)
-                seg.IsExpanded = false;
+            FinishReasoningStreaming(seg);
         }
     }
 

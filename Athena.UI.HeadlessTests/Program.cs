@@ -185,10 +185,16 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "git-branches"
 }
 if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "process-runs")
 {
+    TestReasoningBubbleState();
+    TestReasoningStreamingViewportBehavior();
+    TestReasoningAutoCollapseHasNoExpandFlash();
+    TestReasoningBulbVisualState();
     TestAssistantBubbleLayoutVisual(outputPath);
     TestProcessRunFolding(outputPath);
     TestToolCallEditorVisual(outputPath);
     TestComposerReasoningEffortPicker(outputPath);
+    TestReasoningStreamingInBubbleAsync().GetAwaiter().GetResult();
+    TestInterleavedReasoningSegmentOrder();
     Environment.Exit(0);
 }
 if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "main-pages")
@@ -349,6 +355,8 @@ if (Environment.GetEnvironmentVariable("ATHENA_SWAP_PERF") == "1")
 }
 
 TestReasoningBubbleState();
+TestReasoningStreamingViewportBehavior();
+TestReasoningAutoCollapseHasNoExpandFlash();
 TestReasoningBulbVisualState();
 TestAssistantBubbleLayoutVisual(outputPath);
 TestProcessRunFolding(outputPath);
@@ -11814,85 +11822,397 @@ partial class Program
         if (segment.IsExpanded)
             throw new InvalidOperationException("ToggleExpanded must collapse the segment again");
 
-        // 限高：短文本不限，长文本限行；追加期间改为尾随窗口，避免正在生长的思考撑高整条对话。
-        if (segment.NeedsClamp || segment.TextMaxLines != 0 || segment.ShowClampToggle)
-            throw new InvalidOperationException("Short reasoning text must not be clamped");
-        segment.Text = new string('x', 900);
-        if (!segment.NeedsClamp || segment.TextMaxLines == 0 || !segment.ShowClampToggle)
-            throw new InvalidOperationException("Long reasoning text must clamp once the round has ended");
-        if (segment.VisibleText.Length != segment.Text.Length)
-            throw new InvalidOperationException("A finished reasoning segment renders its full text, clamped by line count");
-        segment.IsAppending = true;
-        if (segment.VisibleText.Length >= segment.Text.Length || !segment.Text.EndsWith(segment.VisibleText, StringComparison.Ordinal))
-            throw new InvalidOperationException("While appending, a long reasoning segment must render a trailing window");
-        if (segment.TextMaxLines != 0 || segment.ShowClampToggle)
-            throw new InvalidOperationException("The trailing window already bounds the height; no line clamp or toggle while appending");
-        segment.IsAppending = false;
-        segment.ToggleClampCommand.Execute(null);
-        if (segment.IsClamped || segment.TextMaxLines != 0)
-            throw new InvalidOperationException("ToggleClamp must release the line clamp");
+        if (segment.ExpandedReasoning != null)
+            throw new InvalidOperationException("Collapsed reasoning segment must not expose ExpandedReasoning");
 
-        VerifyTrailingWindowStability();
-        Console.WriteLine("[PASS] reasoning segment state: per-segment toggle, manual-toggle memory, and height clamp");
+        segment.IsExpanded = true;
+        if (!ReferenceEquals(segment.ExpandedReasoning, segment))
+            throw new InvalidOperationException("Expanded reasoning segment must expose itself through ExpandedReasoning");
+
+        // 思考正文不再做数据层尾随截断：持续追加期间保留全部文本，限高交给视口 MaxHeight + 内部滚动完成。
+        segment.IsAppending = true;
+        var expected = new string('x', 900);
+        segment.Text = expected;
+        segment.Text += "\nfinal line";
+        if (segment.Text != expected + "\nfinal line")
+            throw new InvalidOperationException("Streaming reasoning must append chunks without truncating earlier text");
+
+        Console.WriteLine("[PASS] reasoning segment state: per-segment toggle, manual-toggle memory, and full-text append");
     }
 
-    // 尾随窗口必须分段前进：窗口起点每动一次，整块文本就左移一次、换行随之全部重排。
-    // 按「末尾 N 字」逐字重切等于每个增量都重排一遍——顶部的字看上去也在追加，读起来一片乱。
-    static void VerifyTrailingWindowStability()
+    static void TestReasoningStreamingViewportBehavior()
     {
-        const int charBudget = 480;   // ChatMessageSegment.ClampCharBudget
-        const int maxLines = 12;      // ChatMessageSegment.ClampMaxLines
-
-        var streaming = new ChatMessageSegment
+        using var chat = new MainConversationViewModel();
+        for (var i = 0; i < 6; i++)
         {
-            Kind = ChatMessageSegmentKind.Reasoning,
-            Text = new string('x', 900),
-            IsAppending = true
-        };
-
-        var previous = streaming.VisibleText;
-        var movedFrames = 0;
-        const int frames = 60;
-        for (var i = 0; i < frames; i++)
-        {
-            streaming.Text += "delta";
-            var visible = streaming.VisibleText;
-
-            // 上一帧的可见文本仍是这一帧的前缀 = 顶部没动，增量只在底部生长
-            if (!visible.StartsWith(previous, StringComparison.Ordinal))
+            chat.Messages.Add(new ChatMessage
             {
-                movedFrames++;
-                if (!previous.EndsWith(visible[..^"delta".Length], StringComparison.Ordinal))
-                    throw new InvalidOperationException("尾随窗口只能从头部丢字，绝不能回退或跳字");
-            }
-
-            if (visible.Length > charBudget)
-                throw new InvalidOperationException($"尾随窗口超出字符预算：{visible.Length} 字");
-            if (!streaming.Text.EndsWith(visible, StringComparison.Ordinal))
-                throw new InvalidOperationException("尾随窗口必须始终贴着文本末尾");
-
-            previous = visible;
+                Role = i % 2 == 0 ? "user" : "assistant",
+                Content = string.Join('\n', Enumerable.Range(1, 5).Select(line => $"历史消息 {i + 1} - 第 {line} 行内容用于撑起外层聊天列表的滚动空间"))
+            });
         }
 
-        if (movedFrames * 5 > frames)
-            throw new InvalidOperationException(
-                $"尾随窗口起点前进得太频繁（{frames} 帧里动了 {movedFrames} 帧）：每次前进都会让整段思考重排一次");
-
-        // 行数这一半不能省：逐条列步骤的思考几百字就能排出几十行，字符预算根本挡不住高度。
-        var dense = new ChatMessageSegment
+        var assistant = new ChatMessage
+        {
+            Role = "assistant",
+            IsStreaming = true
+        };
+        var reasoning = new ChatMessageSegment
         {
             Kind = ChatMessageSegmentKind.Reasoning,
-            Text = string.Join('\n', Enumerable.Range(0, 40).Select(index => $"第 {index} 步"))
+            Text = "第 1 行思考：先检查问题背景。\n第 2 行思考：列出待验证的约束。",
+            IsExpanded = true,
+            IsAppending = true
         };
-        if (dense.Text.Length > charBudget)
-            throw new InvalidOperationException("这条用例要验证的是「字数没超但行数超了」，请调短每行");
-        if (!dense.NeedsClamp || dense.TextMaxLines != maxLines)
-            throw new InvalidOperationException("行数超限的短文本同样要限高");
+        assistant.Segments.Add(reasoning);
+        assistant.NotifySegmentsChanged();
+        chat.Messages.Add(assistant);
 
-        dense.IsAppending = true;
-        var windowLines = dense.VisibleText.Count(character => character == '\n') + 1;
-        if (windowLines > maxLines)
-            throw new InvalidOperationException($"追加期间尾随窗口保留了 {windowLines} 行，超出限高");
+        var view = new MainConversationView { DataContext = chat };
+        var window = new Window { Width = 860, Height = 640, Content = view };
+        try
+        {
+            window.Show();
+            SettleViewport(window);
+
+            var outerScroll = view.FindControl<ScrollViewer>("ChatScrollViewer")
+                ?? throw new InvalidOperationException("ChatScrollViewer not found.");
+            outerScroll.ScrollToEnd();
+            SettleViewport(window);
+
+            var reasoningRow = window.GetVisualDescendants().OfType<ReasoningRowView>().Single();
+            var innerScroll = reasoningRow.GetVisualDescendants().OfType<ScrollViewer>()
+                .FirstOrDefault(sv => sv.Name == "ReasoningScrollViewer")
+                ?? throw new InvalidOperationException("ReasoningScrollViewer not found while expanded.");
+            var textBlock = reasoningRow.GetVisualDescendants().OfType<TextBlock>()
+                .FirstOrDefault(tb => tb.Name == "ReasoningTextBlock")
+                ?? throw new InvalidOperationException("ReasoningTextBlock not found while expanded.");
+            var headerButton = reasoningRow.GetVisualDescendants().OfType<Button>()
+                .First(button => button.Classes.Contains("reasoning-row"));
+            var assistantBubble = reasoningRow.FindAncestorOfType<Border>()
+                ?.FindAncestorOfType<Border>()
+                ?? throw new InvalidOperationException("Assistant bubble border not found.");
+            while (assistantBubble != null && !assistantBubble.Classes.Contains("assistant-bubble"))
+            {
+                assistantBubble = assistantBubble.FindAncestorOfType<Border>();
+            }
+            if (assistantBubble == null)
+                throw new InvalidOperationException("Could not locate Border.assistant-bubble ancestor.");
+
+            // 1. 短思考按实际高度自然长高（未达到 MaxHeight，不溢出）
+            if (Math.Abs(innerScroll.MaxHeight - ReasoningRowView.StreamingViewportMaxHeight) > 0.5)
+                throw new InvalidOperationException($"Streaming reasoning viewport MaxHeight expected {ReasoningRowView.StreamingViewportMaxHeight}, got {innerScroll.MaxHeight}.");
+            if (innerScroll.VerticalScrollBarVisibility != Avalonia.Controls.Primitives.ScrollBarVisibility.Auto)
+                throw new InvalidOperationException($"Streaming reasoning viewport should use Auto vertical scrollbar, got {innerScroll.VerticalScrollBarVisibility}.");
+            if (innerScroll.Bounds.Height <= 0 || innerScroll.Bounds.Height >= ReasoningRowView.StreamingViewportMaxHeight - 30)
+                throw new InvalidOperationException($"Short streaming reasoning should grow naturally below MaxHeight, got {innerScroll.Bounds.Height:F1}px.");
+            if (innerScroll.Extent.Height > innerScroll.Viewport.Height + 0.5)
+                throw new InvalidOperationException($"Short streaming reasoning should not overflow yet: extent={innerScroll.Extent.Height:F1}, viewport={innerScroll.Viewport.Height:F1}.");
+
+            // 2. 持续追加至超过 MaxHeight：锁定最大高度、保留全文、自动贴底、气泡与折叠按钮零抖动
+            for (var line = 3; line <= 28; line++)
+            {
+                reasoning.Text += $"\n第 {line} 行思考：逐步推演状态机边界与嵌套滚动交互，确保流式输出不截断任何历史思考内容。";
+            }
+            SettleViewport(window);
+            outerScroll.ScrollToEnd();
+            SettleViewport(window);
+
+            if (Math.Abs(innerScroll.Bounds.Height - ReasoningRowView.StreamingViewportMaxHeight) > 1.0)
+                throw new InvalidOperationException($"Long streaming reasoning must cap at MaxHeight={ReasoningRowView.StreamingViewportMaxHeight}, got {innerScroll.Bounds.Height:F1}px.");
+            var initialMaxOffset = innerScroll.Extent.Height - innerScroll.Viewport.Height;
+            if (initialMaxOffset <= 60)
+                throw new InvalidOperationException($"Expected overflowing reasoning extent, got extent={innerScroll.Extent.Height:F1}, viewport={innerScroll.Viewport.Height:F1}.");
+            if (!string.Equals(textBlock.Text, reasoning.Text, StringComparison.Ordinal))
+                throw new InvalidOperationException("Streaming reasoning must display full appended text without head truncation.");
+            if (Math.Abs(innerScroll.Offset.Y - initialMaxOffset) > 1.5)
+                throw new InvalidOperationException($"Streaming reasoning must auto-stick to bottom: offset={innerScroll.Offset.Y:F1}, maxOffset={initialMaxOffset:F1}.");
+
+            var lockedViewportHeight = innerScroll.Bounds.Height;
+            var lockedBubbleHeight = assistantBubble.Bounds.Height;
+            var lockedHeaderTop = headerButton.TranslatePoint(default, window)?.Y
+                ?? throw new InvalidOperationException("Could not measure reasoning header position.");
+
+            for (var chunk = 29; chunk <= 40; chunk++)
+            {
+                reasoning.Text += $"\n第 {chunk} 行追加思考：验证气泡高度和折叠按钮纵坐标在高频增量下纹丝不动。";
+                SettleViewport(window);
+
+                var currentMaxOffset = innerScroll.Extent.Height - innerScroll.Viewport.Height;
+                var currentHeaderTop = headerButton.TranslatePoint(default, window)?.Y ?? -1;
+                if (Math.Abs(innerScroll.Bounds.Height - lockedViewportHeight) > 0.5)
+                    throw new InvalidOperationException($"Viewport height jittered at chunk {chunk}: {lockedViewportHeight:F1} -> {innerScroll.Bounds.Height:F1}");
+                if (Math.Abs(assistantBubble.Bounds.Height - lockedBubbleHeight) > 0.5)
+                    throw new InvalidOperationException($"Assistant bubble height jittered at chunk {chunk}: {lockedBubbleHeight:F1} -> {assistantBubble.Bounds.Height:F1}");
+                if (Math.Abs(currentHeaderTop - lockedHeaderTop) > 0.5)
+                    throw new InvalidOperationException($"Reasoning header button shifted vertically at chunk {chunk}: {lockedHeaderTop:F1} -> {currentHeaderTop:F1}");
+                if (Math.Abs(innerScroll.Offset.Y - currentMaxOffset) > 1.5)
+                    throw new InvalidOperationException($"Auto-stick-to-bottom drifted at chunk {chunk}: offset={innerScroll.Offset.Y:F1}, maxOffset={currentMaxOffset:F1}");
+            }
+
+            // 3. 鼠标悬停在思考框内向上滚回看前文：暂停自动贴底且不影响外层聊天滚动位置
+            var innerCenter = innerScroll.TranslatePoint(
+                    new Point(innerScroll.Bounds.Width / 2, innerScroll.Bounds.Height / 2), window)
+                ?? throw new InvalidOperationException("Could not locate ReasoningScrollViewer center.");
+            var outerOffsetBeforeInnerScroll = outerScroll.Offset.Y;
+            var innerOffsetBeforeScrollUp = innerScroll.Offset.Y;
+
+            window.MouseMove(innerCenter);
+            window.MouseWheel(innerCenter, new Vector(0, 2));
+            SettleViewport(window);
+
+            if (innerScroll.Offset.Y >= innerOffsetBeforeScrollUp - 10)
+                throw new InvalidOperationException($"Wheel up inside reasoning viewport should scroll up: before={innerOffsetBeforeScrollUp:F1}, after={innerScroll.Offset.Y:F1}");
+            if (Math.Abs(outerScroll.Offset.Y - outerOffsetBeforeInnerScroll) > 1.0)
+                throw new InvalidOperationException($"Scrolling inside reasoning viewport must not scroll outer chat: before={outerOffsetBeforeInnerScroll:F1}, after={outerScroll.Offset.Y:F1}");
+
+            var pausedOffset = innerScroll.Offset.Y;
+            var extentWhilePaused = innerScroll.Extent.Height;
+            for (var chunk = 41; chunk <= 48; chunk++)
+            {
+                reasoning.Text += $"\n第 {chunk} 行后台到达的思考：用户正在回看前文，不应强行把视口拽回底部。";
+            }
+            SettleViewport(window);
+
+            if (innerScroll.Extent.Height <= extentWhilePaused + 40)
+                throw new InvalidOperationException("Incoming chunks must continue growing inner extent while user reads earlier text.");
+            if (Math.Abs(innerScroll.Offset.Y - pausedOffset) > 1.0)
+                throw new InvalidOperationException($"Paused reading position must remain stable during incoming chunks: expected={pausedOffset:F1}, got={innerScroll.Offset.Y:F1}");
+
+            // 4. 向下滚回底部后自动恢复贴底跟随
+            for (var step = 0; step < 30; step++)
+            {
+                var max = innerScroll.Extent.Height - innerScroll.Viewport.Height;
+                if (innerScroll.Offset.Y >= max - 1.5)
+                    break;
+                window.MouseWheel(innerCenter, new Vector(0, -3));
+                SettleViewport(window);
+            }
+
+            var resumedMaxBeforeAppend = innerScroll.Extent.Height - innerScroll.Viewport.Height;
+            if (innerScroll.Offset.Y < resumedMaxBeforeAppend - 2.0)
+                throw new InvalidOperationException($"Failed to wheel back to bottom: offset={innerScroll.Offset.Y:F1}, max={resumedMaxBeforeAppend:F1}");
+
+            for (var chunk = 49; chunk <= 54; chunk++)
+            {
+                reasoning.Text += $"\n第 {chunk} 行思考：滚回底部后应自动恢复贴底。";
+            }
+            SettleViewport(window);
+
+            var resumedMaxAfterAppend = innerScroll.Extent.Height - innerScroll.Viewport.Height;
+            if (Math.Abs(innerScroll.Offset.Y - resumedMaxAfterAppend) > 1.5)
+                throw new InvalidOperationException($"Scrolling back to bottom must resume auto-follow: offset={innerScroll.Offset.Y:F1}, max={resumedMaxAfterAppend:F1}");
+
+            // 5. 思考框滚到顶后再继续向上滚，滚轮链式透传给外层聊天列表（不卡死）
+            for (var step = 0; step < 50 && innerScroll.Offset.Y > 0.5; step++)
+            {
+                window.MouseWheel(innerCenter, new Vector(0, 4));
+                SettleViewport(window);
+            }
+            if (innerScroll.Offset.Y > 0.5)
+                throw new InvalidOperationException($"Failed to reach top of reasoning viewport: offset={innerScroll.Offset.Y:F1}");
+            var outerOffsetAtInnerTop = outerScroll.Offset.Y;
+            if (outerOffsetAtInnerTop <= 20)
+                throw new InvalidOperationException($"Outer chat needs scrollable headroom to verify chaining, got outerOffset={outerOffsetAtInnerTop:F1}");
+
+            window.MouseWheel(innerCenter, new Vector(0, 2));
+            SettleViewport(window);
+            if (outerScroll.Offset.Y >= outerOffsetAtInnerTop - 5)
+                throw new InvalidOperationException($"Wheel up past reasoning top must chain to outer chat scroll: before={outerOffsetAtInnerTop:F1}, after={outerScroll.Offset.Y:F1}");
+
+            // 5b. 流式期间直接鼠标点击折叠按钮：可稳定命中收起；再次点击展开后立刻回到最新底部
+            var headerCenter = headerButton.TranslatePoint(
+                    new Point(headerButton.Bounds.Width / 2, headerButton.Bounds.Height / 2), window)
+                ?? throw new InvalidOperationException("Could not locate reasoning header button center.");
+            window.MouseMove(headerCenter);
+            window.MouseDown(headerCenter, MouseButton.Left);
+            window.MouseUp(headerCenter, MouseButton.Left);
+            SettleViewport(window);
+
+            if (reasoning.IsExpanded || reasoningRow.GetVisualDescendants().OfType<ScrollViewer>().Any())
+                throw new InvalidOperationException("Clicking reasoning header while streaming must collapse and detach its viewport.");
+
+            reasoning.Text += "\n第 55 行思考：收起期间继续到达的增量内容。";
+            var reopenHeaderCenter = headerButton.TranslatePoint(
+                    new Point(headerButton.Bounds.Width / 2, headerButton.Bounds.Height / 2), window)
+                ?? throw new InvalidOperationException("Could not relocate reasoning header button after collapse.");
+            window.MouseMove(reopenHeaderCenter);
+            window.MouseDown(reopenHeaderCenter, MouseButton.Left);
+            window.MouseUp(reopenHeaderCenter, MouseButton.Left);
+            SettleViewport(window);
+
+            var reopenedScroll = reasoningRow.GetVisualDescendants().OfType<ScrollViewer>()
+                .FirstOrDefault(sv => sv.Name == "ReasoningScrollViewer")
+                ?? throw new InvalidOperationException("Re-opening reasoning while streaming must recreate ReasoningScrollViewer.");
+            var reopenedMaxOffset = reopenedScroll.Extent.Height - reopenedScroll.Viewport.Height;
+            if (Math.Abs(reopenedScroll.Offset.Y - reopenedMaxOffset) > 1.5)
+                throw new InvalidOperationException($"Re-opening reasoning while streaming must jump to latest bottom: offset={reopenedScroll.Offset.Y:F1}, max={reopenedMaxOffset:F1}");
+
+            // 6. 本轮思考结束：保持自动收起；用户点开后解除限高、展示完整思考内容且无二次折叠按钮
+            reasoning.UserToggled = false;
+            reasoning.IsAppending = false;
+            reasoning.IsExpanded = false;
+            assistant.IsStreaming = false;
+            SettleViewport(window);
+
+            if (reasoning.ExpandedReasoning != null
+                || reasoningRow.GetVisualDescendants().OfType<ScrollViewer>().Any())
+                throw new InvalidOperationException("Auto-collapsed reasoning segment must tear down its detail ScrollViewer.");
+
+            reasoning.ToggleExpandedCommand.Execute(null);
+            SettleViewport(window);
+
+            var completedScroll = reasoningRow.GetVisualDescendants().OfType<ScrollViewer>()
+                .FirstOrDefault(sv => sv.Name == "ReasoningScrollViewer")
+                ?? throw new InvalidOperationException("Re-expanded reasoning segment must render its detail container.");
+            var completedText = reasoningRow.GetVisualDescendants().OfType<TextBlock>()
+                .FirstOrDefault(tb => tb.Name == "ReasoningTextBlock")
+                ?? throw new InvalidOperationException("Re-expanded reasoning segment must render its full text block.");
+
+            if (!double.IsPositiveInfinity(completedScroll.MaxHeight))
+                throw new InvalidOperationException($"Completed reasoning must release MaxHeight, got {completedScroll.MaxHeight}.");
+            if (completedScroll.VerticalScrollBarVisibility != Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled)
+                throw new InvalidOperationException($"Completed reasoning must disable inner vertical scrollbar, got {completedScroll.VerticalScrollBarVisibility}.");
+            if (completedScroll.Bounds.Height <= ReasoningRowView.StreamingViewportMaxHeight + 100)
+                throw new InvalidOperationException($"Completed reasoning must expand to full content height, got {completedScroll.Bounds.Height:F1}px.");
+            if (!string.Equals(completedText.Text, reasoning.Text, StringComparison.Ordinal))
+                throw new InvalidOperationException("Completed reasoning must show the entire reasoning text without truncation.");
+            if (reasoningRow.GetVisualDescendants().OfType<Button>().Count() != 1)
+                throw new InvalidOperationException("Completed reasoning must only have the header toggle button (no secondary clamp button).");
+
+            // 7. 若用户在流式期间已手动保持展开，回合结束时应重置 Offset 并直接展开全文
+            reasoning.IsAppending = true;
+            SettleViewport(window);
+            if (Math.Abs(completedScroll.Bounds.Height - ReasoningRowView.StreamingViewportMaxHeight) > 1.0
+                || completedScroll.Offset.Y <= 40)
+                throw new InvalidOperationException("Re-entering appending mode while expanded should re-engage MaxHeight and scroll to bottom.");
+
+            reasoning.IsAppending = false;
+            SettleViewport(window);
+            if (completedScroll.Offset != default || !double.IsPositiveInfinity(completedScroll.MaxHeight)
+                || completedScroll.Bounds.Height <= ReasoningRowView.StreamingViewportMaxHeight + 100)
+                throw new InvalidOperationException(
+                    $"Finishing streaming while pinned open must reset Offset and expand full height: offset={completedScroll.Offset}, maxH={completedScroll.MaxHeight}, h={completedScroll.Bounds.Height:F1}");
+
+            Console.WriteLine("[PASS] reasoning streaming viewport: MaxHeight cap, zero bubble jitter, auto-stick, scroll-up pause/resume, wheel chaining, and full post-round expand");
+        }
+        finally
+        {
+            window.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    // 回归守卫：思考完毕切入工具参数流式或正文回复流式时，不能先解除 MaxHeight 全展开、下一拍又折叠。
+    static void TestReasoningAutoCollapseHasNoExpandFlash()
+    {
+        var service = new ReasoningTransitionNoFlashChatService();
+        var configService = new HeadlessConfigService(new AppConfig { AutoExpandReasoning = true });
+        using var chat = new MainConversationViewModel(
+            service, configService, null, null, null, null, null, null);
+
+        var view = new MainConversationView { DataContext = chat };
+        var window = new Window { Width = 860, Height = 640, Content = view };
+        var watchedSegments = new HashSet<ChatMessageSegment>(ReferenceEqualityComparer.Instance);
+        string? flashViolation = null;
+        var maxObservedStreamingHeight = 0d;
+
+        void AttachSegmentWatchers()
+        {
+            var bubble = chat.Messages.LastOrDefault(m => m.Role == "assistant" && !m.IsHidden);
+            if (bubble == null) return;
+            foreach (var seg in bubble.Segments.Where(s => s.IsReasoning))
+            {
+                if (!watchedSegments.Add(seg)) continue;
+                seg.PropertyChanged += (_, args) =>
+                {
+                    if (flashViolation != null) return;
+                    if ((args.PropertyName == nameof(ChatMessageSegment.IsAppending)
+                         || args.PropertyName == nameof(ChatMessageSegment.IsExpanded))
+                        && seg.IsExpanded && !seg.UserToggled && !seg.IsAppending)
+                    {
+                        flashViolation = "Reasoning segment cleared IsAppending while still auto-expanded (would flash to full height before collapsing).";
+                    }
+                };
+            }
+        }
+
+        void InspectLiveViewport(string phase)
+        {
+            AttachSegmentWatchers();
+            SettleViewport(window);
+            foreach (var sv in window.GetVisualDescendants().OfType<ScrollViewer>().Where(s => s.Name == "ReasoningScrollViewer"))
+            {
+                if (sv.Bounds.Height > maxObservedStreamingHeight)
+                    maxObservedStreamingHeight = sv.Bounds.Height;
+                if (sv.Bounds.Height > ReasoningRowView.StreamingViewportMaxHeight + 1.0)
+                {
+                    flashViolation ??= $"Reasoning viewport flashed above MaxHeight during '{phase}': {sv.Bounds.Height:F1}px > {ReasoningRowView.StreamingViewportMaxHeight}px";
+                }
+            }
+        }
+
+        service.OnCheckpoint = phase =>
+        {
+            InspectLiveViewport(phase);
+            var bubble = chat.Messages.LastOrDefault(m => m.Role == "assistant" && !m.IsHidden);
+            var active = bubble?.Segments.LastOrDefault(s => s.IsReasoning);
+            if (phase is "after-tool-args" or "after-first-text")
+            {
+                if (active == null || active.IsExpanded || active.IsAppending)
+                {
+                    flashViolation ??= $"At '{phase}', reasoning must already be collapsed with IsAppending=false (expanded={active?.IsExpanded}, appending={active?.IsAppending}).";
+                }
+            }
+        };
+
+        try
+        {
+            window.Show();
+            SettleViewport(window);
+
+            chat.InputText = "verify no expand flash";
+            var task = chat.SendMessageCommand.ExecuteAsync(null);
+            PumpUntil(() => task.IsCompleted, 10_000, "思考结束无闪展回归测试超时");
+            task.GetAwaiter().GetResult();
+            SettleViewport(window);
+
+            if (flashViolation != null)
+                throw new InvalidOperationException(flashViolation);
+            if (maxObservedStreamingHeight < ReasoningRowView.StreamingViewportMaxHeight - 2.0)
+                throw new InvalidOperationException($"Test setup must actually saturate MaxHeight during streaming, observed max={maxObservedStreamingHeight:F1}px.");
+
+            var bubble = chat.Messages.LastOrDefault(m => m.Role == "assistant" && !m.IsHidden)
+                ?? throw new InvalidOperationException("Expected visible assistant bubble after turn.");
+            var reasoningSegments = bubble.Segments.Where(s => s.IsReasoning).ToList();
+            if (reasoningSegments.Count != 2)
+                throw new InvalidOperationException($"Expected exactly 2 reasoning segments (no duplicate from onMessageAdded), got {reasoningSegments.Count}.");
+            if (reasoningSegments.Any(s => s.IsExpanded || s.IsAppending))
+                throw new InvalidOperationException("All auto-expanded reasoning segments must end collapsed and non-appending.");
+
+            // 回合结束后手动展开，应完整展示全文（高于 180px）。
+            reasoningSegments[1].ToggleExpandedCommand.Execute(null);
+            SettleViewport(window);
+            var expandedScroll = window.GetVisualDescendants().OfType<ScrollViewer>()
+                .FirstOrDefault(s => s.Name == "ReasoningScrollViewer")
+                ?? throw new InvalidOperationException("Manual expand after turn must render ReasoningScrollViewer.");
+            if (expandedScroll.Bounds.Height <= ReasoningRowView.StreamingViewportMaxHeight + 80)
+                throw new InvalidOperationException($"Manual expand after turn must show full reasoning height, got {expandedScroll.Bounds.Height:F1}px.");
+
+            Console.WriteLine("[PASS] reasoning auto-collapse: collapses directly on tool-args and reply start with zero full-height expand flash and no duplicate segment");
+        }
+        finally
+        {
+            window.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    static void SettleViewport(Window window)
+    {
+        Dispatcher.UIThread.RunJobs();
+        using var frame = window.CaptureRenderedFrame();
+        Dispatcher.UIThread.RunJobs();
     }
 
     static void TestReasoningBulbVisualState()
@@ -15975,6 +16295,67 @@ sealed class ConnectionProbeHandler : HttpMessageHandler
 }
 
 /// <summary>推理流式夹具：两轮推理（中间夹一轮工具调用），推理增量经 onReasoningDelta 逐片发出。</summary>
+sealed class ReasoningTransitionNoFlashChatService : HeadlessChatService
+{
+    public Action<string>? OnCheckpoint { get; set; }
+
+    public override async IAsyncEnumerable<string> StreamMessageAsync(
+        string userMessage,
+        ConversationContext context,
+        IReadOnlyList<ChatAttachment>? attachments = null,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default,
+        Action<ChatMessage>? onMessageAdded = null,
+        Action<TokenUsageSnapshot>? onUsageReported = null,
+        Action<string>? onToolCallArgumentsStreaming = null,
+        Action<string>? onReasoningDelta = null,
+        bool addToContext = true,
+        Func<CompressionTransition, CancellationToken, Task<CompressionCommitResult>>? onCompressionTransition = null,
+        Action<string>? onContextWarning = null,
+        Action<ContextAnchorRecord>? onAnchorObserved = null,
+        Action<CompressionProgress>? onCompressionProgress = null,
+        CancellationToken skipCompressionToken = default,
+        Action<ChatTurnFailure>? onProviderError = null,
+        Action<ProviderRetryNotice>? onProviderRetry = null,
+        Action<IReadOnlyList<string>>? onToolResultsCleared = null,
+        Action<PtcProgress>? onPtcProgress = null,
+        ExecutionTimelineCollector? executionTimeline = null,
+        ChatTurnSteerHooks? steerHooks = null,
+        Action<bool>? onBackgroundJobWaitChanged = null)
+    {
+        var roundOne = string.Join('\n', Enumerable.Range(1, 30).Select(i => $"第一轮长思考第 {i} 行：分析问题并准备调用工具。"));
+        onReasoningDelta?.Invoke(roundOne);
+        OnCheckpoint?.Invoke("round1-streaming");
+
+        onToolCallArgumentsStreaming?.Invoke("read_system_file");
+        OnCheckpoint?.Invoke("after-tool-args");
+
+        onMessageAdded?.Invoke(new ChatMessage
+        {
+            Role = "assistant",
+            Content = string.Empty,
+            ToolCallsJson = """[{"id":"call_1","name":"read_system_file","arguments":"{\"path\":\"a.txt\"}"}]""",
+            ReasoningContent = roundOne
+        });
+        onMessageAdded?.Invoke(new ChatMessage { Role = "tool", ToolCallId = "call_1", ToolName = "read_system_file", Content = "{\"ok\":true}" });
+
+        var roundTwo = string.Join('\n', Enumerable.Range(1, 30).Select(i => $"第二轮长思考第 {i} 行：整理工具结果并组织最终回答。"));
+        onReasoningDelta?.Invoke(roundTwo);
+        OnCheckpoint?.Invoke("round2-streaming");
+
+        yield return "正文开始输出。";
+        OnCheckpoint?.Invoke("after-first-text");
+
+        onMessageAdded?.Invoke(new ChatMessage
+        {
+            Role = "assistant",
+            Content = string.Empty,
+            ReasoningContent = roundTwo
+        });
+        yield return "正文输出完成。";
+        OnCheckpoint?.Invoke("after-final-text");
+    }
+}
+
 sealed class ReasoningStreamingChatService : HeadlessChatService
 {
     // 界面上每轮思考各自成段，累计文本只服务于上下文回放，因此隔断是朴素的空行。

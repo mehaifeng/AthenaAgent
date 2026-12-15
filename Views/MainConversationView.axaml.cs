@@ -1206,6 +1206,13 @@ public partial class MainConversationView : UserControl
                 e.Timestamp, point.Properties, e.KeyModifiers, e.Delta));
             return;
         }
+        if (e.Delta.Y != 0 && e.KeyModifiers == KeyModifiers.None
+            && e.Source is Visual reasoningSource
+            && reasoningSource.FindAncestorOfType<ReasoningRowView>(includeSelf: true) is { } reasoningRow
+            && reasoningRow.CanConsumeWheelDelta(e.Delta.Y))
+        {
+            return;
+        }
         if (e.Delta.Y > 0) _isUserScrolling = true;
         Avalonia.Threading.Dispatcher.UIThread.Post(CheckIfAtBottom, Avalonia.Threading.DispatcherPriority.Background);
     }

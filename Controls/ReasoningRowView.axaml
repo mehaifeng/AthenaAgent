@@ -35,22 +35,23 @@
             <ContentControl.ContentTemplate>
                 <DataTemplate x:DataType="models:ChatMessageSegment">
                     <Border Classes="process-detail">
-                        <StackPanel Spacing="2">
-                            <TextBlock Text="{Binding VisibleText}"
-                                       MaxLines="{Binding TextMaxLines}"
+                        <ScrollViewer x:Name="ReasoningScrollViewer"
+                                      Classes="reasoning-scroll"
+                                      Classes.streaming="{Binding IsAppending}"
+                                      HorizontalScrollBarVisibility="Disabled"
+                                      AllowAutoHide="True"
+                                      IsScrollChainingEnabled="True"
+                                      AttachedToVisualTree="OnReasoningScrollAttached"
+                                      DetachedFromVisualTree="OnReasoningScrollDetached"
+                                      ScrollChanged="OnReasoningScrollChanged">
+                            <TextBlock x:Name="ReasoningTextBlock"
+                                       Classes="reasoning-text"
+                                       Classes.streaming="{Binding IsAppending}"
+                                       Text="{Binding Text}"
                                        TextWrapping="Wrap"
-                                       TextTrimming="CharacterEllipsis"
                                        FontSize="{DynamicResource App.FontSize.Body}"
                                        Foreground="{DynamicResource SemiColorText3}"/>
-                            <Button Classes="clamp-toggle"
-                                    IsVisible="{Binding ShowClampToggle}"
-                                    Command="{Binding ToggleClampCommand}">
-                                <Panel>
-                                    <TextBlock Text="{loc:Loc Chat.Reasoning.ShowAll}" IsVisible="{Binding IsClamped}"/>
-                                    <TextBlock Text="{loc:Loc Chat.Reasoning.ShowLess}" IsVisible="{Binding !IsClamped}"/>
-                                </Panel>
-                            </Button>
-                        </StackPanel>
+                        </ScrollViewer>
                     </Border>
                 </DataTemplate>
             </ContentControl.ContentTemplate>
