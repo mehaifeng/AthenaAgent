@@ -7,6 +7,7 @@ using Athena.UI.Services.Interfaces;
 using Athena.UI.ViewModels;
 using Athena.UI.Views;
 using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Microsoft.Extensions.DependencyInjection;
@@ -17,9 +18,10 @@ internal static class DualModePortalHeadlessTests
     public static void Run()
     {
         VerifyPortalTriggerDirectSwitchSessionIsolationAndLayout();
+        VerifyColdStartPortalEntranceAndHideRecovery();
         VerifySessionMountBarAndDynamicMountsInView();
         VerifyAutonomousSkillCreationAndFunctionRegistryGating();
-        Console.WriteLine("[PASS] dual-mode (Peripatos × Ergasterion): first-launch portal & non-repeat gate, in-shell direct switch without portal animation, strict session & pinned isolation, per-mode layout collapse, zero workbench overhead in Peripatos, SessionMountBar mount/unmount UI, and autonomous skill creation + tool gating");
+        Console.WriteLine("[PASS] dual-mode (Peripatos × Ergasterion): first-launch portal & non-repeat gate, cold-start reverse entrance & hide/show timer recovery, in-shell direct switch without portal animation, strict session & pinned isolation, per-mode layout collapse, zero workbench overhead in Peripatos, SessionMountBar mount/unmount UI, and autonomous skill creation + tool gating");
     }
 
     private static void VerifyPortalTriggerDirectSwitchSessionIsolationAndLayout()
@@ -196,6 +198,137 @@ internal static class DualModePortalHeadlessTests
                 "切回漫游模式应记住上次选中的漫游会话 peri-1");
             Check(vm.IsRightPanelCollapsed, "切回漫游模式应恢复漫游独立布局（右侧收起）");
             Check(!vm.IsModePortalVisible, "切回漫游模式同样不触发门廊动画");
+        }
+        finally
+        {
+            window?.Close();
+            Dispatcher.UIThread.RunJobs();
+            TryDeleteDir(root);
+        }
+    }
+
+    private static void VerifyColdStartPortalEntranceAndHideRecovery()
+    {
+        var root = CreateTempRoot("portal-coldstart");
+        var config = new AppConfig
+        {
+            OnboardingCompleted = true,
+            ModePortalCompleted = true,
+            ActiveAppMode = AppMode.Ergasterion,
+            Theme = "Dark"
+        };
+        var configService = new DualModeTestConfigService(config, Path.Combine(root, "config.json"));
+        File.WriteAllText(configService.ConfigFilePath, "{}");
+        var pathService = new TemporaryPathService(root);
+        var localization = new LocalizationService();
+        localization.SwitchLanguage("zh-CN");
+        using var store = new ConversationArchiveStore(pathService, Log.Logger);
+        var workspaceService = new WorkspaceService(pathService, Log.Logger, configService);
+        using var configSession = new AppConfigurationSession(configService);
+        using var watcher = new WorkspaceWatcherService();
+        using var workbench = new WorkspaceWorkbenchViewModel(
+            new WorkspaceOperationCoordinator(),
+            pathService,
+            new HeadlessInteractionService(confirmResult: true),
+            watcher,
+            new GitBranchService(new RepositoryActivityGate()));
+
+        using var vm = new MainWindowViewModel(
+            chatService: null,
+            configService: configService,
+            promptService: null,
+            logService: null,
+            knowledgeBaseService: null,
+            localizationService: localization,
+            fileSystemService: null,
+            platformPathService: pathService,
+            functionRegistry: null,
+            tokenService: new TokenService(),
+            attachmentStoreService: null,
+            systemAudioService: null,
+            archiveService: null,
+            imageGenerationSessionService: null,
+            workspaceService: workspaceService,
+            conversationStore: store,
+            workbench: workbench,
+            configurationSession: configSession);
+
+        var timerField = typeof(ModePortalCanvas).GetField("_timer", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        Window? window = null;
+        try
+        {
+            PumpUntil(() => !vm.IsConversationTreeLoading, 5000, "冷启动测试会话树应加载完成");
+            Check(!vm.TryActivateStartupModePortal(forceOverride: false),
+                "ModePortalCompleted=true 时启动门廊不得弹出");
+            Check(!vm.IsModePortalVisible, "冷启动初始门廊应隐藏");
+
+            window = new MainWindow { DataContext = vm, Width = 1280, Height = 820 };
+            window.Show();
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick(1);
+            Dispatcher.UIThread.RunJobs();
+
+            var overlay = window.FindControl<ModePortalOverlayView>("ModePortalOverlay")!;
+            var canvas = overlay.FindControl<ModePortalCanvas>("PortalCanvas")!;
+            var hitGrid = overlay.FindControl<Grid>("PortalHitGrid")!;
+            var backBtn = overlay.FindControl<Button>("PortalBackButton")!;
+
+            Check(!canvas.IsActive && timerField.GetValue(canvas) == null,
+                "门廊隐藏时画布应保持未激活且无计时器开销");
+
+            // 1) 进程中首次点击「选择会话模式」：PortalCanvas 在此时才因首次 ApplyTemplate 挂入视觉树，
+            //    OnAttachedToVisualTree 不得把刚启动的 Entering 覆盖回 Idle 而导致 IsEntering 永久卡死。
+            vm.OpenModePortalFromShell(new Avalonia.Point(0.11, 0.08));
+            Check(vm.IsModePortalVisible && vm.ModePortal.IsEntering && !vm.ModePortal.ShowOverlayChrome,
+                "首次点击入口后应立即进入反向薄雾入场态");
+
+            PumpWithRenderTicksUntil(
+                () => !vm.ModePortal.IsEntering && vm.ModePortal.ShowOverlayChrome && hitGrid.IsVisible && backBtn.IsVisible,
+                3000,
+                "冷启动首次进入门廊后入场动效必须完成并解锁命中层与返回按钮");
+            Check(hitGrid.Bounds.Width > 0 && hitGrid.Bounds.Height > 0,
+                "入场完成后 50/50 命中层必须完成布局并可接收点击");
+
+            // 等待完整入场进入 Idle 后验证悬停交互恢复（左右两侧皆可响应）
+            PumpWithRenderTicksUntil(() =>
+            {
+                canvas.UpdatePointer(new Avalonia.Point(200, 400));
+                return vm.ModePortal.HoveredMode == AppMode.Peripatos;
+            }, 1500, "首次打开门廊入场结束后，鼠标游走左侧应触发 Peripatos 悬停态");
+            canvas.UpdatePointer(new Avalonia.Point(1080, 400));
+            Check(vm.ModePortal.HoveredMode == AppMode.Ergasterion,
+                "首次打开门廊入场结束后，鼠标游走右侧应触发 Ergasterion 悬停态");
+
+            // 验证 Esc 退场正常关闭
+            overlay.RequestAnimatedDismiss();
+            PumpWithRenderTicksUntil(() => !vm.IsModePortalVisible && !vm.ModePortal.IsTransitioning,
+                2000, "首次打开门廊后按 Esc 应正常播放退场并关闭门廊");
+            Check(!canvas.IsActive && timerField.GetValue(canvas) == null,
+                "门廊关闭后应停表并释放激活状态");
+
+            // 2) 窗口隐藏/恢复韧性：Entering 期间隐藏主窗口，定时阶段仍应完成解锁且 Idle 休眠停表；
+            //    窗口重新显示后渲染/悬停自动续启计时器；Dismissing 期间隐藏也不得卡死 IsTransitioning。
+            vm.OpenModePortalFromShell(new Avalonia.Point(0.11, 0.08));
+            PumpWithRenderTicks(180);
+            window.Hide();
+            PumpWithRenderTicksUntil(
+                () => !vm.ModePortal.IsEntering && vm.ModePortal.ShowOverlayChrome && timerField.GetValue(canvas) == null,
+                2500,
+                "Entering 期间窗口隐藏仍应完成入场解锁，并在进入 Idle 后停表休眠");
+
+            window.Show();
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick(1);
+            Dispatcher.UIThread.RunJobs();
+            canvas.UpdatePointer(new Avalonia.Point(220, 420));
+            Check(vm.ModePortal.HoveredMode == AppMode.Peripatos && timerField.GetValue(canvas) != null,
+                "窗口恢复显示后应自动恢复悬停交互与动画计时器");
+
+            overlay.RequestAnimatedDismiss();
+            PumpWithRenderTicks(120);
+            window.Hide();
+            PumpWithRenderTicksUntil(() => !vm.IsModePortalVisible && !vm.ModePortal.IsTransitioning,
+                2000,
+                "Dismissing 期间窗口隐藏仍应完成退场，不得永久锁死 IsTransitioning");
         }
         finally
         {
@@ -391,6 +524,35 @@ internal static class DualModePortalHeadlessTests
         Dispatcher.UIThread.RunJobs();
         if (!predicate())
             throw new InvalidOperationException($"[DualModePortalHeadlessTests] {message}");
+    }
+
+    private static void PumpWithRenderTicksUntil(Func<bool> predicate, int timeoutMs, string message)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (Environment.TickCount64 < deadline)
+        {
+            using var slice = new CancellationTokenSource(TimeSpan.FromMilliseconds(25));
+            Dispatcher.UIThread.MainLoop(slice.Token);
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick(1);
+            Dispatcher.UIThread.RunJobs();
+            if (predicate()) return;
+        }
+        AvaloniaHeadlessPlatform.ForceRenderTimerTick(1);
+        Dispatcher.UIThread.RunJobs();
+        if (!predicate())
+            throw new InvalidOperationException($"[DualModePortalHeadlessTests] {message}");
+    }
+
+    private static void PumpWithRenderTicks(int durationMs)
+    {
+        var deadline = Environment.TickCount64 + durationMs;
+        while (Environment.TickCount64 < deadline)
+        {
+            using var slice = new CancellationTokenSource(TimeSpan.FromMilliseconds(25));
+            Dispatcher.UIThread.MainLoop(slice.Token);
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick(1);
+            Dispatcher.UIThread.RunJobs();
+        }
     }
 
     private static void Check(bool condition, string message)

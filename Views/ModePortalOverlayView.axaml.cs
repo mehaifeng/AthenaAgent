@@ -6,12 +6,14 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 
 namespace Athena.UI.Views;
 
 public partial class ModePortalOverlayView : UserControl
 {
     private ModePortalCanvas? _canvas;
+    private bool _isAttachedToVisualTree;
 
     public ModePortalOverlayView()
     {
@@ -47,22 +49,65 @@ public partial class ModePortalOverlayView : UserControl
         KeyDown += OnPortalKeyDown;
     }
 
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        _isAttachedToVisualTree = true;
+        if (IsVisible && DataContext is ModePortalViewModel && _canvas is { IsActive: false })
+        {
+            SyncCanvasActivation(true);
+        }
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        _isAttachedToVisualTree = false;
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    protected override void OnDataContextChanged(EventArgs e)
+    {
+        base.OnDataContextChanged(e);
+        if (_isAttachedToVisualTree && IsVisible && DataContext is ModePortalViewModel && _canvas is { IsActive: false })
+        {
+            SyncCanvasActivation(true);
+        }
+    }
+
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
         if (change.Property == IsVisibleProperty)
         {
-            var visible = change.GetNewValue<bool>();
-            if (visible && DataContext is ModePortalViewModel vm)
+            SyncCanvasActivation(change.GetNewValue<bool>());
+        }
+    }
+
+    private void SyncCanvasActivation(bool visible)
+    {
+        if (!visible)
+        {
+            _canvas?.SetActive(false);
+            return;
+        }
+
+        if (DataContext is ModePortalViewModel vm)
+        {
+            var (playReverseEntrance, origin) = vm.ConsumeEntranceRequest();
+            _canvas?.SetActive(true, playReverseEntrance, origin);
+            Focus();
+            if (!IsFocused)
             {
-                var (playReverseEntrance, origin) = vm.ConsumeEntranceRequest();
-                _canvas?.SetActive(true, playReverseEntrance, origin);
-                Focus();
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (IsVisible && !IsFocused)
+                        Focus();
+                }, DispatcherPriority.Input);
             }
-            else
-            {
-                _canvas?.SetActive(visible);
-            }
+        }
+        else if (_isAttachedToVisualTree)
+        {
+            _canvas?.SetActive(true);
         }
     }
 

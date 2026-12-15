@@ -97,12 +97,16 @@ public sealed class ModePortalCanvas : Control
     private static bool _assetsLoaded;
 
     private DispatcherTimer? _timer;
+    private bool _isActive;
+    private bool _hasRenderedFrame;
     private PortalMotionPhase _phase = PortalMotionPhase.Idle;
     private AppMode _chosenMode;
     private long _phaseStartTimestamp;
     private Point _originNormalized = new(0.5, 0.5);
     private bool _completionRaised;
     private bool _entranceChromeSignaled;
+
+    internal bool IsActive => _isActive;
 
     // Smoothly interpolated visual state
     private float _themeMix;
@@ -156,7 +160,23 @@ public sealed class ModePortalCanvas : Control
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
-        SetActive(IsEffectivelyVisible);
+        if (_isActive)
+        {
+            // 冷启动首次打开门廊时，ModePortalOverlayView 在模板挂树前已调用 SetActive(true, playReverseEntrance: true)；
+            // 此处严禁以默认参数覆盖正在进行的 Entering/Selecting/Dismissing 状态，只需确保资产与渲染计时器就绪。
+            EnsureAssetsLoaded();
+            if (!_completionRaised)
+            {
+                StartTimer();
+            }
+            InvalidateVisual();
+            return;
+        }
+
+        if (IsEffectivelyVisible)
+        {
+            SetActive(true);
+        }
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
@@ -170,11 +190,15 @@ public sealed class ModePortalCanvas : Control
     {
         if (!active)
         {
+            _isActive = false;
+            _hasRenderedFrame = false;
             StopTimer();
             _phase = PortalMotionPhase.Idle;
             return;
         }
 
+        _isActive = true;
+        _hasRenderedFrame = false;
         EnsureAssetsLoaded();
         _themeMix = IsLightTheme ? 1f : 0f;
         SnapThemeColors();
@@ -204,6 +228,7 @@ public sealed class ModePortalCanvas : Control
     public void BeginSelection(AppMode mode, Point? pointerPoint = null)
     {
         if (_phase is PortalMotionPhase.Selecting or PortalMotionPhase.Dismissing) return;
+        _isActive = true;
         _phase = PortalMotionPhase.Selecting;
         _chosenMode = mode;
         _completionRaised = false;
@@ -234,6 +259,7 @@ public sealed class ModePortalCanvas : Control
     public void BeginDismiss()
     {
         if (_phase is PortalMotionPhase.Selecting or PortalMotionPhase.Dismissing) return;
+        _isActive = true;
         _phase = PortalMotionPhase.Dismissing;
         _completionRaised = false;
         _phaseStartTimestamp = Stopwatch.GetTimestamp();
@@ -250,6 +276,7 @@ public sealed class ModePortalCanvas : Control
         _chosenMode = mode;
         if (_completionRaised) return;
         _completionRaised = true;
+        _isActive = false;
         StopTimer();
         TransitionStarted?.Invoke(this, mode);
         TransitionCompleted?.Invoke(this, mode);
@@ -258,6 +285,7 @@ public sealed class ModePortalCanvas : Control
     public void UpdatePointer(Point pos)
     {
         if (_phase != PortalMotionPhase.Idle) return;
+        EnsureTimerRunningIfActive();
         var w = Math.Max(1.0, Bounds.Width);
         var h = Math.Max(1.0, Bounds.Height);
         var nx = (float)Math.Clamp(pos.X / w, 0.0, 1.0);
@@ -288,12 +316,14 @@ public sealed class ModePortalCanvas : Control
     public void ClearPointer()
     {
         if (_phase != PortalMotionPhase.Idle) return;
+        EnsureTimerRunningIfActive();
         SetHoverTargets(null);
     }
 
     public void SetKeyboardPreview(AppMode? mode)
     {
         if (_phase != PortalMotionPhase.Idle) return;
+        EnsureTimerRunningIfActive();
         SetHoverTargets(mode);
         if (mode == AppMode.Peripatos)
         {
@@ -304,6 +334,14 @@ public sealed class ModePortalCanvas : Control
         {
             _targetRightSpotX = 0.72f;
             _targetRightSpotY = 0.44f;
+        }
+    }
+
+    private void EnsureTimerRunningIfActive()
+    {
+        if (_isActive && _timer == null && !_completionRaised)
+        {
+            StartTimer();
         }
     }
 
@@ -384,9 +422,24 @@ public sealed class ModePortalCanvas : Control
 
     private void OnTick(object? sender, EventArgs e)
     {
-        if (!IsEffectivelyVisible)
+        if (!_isActive)
         {
             StopTimer();
+            return;
+        }
+
+        if (!IsEffectivelyVisible)
+        {
+            // 窗口暂时隐藏/最小化时跳过重绘；但必须继续结算 Entering/Selecting/Dismissing 定时阶段，
+            // 防止 EntranceChromeReady / TransitionCompleted / DismissCompleted 丢失造成永久卡态。
+            // 进入 Idle 后才停表休眠，待窗口恢复渲染或交互时由 Render / 指针事件自动唤醒。
+            if (_phase == PortalMotionPhase.Idle)
+            {
+                StopTimer();
+                return;
+            }
+
+            AdvanceTimedPhase();
             return;
         }
 
@@ -434,7 +487,11 @@ public sealed class ModePortalCanvas : Control
         _rightScale += (_targetRightScale - _rightScale) * relaxFactor;
 
         InvalidateVisual();
+        AdvanceTimedPhase();
+    }
 
+    private void AdvanceTimedPhase()
+    {
         if (_phase == PortalMotionPhase.Entering)
         {
             var elapsedMs = Stopwatch.GetElapsedTime(_phaseStartTimestamp).TotalMilliseconds;
@@ -454,6 +511,7 @@ public sealed class ModePortalCanvas : Control
             if (elapsedMs >= VeilLiftStartMs + VeilLiftDurationMs + 30.0 && !_completionRaised)
             {
                 _completionRaised = true;
+                _isActive = false;
                 StopTimer();
                 TransitionCompleted?.Invoke(this, _chosenMode);
             }
@@ -464,6 +522,7 @@ public sealed class ModePortalCanvas : Control
             if (elapsedMs >= DismissLiftStartMs + DismissLiftDurationMs + 20.0 && !_completionRaised)
             {
                 _completionRaised = true;
+                _isActive = false;
                 StopTimer();
                 DismissCompleted?.Invoke(this, EventArgs.Empty);
             }
@@ -475,6 +534,14 @@ public sealed class ModePortalCanvas : Control
     public override void Render(DrawingContext context)
     {
         if (Bounds.Width <= 1 || Bounds.Height <= 1) return;
+
+        if (_isActive && !_hasRenderedFrame)
+        {
+            _hasRenderedFrame = true;
+            _themeMix = IsLightTheme ? 1f : 0f;
+            SnapThemeColors();
+        }
+        EnsureTimerRunningIfActive();
 
         var bounds = new Rect(0, 0, Bounds.Width, Bounds.Height);
         var hoverSide = HoveredMode switch
