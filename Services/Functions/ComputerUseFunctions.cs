@@ -10,7 +10,11 @@ public sealed class ComputerUseFunctions(ComputerUseService service)
 {
     public bool IsAvailable => service.IsAvailable;
 
-    public async Task<FunctionResult> RunComputerTaskAsync(string instruction, string? startingUrl = null, string? target = null)
+    public async Task<FunctionResult> RunComputerTaskAsync(
+        string instruction,
+        string? startingUrl = null,
+        string? target = null,
+        string[]? mediaPaths = null)
     {
         if (ToolApprovalContext.CurrentMode != ToolApprovalContext.ExecutionMode.Interactive)
             return FunctionResult.FailureResult("Computer Use requires an interactive conversation.");
@@ -23,9 +27,18 @@ public sealed class ComputerUseFunctions(ComputerUseService service)
             return FunctionResult.FailureResult(startingUrl is null
                 ? "No webpage is currently open in the built-in browser. Provide a complete HTTP(S) startingUrl (for example https://www.12306.cn/ or https://www.bing.com/)."
                 : "startingUrl must be a complete HTTP or HTTPS address without embedded credentials.");
+
+        var referenceMedia = ComputerUseMediaLoader.ResolveAndLoad(
+            mediaPaths,
+            ToolExecutionContext.CurrentMediaContext,
+            service.GetSensitiveLocations(),
+            out var mediaError);
+        if (mediaError is not null)
+            return FunctionResult.FailureResult(mediaError);
+
         try
         {
-            return await service.RunAsync(destination, instruction, ToolExecutionContext.CurrentCancellationToken);
+            return await service.RunAsync(destination, instruction, ToolExecutionContext.CurrentCancellationToken, referenceMedia);
         }
         catch (InvalidOperationException exception)
         {

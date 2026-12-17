@@ -19,9 +19,17 @@ namespace Athena.UI.Services.ComputerUse;
 
 internal sealed class ComputerUsePlanner
 {
-    private const int WindowOutputTokens = 2500;
-    private const int BrowserOutputTokens = 4096;
-    private const int BrowserRetryOutputTokens = 8192;
+    private const int WindowOutputTokens = 4096;
+
+    internal static int ResolveOutputTokens(EffectiveOpenAiModel model, bool isRetry)
+    {
+        var highEffort = model.Effort is ReasoningEffort.High or ReasoningEffort.XHigh or ReasoningEffort.Max;
+        var medEffort = model.Effort == ReasoningEffort.Medium;
+        var desired = isRetry
+            ? (highEffort ? 32768 : medEffort ? 24576 : 16384)
+            : (highEffort ? 16384 : medEffort ? 12288 : 8192);
+        return Math.Max(desired, model.MaxOutputTokens);
+    }
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     internal static readonly BinaryData BrowserActionSchema = BinaryData.FromString("""
         {
@@ -165,7 +173,7 @@ internal sealed class ComputerUsePlanner
         _onStructuredOutputRejected = onStructuredOutputRejected;
         _onEffortResolved = onEffortResolved;
         _effortChain = ModelRoleProbeService.BuildEffortFallbackChain(request.Model.Effort, preferFast: true);
-        _model = request.Model with { MaxOutputTokens = BrowserOutputTokens };
+        _model = request.Model with { MaxOutputTokens = ResolveOutputTokens(request.Model, isRetry: false) };
         _model.ValidateChatRole(AiModelRole.ComputerUse);
         if (!ResponsesCallHelpers.ShouldUseResponses(_model))
             _chat = OpenAiModelRuntimeFactory.CreateClient(_model, _timeout, transport).GetChatClient(_model.Model);
@@ -263,7 +271,7 @@ internal sealed class ComputerUsePlanner
             var instructions = retry
                 ? $"\nThe previous response was unusable. {problem} No action was executed. Return one complete action JSON object for this observation."
                 : "";
-            var maxOutput = retry ? BrowserRetryOutputTokens : model.MaxOutputTokens;
+            var maxOutput = ResolveOutputTokens(model, retry);
             ResponseResult? response = null;
             string? rawReply = null;
             try

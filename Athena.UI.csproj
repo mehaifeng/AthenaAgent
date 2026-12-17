@@ -99,11 +99,12 @@
     <Exec WorkingDirectory="$(MSBuildProjectDirectory)" Command="$(CuaPython) Scripts/stage-cua-driver.py &quot;$(CuaDriverRid)&quot; &quot;$(CuaDriverDir)&quot;" />
   </Target>
 
-  <Target Name="PrepareBrowserRuntimeForReleaseBuild" AfterTargets="Build"
-          Condition="'$(Configuration)' == 'Release' And '$(SkipAthenaBrowserRuntime)' != 'true'" DependsOnTargets="PrepareBrowserRuntime" />
+  <Target Name="PrepareBrowserRuntimeAfterBuild" AfterTargets="Build"
+          Condition="'$(DesignTimeBuild)' != 'true' And '$(SkipAthenaBrowserRuntime)' != 'true'" DependsOnTargets="PrepareBrowserRuntime" />
 
   <!-- The CLI and IDE also prepare the runtime when launching a source build. -->
-  <Target Name="PrepareBrowserRuntime" BeforeTargets="ComputeRunArguments" Condition="'$(DesignTimeBuild)' != 'true'">
+  <Target Name="PrepareBrowserRuntime" BeforeTargets="ComputeRunArguments"
+          Condition="'$(DesignTimeBuild)' != 'true' And '$(SkipAthenaBrowserRuntime)' != 'true'">
     <PropertyGroup>
       <_BrowserRuntimeRid Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</_BrowserRuntimeRid>
       <_BrowserRuntimeRid Condition="'$(_BrowserRuntimeRid)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</_BrowserRuntimeRid>

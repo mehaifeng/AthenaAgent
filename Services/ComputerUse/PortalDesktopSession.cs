@@ -291,7 +291,9 @@ internal sealed class PortalDesktopSession(string address) : IDesktopBatchSessio
         var onlyPassiveActions = true;
         var intention = decision.Intention;
 
-        for (var i = 0; i < steps.Count; i++)
+        try
+        {
+            for (var i = 0; i < steps.Count; i++)
         {
             if (isSuperseded())
             {
@@ -363,6 +365,47 @@ internal sealed class PortalDesktopSession(string address) : IDesktopBatchSessio
                             await PointerButton(0x110, 0, CancellationToken.None).ConfigureAwait(false);
                         }
                         _cursor = ComputerUseCursor.Move(_cursor, tx / frame.Width, ty / frame.Height) with { StatusText = intention ?? step.Describe() };
+                        await onPhase(ComputerUsePhase.OtherAction, step.Describe(), _cursor).ConfigureAwait(false);
+                        executed++;
+                        logLines.Add($"Step {i + 1}: {step.Describe()} -> ok");
+                        break;
+                    }
+
+                    case "drag_path":
+                    {
+                        onlyPassiveActions = false;
+                        if (step.Points is not { Count: >= 2 } pts)
+                            throw new InvalidOperationException("drag_path requires at least 2 points.");
+                        var (startX, startY) = ValidatePoint(frame, pts[0].X, pts[0].Y);
+                        var (endX, endY) = ValidatePoint(frame, pts[^1].X, pts[^1].Y);
+                        _cursor = ComputerUseCursor.Move(_cursor, startX / frame.Width, startY / frame.Height) with { StatusText = intention ?? step.Describe() };
+                        await onPhase(ComputerUsePhase.Moving, step.Describe(), _cursor).ConfigureAwait(false);
+                        await MovePointerAsync(frame, startX, startY, token).ConfigureAwait(false);
+                        await Task.Delay(25, token).ConfigureAwait(false);
+                        await PointerButton(0x110, 1, token).ConfigureAwait(false);
+                        try
+                        {
+                            var segCount = pts.Count - 1;
+                            var totalDurationMs = Math.Clamp(step.DurationMs ?? Math.Min(1200, segCount * 60), 60, 2000);
+                            var perSegSubSteps = Math.Clamp(40 / Math.Max(1, segCount), 2, 12);
+                            var stepDelayMs = Math.Max(4, totalDurationMs / Math.Max(1, segCount * perSegSubSteps));
+                            for (var k = 0; k < segCount; k++)
+                            {
+                                var (fx, fy) = ValidatePoint(frame, pts[k].X, pts[k].Y);
+                                var (tx, ty) = ValidatePoint(frame, pts[k + 1].X, pts[k + 1].Y);
+                                for (var s = 1; s <= perSegSubSteps; s++)
+                                {
+                                    var t = s / (double)perSegSubSteps;
+                                    await MovePointerAsync(frame, fx + (tx - fx) * t, fy + (ty - fy) * t, token).ConfigureAwait(false);
+                                    await Task.Delay(stepDelayMs, token).ConfigureAwait(false);
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            await PointerButton(0x110, 0, CancellationToken.None).ConfigureAwait(false);
+                        }
+                        _cursor = ComputerUseCursor.Move(_cursor, endX / frame.Width, endY / frame.Height) with { StatusText = intention ?? step.Describe() };
                         await onPhase(ComputerUsePhase.OtherAction, step.Describe(), _cursor).ConfigureAwait(false);
                         executed++;
                         logLines.Add($"Step {i + 1}: {step.Describe()} -> ok");
@@ -482,12 +525,31 @@ internal sealed class PortalDesktopSession(string address) : IDesktopBatchSessio
                 logLines.Add($"Step {i + 1} ({step.Describe()}) FAILED: {ex.Message}");
                 break;
             }
-            if (i + 1 < steps.Count)
-                await Task.Delay(90, token).ConfigureAwait(false);
-        }
+                if (i + 1 < steps.Count)
+                    await Task.Delay(90, token).ConfigureAwait(false);
+            }
 
-        if (!stoppedForHuman && executed > 0)
-            await Task.Delay(250, token).ConfigureAwait(false);
+            if (!stoppedForHuman && executed > 0)
+                await Task.Delay(250, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            if (executed == 0 && logLines.Count == 0)
+                throw;
+            logLines.Add($"Interrupted by user after executing {executed}/{steps.Count} step(s).");
+            return new DesktopBatchExecutionResult(
+                AllSucceeded: false,
+                ExecutedCount: executed,
+                TotalCount: steps.Count,
+                StoppedForWindowChange: false,
+                StoppedForHuman: stoppedForHuman,
+                Report: string.Join('\n', logLines),
+                HadAnyEffect: executed > 0,
+                NoOpTargetKey: null,
+                FinalFingerprint: null,
+                FrontmostWindowKey: "wayland-desktop",
+                NextFrame: null);
+        }
 
         DesktopFrameFingerprint? finalFingerprint = null;
         ComputerUseFrame? nextFrame = null;
@@ -507,6 +569,10 @@ internal sealed class PortalDesktopSession(string address) : IDesktopBatchSessio
                     noOpTargetKey = lastClickTargetKey;
                     logLines.Add("NO VISUAL CHANGE detected after executing this batch.");
                 }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                logLines.Add($"Interrupted by user after executing {executed}/{steps.Count} step(s).");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

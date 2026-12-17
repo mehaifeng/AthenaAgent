@@ -11,6 +11,8 @@ internal enum BrowserDecisionKind
     Finish
 }
 
+internal readonly record struct ComputerUsePoint(double X, double Y);
+
 internal sealed record BrowserStepAction(
     string Action,
     string? Ref = null,
@@ -20,6 +22,12 @@ internal sealed record BrowserStepAction(
     bool ExactText = false,
     double? X = null,
     double? Y = null,
+    double? ToX = null,
+    double? ToY = null,
+    IReadOnlyList<ComputerUsePoint>? Points = null,
+    IReadOnlyList<double>? RefBox = null,
+    IReadOnlyList<ComputerUsePoint>? SamplePoints = null,
+    int? DurationMs = null,
     string? Text = null,
     bool Clear = false,
     bool PressEnter = false,
@@ -41,10 +49,15 @@ internal sealed record BrowserStepAction(
         || !string.IsNullOrWhiteSpace(Selector)
         || !string.IsNullOrWhiteSpace(TargetText);
 
+    public bool UsesRawCoordinates =>
+        !HasSemanticTarget
+        && (X is not null || Y is not null || ToX is not null || ToY is not null || (Points is { Count: > 0 }));
+
     public bool IsResizeImmune =>
         Action is "navigate" or "press_key" or "wait" or "extract" or "tab"
         || HasSemanticTarget
-        || (Action == "scroll" && X is null && Y is null);
+        || (Action == "scroll" && X is null && Y is null)
+        || (Action == "type_text" && !UsesRawCoordinates);
 
     public string? EffectiveRef =>
         !string.IsNullOrWhiteSpace(Ref) ? NormalizeRef(Ref)
@@ -87,6 +100,18 @@ internal sealed record BrowserPlanDecision(
     bool Success = false,
     string? Summary = null);
 
+internal sealed record ComputerUseRegionCrop(
+    string Description,
+    byte[] ImageBytes,
+    string MimeType,
+    double X0 = 0,
+    double Y0 = 0,
+    double X1 = 0,
+    double Y1 = 0,
+    byte[]? SourceFrameBytes = null,
+    IReadOnlyList<double>? RefBox = null,
+    IReadOnlyList<ComputerUsePoint>? SamplePoints = null);
+
 internal sealed record BrowserBatchExecutionResult(
     bool AllSucceeded,
     int ExecutedCount,
@@ -102,4 +127,5 @@ internal sealed record BrowserBatchExecutionResult(
     bool HasBlockingGate = false,
     bool BlockingGateDismissible = false,
     string? BlockingGateKind = null,
-    string? BlockingGateSummary = null);
+    string? BlockingGateSummary = null,
+    IReadOnlyList<ComputerUseRegionCrop>? InspectedRegions = null);

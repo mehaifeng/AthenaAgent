@@ -62,6 +62,7 @@ internal sealed record DesktopStepAction(
     double? Y = null,
     double? ToX = null,
     double? ToY = null,
+    IReadOnlyList<ComputerUsePoint>? Points = null,
     string? Button = null,
     int ClickCount = 1,
     string? Text = null,
@@ -103,6 +104,9 @@ internal sealed record DesktopStepAction(
         "drag" => DurationMs is { } d
             ? $"drag ({X:0},{Y:0}) → ({ToX:0},{ToY:0}) ({d}ms)"
             : $"drag ({X:0},{Y:0}) → ({ToX:0},{ToY:0})",
+        "drag_path" => Points is { Count: >= 2 }
+            ? $"drag_path ({Points.Count} pts: ({Points[0].X:0},{Points[0].Y:0})→({Points[^1].X:0},{Points[^1].Y:0}))"
+            : "drag_path",
         "type_text" => EffectiveElementIndex is { } e
             ? $"type into [e{e}]"
             : X is { } tx && Y is { } ty

@@ -502,16 +502,181 @@ internal static class DesktopComputerUseTests
         if (!taskCtrl.TimedOutWhilePaused || !deadlineCts.IsCancellationRequested)
             throw new InvalidOperationException("DesktopTaskControl must enforce bounded handoff idle timeout.");
 
-        // DesktopRunProgressTracker produces partialProgress JSON
+        // DesktopRunProgressTracker produces partialProgress JSON (including inFlightAction & pauseReason on user_stopped)
         var tracker = new ComputerUseService.DesktopRunProgressTracker();
         tracker.RecordObservation(richFrame);
+        tracker.SetInFlightDecision(1, "读取剪贴板并等待");
         tracker.RecordTurn(1, richFrame, batchDecision, batchRes with { ClipboardData = "SRC-8472" });
-        var partialJson = JsonSerializer.Serialize(tracker.BuildFailurePayload("stagnation_abort", 2500, 1,
-            new Dictionary<string, string> { ["BenchSource"] = "SRC-8472" }));
+        tracker.SetInFlightDecision(2, "准备点击确认");
+        var partialJson = Athena.UI.Services.Interfaces.FunctionResult.FailureResult(
+            "Computer Use was interrupted by user. Partial progress gathered before stopping is preserved in data.",
+            tracker.BuildFailurePayload("user_stopped", 2500, 1,
+                new Dictionary<string, string> { ["BenchSource"] = "SRC-8472" },
+                pauseReason: "需要输入管理员密码")).ToJson();
         if (!partialJson.Contains("\"partialProgress\":true", StringComparison.Ordinal)
             || !partialJson.Contains("BenchSource", StringComparison.Ordinal)
-            || !partialJson.Contains("SRC-8472", StringComparison.Ordinal))
+            || !partialJson.Contains("SRC-8472", StringComparison.Ordinal)
+            || !partialJson.Contains("准备点击确认", StringComparison.Ordinal)
+            || !partialJson.Contains("需要输入管理员密码", StringComparison.Ordinal))
             throw new InvalidOperationException("DesktopRunProgressTracker failed to serialize partialProgress findings.");
+
+        // NativeDesktopSession.ExecuteBatchAsync interrupted mid-batch preserves completed clipboard_read & step logs
+        using var midBatchCts = new CancellationTokenSource();
+        var midBatchSession = new NativeDesktopSession("mid-batch-session", async (tool, args, ct) =>
+        {
+            if (tool == "get_desktop_state")
+            {
+                return JsonDocument.Parse($$"""
+                    {
+                      "structuredContent": {
+                        "screen_width": 640,
+                        "screen_height": 480,
+                        "screenshot_width": 640,
+                        "screenshot_height": 480,
+                        "capture_id": "cap-mid"
+                      },
+                      "content": [
+                        { "type": "image", "mimeType": "image/png", "data": "{{Convert.ToBase64String(MakeSolidPng(640, 480, SKColor.Parse("#505A64")))}}" }
+                      ]
+                    }
+                    """).RootElement.Clone();
+            }
+            if (tool == "list_windows")
+            {
+                return JsonDocument.Parse("""{"structuredContent":{"windows":[]},"content":[{"type":"text","text":"ok"}]}""").RootElement.Clone();
+            }
+            if (tool == "clipboard_read")
+            {
+                return JsonDocument.Parse("""
+                    {
+                      "structuredContent": {
+                        "supported": true,
+                        "privacy_sensitive": false,
+                        "text": "MID_BATCH_CLIP_42"
+                      },
+                      "content": []
+                    }
+                    """).RootElement.Clone();
+            }
+            return JsonDocument.Parse("""{"structuredContent":{},"content":[{"type":"text","text":"ok"}]}""").RootElement.Clone();
+        });
+        var midFrame = await midBatchSession.ObserveAsync(CancellationToken.None);
+        var midDecision = new DesktopPlanDecision(
+            DesktopDecisionKind.Act,
+            [
+                new DesktopStepAction("clipboard_read"),
+                new DesktopStepAction("wait", WaitMs: 5000)
+            ],
+            Intention: "读取剪贴板后等待");
+        var midBatchTask = midBatchSession.ExecuteBatchAsync(
+            midFrame,
+            midDecision,
+            isSuperseded: () => false,
+            onPhase: (phase, _, _) =>
+            {
+                if (phase == ComputerUsePhase.Waiting) midBatchCts.Cancel();
+                return Task.CompletedTask;
+            },
+            observeFresh: ct => midBatchSession.ObserveAsync(ct),
+            midBatchCts.Token);
+        var midBatchRes = await midBatchTask;
+        if (midBatchRes.ExecutedCount != 1
+            || midBatchRes.ClipboardData != "MID_BATCH_CLIP_42"
+            || !midBatchRes.Report.Contains("Interrupted by user", StringComparison.Ordinal))
+            throw new InvalidOperationException($"Mid-batch desktop cancellation lost completed step/clipboard data: exec={midBatchRes.ExecutedCount}, clip={midBatchRes.ClipboardData}, report={midBatchRes.Report}");
+
+        // End-to-end RunDesktopPlanAsync mid-batch interruption preserves planner.Notes + mid-batch clipboardReads + recentActions + lastObservedState
+        using var stopRunHandler = new FakeHttpHandler(_ => (HttpStatusCode.OK, """
+            {
+              "id":"chatcmpl-stop","object":"chat.completion","created":1700000000,"model":"test-vision",
+              "choices":[{
+                "index":0,
+                "message":{
+                  "role":"assistant",
+                  "tool_calls":[{
+                    "id":"call_act_1",
+                    "type":"function",
+                    "function":{
+                      "name":"desktop_act",
+                      "arguments":"{\"intention\":\"读取剪贴板并等待\",\"notes\":\"Verified window state: READY\",\"steps\":[{\"action\":\"clipboard_read\"},{\"action\":\"wait\",\"wait_ms\":5000}]}"
+                    }
+                  }]
+                },
+                "finish_reason":"tool_calls"
+              }]
+            }
+            """));
+        using var stopRunHttp = new HttpClient(stopRunHandler);
+        using var stopRunTransport = new HttpClientPipelineTransport(stopRunHttp);
+        var stopRunPlanner = new DesktopUsePlanner(plannerReq, "Read clipboard then wait", isDesktop: true, transport: stopRunTransport);
+        using var runStopCts = new CancellationTokenSource();
+        var stopRunCfg = new HeadlessConfigService(new AppConfig());
+        await using var stopRunBrowser = new EmbeddedBrowser(stopRunCfg);
+        await using var stopRunSvc = new ComputerUseService(stopRunCfg, Log.Logger, stopRunBrowser, new ModelRoleProbeService(), stopRunTransport);
+        stopRunSvc.ProgressChanged += progress =>
+        {
+            if (progress.Phase == ComputerUsePhase.Waiting) runStopCts.Cancel();
+        };
+        var stoppedDesktopRes = await stopRunSvc.RunDesktopPlanAsync(
+            ComputerUseTarget.Desktop,
+            stopRunPlanner,
+            runStopCts.Token,
+            sessionFactory: _ => Task.FromResult<IDesktopBatchSession>(new NativeDesktopSession("e2e-stop-session", (tool, _, _) =>
+            {
+                if (tool == "get_desktop_state")
+                {
+                    return Task.FromResult(JsonDocument.Parse($$"""
+                        {
+                          "structuredContent": {
+                            "screen_width": 640,
+                            "screen_height": 480,
+                            "screenshot_width": 640,
+                            "screenshot_height": 480,
+                            "capture_id": "cap-e2e"
+                          },
+                          "content": [
+                            { "type": "image", "mimeType": "image/png", "data": "{{Convert.ToBase64String(MakeSolidPng(640, 480, SKColor.Parse("#505A64")))}}" }
+                          ]
+                        }
+                        """).RootElement.Clone());
+                }
+                if (tool == "list_windows")
+                {
+                    return Task.FromResult(JsonDocument.Parse("""
+                        {
+                          "structuredContent": {
+                            "windows": [
+                              { "pid": 3100, "window_id": 88, "app_name": "Notes", "title": "Draft", "layer": 0, "z_index": 0, "bounds": { "x": 10, "y": 10, "width": 500, "height": 400 } }
+                            ]
+                          },
+                          "content": [{ "type": "text", "text": "ok" }]
+                        }
+                        """).RootElement.Clone());
+                }
+                if (tool == "clipboard_read")
+                {
+                    return Task.FromResult(JsonDocument.Parse("""
+                        {
+                          "structuredContent": {
+                            "supported": true,
+                            "privacy_sensitive": false,
+                            "text": "RUN_DESKTOP_MID_CLIP_99"
+                          },
+                          "content": []
+                        }
+                        """).RootElement.Clone());
+                }
+                return Task.FromResult(JsonDocument.Parse("""{"structuredContent":{},"content":[{"type":"text","text":"ok"}]}""").RootElement.Clone());
+            })));
+        var stoppedDesktopJson = stoppedDesktopRes.ToJson();
+        if (stoppedDesktopRes.Success
+            || !stoppedDesktopJson.Contains("interrupted", StringComparison.OrdinalIgnoreCase)
+            || !stoppedDesktopJson.Contains("\"partialProgress\":true", StringComparison.Ordinal)
+            || !stoppedDesktopJson.Contains("user_stopped", StringComparison.Ordinal)
+            || !stoppedDesktopJson.Contains("Verified window state: READY", StringComparison.Ordinal)
+            || !stoppedDesktopJson.Contains("RUN_DESKTOP_MID_CLIP_99", StringComparison.Ordinal)
+            || !stoppedDesktopJson.Contains("Notes", StringComparison.Ordinal))
+            throw new InvalidOperationException($"RunDesktopPlanAsync mid-batch stop must return structured partialProgress with notes and clipboard: {stoppedDesktopJson}");
 
         // ComputerUseViewModel tracks pause/resume/permission banner (including NeedsRestartForPostEvent) & new phases
         var vmCfg = new HeadlessConfigService(new AppConfig());

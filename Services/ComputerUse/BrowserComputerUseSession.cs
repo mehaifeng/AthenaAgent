@@ -18,11 +18,12 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
     private const int TypingIntervalMilliseconds = 22;
     private const int TypingPauseBudgetMilliseconds = 450;
     private const int InterStepDelayMilliseconds = 40;
+    private const int InterStrokeDelayMilliseconds = 12;
     private const int PostClickSettleMilliseconds = 90;
     private const int MaxScreenshotWidth = 1280;
     private const int JpegCompressionThresholdBytes = 180 * 1024;
     private const double HorizontalScrollFraction = 0.8;
-    private const int MaxBatchSteps = 8;
+    private const int MaxBatchSteps = BrowserUsePlanner.MaxBatchSteps;
     private static readonly TimeSpan ObserveTotalTimeout = TimeSpan.FromSeconds(12);
 
     private static readonly Lazy<string> PageScript = new(() =>
@@ -190,7 +191,11 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
             text.AppendLine(CultureInfo.InvariantCulture, $"[{refId}] {role} {label}{extras} at ({x:F0}, {y:F0})");
         }
         text.AppendLine(state.GetProperty("visibleText").GetString());
-        return new(image, mimeType, width, height, text.ToString(), null, elements, BrowserUri: document);
+        var visualFp = DesktopFrameAnalyzer.ComputeFingerprint(image, document.AbsoluteUri, width, height);
+        return new(image, mimeType, width, height, text.ToString(), null, elements, BrowserUri: document)
+        {
+            VisualFingerprint = visualFp
+        };
     }
 
     internal static (byte[] Bytes, string MimeType, int Width, int Height) OptimizeScreenshot(byte[] pngBytes, int width, int height)
@@ -309,6 +314,7 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
 
         var log = new StringBuilder();
         var extracted = new StringBuilder();
+        List<ComputerUseRegionCrop>? inspectedRegions = null;
         var initialDocToken = _viewport?.DocToken ?? "";
         var executed = 0;
         var allSucceeded = true;
@@ -318,7 +324,9 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
         string? noOpTargetKey = null;
         var hitNonInteractive = false;
 
-        for (var i = 0; i < steps.Length; i++)
+        try
+        {
+            for (var i = 0; i < steps.Length; i++)
         {
             token.ThrowIfCancellationRequested();
             if (isSuperseded())
@@ -329,9 +337,12 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
             }
 
             var step = steps[i];
+            var isStrokeAction = step.Action is "drag" or "drag_path";
+            var prevWasStroke = i > 0 && steps[i - 1].Action is "drag" or "drag_path";
+            var fastBatchStroke = isStrokeAction && steps.Length > 1;
             if (i > 0)
             {
-                var stepNeedsPriorObservation = step.EffectiveRef is not null || step.X is not null || step.Y is not null;
+                var stepNeedsPriorObservation = step.EffectiveRef is not null || step.UsesRawCoordinates;
                 if (!ReferenceEquals(_page, browser.TaskPage))
                 {
                     SyncActiveTaskPage();
@@ -342,7 +353,7 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
                         break;
                     }
                 }
-                else
+                else if (!(isStrokeAction && prevWasStroke))
                 {
                     // Detect cross-document navigation from an earlier step before using stale observation refs or coordinates.
                     var navigated = await HasDocumentChangedAsync(initialDocToken, token).ConfigureAwait(false);
@@ -358,7 +369,7 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
             var stepLabel = BuildStepStatusLabel(step, decision.Intention, i, steps.Length);
             double? rawX = step.X;
             double? rawY = step.Y;
-            if (!step.HasSemanticTarget && step.Action is "click" or "hover" or "type_text" or "scroll")
+            if (!step.HasSemanticTarget && step.Action is "click" or "hover" or "scroll")
             {
                 if (rawX is null && rawY is null && step.Action == "scroll")
                 {
@@ -371,7 +382,7 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
             try
             {
                 outcome = await ExecuteSingleStepCoreAsync(
-                    frame, step, rawX ?? 0, rawY ?? 0, stepLabel, onPhase, token).ConfigureAwait(false);
+                    frame, step, rawX ?? 0, rawY ?? 0, stepLabel, onPhase, token, fastBatchStroke).ConfigureAwait(false);
             }
             catch (ChromeDevToolsException ex) when (ex.IsNavigation)
             {
@@ -413,6 +424,12 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
                 extracted.AppendLine($"[Extract step {i + 1}]:");
                 extracted.AppendLine(outcome.Extracted);
             }
+            if (outcome.RegionCrop is { } crop)
+            {
+                inspectedRegions ??= [];
+                if (inspectedRegions.Count < 2)
+                    inspectedRegions.Add(crop);
+            }
 
             if (!outcome.Ok)
             {
@@ -426,7 +443,7 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
             if (outcome.Navigated && i + 1 < steps.Length)
             {
                 var next = steps[i + 1];
-                if (next.EffectiveRef is not null || next.X is not null || next.Y is not null)
+                if (next.EffectiveRef is not null || next.UsesRawCoordinates)
                 {
                     stoppedForNav = true;
                     log.AppendLine($"Stopped remaining {steps.Length - i - 1} step(s) because page/tab changed; taking fresh observation.");
@@ -434,11 +451,39 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
                 }
             }
 
-            if (i + 1 < steps.Length)
-                await Task.Delay(InterStepDelayMilliseconds, token).ConfigureAwait(false);
+                if (i + 1 < steps.Length)
+                {
+                    var nextIsStroke = steps[i + 1].Action is "drag" or "drag_path";
+                    var delayMs = isStrokeAction && nextIsStroke ? InterStrokeDelayMilliseconds : InterStepDelayMilliseconds;
+                    await Task.Delay(delayMs, token).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            if (executed == 0 && log.Length == 0 && extracted.Length == 0)
+                throw;
+            log.AppendLine($"Interrupted by user after executing {executed}/{steps.Length} step(s).");
+            return new BrowserBatchExecutionResult(
+                AllSucceeded: false,
+                executed,
+                steps.Length,
+                stoppedForNav,
+                stoppedForHuman,
+                log.ToString().TrimEnd(),
+                extracted.Length > 0 ? extracted.ToString().TrimEnd() : null,
+                HadAnyEffect: hadAnyEffect || executed > 0 || extracted.Length > 0);
         }
 
-        var finalFp = await TryCaptureFingerprintAsync(token).ConfigureAwait(false);
+        PageFingerprint? finalFp = null;
+        try
+        {
+            finalFp = await TryCaptureFingerprintAsync(token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            log.AppendLine($"Interrupted by user after executing {executed}/{steps.Length} step(s).");
+        }
         return new BrowserBatchExecutionResult(
             allSucceeded,
             executed,
@@ -454,7 +499,8 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
             HasBlockingGate: finalFp?.HasBlockingGate ?? false,
             BlockingGateDismissible: finalFp?.BlockingGateDismissible ?? false,
             BlockingGateKind: finalFp?.BlockingGateKind,
-            BlockingGateSummary: finalFp?.BlockingGateSummary);
+            BlockingGateSummary: finalFp?.BlockingGateSummary,
+            InspectedRegions: inspectedRegions);
     }
 
     private async Task<bool> HasDocumentChangedAsync(string initialDocToken, CancellationToken token)
@@ -480,7 +526,8 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
         double legacyY,
         string? stepLabel,
         Action<ComputerUsePhase, string?>? onPhase,
-        CancellationToken token)
+        CancellationToken token,
+        bool fastBatchStroke = false)
     {
         SyncActiveTaskPage();
 
@@ -502,6 +549,33 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
 
         if (step.Action == "extract")
             return await ExecuteExtractActionAsync(step, stepLabel, onPhase, token).ConfigureAwait(false);
+
+        if (step.Action == "inspect_region")
+        {
+            if (step.X is not { } rx0 || step.Y is not { } ry0 || step.ToX is not { } rx1 || step.ToY is not { } ry1)
+                return new(false, "inspect_region requires finite x, y, to_x, to_y screenshot coordinates.", HadEffect: false);
+            var minX = Math.Min(rx0, rx1);
+            var maxX = Math.Max(rx0, rx1);
+            var minY = Math.Min(ry0, ry1);
+            var maxY = Math.Max(ry0, ry1);
+            var rendered = ComputerUseMediaLoader.RenderMagnifiedRegion(
+                frame.Image, minX, minY, maxX, maxY, isPercentageBox: false, "canvas region");
+            if (rendered is null)
+                return new(false, "inspect_region box was too small or outside screenshot bounds.", HadEffect: false);
+            onPhase?.Invoke(ComputerUsePhase.Extracting, stepLabel ?? "放大检视局部");
+            var crop = new ComputerUseRegionCrop(
+                rendered.Value.Description,
+                rendered.Value.Bytes,
+                rendered.Value.MimeType,
+                X0: minX,
+                Y0: minY,
+                X1: maxX,
+                Y1: maxY,
+                SourceFrameBytes: frame.Image,
+                RefBox: step.RefBox,
+                SamplePoints: step.SamplePoints);
+            return new(true, $"Prepared magnified inspection: {rendered.Value.Description}.", HadEffect: true, RegionCrop: crop);
+        }
 
         if (step.Action == "select_option")
             return await ExecuteSelectOptionAsync(step, stepLabel, onPhase, token).ConfigureAwait(false);
@@ -529,21 +603,89 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
         }
 
         // Two-tier resize contract:
-        // Tier A (semantic ref / selector / text / center-scroll): resize-immune via live DOM resolution.
-        // Tier B (pure raw pixel click/type/scroll): reject on viewport change to prevent blind mis-clicks.
+        // Tier A (semantic ref / selector / text / center-scroll / focused type_text): resize-immune via live DOM resolution.
+        // Tier B (pure raw pixel click/drag/drag_path/type/scroll): reject on viewport change to prevent blind mis-clicks.
         var isSemantic = step.HasSemanticTarget;
         var isCenterScroll = step.Action == "scroll" && !isSemantic && step.X is null && step.Y is null;
+        var isFocusedType = step.Action == "type_text" && !isSemantic && step.X is null && step.Y is null;
 
-        if (!isSemantic && !isCenterScroll)
+        if (!isSemantic && !isCenterScroll && !isFocusedType)
         {
             if (_viewport is null)
                 return new(false, "The active browser tab changed or has not been observed yet; taking a fresh observation.", Navigated: true, HadEffect: false);
             if (_viewportRevision != _page.ViewportRevision)
                 return new(false, "The browser viewport changed. Observe it again and choose the target from the new screenshot.", HadEffect: false);
-            var expectedViewport = _viewport;
-            var currentViewport = ReadViewport(await EvaluateAsync("athenaPage.viewport()", token).ConfigureAwait(false));
-            if (expectedViewport != currentViewport)
-                return new(false, "The page moved before input. Observe it again and choose the target from the new screenshot.", HadEffect: false);
+            if (!fastBatchStroke)
+            {
+                var expectedViewport = _viewport;
+                var currentViewport = ReadViewport(await EvaluateAsync("athenaPage.viewport()", token).ConfigureAwait(false));
+                if (expectedViewport != currentViewport)
+                    return new(false, "The page moved before input. Observe it again and choose the target from the new screenshot.", HadEffect: false);
+            }
+        }
+
+        if (step.Action is "drag" or "drag_path")
+        {
+            var vp = _viewport!;
+            var dragVw = Math.Max(1, vp.Width);
+            var dragVh = Math.Max(1, vp.Height);
+            var rawPoints = step.Action == "drag_path"
+                ? step.Points
+                : (step.X is { } sx && step.Y is { } sy && step.ToX is { } tx && step.ToY is { } ty
+                    ? new[] { new ComputerUsePoint(sx, sy), new ComputerUsePoint(tx, ty) }
+                    : null);
+            if (rawPoints is null || rawPoints.Count < 2)
+                return new(false, $"{step.Action} requires at least 2 finite coordinates.", HadEffect: false);
+
+            var cssPoints = new List<(double X, double Y)>(rawPoints.Count);
+            foreach (var pt in rawPoints)
+            {
+                var cx = Math.Clamp(pt.X * vp.Width / Math.Max(1, frame.Width), 0, dragVw - 1);
+                var cy = Math.Clamp(pt.Y * vp.Height / Math.Max(1, frame.Height), 0, dragVh - 1);
+                cssPoints.Add((cx, cy));
+            }
+
+            _page.SetAgentInputActive(true);
+            try
+            {
+                var status = stepLabel ?? (step.Action == "drag_path" ? $"绘制路径 ({cssPoints.Count}点)" : "拖拽");
+                onPhase?.Invoke(ComputerUsePhase.OtherAction, status);
+                await DragPathAsync(cssPoints, dragVw, dragVh, step.Button ?? "left", step.DurationMs, status, fastBatchStroke, token).ConfigureAwait(false);
+                return new(true,
+                    step.Action == "drag_path"
+                        ? FormattableString.Invariant($"Chrome dragged path ({cssPoints.Count} pts: ({rawPoints[0].X:0},{rawPoints[0].Y:0})→({rawPoints[^1].X:0},{rawPoints[^1].Y:0})).")
+                        : FormattableString.Invariant($"Chrome dragged ({rawPoints[0].X:0},{rawPoints[0].Y:0})→({rawPoints[^1].X:0},{rawPoints[^1].Y:0})."),
+                    HadEffect: true);
+            }
+            finally
+            {
+                _page.SetAgentInputActive(false);
+            }
+        }
+
+        if (isFocusedType)
+        {
+            if (string.IsNullOrEmpty(step.Text))
+                return new(false, "type_text requires non-empty text.", HadEffect: false);
+            _page.SetAgentInputActive(true);
+            try
+            {
+                if (!(await EvaluateAsync("athenaPage.hasEditableFocus()", token).ConfigureAwait(false)).GetBoolean())
+                    return new(false, "No editable field currently has keyboard focus. Provide ref, selector, or x,y to focus the field first.", HadEffect: false);
+                var typeStatus = stepLabel ?? $"输入 {ClipLabel(step.Text, 14)}";
+                if (step.Clear)
+                    await ClearFocusedEditableAsync(token).ConfigureAwait(false);
+                onPhase?.Invoke(ComputerUsePhase.Typing, typeStatus);
+                var curPos = _page.Cursor?.Position ?? (0.5, 0.5);
+                await TypeAsync(step.Text, curPos.Item1, curPos.Item2, typeStatus, null, token).ConfigureAwait(false);
+                if (step.PressEnter)
+                    await PressKeyAsync(DevTools, "Return", token).ConfigureAwait(false);
+                return new(true, $"Chrome typed into focused field{(step.PressEnter ? " and pressed Enter" : "")}.", HadEffect: true);
+            }
+            finally
+            {
+                _page.SetAgentInputActive(false);
+            }
         }
 
         double cssX, cssY, vw, vh;
@@ -659,6 +801,11 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
                     if (diff.Changed)
                         return new(true, $"Chrome clicked {targetDescription} ({diff.Summary}).", Navigated: diff.Navigated, HadEffect: true);
 
+                    if (hitInfo is { HitTag: "canvas" })
+                    {
+                        return new(true, $"Chrome clicked <canvas> at ({cssX:0}, {cssY:0}).", HadEffect: true);
+                    }
+
                     if (hitInfo is { IsInteractive: false })
                     {
                         var labelPart = string.IsNullOrWhiteSpace(hitInfo.HitLabel) ? "" : $" '{ClipLabel(hitInfo.HitLabel, 36)}'";
@@ -680,10 +827,11 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
                         return new(false, "type_text requires non-empty text.", HadEffect: false);
                     var typeStatus = stepLabel ?? $"输入 {ClipLabel(step.Text, 14)}";
                     await ClickAsync(cssX, cssY, nx, ny, "left", 1, typeStatus, highlight, token).ConfigureAwait(false);
+                    await Task.Delay(25, token).ConfigureAwait(false);
                     if (!(await EvaluateAsync("athenaPage.hasEditableFocus()", token).ConfigureAwait(false)).GetBoolean())
                         return new(false, "The click did not focus an editable field. No text was entered.", HadEffect: false, TargetKey: targetKey);
                     if (step.Clear)
-                        await EvaluateAsync("athenaPage.clearFocused()", token).ConfigureAwait(false);
+                        await ClearFocusedEditableAsync(token).ConfigureAwait(false);
                     onPhase?.Invoke(ComputerUsePhase.Typing, typeStatus);
                     await TypeAsync(step.Text, nx, ny, typeStatus, highlight, token).ConfigureAwait(false);
                     if (step.PressEnter)
@@ -944,6 +1092,147 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
         }
     }
 
+    private async Task ClearFocusedEditableAsync(CancellationToken token)
+    {
+        var info = await EvaluateAsync("athenaPage.clearFocused()", token).ConfigureAwait(false);
+        var isContentEditable = info.ValueKind == JsonValueKind.Object
+            && info.TryGetProperty("isContentEditable", out var ce)
+            && ce.ValueKind == JsonValueKind.True;
+
+        if (!isContentEditable)
+        {
+            var inputRemaining = (await EvaluateAsync("athenaPage.focusedTextLength()", token).ConfigureAwait(false)).GetInt32();
+            if (inputRemaining <= 0)
+                return;
+            // Controlled <input>/<textarea> rejected programmatic value='' — fall through to select-all + Backspace.
+            await EvaluateAsync("athenaPage.selectFocusedAll()", token).ConfigureAwait(false);
+        }
+
+        // Custom contenteditable="plaintext-only" and controlled widgets (e.g. color pickers and line-width boxes)
+        // sync state cleanly from genuine keyboard deletion. Never rely on Home/End (on macOS Chromium they do
+        // not move text-field carets to start/end of line): use selectFocusedAll() + Backspace, then OS-agnostic
+        // ArrowRight + Backspace / ArrowLeft + Delete fallback if anything remains.
+        await PressKeyAsync(DevTools, "Backspace", token).ConfigureAwait(false);
+
+        var remaining = (await EvaluateAsync("athenaPage.focusedTextLength()", token).ConfigureAwait(false)).GetInt32();
+        if (remaining > 0)
+        {
+            var steps = Math.Clamp(remaining + 2, 4, 32);
+            for (var k = 0; k < steps; k++)
+                await PressKeyAsync(DevTools, "ArrowRight", token).ConfigureAwait(false);
+            for (var k = 0; k < steps; k++)
+                await PressKeyAsync(DevTools, "Backspace", token).ConfigureAwait(false);
+        }
+
+        remaining = (await EvaluateAsync("athenaPage.focusedTextLength()", token).ConfigureAwait(false)).GetInt32();
+        if (remaining > 0)
+        {
+            var steps = Math.Clamp(remaining + 2, 4, 32);
+            for (var k = 0; k < steps; k++)
+                await PressKeyAsync(DevTools, "ArrowLeft", token).ConfigureAwait(false);
+            for (var k = 0; k < steps; k++)
+                await PressKeyAsync(DevTools, "Delete", token).ConfigureAwait(false);
+        }
+    }
+
+    private async Task DragPathAsync(
+        IReadOnlyList<(double X, double Y)> cssPoints,
+        double vw,
+        double vh,
+        string button,
+        int? durationMs,
+        string? statusText,
+        bool fastBatchStroke,
+        CancellationToken token)
+    {
+        var btn = string.Equals(button, "right", StringComparison.OrdinalIgnoreCase) ? "right" : "left";
+        var buttonsMask = btn == "right" ? 2 : 1;
+        var start = cssPoints[0];
+        var end = cssPoints[^1];
+
+        if (!fastBatchStroke)
+        {
+            var moveCursor = ComputerUseCursor.MoveBrowser(_page.Cursor, start.X / vw, start.Y / vh, statusText);
+            _page.Cursor = moveCursor;
+            if (moveCursor.MoveDurationMs > 1)
+                await Task.Delay(Math.Min(moveCursor.MoveDurationMs, 80), token).ConfigureAwait(false);
+        }
+        else
+        {
+            _page.Cursor = ComputerUseCursor.ClickAt(_page.Cursor, start.X / vw, start.Y / vh, statusText);
+        }
+
+        // Subdivide segments into dense pointer moves so HTML5 canvas apps render smooth continuous curves without gaps.
+        var totalLen = 0.0;
+        for (var i = 1; i < cssPoints.Count; i++)
+        {
+            var tdx = cssPoints[i].X - cssPoints[i - 1].X;
+            var tdy = cssPoints[i].Y - cssPoints[i - 1].Y;
+            totalLen += Math.Sqrt(tdx * tdx + tdy * tdy);
+        }
+
+        var interpolated = new List<(double X, double Y)>(Math.Min(200, Math.Max(cssPoints.Count * 2, (int)(totalLen / 6.0) + 4)));
+        const int maxTotalMoves = 180;
+        var targetSpacing = Math.Max(6.0, totalLen / maxTotalMoves);
+        for (var i = 1; i < cssPoints.Count; i++)
+        {
+            var (x0, y0) = cssPoints[i - 1];
+            var (x1, y1) = cssPoints[i];
+            var sdx = x1 - x0;
+            var sdy = y1 - y0;
+            var segLen = Math.Sqrt(sdx * sdx + sdy * sdy);
+            var subSteps = Math.Clamp((int)Math.Ceiling(segLen / targetSpacing), 2, 24);
+            for (var s = 1; s <= subSteps; s++)
+            {
+                var t = s / (double)subSteps;
+                interpolated.Add((x0 + (x1 - x0) * t, y0 + (y1 - y0) * t));
+            }
+        }
+        if (interpolated.Count == 0)
+            interpolated.Add((end.X + 1.0, end.Y));
+
+        var effectiveDurationMs = durationMs is { } d
+            ? Math.Clamp(d, 20, 2000)
+            : (fastBatchStroke ? 0 : Math.Clamp((int)(totalLen * 0.25), 30, 180));
+        var perMoveDelayMs = effectiveDurationMs > 0 && interpolated.Count > 0
+            ? Math.Min(12, effectiveDurationMs / Math.Max(1, interpolated.Count))
+            : 0;
+
+        await DevTools.CallAsync("Input.dispatchMouseEvent",
+            new { type = "mouseMoved", x = start.X, y = start.Y, buttons = 0 }, token).ConfigureAwait(false);
+        await DevTools.CallAsync("Input.dispatchMouseEvent",
+            new { type = "mousePressed", x = start.X, y = start.Y, button = btn, buttons = buttonsMask, clickCount = 1 }, token).ConfigureAwait(false);
+        try
+        {
+            var cursorUpdateStride = Math.Max(1, interpolated.Count / 6);
+            for (var idx = 0; idx < interpolated.Count; idx++)
+            {
+                var (ix, iy) = interpolated[idx];
+                await DevTools.CallAsync("Input.dispatchMouseEvent",
+                    new { type = "mouseMoved", x = ix, y = iy, button = btn, buttons = buttonsMask }, token).ConfigureAwait(false);
+                if (idx % cursorUpdateStride == 0)
+                    _page.Cursor = ComputerUseCursor.ClickAt(_page.Cursor, ix / vw, iy / vh, statusText);
+                if (perMoveDelayMs > 0)
+                    await Task.Delay(perMoveDelayMs, token).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            // Always release the pointer button even on cancellation so the webpage never stays stuck in drag state.
+            try
+            {
+                await DevTools.CallAsync("Input.dispatchMouseEvent",
+                    new { type = "mouseReleased", x = end.X, y = end.Y, button = btn, buttons = 0, clickCount = 1 },
+                    CancellationToken.None).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Best-effort pointer release on disconnect/cancel.
+            }
+        }
+        _page.Cursor = ComputerUseCursor.ClickAt(_page.Cursor, end.X / vw, end.Y / vh, statusText);
+    }
+
     private async Task ClickAsync(double x, double y, double nx, double ny, string button, int clickCount,
         string? statusText, NormalizedRect? highlight, CancellationToken token)
     {
@@ -994,6 +1283,8 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
             ' ' => ("Space", 32, 0),
             _ => ("", 0, 0)
         };
+        if (virtualKey == 0)
+            return driver.CallAsync("Input.insertText", new { text }, token);
         return DispatchKeyAsync(driver, text, code, virtualKey, text, token, modifiers);
     }
 
@@ -1041,15 +1332,45 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
                 (digit, $"Digit{digit}", (int)digit[0], ""),
             _ => throw new InvalidOperationException($"Unsupported Chrome key '{key}'.")
         };
-        return DispatchKeyAsync(driver, name, code, virtualKey, text, token, modifiers);
+        var commands = ResolveEditingCommands(mainKey, modifiers);
+        return DispatchKeyAsync(driver, name, code, virtualKey, text, token, modifiers, commands);
+    }
+
+    private static string[]? ResolveEditingCommands(string mainKey, int modifiers)
+    {
+        // Offscreen CEF on macOS requires explicit Blink editing commands on Cmd/Ctrl shortcuts
+        // so selectAll / undo / redo / cut / copy work reliably inside editable widgets.
+        var hasPrimaryMod = (modifiers & (2 | 4)) != 0; // Ctrl or Meta/Cmd
+        if (!hasPrimaryMod || mainKey.Length != 1)
+            return null;
+        var hasShift = (modifiers & 8) != 0;
+        return char.ToLowerInvariant(mainKey[0]) switch
+        {
+            'a' when !hasShift => ["selectAll"],
+            'z' when hasShift => ["redo"],
+            'z' => ["undo"],
+            'y' when !hasShift => ["redo"],
+            'c' when !hasShift => ["copy"],
+            'x' when !hasShift => ["cut"],
+            _ => null
+        };
     }
 
     private static async Task DispatchKeyAsync(ChromeDevTools driver, string key, string code, int virtualKey, string text,
-        CancellationToken token, int modifiers = 0)
+        CancellationToken token, int modifiers = 0, string[]? commands = null)
     {
-        await driver.CallAsync("Input.dispatchKeyEvent",
-            new { type = text.Length == 0 ? "rawKeyDown" : "keyDown", key, code, windowsVirtualKeyCode = virtualKey, text, modifiers }, token)
-            .ConfigureAwait(false);
+        if (commands is { Length: > 0 })
+        {
+            await driver.CallAsync("Input.dispatchKeyEvent",
+                new { type = text.Length == 0 ? "rawKeyDown" : "keyDown", key, code, windowsVirtualKeyCode = virtualKey, text, modifiers, commands }, token)
+                .ConfigureAwait(false);
+        }
+        else
+        {
+            await driver.CallAsync("Input.dispatchKeyEvent",
+                new { type = text.Length == 0 ? "rawKeyDown" : "keyDown", key, code, windowsVirtualKeyCode = virtualKey, text, modifiers }, token)
+                .ConfigureAwait(false);
+        }
         await driver.CallAsync("Input.dispatchKeyEvent",
             new { type = "keyUp", key, code, windowsVirtualKeyCode = virtualKey, modifiers }, token).ConfigureAwait(false);
     }
@@ -1079,11 +1400,14 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
         {
             "navigate" when Uri.TryCreate(step.Url, UriKind.Absolute, out var u) => $"打开 {u.Host}",
             "click" => !string.IsNullOrWhiteSpace(step.TargetText) ? $"点击 {ClipLabel(step.TargetText, 12)}" : null,
+            "drag" => "拖拽",
+            "drag_path" => step.Points is { Count: >= 2 } ? $"绘制路径({step.Points.Count}点)" : "绘制路径",
             "type_text" when !string.IsNullOrWhiteSpace(step.Text) => $"输入 {ClipLabel(step.Text, 12)}",
             "select_option" when !string.IsNullOrWhiteSpace(step.Text) => $"选择 {ClipLabel(step.Text, 12)}",
             "scroll" => $"滚动 {step.Direction}",
             "wait" => !string.IsNullOrWhiteSpace(step.TargetText) ? $"等待 {ClipLabel(step.TargetText, 12)}" : "等待页面",
             "extract" => $"提取 {step.ExtractKind ?? "text"}",
+            "inspect_region" => "放大检视局部",
             "tab" => $"标签页 {step.TabOp}",
             _ => null
         };
@@ -1229,7 +1553,7 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
     private sealed record Viewport(int Width, int Height, double Scale, double ScrollX, double ScrollY, string Url, string DocToken);
     private sealed record ResolvedTarget(bool Ok, string Reason, double X, double Y, double Left, double Top, double Width, double Height, double ViewportWidth, double ViewportHeight, string Label);
     private sealed record StepResult(bool Ok, string Message, bool Navigated = false, string? Extracted = null,
-        bool HadEffect = true, string? TargetKey = null, bool HitNonInteractive = false);
+        bool HadEffect = true, string? TargetKey = null, bool HitNonInteractive = false, ComputerUseRegionCrop? RegionCrop = null);
     private sealed record PointInspection(string HitTag, string HitLabel, bool IsInteractive, bool IsMedia, string NearestRef, string NearestLabel);
     private sealed record PageFingerprint(
         string Url, string DocToken, string Title, string ActiveSig,

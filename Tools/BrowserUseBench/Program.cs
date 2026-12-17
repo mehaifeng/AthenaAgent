@@ -11,6 +11,7 @@ using Athena.UI.Services.ComputerUse;
 using Athena.UI.Services.Interfaces;
 using BrowserUseBench;
 using Serilog;
+using SkiaSharp;
 
 // Continuous Multi-Model Computer-Use:Browser Benchmark & Soak Pipeline
 // Runs Athena's REAL production CEF Chromium 158 + ComputerUseService + BrowserUsePlanner + BrowserComputerUseSession
@@ -78,10 +79,21 @@ Environment.Exit(exitCode);
 static async Task<int> RunBenchmarkSuiteAsync(BenchOptions opts)
 {
     var appConfig = LoadConfigInMemory(opts.ConfigPath);
-    var targets = ResolveModelTargets(appConfig, opts.ModelsFilter);
+    var targets = opts.UseConfiguredComputerUse
+        ? ResolveConfiguredComputerUseTarget(appConfig, opts.EffortOverride)
+        : ResolveModelTargets(appConfig, opts.ModelsFilter, opts.EffortOverride);
     if (targets.Count == 0)
     {
         Console.Error.WriteLine("No matching configured models found in config.json.");
+        return 2;
+    }
+
+    var referenceMedia = opts.ReferenceImages.Count > 0
+        ? ComputerUseMediaLoader.ResolveAndLoad(opts.ReferenceImages, null, null, out var mediaErr)
+        : Array.Empty<ComputerUseReferenceMedia>();
+    if (opts.ReferenceImages.Count > 0 && referenceMedia.Count == 0)
+    {
+        Console.Error.WriteLine($"Failed to load reference image(s): {opts.ReferenceImages[0]}");
         return 2;
     }
 
@@ -89,18 +101,19 @@ static async Task<int> RunBenchmarkSuiteAsync(BenchOptions opts)
     var profileRoot = Path.Combine(Path.GetTempPath(), $"athena-browser-bench-{Guid.NewGuid():N}");
     Directory.CreateDirectory(profileRoot);
 
-    var scenarios = BuildScenarios(site.BaseUri, opts.ScenariosFilter);
+    var scenarios = BuildScenarios(site.BaseUri, opts.ScenariosFilter, referenceMedia);
     var results = new List<BenchRunResult>();
 
     Console.WriteLine($"=== Athena Browser-Use Continuous Benchmark ===");
-    Console.WriteLine($"Models ({targets.Count}): {string.Join(", ", targets.Select(t => t.DisplayLabel))}");
+    Console.WriteLine($"Models ({targets.Count}): {string.Join(", ", targets.Select(t => $"{t.DisplayLabel} [effort={t.Effort}]"))}");
     Console.WriteLine($"Scenarios ({scenarios.Count}): {string.Join(", ", scenarios.Select(s => s.Id))}");
-    Console.WriteLine($"Rounds: {opts.Rounds} | Local site: {site.BaseUri}");
+    Console.WriteLine($"Viewport: {opts.ViewportWidth}x{opts.ViewportHeight} | Reference media: {referenceMedia.Count} | Rounds: {opts.Rounds} | Local site: {site.BaseUri}");
     Console.WriteLine();
 
     var browserConfig = new StaticConfigService(appConfig);
     await using var browser = new EmbeddedBrowser(opts.RuntimeDir, profileRoot, browserConfig);
-    browser.SetPreferredViewport(new BrowserViewportSize(920, 700, 1.0));
+    var preferredViewport = new BrowserViewportSize(opts.ViewportWidth, opts.ViewportHeight, 1.0);
+    browser.SetPreferredViewport(preferredViewport);
 
     try
     {
@@ -117,7 +130,10 @@ static async Task<int> RunBenchmarkSuiteAsync(BenchOptions opts)
                         && !modelTarget.ModelId.Contains(scenario.OnlyForModelFilter, StringComparison.OrdinalIgnoreCase))
                         continue;
 
-                    var result = await RunSingleCaseAsync(browser, appConfig, probes, modelTarget, scenario, round, opts.CaseTimeoutSeconds);
+                    var result = await RunSingleCaseAsync(
+                        browser, appConfig, probes, modelTarget, scenario, round,
+                        opts.CaseTimeoutSeconds, preferredViewport, referenceMedia,
+                        opts.SaveFrames ? opts.OutputDir : null);
                     results.Add(result);
                     var badge = result.Passed ? "PASS" : "FAIL";
                     Console.WriteLine(
@@ -147,13 +163,27 @@ static async Task<BenchRunResult> RunSingleCaseAsync(
     ModelTarget target,
     BenchScenario scenario,
     int round,
-    int defaultTimeoutSec)
+    int defaultTimeoutSec,
+    BrowserViewportSize preferredViewport,
+    IReadOnlyList<ComputerUseReferenceMedia> cliReferenceMedia,
+    string? saveFramesRoot)
 {
     var sw = Stopwatch.StartNew();
     var turns = 0;
+    var savedFrameIdx = 0;
     var sawPaused = false;
     string? pausedDetail = null;
     var sawTimedOut = false;
+    byte[]? lastObservedImage = null;
+
+    var caseMedia = scenario.ReferenceMedia is { Count: > 0 } ? scenario.ReferenceMedia : cliReferenceMedia;
+    string? frameDir = null;
+    if (!string.IsNullOrWhiteSpace(saveFramesRoot))
+    {
+        var safeModel = target.ModelId.Replace('/', '_');
+        frameDir = Path.Combine(saveFramesRoot, $"{scenario.Id}_{safeModel}_{target.Effort}_R{round}");
+        Directory.CreateDirectory(frameDir);
+    }
 
     // Build an isolated in-memory AppConfig clone with this model selected for ComputerUse
     var runConfig = CloneConfigForModel(baseConfig, target, scenario.ForceEffortOverride);
@@ -165,6 +195,17 @@ static async Task<BenchRunResult> RunSingleCaseAsync(
         if (progress.Phase == ComputerUsePhase.Thinking) Interlocked.Increment(ref turns);
         if (progress.Phase == ComputerUsePhase.Paused) { sawPaused = true; pausedDetail = progress.Detail; }
         if (progress.Phase == ComputerUsePhase.TimedOut) sawTimedOut = true;
+        if (progress.Phase == ComputerUsePhase.Observing && progress.Frame is { Image.Length: > 0 } obs)
+        {
+            lastObservedImage = obs.Image;
+            if (frameDir is not null)
+            {
+                var idx = Interlocked.Increment(ref savedFrameIdx);
+                var ext = obs.MimeType == "image/jpeg" ? "jpg" : "png";
+                try { File.WriteAllBytes(Path.Combine(frameDir, $"turn_{idx:D3}.{ext}"), obs.Image); }
+                catch { }
+            }
+        }
     };
 
     var roleReq = probes.Resolve(runConfig, AiModelRole.ComputerUse);
@@ -174,9 +215,11 @@ static async Task<BenchRunResult> RunSingleCaseAsync(
         transport: null,
         actionRetryCount: 2,
         onStructuredOutputRejected: () => probes.MarkStructuredOutputUnsupported(roleReq),
-        onEffortResolved: working => probes.RecordWorkingEffort(roleReq, working));
+        onEffortResolved: working => probes.RecordWorkingEffort(roleReq, working),
+        referenceMedia: caseMedia);
 
-    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(scenario.TimeoutSeconds ?? defaultTimeoutSec));
+    var effectiveTimeoutSec = scenario.TimeoutSeconds ?? defaultTimeoutSec;
+    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(effectiveTimeoutSec));
     Task? resizeDriver = null;
     using var resizeCts = new CancellationTokenSource();
 
@@ -212,7 +255,7 @@ static async Task<BenchRunResult> RunSingleCaseAsync(
             browserTarget,
             planner,
             cts.Token,
-            browserTimeLimit: TimeSpan.FromSeconds(scenario.TimeoutSeconds ?? defaultTimeoutSec),
+            browserTimeLimit: TimeSpan.FromSeconds(effectiveTimeoutSec),
             prepare: null,
             handoffIdleLimit: scenario.HandoffIdleTimeout);
     }
@@ -227,8 +270,37 @@ static async Task<BenchRunResult> RunSingleCaseAsync(
         {
             try { await resizeDriver; } catch { }
         }
+
+        // Capture a clean final PNG screenshot BEFORE closing task tabs so visual tasks always produce an inspectable artifact.
+        if (frameDir is not null)
+        {
+            byte[]? finalPng = null;
+            try
+            {
+                if (browser.TaskPage is { IsPlaceholder: false } finalPage)
+                {
+                    using var capCts = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+                    finalPng = await finalPage.CaptureViewportSnapshotAsync(capCts.Token);
+                }
+            }
+            catch { }
+            finalPng ??= lastObservedImage;
+            if (finalPng is { Length: > 0 })
+            {
+                var finalPath = Path.Combine(frameDir, "final_canvas.png");
+                File.WriteAllBytes(finalPath, finalPng);
+                Console.WriteLine($"  [ARTIFACT] Final canvas screenshot: {finalPath}");
+                if (caseMedia.Count > 0)
+                {
+                    var compPath = Path.Combine(frameDir, "comparison.png");
+                    if (TryWriteSideBySideComparison(caseMedia[0].ImageBytes, finalPng, compPath))
+                        Console.WriteLine($"  [ARTIFACT] Side-by-side comparison: {compPath}");
+                }
+            }
+        }
+
         // Reset viewport and close leftover task tabs cleanly between scenarios
-        browser.SetPreferredViewport(new BrowserViewportSize(920, 700, 1.0));
+        browser.SetPreferredViewport(preferredViewport);
         try
         {
             var leftovers = browser.AllTabs();
@@ -261,7 +333,7 @@ static async Task<BenchRunResult> RunSingleCaseAsync(
         SummarySnippet: Clip(fnResult.Message ?? "", 260));
 }
 
-static List<BenchScenario> BuildScenarios(Uri baseUri, string filter)
+static List<BenchScenario> BuildScenarios(Uri baseUri, string filter, IReadOnlyList<ComputerUseReferenceMedia> referenceMedia)
 {
     var all = new List<BenchScenario>
     {
@@ -444,15 +516,42 @@ static List<BenchScenario> BuildScenarios(Uri baseUri, string filter)
             },
             TimeoutSeconds: 110,
             HandoffIdleTimeout: TimeSpan.FromSeconds(5),
-            IsLiveWeb: true)
+            IsLiveWeb: true),
+
+        new(
+            Id: "L5_Live_Sketchpad_Portrait",
+            StartUrl: new Uri("https://sketch.io/sketchpad/"),
+            Goal: """
+                在当前打开的 Sketchpad（https://sketch.io/sketchpad/）网页中，纯手工使用网页自带的绘图工具绘制并高度还原所附参考图片的完整画面。
+                要求：
+                1. 严禁导入、上传或粘贴参考图片，严禁使用任何脚本，必须完全通过网页界面工具和画笔/形状/填充操作手工逐层绘制。
+                2. 先关闭页面上可能出现的欢迎或升级弹窗；直接保持干净纯白底面且 100% 完整可见即可（Sketchpad 的 Paintbrush 画笔以 `Outline` 控制画笔线色与线宽，请务必保持 `Fill=0%`、`Outline=100%`、`Blur=0px`，点左下角 `+` 新建纯白空白画布或用粗白笔刷铺白底后立即开始画主体，不必花大量笔触反复涂抹背景光晕/云雾，不要进入 Settings 修改纸面材质，不要误拖滚动条，也不要刷新页面）。
+                3. 充分利用 `inspect_region` 进行视觉对齐与配色核对：开始绘制前先选定完整无遮挡的白色画布矩形并调用一次 `inspect_region(..., ref_box: [0,0,100,100], sample_points: [...])` 将参考图网格与画布像素标尺 1:1 校准并采样关键色号（采样色板会自动永久保留在状态栏中，无需重复采样）；绘画中对关键精细区域在每个精修阶段前调用一次 `inspect_region` 并排放大对比，严格保持原图的构图、人物/物体比例、轮廓位置、色彩层次、光影立体感与全部细节。
+                4. 按从整体到局部的绘画流程工作：先铺好准确的大色块，再分层刻画深浅阴影与高光体积感，最后放大精修五官神态、细框眼镜、手部姿态、衣褶翻领与前景麦克风/讲台细节。一旦开始绘制人物主体，严禁再次新建画布或清空重来——任何局部偏差或多余笔迹直接用对应颜色局部覆盖修整，稳步推进至完整高还原成品！
+                5. 每次调整画笔/颜色/线宽后先确认浮层面板已关闭，再高效批量绘制；全部完成后收起所有面板让最终作品完整清晰展示，再调用 `browser_finish(success: true)` 总结结果。
+                """,
+            Validate: (res, _, _, _, turns, elapsedMs) =>
+            {
+                const long baselineMs = (44 * 60 + 28) * 1000L; // Antigravity Round 2 baseline: 44m28s
+                var withinTime = elapsedMs <= baselineMs;
+                var msg = res.Message ?? "";
+                if (!res.Success)
+                    return (false, $"Sketchpad run ended with success=false in {elapsedMs / 1000.0:F1}s (turns={turns}): {Clip(msg, 120)}");
+                return withinTime
+                    ? (true, $"Completed in {elapsedMs / 1000.0:F1}s (baseline 2668s), turns={turns}: {Clip(msg, 90)}")
+                    : (false, $"Exceeded 44m28s baseline ({elapsedMs / 1000.0:F1}s > 2668s), turns={turns}");
+            },
+            TimeoutSeconds: null,
+            IsLiveWeb: true,
+            ReferenceMedia: referenceMedia)
     };
 
     if (string.Equals(filter, "local", StringComparison.OrdinalIgnoreCase))
         return all.Where(s => !s.IsLiveWeb).ToList();
     if (string.Equals(filter, "live", StringComparison.OrdinalIgnoreCase))
-        return all.Where(s => s.IsLiveWeb).ToList();
+        return all.Where(s => s.IsLiveWeb && !s.Id.Contains("Sketchpad", StringComparison.OrdinalIgnoreCase)).ToList();
     if (string.Equals(filter, "all", StringComparison.OrdinalIgnoreCase))
-        return all;
+        return all.Where(s => !s.Id.Contains("Sketchpad", StringComparison.OrdinalIgnoreCase)).ToList();
 
     var wanted = filter.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
     return all.Where(s => wanted.Any(w => s.Id.Contains(w, StringComparison.OrdinalIgnoreCase))).ToList();
@@ -470,7 +569,19 @@ static AppConfig LoadConfigInMemory(string configPath)
         ?? throw new InvalidOperationException($"Failed to parse config at {configPath}");
 }
 
-static List<ModelTarget> ResolveModelTargets(AppConfig cfg, string filter)
+static List<ModelTarget> ResolveConfiguredComputerUseTarget(AppConfig cfg, ReasoningEffort? effortOverride)
+{
+    var cu = cfg.AiModels.ComputerUse;
+    if (cu is null || string.IsNullOrWhiteSpace(cu.ProviderId) || string.IsNullOrWhiteSpace(cu.Model))
+        return [];
+    var provider = cfg.AiModels.Providers.FirstOrDefault(p => p.Id == cu.ProviderId);
+    if (provider is null || string.IsNullOrWhiteSpace(provider.ApiKey))
+        return [];
+    var effectiveEffort = effortOverride ?? cu.ReasoningEffort ?? ReasoningEffort.Auto;
+    return [new ModelTarget(provider.Id, provider.DisplayName, cu.Model, provider.Protocol, effectiveEffort)];
+}
+
+static List<ModelTarget> ResolveModelTargets(AppConfig cfg, string filter, ReasoningEffort? effortOverride)
 {
     // Active vision-capable models strictly limited to MiniMax, DeepSeek, and TencentTokenHub (no OpenRouter/OrcaRouter).
     var catalog = new (string ProviderHint, string ModelId, ProviderProtocol Protocol, ReasoningEffort Effort)[]
@@ -506,21 +617,58 @@ static List<ModelTarget> ResolveModelTargets(AppConfig cfg, string filter)
             || $"{provider.DisplayName}/{entry.ModelId}".Equals(w, StringComparison.OrdinalIgnoreCase)
             || entry.ModelId.Contains(w, StringComparison.OrdinalIgnoreCase)))
             continue;
-        resolved.Add(new ModelTarget(provider.Id, provider.DisplayName, entry.ModelId, entry.Protocol, entry.Effort));
+        resolved.Add(new ModelTarget(provider.Id, provider.DisplayName, entry.ModelId, entry.Protocol, effortOverride ?? entry.Effort));
     }
     return resolved;
+}
+
+static bool TryWriteSideBySideComparison(byte[] refBytes, byte[] outBytes, string destPath)
+{
+    try
+    {
+        using var refBmp = SKBitmap.Decode(refBytes);
+        using var outBmp = SKBitmap.Decode(outBytes);
+        if (refBmp is null || outBmp is null || refBmp.Height <= 0 || outBmp.Height <= 0)
+            return false;
+        var targetH = Math.Min(900, Math.Max(refBmp.Height, outBmp.Height));
+        var refW = Math.Max(1, (int)Math.Round(refBmp.Width * (targetH / (double)refBmp.Height)));
+        var outW = Math.Max(1, (int)Math.Round(outBmp.Width * (targetH / (double)outBmp.Height)));
+        const int pad = 16;
+        using var surface = SKSurface.Create(new SKImageInfo(refW + outW + pad * 3, targetH + pad * 2));
+        var canvas = surface.Canvas;
+        canvas.Clear(new SKColor(28, 31, 38));
+        var sampling = new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear);
+        using var refImg = SKImage.FromBitmap(refBmp);
+        using var outImg = SKImage.FromBitmap(outBmp);
+        canvas.DrawImage(refImg, new SKRect(pad, pad, pad + refW, pad + targetH), sampling);
+        canvas.DrawImage(outImg, new SKRect(pad * 2 + refW, pad, pad * 2 + refW + outW, pad + targetH), sampling);
+        using var snapshot = surface.Snapshot();
+        using var data = snapshot.Encode(SKEncodedImageFormat.Png, 100);
+        if (data is null) return false;
+        File.WriteAllBytes(destPath, data.ToArray());
+        return true;
+    }
+    catch
+    {
+        return false;
+    }
 }
 
 static AppConfig CloneConfigForModel(AppConfig source, ModelTarget target, ReasoningEffort? forceEffort)
 {
     var json = JsonSerializer.Serialize(source);
     var copy = JsonSerializer.Deserialize<AppConfig>(json)!;
-    copy.Timeout = 60;
-    copy.AiModels.ComputerUse = new ModelRoleSettings { ProviderId = target.ProviderId, Model = target.ModelId };
+    copy.Timeout = 120;
+    var effort = forceEffort ?? target.Effort;
+    copy.AiModels.ComputerUse = new ModelRoleSettings
+    {
+        ProviderId = target.ProviderId,
+        Model = target.ModelId,
+        ReasoningEffort = effort
+    };
     var provider = copy.AiModels.Providers.First(p => p.Id == target.ProviderId);
     provider.Protocol = target.Protocol;
 
-    var effort = forceEffort ?? target.Effort;
     var existing = copy.AiModels.ModelMetadataProfiles.FirstOrDefault(p =>
         p.ProviderId == target.ProviderId && p.ExternalModelId == target.ModelId);
     if (existing is null)
@@ -607,7 +755,8 @@ internal sealed record BenchScenario(
     TimeSpan? HandoffIdleTimeout = null,
     ReasoningEffort? ForceEffortOverride = null,
     string? OnlyForModelFilter = null,
-    bool IsLiveWeb = false);
+    bool IsLiveWeb = false,
+    IReadOnlyList<ComputerUseReferenceMedia>? ReferenceMedia = null);
 
 internal sealed record BenchRunResult(
     int Round,
@@ -633,7 +782,13 @@ internal sealed record BenchOptions(
     string ScenariosFilter,
     int Rounds,
     int CaseTimeoutSeconds,
-    string OutputDir)
+    string OutputDir,
+    IReadOnlyList<string> ReferenceImages,
+    ReasoningEffort? EffortOverride,
+    int ViewportWidth,
+    int ViewportHeight,
+    bool SaveFrames,
+    bool UseConfiguredComputerUse)
 {
     public static BenchOptions Parse(string[] args)
     {
@@ -644,6 +799,12 @@ internal sealed record BenchOptions(
         var rounds = 1;
         var timeoutSec = 90;
         var outputDir = Path.Combine(Path.GetTempPath(), "athena-browser-bench-results");
+        var refImages = new List<string>();
+        ReasoningEffort? effortOverride = null;
+        var vpW = 920;
+        var vpH = 700;
+        var saveFrames = false;
+        var useConfiguredCu = false;
 
         for (var i = 0; i < args.Length; i++)
         {
@@ -660,8 +821,26 @@ internal sealed record BenchOptions(
                 case "--output":
                 case "--out":
                     outputDir = Path.GetFullPath(Next()); break;
+                case "--reference-image":
+                case "--media":
+                    refImages.Add(Path.GetFullPath(Next())); break;
+                case "--effort":
+                    effortOverride = Enum.Parse<ReasoningEffort>(Next(), ignoreCase: true); break;
+                case "--viewport":
+                    var parts = Next().Split('x', 'X');
+                    if (parts.Length == 2)
+                    {
+                        vpW = Math.Clamp(int.Parse(parts[0], CultureInfo.InvariantCulture), 320, 1920);
+                        vpH = Math.Clamp(int.Parse(parts[1], CultureInfo.InvariantCulture), 240, 1440);
+                    }
+                    break;
+                case "--save-frames":
+                    saveFrames = true; break;
+                case "--use-configured-cu":
+                    useConfiguredCu = true; break;
             }
         }
-        return new(configPath, runtimeDir, models, scenarios, rounds, timeoutSec, outputDir);
+        return new(configPath, runtimeDir, models, scenarios, rounds, timeoutSec, outputDir,
+            refImages, effortOverride, vpW, vpH, saveFrames, useConfiguredCu);
     }
 }

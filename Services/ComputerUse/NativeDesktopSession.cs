@@ -280,7 +280,9 @@ internal sealed class NativeDesktopSession(
         var onlyPassiveActions = true;
         var intention = decision.Intention;
 
-        for (var i = 0; i < steps.Count; i++)
+        try
+        {
+            for (var i = 0; i < steps.Count; i++)
         {
             if (isSuperseded())
             {
@@ -376,9 +378,9 @@ internal sealed class NativeDesktopSession(
                         var (dtx, dty) = MapToCaptureCoords(frame, tx, ty);
                         _cursor = ComputerUseCursor.Move(_cursor, fx / frame.Width, fy / frame.Height) with { StatusText = intention ?? step.Describe() };
                         await onPhase(ComputerUsePhase.Moving, step.Describe(), _cursor).ConfigureAwait(false);
-                        await Task.Delay(120, token).ConfigureAwait(false);
+                        await Task.Delay(steps.Count > 1 ? 30 : 120, token).ConfigureAwait(false);
 
-                        var dragDurationMs = Math.Clamp(step.DurationMs ?? 420, 80, 2000);
+                        var dragDurationMs = Math.Clamp(step.DurationMs ?? (steps.Count > 1 ? 180 : 420), 60, 2000);
                         var dragSteps = Math.Clamp(dragDurationMs / 20, 6, 40);
                         await call("drag", new Dictionary<string, object>
                         {
@@ -394,6 +396,46 @@ internal sealed class NativeDesktopSession(
                         }, token).ConfigureAwait(false);
 
                         _cursor = ComputerUseCursor.Move(_cursor, tx / frame.Width, ty / frame.Height) with { StatusText = intention ?? step.Describe() };
+                        await onPhase(ComputerUsePhase.OtherAction, step.Describe(), _cursor).ConfigureAwait(false);
+                        executed++;
+                        logLines.Add($"Step {i + 1}: {step.Describe()} -> ok");
+                        break;
+                    }
+
+                    case "drag_path":
+                    {
+                        onlyPassiveActions = false;
+                        if (step.Points is not { Count: >= 2 } pts)
+                            throw new InvalidOperationException("drag_path requires at least 2 points.");
+                        var (startX, startY) = ValidatePixelPoint(frame, pts[0].X, pts[0].Y);
+                        _cursor = ComputerUseCursor.Move(_cursor, startX / frame.Width, startY / frame.Height) with { StatusText = intention ?? step.Describe() };
+                        await onPhase(ComputerUsePhase.Moving, step.Describe(), _cursor).ConfigureAwait(false);
+                        var segCount = pts.Count - 1;
+                        var segDurationMs = Math.Clamp((step.DurationMs ?? Math.Min(1000, segCount * 80)) / segCount, 40, 600);
+                        var segSteps = Math.Clamp(segDurationMs / 20, 4, 20);
+                        double endX = startX, endY = startY;
+                        for (var k = 0; k < segCount; k++)
+                        {
+                            var (fx, fy) = ValidatePixelPoint(frame, pts[k].X, pts[k].Y);
+                            var (tx, ty) = ValidatePixelPoint(frame, pts[k + 1].X, pts[k + 1].Y);
+                            var (dfx, dfy) = MapToCaptureCoords(frame, fx, fy);
+                            var (dtx, dty) = MapToCaptureCoords(frame, tx, ty);
+                            await call("drag", new Dictionary<string, object>
+                            {
+                                ["session"] = id,
+                                ["scope"] = "desktop",
+                                ["delivery_mode"] = "foreground",
+                                ["from_x"] = dfx,
+                                ["from_y"] = dfy,
+                                ["to_x"] = dtx,
+                                ["to_y"] = dty,
+                                ["duration_ms"] = segDurationMs,
+                                ["steps"] = segSteps
+                            }, token).ConfigureAwait(false);
+                            endX = tx;
+                            endY = ty;
+                        }
+                        _cursor = ComputerUseCursor.Move(_cursor, endX / frame.Width, endY / frame.Height) with { StatusText = intention ?? step.Describe() };
                         await onPhase(ComputerUsePhase.OtherAction, step.Describe(), _cursor).ConfigureAwait(false);
                         executed++;
                         logLines.Add($"Step {i + 1}: {step.Describe()} -> ok");
@@ -646,13 +688,33 @@ internal sealed class NativeDesktopSession(
                 break;
             }
 
-            if (i + 1 < steps.Count)
-                await Task.Delay(90, token).ConfigureAwait(false);
-        }
+                if (i + 1 < steps.Count)
+                    await Task.Delay(90, token).ConfigureAwait(false);
+            }
 
-        // Brief settle delay before post-batch verification screenshot (animations / IME commit).
-        if (!stoppedForHuman && executed > 0)
-            await Task.Delay(stoppedForWindowChange ? 180 : 220, token).ConfigureAwait(false);
+            // Brief settle delay before post-batch verification screenshot (animations / IME commit).
+            if (!stoppedForHuman && executed > 0)
+                await Task.Delay(stoppedForWindowChange ? 180 : 220, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            if (executed == 0 && logLines.Count == 0 && string.IsNullOrEmpty(clipboardData))
+                throw;
+            logLines.Add($"Interrupted by user after executing {executed}/{steps.Count} step(s).");
+            return new DesktopBatchExecutionResult(
+                AllSucceeded: false,
+                ExecutedCount: executed,
+                TotalCount: steps.Count,
+                StoppedForWindowChange: stoppedForWindowChange,
+                StoppedForHuman: stoppedForHuman,
+                Report: string.Join('\n', logLines),
+                ClipboardData: clipboardData,
+                HadAnyEffect: executed > 0 || stoppedForWindowChange || !string.IsNullOrEmpty(clipboardData),
+                NoOpTargetKey: null,
+                FinalFingerprint: null,
+                FrontmostWindowKey: frame.FrontmostWindowKey,
+                NextFrame: null);
+        }
 
         DesktopFrameFingerprint? finalFingerprint = null;
         string? finalWindowKey = frame.FrontmostWindowKey;
@@ -681,6 +743,10 @@ internal sealed class NativeDesktopSession(
                     noOpTargetKey = lastClickTargetKey;
                     logLines.Add("NO VISUAL CHANGE detected after executing this batch.");
                 }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                logLines.Add($"Interrupted by user after executing {executed}/{steps.Count} step(s).");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

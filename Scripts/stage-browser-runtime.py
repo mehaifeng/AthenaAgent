@@ -50,8 +50,72 @@ def host_rid() -> str:
     return f"{os_part}-{arch_part}"
 
 
+def is_sdk_complete(sdk_dir: Path, rid: str) -> bool:
+    if not (sdk_dir / "include/capi/cef_app_capi.h").is_file():
+        return False
+    if rid.startswith("osx-"):
+        return (
+            (sdk_dir / "Release/Chromium Embedded Framework.framework/Chromium Embedded Framework").is_file()
+            and (sdk_dir / "libcef_dll/wrapper/libcef_dll_dylib.cc").is_file()
+            and (sdk_dir / "libcef_dll/wrapper/cef_scoped_library_loader_mac.mm").is_file()
+        )
+    if rid.startswith("win-"):
+        return (
+            (sdk_dir / "Release/libcef.dll").is_file()
+            and (sdk_dir / "Release/libcef.lib").is_file()
+        )
+    return (sdk_dir / "Release/libcef.so").is_file()
+
+
+def is_bridge_complete(build_dir: Path, rid: str, expected_digest: str) -> bool:
+    done = build_dir / ".built"
+    if not done.is_file() or done.read_text(encoding="utf-8").strip() != expected_digest:
+        return False
+    if rid.startswith("osx-"):
+        return (
+            (build_dir / "libathena_cef_bridge.dylib").is_file()
+            and (build_dir / "athena_cef_helper").is_file()
+        )
+    if rid.startswith("win-"):
+        return (
+            (build_dir / "athena_cef_bridge.dll").is_file()
+            and (build_dir / "athena_cef_helper.exe").is_file()
+        )
+    return (
+        (build_dir / "libathena_cef_bridge.so").is_file()
+        and (build_dir / "athena_cef_helper").is_file()
+    )
+
+
+def is_staged_complete(dest: Path, rid: str) -> bool:
+    if rid.startswith("osx-"):
+        frameworks = dest / "Frameworks"
+        if not (dest / "libathena_cef_bridge.dylib").is_file():
+            return False
+        if not (frameworks / "Chromium Embedded Framework.framework/Chromium Embedded Framework").is_file():
+            return False
+        if not (dest / "Contents/Info.plist").is_file():
+            return False
+        return all((frameworks / f"{name}.app/Contents/MacOS" / name).is_file() for name, _ in MAC_HELPERS)
+    if rid.startswith("win-"):
+        return (
+            (dest / "athena_cef_bridge.dll").is_file()
+            and (dest / "libcef.dll").is_file()
+            and (dest / "athena_cef_helper.exe").is_file()
+        )
+    return (
+        (dest / "libathena_cef_bridge.so").is_file()
+        and (dest / "libcef.so").is_file()
+        and (dest / "athena_cef_helper").is_file()
+    )
+
+
 def ensure_cef_sdk(rid: str, version: str, package: dict, cache: Path) -> Path:
     cache.mkdir(parents=True, exist_ok=True)
+    sdk_dir = cache / f"{version}-{rid}"
+    if is_sdk_complete(sdk_dir, rid):
+        return sdk_dir
+
     archive = cache / package["file"]
     if not verify_archive(archive, package):
         url = "https://cef-builds.spotifycdn.com/" + package["file"].replace("+", "%2B")
@@ -67,21 +131,21 @@ def ensure_cef_sdk(rid: str, version: str, package: dict, cache: Path) -> Path:
         finally:
             partial.unlink(missing_ok=True)
 
-    sdk_dir = cache / f"{version}-{rid}"
-    if not (sdk_dir / "include/capi/cef_app_capi.h").is_file():
-        print(f"Extracting {package['file']} ...", flush=True)
-        staging = Path(tempfile.mkdtemp(dir=cache, prefix="extract-"))
-        try:
-            with tarfile.open(archive, "r:bz2") as tf:
-                names = tf.getnames()
-                top = names[0].split("/")[0]
-                tf.extractall(staging, filter="tar")
-            extracted = staging / top
-            if sdk_dir.exists():
-                shutil.rmtree(sdk_dir)
-            os.replace(extracted, sdk_dir)
-        finally:
-            shutil.rmtree(staging, ignore_errors=True)
+    print(f"Extracting {package['file']} ...", flush=True)
+    staging = Path(tempfile.mkdtemp(dir=cache, prefix="extract-"))
+    try:
+        with tarfile.open(archive, "r:bz2") as tf:
+            names = tf.getnames()
+            top = names[0].split("/")[0]
+            tf.extractall(staging, filter="tar")
+        extracted = staging / top
+        if sdk_dir.exists():
+            shutil.rmtree(sdk_dir)
+        os.replace(extracted, sdk_dir)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    if not is_sdk_complete(sdk_dir, rid):
+        raise RuntimeError(f"Extracted CEF SDK at {sdk_dir} is incomplete for {rid}.")
     return sdk_dir
 
 
@@ -381,19 +445,19 @@ def main() -> None:
             f"Native CEF bridge for {rid} must be built on a matching OS host (current host: {current_host})."
         )
 
-    cache = Path(os.environ.get("ATHENA_BROWSER_BUILD_CACHE", ROOT / "obj/cef-runtime"))
-    sdk_dir = ensure_cef_sdk(rid, version, package, cache)
-
     digest = bridge_sources_digest(rid, version)
     dest = output / "BrowserRuntime"
     stamp = dest / ".cef-stamp"
-    if stamp.is_file() and stamp.read_text(encoding="utf-8").strip() == digest:
+    if stamp.is_file() and stamp.read_text(encoding="utf-8").strip() == digest and is_staged_complete(dest, rid):
         print(f"Bundled CEF {version} ({rid}) is up to date")
         return
 
+    cache = Path(os.environ.get("ATHENA_BROWSER_BUILD_CACHE", ROOT / "obj/cef-runtime"))
+    sdk_dir = ensure_cef_sdk(rid, version, package, cache)
+
     build_dir = cache / f"bridge-{rid}-{digest[:12]}"
     bridge_done = build_dir / ".built"
-    if not bridge_done.is_file():
+    if not is_bridge_complete(build_dir, rid, digest):
         build_dir.mkdir(parents=True, exist_ok=True)
         print(f"Compiling native CEF C ABI bridge for {rid} ...", flush=True)
         if rid.startswith("osx-"):
@@ -412,6 +476,8 @@ def main() -> None:
             stage_flat(sdk_dir, build_dir, staging, rid)
         shutil.copy2(sdk_dir / "LICENSE.txt", staging / "CEF-LICENSE.txt")
         (staging / ".cef-stamp").write_text(digest, encoding="utf-8")
+        if not is_staged_complete(staging, rid):
+            raise RuntimeError(f"Staged CEF runtime at {staging} failed integrity verification for {rid}.")
         if dest.exists():
             shutil.rmtree(dest)
         os.replace(staging, dest)

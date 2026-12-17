@@ -1,7 +1,21 @@
+using Athena.UI.Models;
 using System;
+using System.Collections.Generic;
 using System.Threading;
 
 namespace Athena.UI.Services.SubAgents;
+
+/// <summary>
+/// Active conversation media and path-resolution snapshot propagated into tool execution
+/// so tools such as <c>run_computer_task</c> can pass user-uploaded or local reference images
+/// directly to the Computer Use vision model.
+/// </summary>
+public sealed record ToolConversationMediaContext(
+    bool AllowImageAccess,
+    string? WorkspaceDirectory,
+    IReadOnlyList<string> ActiveScopeDirectories,
+    IReadOnlyList<ChatAttachment> LatestUserTurnImageAttachments,
+    IReadOnlyList<ChatAttachment> ConversationImageAttachments);
 
 /// <summary>
 /// 工具执行的环境上下文（AsyncLocal）。主对话循环在执行工具前写入主取消令牌，
@@ -12,12 +26,16 @@ public static class ToolExecutionContext
 {
     private static readonly AsyncLocal<CancellationToken> _token = new();
     private static readonly AsyncLocal<string?> _shellScopeKey = new();
+    private static readonly AsyncLocal<ToolConversationMediaContext?> _mediaContext = new();
 
     /// <summary>当前工具执行可用的取消令牌；未设置时为 CancellationToken.None。</summary>
     public static CancellationToken CurrentCancellationToken => _token.Value;
 
     /// <summary>当前工具执行绑定的持久 PTY Shell 作用域键（子代理使用一次性 <c>subagent:&lt;id&gt;</c> 覆盖）。</summary>
     public static string? CurrentShellScopeKey => _shellScopeKey.Value;
+
+    /// <summary>当前主对话回合的媒体附件与路径解析上下文（仅在主对话工具作用域内存在）。</summary>
+    public static ToolConversationMediaContext? CurrentMediaContext => _mediaContext.Value;
 
     /// <summary>进入一个工具执行作用域，设置取消令牌；Dispose 时恢复先前值。</summary>
     public static IDisposable Enter(CancellationToken token)
@@ -33,6 +51,26 @@ public static class ToolExecutionContext
         var previous = _shellScopeKey.Value;
         _shellScopeKey.Value = scopeKey;
         return new ShellScope(previous);
+    }
+
+    /// <summary>进入一个媒体附件上下文作用域，供 Computer Use 等工具解析当前会话图片或本地参考图。</summary>
+    public static IDisposable EnterMediaContext(ToolConversationMediaContext? mediaContext)
+    {
+        var previous = _mediaContext.Value;
+        _mediaContext.Value = mediaContext;
+        return new MediaScope(previous);
+    }
+
+    private sealed class MediaScope(ToolConversationMediaContext? previous) : IDisposable
+    {
+        private bool _disposed;
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _mediaContext.Value = previous;
+        }
     }
 
     private sealed class ShellScope(string? previous) : IDisposable

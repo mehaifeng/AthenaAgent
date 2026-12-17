@@ -20,6 +20,7 @@ internal static class BrowserPlannerAndCursorTests
         VerifyRepeatedToolFailureGuardErrorStreak();
         await VerifyBrowserTaskControlBoundedHandoffTimeoutAsync();
         VerifyBrowserStagnationGuard();
+        await VerifyReferenceMediaPinningAndMultiStepDragPathAsync();
         VerifyPartialProgressTrackerPayload();
         VerifyStatefulCursorRendering();
         Console.WriteLine("[PASS] BrowserUsePlanner effort fallback, stagnation guard, partial progress payload, bounded handoff timeout, error-streak breaker, and minimalist cursor/shield rendering");
@@ -445,6 +446,201 @@ internal static class BrowserPlannerAndCursorTests
             "3rd turn with persistent blocking gate must auto-escalate to AgentHandoff instead of looping or failing.");
     }
 
+    private static async Task VerifyReferenceMediaPinningAndMultiStepDragPathAsync()
+    {
+        // 1. Verify ComputerUseMediaLoader loads, normalizes, and auto-inherits user-turn image attachments.
+        var tempDir = Directory.CreateTempSubdirectory("athena-cu-media-");
+        try
+        {
+            var imgPath = Path.Combine(tempDir.FullName, "ref.webp");
+            using (var surface = SkiaSharp.SKSurface.Create(new SkiaSharp.SKImageInfo(320, 240)))
+            {
+                surface.Canvas.Clear(SkiaSharp.SKColors.RoyalBlue);
+                using var snap = surface.Snapshot();
+                using var encoded = snap.Encode(SkiaSharp.SKEncodedImageFormat.Webp, 90);
+                File.WriteAllBytes(imgPath, encoded.ToArray());
+            }
+
+            var loaded = ComputerUseMediaLoader.ResolveAndLoad([imgPath], null, null, out var err);
+            Assert(err is null && loaded.Count == 1
+                && loaded[0].MimeType is "image/png" or "image/jpeg"
+                && loaded[0].OriginalWidth == 320 && loaded[0].OriginalHeight == 240,
+                $"WebP reference image must normalize to PNG/JPEG with original dimensions preserved (err={err}).");
+
+            var fakeAttachment = new ChatAttachment
+            {
+                FileName = "ref.webp",
+                StoredPath = imgPath,
+                Kind = AttachmentKind.Image,
+                MimeType = "image/webp"
+            };
+            var mediaCtx = new Athena.UI.Services.SubAgents.ToolConversationMediaContext(
+                AllowImageAccess: true,
+                WorkspaceDirectory: tempDir.FullName,
+                ActiveScopeDirectories: [],
+                LatestUserTurnImageAttachments: [fakeAttachment],
+                ConversationImageAttachments: [fakeAttachment]);
+
+            var inherited = ComputerUseMediaLoader.ResolveAndLoad(null, mediaCtx, null, out var inheritErr);
+            Assert(inheritErr is null && inherited.Count == 1 && inherited[0].Label == "ref.webp",
+                "Omitted mediaPaths must auto-inherit image attachments from the latest user turn.");
+
+            var optedOut = ComputerUseMediaLoader.ResolveAndLoad([], mediaCtx, null, out var optOutErr);
+            Assert(optOutErr is null && optedOut.Count == 0,
+                "Explicit empty mediaPaths=[] must opt out of auto-inheriting attachments.");
+
+            var byName = ComputerUseMediaLoader.ResolveAndLoad(["ref.webp"], mediaCtx, null, out var byNameErr);
+            Assert(byNameErr is null && byName.Count == 1,
+                "mediaPaths must resolve conversation attachment filenames.");
+
+            // 2. Verify BrowserUsePlanner pins reference media across image pruning and parses 12-step drag/drag_path batch!
+            var requests = new List<JsonElement>();
+            var callIndex = 0;
+            using var handler = new DelegateHandler(async (req, ct) =>
+            {
+                var body = await req.Content!.ReadAsStringAsync(ct);
+                using var doc = JsonDocument.Parse(body);
+                requests.Add(doc.RootElement.Clone());
+                var n = Interlocked.Increment(ref callIndex);
+                string toolName;
+                string toolArgs;
+                if (n == 1)
+                {
+                    var steps = new List<object>
+                    {
+                        new { action = "drag", x = 100, y = 100, to_x = 200, to_y = 200 },
+                        new { action = "drag_path", points = new[] { new[] { 120, 120 }, new[] { 150, 140 }, new[] { 180, 130 } } }
+                    };
+                    for (var k = 0; k < 10; k++)
+                        steps.Add(new { action = "drag", x = 100 + k * 5, y = 220, to_x = 120 + k * 5, to_y = 250 });
+                    toolName = "browser_act";
+                    toolArgs = JsonSerializer.Serialize(new { intention = "draw batch", steps });
+                }
+                else if (n < 5)
+                {
+                    toolName = "browser_act";
+                    toolArgs = """{"intention":"wait","steps":[{"action":"wait","wait_ms":100}]}""";
+                }
+                else
+                {
+                    toolName = "browser_finish";
+                    toolArgs = """{"success":true,"summary":"Done"}""";
+                }
+                var respJson = JsonSerializer.Serialize(new
+                {
+                    id = $"chatcmpl-ref-{n}",
+                    @object = "chat.completion",
+                    created = 1785580000,
+                    model = "vision-chat",
+                    choices = new[]
+                    {
+                        new
+                        {
+                            index = 0,
+                            finish_reason = "tool_calls",
+                            message = new
+                            {
+                                role = "assistant",
+                                content = (string?)null,
+                                tool_calls = new[]
+                                {
+                                    new { id = $"call_ref_{n}", type = "function", function = new { name = toolName, arguments = toolArgs } }
+                                }
+                            }
+                        }
+                    }
+                });
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(respJson, Encoding.UTF8, "application/json")
+                };
+            });
+            using var http = new HttpClient(handler, disposeHandler: false);
+            using var transport = new System.ClientModel.Primitives.HttpClientPipelineTransport(http);
+            var model = new EffectiveOpenAiModel("custom", "test", "https://chat.test.invalid/v1", "k", "vision-chat",
+                Temperature: null, MaxOutputTokens: 4096, Protocol: ProviderProtocol.ChatCompletions);
+            var roleReq = new RoleModelRequest(AiModelRole.ComputerUse, "p1", model, 30, CapabilitySupport.Supported, true, false);
+            var planner = new BrowserUsePlanner(roleReq, "Draw portrait", transport, actionRetryCount: 1,
+                imageClearThreshold: 4, imageClearBatch: 2, referenceMedia: loaded);
+
+            var pngStub = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7Z0WQAAAAASUVORK5CYII=");
+            for (var step = 0; step < 5; step++)
+            {
+                var frame = new ComputerUseFrame(pngStub, "image/png", 800, 600, $"Canvas {step}", null, [],
+                    BrowserUri: new Uri("https://sketch.io/sketchpad/"));
+                var decision = await planner.DecideAsync(frame, "", step, CancellationToken.None);
+                if (step == 0)
+                {
+                    Assert(decision.Steps.Count == 12
+                        && decision.Steps[0].Action == "drag"
+                        && decision.Steps[1].Action == "drag_path"
+                        && decision.Steps[1].Points is { Count: 3 },
+                        $"Planner must support >8 batch steps plus drag & drag_path (got {decision.Steps.Count}).");
+                }
+                if (step < 4)
+                    planner.RecordExecution(frame, decision, new BrowserBatchExecutionResult(true, decision.Steps.Count, decision.Steps.Count, false, false, "ok"));
+            }
+
+            Assert(planner.ClearedImageCount == 2, "Old observation screenshots must still be pruned.");
+            var finalMessages = requests[^1].GetProperty("messages").EnumerateArray().ToArray();
+            var latestUserParts = finalMessages[^1].GetProperty("content").EnumerateArray().ToArray();
+            var latestUserImages = latestUserParts.Count(p => p.TryGetProperty("type", out var t) && t.GetString() == "image_url");
+            Assert(latestUserImages == 2,
+                $"Latest turn must carry both the 1 fresh gridded reference image and the current observation screenshot side-by-side (got {latestUserImages}).");
+            var archivedTurn0IsPlainText = finalMessages[1].GetProperty("content").ValueKind == JsonValueKind.String;
+            Assert(archivedTurn0IsPlainText,
+                "Archived Turn 0 must not duplicate the reference image once it is paired directly with the latest turn.");
+
+            // 2b. Verify visual coordinate grid, pixel ruler, and magnified region crop rendering.
+            var (refGridBytes, _) = ComputerUseMediaLoader.RenderReferencePercentageGrid(loaded[0].ImageBytes, loaded[0].MimeType);
+            using (var refGridBmp = SkiaSharp.SKBitmap.Decode(refGridBytes))
+                Assert(refGridBmp is not null && refGridBmp.Width == 320 && refGridBmp.Height == 240,
+                    "Reference percentage grid must preserve exact dimensions.");
+            var (rulerBytes, _) = ComputerUseMediaLoader.RenderViewportPixelRuler(loaded[0].ImageBytes, loaded[0].MimeType);
+            using (var rulerBmp = SkiaSharp.SKBitmap.Decode(rulerBytes))
+                Assert(rulerBmp is not null && rulerBmp.Width == 320 && rulerBmp.Height == 240,
+                    "Viewport pixel ruler must preserve exact dimensions.");
+            var crop = ComputerUseMediaLoader.RenderMagnifiedRegion(loaded[0].ImageBytes, 40, 20, 200, 180, isPercentageBox: false, "canvas");
+            Assert(crop is not null && crop.Value.Description.Contains("x=40..200", StringComparison.Ordinal),
+                "RenderMagnifiedRegion must crop and annotate original pixel coordinates.");
+            var refCrop = ComputerUseMediaLoader.RenderMagnifiedRegion(loaded[0].ImageBytes, 25, 10, 75, 60, isPercentageBox: true, "reference");
+            Assert(refCrop is not null && refCrop.Value.Description.Contains("25%..75%", StringComparison.Ordinal),
+                "RenderMagnifiedRegion must support percentage reference crop boxes.");
+            var (mappedBytes, _) = ComputerUseMediaLoader.RenderReferencePixelMappedGrid(loaded[0].ImageBytes, loaded[0].MimeType, 50, 20, 950, 780);
+            using (var mappedBmp = SkiaSharp.SKBitmap.Decode(mappedBytes))
+                Assert(mappedBmp is not null && mappedBmp.Width == 320 && mappedBmp.Height == 240,
+                    "RenderReferencePixelMappedGrid must preserve reference dimensions.");
+            var sbs = ComputerUseMediaLoader.RenderSideBySideComparison(loaded[0].ImageBytes, loaded[0].ImageBytes, 40, 20, 200, 180, [10, 10, 80, 80], "ref.webp");
+            Assert(sbs is not null && sbs.Value.Description.Contains("3-panel visual QA comparison", StringComparison.Ordinal),
+                "RenderSideBySideComparison must compose synchronized reference, live, and diff panels.");
+            var hexSample = ComputerUseMediaLoader.SampleReferenceColors(loaded[0].ImageBytes, [new(50, 50)], calibratedBox: null);
+            Assert(hexSample is not null && hexSample.Contains("=#4", StringComparison.OrdinalIgnoreCase) && hexSample.Contains("69E", StringComparison.OrdinalIgnoreCase),
+                $"SampleReferenceColors must sample RoyalBlue (~#4169E1), got '{hexSample}'.");
+
+            // 3. Verify BrowserStagnationGuard resets stagnation when visual pixels change on a <canvas> even if DOM fingerprint stays identical.
+            var guard = new ComputerUseService.BrowserStagnationGuard();
+            byte[] MakeSolidPng(SkiaSharp.SKColor color)
+            {
+                using var s = SkiaSharp.SKSurface.Create(new SkiaSharp.SKImageInfo(64, 64));
+                s.Canvas.Clear(color);
+                using var snap = s.Snapshot();
+                using var d = snap.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
+                return d.ToArray();
+            }
+            var colors = new[] { SkiaSharp.SKColors.White, SkiaSharp.SKColors.Blue, SkiaSharp.SKColors.Red, SkiaSharp.SKColors.Green, SkiaSharp.SKColors.Yellow, SkiaSharp.SKColors.Orange, SkiaSharp.SKColors.Purple, SkiaSharp.SKColors.Black };
+            for (var i = 0; i < colors.Length; i++)
+            {
+                var fp = DesktopFrameAnalyzer.ComputeFingerprint(MakeSolidPng(colors[i]), "https://sketch.io/sketchpad/", 64, 64);
+                var outcome = guard.Evaluate(new BrowserBatchExecutionResult(true, 10, 10, false, false, "drawn", HadAnyEffect: true, FinalFingerprint: "same-dom-canvas"), fp);
+                Assert(!outcome.ShouldAbort, $"Visual canvas progress at turn {i + 1} must never trigger DOM stagnation abort.");
+            }
+        }
+        finally
+        {
+            try { tempDir.Delete(recursive: true); } catch { }
+        }
+    }
+
     private static void VerifyPartialProgressTrackerPayload()
     {
         var tracker = new ComputerUseService.BrowserRunProgressTracker();
@@ -465,11 +661,12 @@ internal static class BrowserPlannerAndCursorTests
         {
             ["https://trains.ctrip.com/list"] = "直达高铁 G2189 二等座 ¥1041"
         };
-        var payload = tracker.BuildFailurePayload("active_timeout", 180000, 1, notes, null);
+        tracker.SetInFlightDecision(2, "准备翻页查看下一班次");
+        var payload = tracker.BuildFailurePayload("user_stopped", 180000, 1, notes, null, pauseReason: "等待扫码登录");
         Assert(payload is not null, "Tracker must produce a structured partial progress payload after exploration.");
 
         var json = Athena.UI.Services.Interfaces.FunctionResult
-            .FailureResult("The browser task reached its active time limit.", payload)
+            .FailureResult("Computer Use was interrupted by user. Partial progress gathered before stopping is preserved in data.", payload)
             .ToJson();
         Assert(json.Contains("\"partialProgress\":true", StringComparison.Ordinal)
             && json.Contains("trains.ctrip.com/list", StringComparison.Ordinal)
@@ -477,7 +674,9 @@ internal static class BrowserPlannerAndCursorTests
             && json.Contains("¥1041", StringComparison.Ordinal)
             && json.Contains("recordedNotes", StringComparison.Ordinal)
             && json.Contains("recentExtracts", StringComparison.Ordinal)
-            && json.Contains("lastObservedPage", StringComparison.Ordinal),
+            && json.Contains("lastObservedPage", StringComparison.Ordinal)
+            && json.Contains("准备翻页查看下一班次", StringComparison.Ordinal)
+            && json.Contains("等待扫码登录", StringComparison.Ordinal),
             $"Failure FunctionResult JSON must preserve exploratory findings for the main model: {json}");
     }
 

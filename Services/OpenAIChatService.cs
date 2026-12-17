@@ -970,7 +970,7 @@ public class OpenAIChatService : IChatService
             AccumulatedContentBuilder = contentBuilder,
             EnterToolScope = isSideChat
                 ? scopeReq => EnterSideChatToolScope(scopeReq, context)
-                : scopeReq => EnterMainChatToolScope(scopeReq, runtime, context, onPtcProgress)
+                : scopeReq => EnterMainChatToolScope(scopeReq, runtime, context, imageProjection.IncludeImagePaths, onPtcProgress)
         };
 
         Exception? capturedFailure = null;
@@ -1090,12 +1090,14 @@ public class OpenAIChatService : IChatService
         ToolScopeRequest scopeReq,
         EffectiveRequestRuntimeSnapshot runtime,
         ConversationContext context,
+        bool allowImageAccess,
         Action<PtcProgress>? onPtcProgress)
     {
         var toolConversationScope = _conversationSessionAccessor?.Enter(context.ConversationId ?? string.Empty);
         var toolWorkspaceScope = _conversationSessionAccessor?.EnterWorkspace(context.WorkspaceId);
         var toolCancelScope = ToolExecutionContext.Enter(scopeReq.CancellationToken);
         var scopeDirs = CollectContextScopeDirectories(context);
+        var toolMediaScope = ToolExecutionContext.EnterMediaContext(BuildToolMediaContext(context, allowImageAccess, scopeDirs));
         var toolApprovalScope = context.ScheduledInstruction is { } instruction
             ? ToolApprovalContext.EnterScheduled(instruction, context.WorkspaceDirectoryPath)
             : ToolApprovalContext.EnterInteractive(
@@ -1128,7 +1130,51 @@ public class OpenAIChatService : IChatService
                 OnPtcEvent)
             : null;
 
-        return new CompositeToolScope(ptcScope, toolApprovalScope, toolCancelScope, toolWorkspaceScope, toolConversationScope);
+        return new CompositeToolScope(ptcScope, toolApprovalScope, toolMediaScope, toolCancelScope, toolWorkspaceScope, toolConversationScope);
+    }
+
+    private static ToolConversationMediaContext BuildToolMediaContext(
+        ConversationContext context,
+        bool allowImageAccess,
+        IReadOnlyList<string> scopeDirs)
+    {
+        var latestUserImages = new List<ChatAttachment>();
+        var allImages = new List<ChatAttachment>();
+        var foundLatestUser = false;
+
+        for (var i = context.Messages.Count - 1; i >= 0; i--)
+        {
+            var msg = context.Messages[i];
+            var isUser = string.Equals(msg.Role, "user", StringComparison.OrdinalIgnoreCase);
+            if (msg.Attachments.Count == 0)
+            {
+                if (!foundLatestUser && isUser)
+                    foundLatestUser = true;
+                continue;
+            }
+
+            var images = msg.Attachments.Where(a => a.Kind == AttachmentKind.Image).ToList();
+            if (images.Count > 0)
+            {
+                allImages.AddRange(images);
+                if (!foundLatestUser && isUser)
+                {
+                    latestUserImages.AddRange(images);
+                    foundLatestUser = true;
+                }
+            }
+            else if (!foundLatestUser && isUser)
+            {
+                foundLatestUser = true;
+            }
+        }
+
+        return new ToolConversationMediaContext(
+            AllowImageAccess: allowImageAccess,
+            WorkspaceDirectory: context.WorkspaceDirectoryPath,
+            ActiveScopeDirectories: scopeDirs,
+            LatestUserTurnImageAttachments: latestUserImages,
+            ConversationImageAttachments: allImages);
     }
 
     private IDisposable EnterSideChatToolScope(

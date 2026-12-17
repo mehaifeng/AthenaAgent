@@ -13,6 +13,7 @@ globalThis.athenaPage ??= (() => {
         'summary',
         '[contenteditable=""]',
         '[contenteditable="true"]',
+        '[contenteditable="plaintext-only"]',
         '[role=button]',
         '[role=link]',
         '[role=tab]',
@@ -133,7 +134,8 @@ globalThis.athenaPage ??= (() => {
 
     function isEditableElement(el) {
         if (!el || !(el instanceof Element) || isPasswordInput(el)) return false;
-        if (el.isContentEditable) return true;
+        const ce = (el.getAttribute?.('contenteditable') || '').toLowerCase();
+        if (el.isContentEditable || ce === 'true' || ce === 'plaintext-only') return true;
         try {
             return el.matches(
                 'textarea:not([readonly]),input:not([readonly]):is([type=text],[type=search],[type=email],[type=url],[type=tel],[type=number],[type=date],[type=datetime-local],[type=time],:not([type]))'
@@ -182,6 +184,9 @@ globalThis.athenaPage ??= (() => {
             caption ||
             imgAlt ||
             el.getAttribute('title') ||
+            el.getAttribute('data-tooltip') ||
+            el.getAttribute('data-tip') ||
+            el.getAttribute('data-title') ||
             el.getAttribute('name') ||
             el.id ||
             ''
@@ -196,6 +201,7 @@ globalThis.athenaPage ??= (() => {
         if (el.localName === 'a') return 'link';
         if (el.localName === 'textarea') return 'textarea';
         if (el.localName === 'select') return 'select';
+        if (isEditableElement(el)) return 'textbox';
         return el.localName;
     }
 
@@ -210,6 +216,8 @@ globalThis.athenaPage ??= (() => {
             return (el.value || '').trim().slice(0, 80);
         } else if (el.localName === 'select') {
             return (el.selectedOptions?.[0]?.text || '').trim().slice(0, 80);
+        } else if (isEditableElement(el)) {
+            return (el.innerText || el.textContent || '').trim().slice(0, 80);
         }
         return '';
     }
@@ -900,39 +908,52 @@ globalThis.athenaPage ??= (() => {
     }
 
     function clearFocused() {
-        let active = document.activeElement;
-        let guard = 0;
-        while (active && guard++ < 12) {
-            if (active.shadowRoot?.activeElement) {
-                active = active.shadowRoot.activeElement;
-                continue;
-            }
-            if (active.localName === 'iframe') {
-                try {
-                    if (active.contentDocument?.activeElement) {
-                        active = active.contentDocument.activeElement;
-                        continue;
-                    }
-                } catch {
-                    break;
-                }
-            }
-            break;
-        }
-        if (!active || isPasswordInput(active)) return false;
-        if (active.isContentEditable) {
-            active.textContent = '';
-            active.dispatchEvent(new Event('input', { bubbles: true }));
-            return true;
+        const active = getDeepActiveElement();
+        if (!active || isPasswordInput(active)) return { cleared: false, isContentEditable: false, prevLength: 0 };
+        const ce = (active.getAttribute?.('contenteditable') || '').toLowerCase();
+        if (active.isContentEditable || ce === 'true' || ce === 'plaintext-only') {
+            // Select all contents inside the editable element without stomping textContent directly,
+            // then let genuine CDP Backspace / ArrowRight+Backspace clear it safely across all OSes.
+            const prevText = String(active.textContent || '');
+            selectFocusedAll();
+            return { cleared: false, isContentEditable: true, prevLength: prevText.length };
         }
         if (active.localName === 'input' || active.localName === 'textarea') {
+            const prevLen = String(active.value || '').length;
             const proto = active.localName === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
             const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
             if (setter) setter.call(active, '');
             else active.value = '';
             active.dispatchEvent(new Event('input', { bubbles: true }));
             active.dispatchEvent(new Event('change', { bubbles: true }));
-            return true;
+            return { cleared: true, isContentEditable: false, prevLength: prevLen };
+        }
+        return { cleared: false, isContentEditable: false, prevLength: 0 };
+    }
+
+    function selectFocusedAll() {
+        const active = getDeepActiveElement();
+        if (!active || isPasswordInput(active)) return false;
+        const ce = (active.getAttribute?.('contenteditable') || '').toLowerCase();
+        if (active.isContentEditable || ce === 'true' || ce === 'plaintext-only') {
+            try {
+                const range = document.createRange();
+                range.selectNodeContents(active);
+                const sel = window.getSelection();
+                sel?.removeAllRanges();
+                sel?.addRange(range);
+                return true;
+            } catch {
+                return false;
+            }
+        }
+        if (typeof active.select === 'function') {
+            try {
+                active.select();
+                return true;
+            } catch {
+                return false;
+            }
         }
         return false;
     }
@@ -1106,6 +1127,19 @@ globalThis.athenaPage ??= (() => {
     }
 
     function hasEditableFocus() {
+        const active = getDeepActiveElement();
+        return isEditableElement(active);
+    }
+
+    function focusedTextLength() {
+        const active = getDeepActiveElement();
+        if (!active || isPasswordInput(active)) return 0;
+        if (active.localName === 'input' || active.localName === 'textarea')
+            return String(active.value || '').length;
+        return String(active.textContent || '').length;
+    }
+
+    function getDeepActiveElement() {
         let active = document.activeElement;
         let guard = 0;
         while (active && guard++ < 12) {
@@ -1125,7 +1159,7 @@ globalThis.athenaPage ??= (() => {
             }
             break;
         }
-        return isEditableElement(active);
+        return active;
     }
 
     function simpleHash(str) {
@@ -1214,13 +1248,14 @@ globalThis.athenaPage ??= (() => {
             return { hitTag: '', hitRole: '', hitLabel: '', isInteractive: false, isMedia: false, nearestRef: '', nearestLabel: '' };
         }
         const hitTag = hit.localName || '';
-        const isMedia = isNonInteractiveMediaTag(hitTag);
+        const isCanvas = hitTag === 'canvas';
+        const isMedia = !isCanvas && isNonInteractiveMediaTag(hitTag);
         const hitLabel = (hit.getAttribute('alt') || hit.getAttribute('aria-label') || hit.innerText || hit.textContent || '')
             .trim().replace(/\s+/g, ' ').slice(0, 80);
 
         // Walk up ancestors to see if this point is inside an interactive control or registered [eN] ref
-        let interactive = false;
-        let interactiveTag = '';
+        let interactive = isCanvas;
+        let interactiveTag = isCanvas ? 'canvas' : '';
         let matchedRef = '';
         let cur = hit;
         let guard = 0;
@@ -1302,9 +1337,11 @@ globalThis.athenaPage ??= (() => {
         resolveTarget,
         selectOption,
         clearFocused,
+        selectFocusedAll,
         extract,
         checkCondition,
         hasEditableFocus,
+        focusedTextLength,
         horizontalScrollWidth,
         fingerprint,
         inspectPoint,

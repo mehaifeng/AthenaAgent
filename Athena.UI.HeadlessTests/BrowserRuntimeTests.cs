@@ -102,6 +102,7 @@ internal static class BrowserRuntimeTests
                 await VerifyBatchExecutionAndExtractionAsync(browser, site, token);
                 await VerifyMultiTabTaskSessionAsync(browser, site, token);
                 await VerifyInnerScrollAndInteractionLockAsync(browser, site, token);
+                await VerifyCanvasDragPathAndPlaintextEditableAsync(browser, site, token);
             }
             else if (phase == "phase2")
             {
@@ -670,6 +671,51 @@ internal static class BrowserRuntimeTests
         Console.WriteLine("[PASS] Inner SPA container scroll updates page fingerprint, and AI interaction lock toggles cleanly across run/pause/resume/finish");
     }
 
+    private static async Task VerifyCanvasDragPathAndPlaintextEditableAsync(EmbeddedBrowser browser, Uri site, CancellationToken token)
+    {
+        var viewport = new BrowserViewportSize(720, 520, 1);
+        browser.SetPreferredViewport(viewport);
+        var page = await browser.OpenTaskAsync(new Uri(site, "canvas-draw"), token);
+        await page.ResizeAsync(viewport, token);
+        await using var session = new BrowserComputerUseSession(browser, page);
+
+        var frame = await session.ObserveAsync(token);
+        Assert(frame.VisualFingerprint is not null, "Browser observations must include a visual fingerprint for canvas progress tracking.");
+        var hexControl = frame.Elements.FirstOrDefault(e => e.Label.Contains("Hex color", StringComparison.OrdinalIgnoreCase));
+        Assert(hexControl is not null && hexControl.Role == "textbox",
+            "contenteditable='plaintext-only' controls must be discovered with role 'textbox' in page observations.");
+
+        var batch = new BrowserPlanDecision(BrowserDecisionKind.Act,
+        [
+            new BrowserStepAction("type_text", Ref: hexControl!.Token, Text: "#283893", Clear: true, PressEnter: true),
+            // Click the VERY LEFT edge (caret index 0) of a contenteditable='plaintext-only' width box ("250px") to verify OS-agnostic clearing on macOS!
+            new BrowserStepAction("type_text", X: 144, Y: 24, Text: "45", Clear: true, PressEnter: true),
+            new BrowserStepAction("drag", X: 140, Y: 160, ToX: 340, ToY: 160),
+            new BrowserStepAction("drag_path", Points:
+            [
+                new ComputerUsePoint(160, 220),
+                new ComputerUsePoint(240, 290),
+                new ComputerUsePoint(340, 230),
+                new ComputerUsePoint(410, 310)
+            ])
+        ], Intention: "设色设宽并绘制路径");
+
+        var result = await session.ExecuteBatchAsync(frame, batch, () => false, null, token);
+        Assert(result.AllSucceeded && result.ExecutedCount == 4 && result.HadAnyEffect,
+            $"Canvas batch (plaintext-only hex + left-edge width + drag + drag_path) must succeed: {result.Report}");
+        Assert(await IsTrue(page, "window.committedColor === '#283893'", token),
+            "Clearing & typing '#283893' into contenteditable='plaintext-only' must commit cleanly.");
+        Assert(await IsTrue(page, "window.committedWidth === '45'", token),
+            $"Clearing from left-edge caret-0 on '250px' must replace completely with '45' (got '{await Evaluate(page, "window.committedWidth", token)}').");
+        Assert(await IsTrue(page, "window.strokeCount === 2 && window.moveCount >= 10 && window.nonWhitePixels > 50", token),
+            "Real CDP drag and drag_path must paint continuous visible strokes onto the HTML5 <canvas>.");
+
+        var frameAfter = await session.ObserveAsync(token);
+        var visualDiff = DesktopFrameAnalyzer.Compare(frame.VisualFingerprint, frameAfter.VisualFingerprint);
+        Assert(visualDiff.VisuallyChanged, "Visual diff must detect painted <canvas> pixels.");
+        Console.WriteLine("[PASS] Browser Computer Use paints continuous drag/drag_path strokes on HTML5 <canvas> and edits contenteditable='plaintext-only' inputs");
+    }
+
     private static async Task<JsonElement> Evaluate(ChromeBrowserPage page, string expression, CancellationToken token)
     {
         var result = await page.Driver.CallAsync("Runtime.evaluate", new { expression, returnByValue = true, userGesture = true }, token);
@@ -781,6 +827,78 @@ internal static class BrowserRuntimeTests
                                 '<tr><td>G2189</td><td>嘉兴南→成都东</td><td>¥1041</td></tr>';
                             }, 140);
                           };
+                        </script>
+                        """;
+                }
+                else if (path == "/canvas-draw")
+                {
+                    html = """
+                        <!doctype html><meta charset=utf-8><title>Canvas Draw Fixture</title>
+                        <style>
+                          body { margin: 0; font-family: sans-serif; background: #fff; }
+                          #hex { position:absolute; left:12px; top:12px; padding:4px 8px; border:1px solid #888; width:100px; }
+                          #lw { position:absolute; left:140px; top:12px; padding:4px 8px; border:1px solid #888; width:90px; }
+                          #pad { display:block; margin:56px 40px 10px; border:1px solid #ccc; background:#fff; }
+                        </style>
+                        <div id="hex" contenteditable="plaintext-only" aria-label="Hex color">#000000</div>
+                        <div id="lw" contenteditable="plaintext-only" aria-label="Line width">250px</div>
+                        <canvas id="pad" width="520" height="360"></canvas>
+                        <script>
+                          const hex = document.getElementById('hex');
+                          const lw = document.getElementById('lw');
+                          const canvas = document.getElementById('pad');
+                          const ctx = canvas.getContext('2d');
+                          ctx.fillStyle = '#ffffff';
+                          ctx.fillRect(0, 0, canvas.width, canvas.height);
+                          window.committedColor = '#000000';
+                          window.committedWidth = '250px';
+                          window.strokeCount = 0;
+                          window.moveCount = 0;
+                          window.nonWhitePixels = 0;
+                          hex.addEventListener('keydown', (e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              window.committedColor = (hex.textContent || '').trim();
+                            }
+                          });
+                          lw.addEventListener('keydown', (e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              window.committedWidth = (lw.textContent || '').trim();
+                            }
+                          });
+                          let drawing = false;
+                          const toPt = (e) => {
+                            const r = canvas.getBoundingClientRect();
+                            return [e.clientX - r.left, e.clientY - r.top];
+                          };
+                          canvas.addEventListener('mousedown', (e) => {
+                            drawing = true;
+                            const [x, y] = toPt(e);
+                            ctx.strokeStyle = window.committedColor;
+                            ctx.lineWidth = 14;
+                            ctx.lineCap = 'round';
+                            ctx.lineJoin = 'round';
+                            ctx.beginPath();
+                            ctx.moveTo(x, y);
+                          });
+                          canvas.addEventListener('mousemove', (e) => {
+                            if (!drawing) return;
+                            window.moveCount++;
+                            const [x, y] = toPt(e);
+                            ctx.lineTo(x, y);
+                            ctx.stroke();
+                          });
+                          canvas.addEventListener('mouseup', () => {
+                            if (!drawing) return;
+                            drawing = false;
+                            window.strokeCount++;
+                            const d = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+                            let cnt = 0;
+                            for (let i = 0; i < d.length; i += 4)
+                              if (d[i] < 245 || d[i+1] < 245 || d[i+2] < 245) cnt++;
+                            window.nonWhitePixels = cnt;
+                          });
                         </script>
                         """;
                 }

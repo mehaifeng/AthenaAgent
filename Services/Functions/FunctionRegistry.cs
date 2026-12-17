@@ -507,8 +507,9 @@ public class FunctionRegistry : IFunctionRegistry
         RegisterFunction("run_computer_task", computerUseFunctions.RunComputerTaskAsync,
             "Operates the built-in browser or the foreground desktop. "
             + "For any browser task, ALWAYS provide a complete HTTP(S) startingUrl when opening a website (or when no browser page is open yet); omit startingUrl only when continuing on an already-open built-in browser page. "
-            + "The browser can navigate, fill forms, filter, switch tabs, and extract tables/text autonomously. "
-            + "If run_computer_task fails or times out, check data.partialProgress and reuse any visited URLs, recordedNotes, recentExtracts, and lastObservedPage directly (or continue from lastObservedPage.url) instead of starting over. If it fails due to a provider/model error or cancellation, do not loop blindly — report the blocker to the user. Prefer web_search for ordinary public research.",
+            + "The browser can navigate, click, drag/draw freehand paths, fill forms, filter, switch tabs, and extract tables/text autonomously. "
+            + "When the task relies on visual reference media (such as a user-uploaded image in <attachments> or a local image file to reproduce, match, compare, or read), pass its file path(s) in mediaPaths so the Computer Use vision model receives the image(s) directly across turns. "
+            + "If run_computer_task fails, times out, or is interrupted by the user, check data.partialProgress and reuse any visited URLs/windows, recordedNotes, recentExtracts/clipboardReads, recentActions, and lastObservedPage/lastObservedState directly instead of starting over. If it fails due to a provider/model error or user interruption, do not loop blindly — report the partial findings and any blocker to the user. Prefer web_search for ordinary public research.",
             new
             {
                 type = "object",
@@ -519,7 +520,14 @@ public class FunctionRegistry : IFunctionRegistry
                     startingUrl = new { type = "string", minLength = 1,
                         description = "Complete HTTP or HTTPS start address for a browser task. Pass it when the user's browser destination is known. Omit for desktop tasks." },
                     target = new { type = "string", @enum = new[] { "desktop", "browser" },
-                        description = "Use desktop for the whole current display, including switching apps. Without arguments other than instruction, desktop is the default unless the user explicitly selected a window." }
+                        description = "Use desktop for the whole current display, including switching apps. Without arguments other than instruction, desktop is the default unless the user explicitly selected a window." },
+                    mediaPaths = new
+                    {
+                        type = "array",
+                        maxItems = Athena.UI.Services.ComputerUse.ComputerUseMediaLoader.MaxReferenceImages,
+                        items = new { type = "string", minLength = 1, maxLength = 2000 },
+                        description = "Optional local image file paths (or attached image filenames/Paths from <attachments>) passed directly to the Computer Use vision model as permanently visible visual reference(s) for both browser and desktop tasks."
+                    }
                 },
                 required = new[] { "instruction" }
             });

@@ -146,7 +146,7 @@ internal sealed class BrowserConversationModelFixture : HttpMessageHandler
 
         var effort = request.GetProperty("reasoning").GetProperty("effort").GetString();
         var retry = effort == "none";
-        Check(effort is "low" or "none" && request.GetProperty("max_output_tokens").GetInt32() == (retry ? 8192 : 4096),
+        Check(effort is "low" or "none" && request.GetProperty("max_output_tokens").GetInt32() == (retry ? 16384 : 8192),
             "only the retry turns off reasoning and increases the output budget");
 
         var observation = content[0].GetProperty("text").GetString()!;

@@ -26,8 +26,7 @@ internal enum DesktopPlannerWireMode
 
 internal sealed class DesktopUsePlanner
 {
-    private const int DefaultOutputTokens = 4096;
-    private const int RetryOutputTokens = 8192;
+    internal const int MaxBatchSteps = 32;
     private const int DefaultImageClearThreshold = 6;
     private const int DefaultImageClearBatch = 4;
 
@@ -46,14 +45,14 @@ internal sealed class DesktopUsePlanner
             "steps": {
               "type": "array",
               "minItems": 1,
-              "maxItems": 5,
-              "description": "1 to 5 sequential desktop actions to execute in order.",
+              "maxItems": 32,
+              "description": "1 to 32 sequential desktop actions to execute in order.",
               "items": {
                 "type": "object",
                 "properties": {
                   "action": {
                     "type": "string",
-                    "enum": ["click", "hover", "drag", "type_text", "press_key", "scroll", "focus_window", "launch_app", "wait", "clipboard_read"]
+                    "enum": ["click", "hover", "drag", "drag_path", "type_text", "press_key", "scroll", "focus_window", "launch_app", "wait", "clipboard_read"]
                   },
                   "ref": { "type": "string", "description": "Optional accessibility control ref from latest observation, e.g. 'e4'." },
                   "element": { "type": "integer", "description": "Optional 1-based numeric accessibility element index." },
@@ -61,6 +60,18 @@ internal sealed class DesktopUsePlanner
                   "y": { "type": "number", "description": "Screenshot Y pixel coordinate." },
                   "to_x": { "type": "number", "description": "Target screenshot X pixel for drag." },
                   "to_y": { "type": "number", "description": "Target screenshot Y pixel for drag." },
+                  "points": {
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": 64,
+                    "description": "For drag_path: 2 to 64 [x, y] screenshot pixel waypoints traced smoothly while dragging.",
+                    "items": {
+                      "type": "array",
+                      "minItems": 2,
+                      "maxItems": 2,
+                      "items": { "type": "number" }
+                    }
+                  },
                   "button": { "type": "string", "enum": ["left", "right"] },
                   "click_count": { "type": "integer", "description": "1 for single click, 2 for double-click." },
                   "text": { "type": "string", "description": "Text to enter for type_text (supports Unicode / Chinese)." },
@@ -115,7 +126,7 @@ internal sealed class DesktopUsePlanner
     [
         ChatTool.CreateFunctionTool(
             "desktop_act",
-            "Execute 1 to 5 sequential desktop or window actions (click, hover, drag, type_text, press_key, scroll, focus_window, launch_app, wait, clipboard_read).",
+            "Execute 1 to 32 sequential desktop or window actions (click, hover, drag, drag_path, type_text, press_key, scroll, focus_window, launch_app, wait, clipboard_read).",
             DesktopActToolParameters,
             functionSchemaIsStrict: false),
         ChatTool.CreateFunctionTool(
@@ -146,12 +157,24 @@ internal sealed class DesktopUsePlanner
                   "items": {
                     "type": "object",
                     "properties": {
-                      "action": { "type": "string", "enum": ["click", "hover", "drag", "type_text", "press_key", "scroll", "focus_window", "launch_app", "wait", "clipboard_read"] },
+                      "action": { "type": "string", "enum": ["click", "hover", "drag", "drag_path", "type_text", "press_key", "scroll", "focus_window", "launch_app", "wait", "clipboard_read"] },
                       "ref": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
                       "x": { "anyOf": [{ "type": "number" }, { "type": "null" }] },
                       "y": { "anyOf": [{ "type": "number" }, { "type": "null" }] },
                       "to_x": { "anyOf": [{ "type": "number" }, { "type": "null" }] },
                       "to_y": { "anyOf": [{ "type": "number" }, { "type": "null" }] },
+                      "points": {
+                        "anyOf": [
+                          {
+                            "type": "array",
+                            "items": {
+                              "type": "array",
+                              "items": { "type": "number" }
+                            }
+                          },
+                          { "type": "null" }
+                        ]
+                      },
                       "button": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
                       "click_count": { "anyOf": [{ "type": "integer" }, { "type": "null" }] },
                       "text": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
@@ -167,7 +190,7 @@ internal sealed class DesktopUsePlanner
                       "wait_ms": { "anyOf": [{ "type": "integer" }, { "type": "null" }] },
                       "duration_ms": { "anyOf": [{ "type": "integer" }, { "type": "null" }] }
                     },
-                    "required": ["action", "ref", "x", "y", "to_x", "to_y", "button", "click_count", "text", "clear", "press_enter", "key", "direction", "amount", "pid", "window_id", "app_name", "bundle_id", "wait_ms", "duration_ms"],
+                    "required": ["action", "ref", "x", "y", "to_x", "to_y", "points", "button", "click_count", "text", "clear", "press_enter", "key", "direction", "amount", "pid", "window_id", "app_name", "bundle_id", "wait_ms", "duration_ms"],
                     "additionalProperties": false
                   }
                 },
@@ -195,8 +218,12 @@ internal sealed class DesktopUsePlanner
     private bool _effortChanged;
     private readonly int _imageClearThreshold;
     private readonly int _imageClearBatch;
+    private readonly IReadOnlyList<ComputerUseReferenceMedia> _referenceMedia;
+    private readonly IReadOnlyList<ComputerUseReferenceMedia> _griddedReferenceMedia;
     private readonly List<TurnRecord> _turns = [];
     private readonly Dictionary<string, string> _notes = new(StringComparer.Ordinal);
+    private readonly System.Diagnostics.Stopwatch _taskElapsed = System.Diagnostics.Stopwatch.StartNew();
+    private TimeSpan? _taskTimeLimit;
     private bool _structuredOutput;
     private DesktopPlannerWireMode _wireMode;
     private int _callSequence;
@@ -204,7 +231,9 @@ internal sealed class DesktopUsePlanner
     internal DesktopPlannerWireMode WireMode => _wireMode;
     internal ReasoningEffort ActiveEffort => _model.Effort;
     internal int ClearedImageCount => _turns.Count(t => t.ImageCleared);
+    internal int ReferenceMediaCount => _referenceMedia.Count;
     internal IReadOnlyDictionary<string, string> Notes => _notes;
+    internal void SetTaskTimeLimit(TimeSpan limit) => _taskTimeLimit = limit;
 
     public DesktopUsePlanner(
         RoleModelRequest request,
@@ -216,7 +245,8 @@ internal sealed class DesktopUsePlanner
         DesktopPlannerWireMode? initialWireMode = null,
         int imageClearThreshold = DefaultImageClearThreshold,
         int imageClearBatch = DefaultImageClearBatch,
-        Action<ReasoningEffort>? onEffortResolved = null)
+        Action<ReasoningEffort>? onEffortResolved = null,
+        IReadOnlyList<ComputerUseReferenceMedia>? referenceMedia = null)
     {
         _timeout = request.Timeout;
         _goal = goal;
@@ -228,10 +258,20 @@ internal sealed class DesktopUsePlanner
         _onStructuredOutputRejected = onStructuredOutputRejected;
         _onEffortResolved = onEffortResolved;
         _effortChain = ModelRoleProbeService.BuildEffortFallbackChain(request.Model.Effort, preferFast: true);
-        _imageClearThreshold = Math.Max(2, imageClearThreshold);
-        _imageClearBatch = Math.Clamp(imageClearBatch, 1, _imageClearThreshold - 1);
+        _referenceMedia = referenceMedia ?? [];
+        _griddedReferenceMedia = _referenceMedia.Count == 0
+            ? []
+            : _referenceMedia.Select(m =>
+            {
+                var (bytes, mime) = ComputerUseMediaLoader.RenderReferencePercentageGrid(m.ImageBytes, m.MimeType);
+                return m with { ImageBytes = bytes, MimeType = mime };
+            }).ToArray();
+        var effectiveThreshold = _referenceMedia.Count > 0 && imageClearThreshold == DefaultImageClearThreshold ? 6 : imageClearThreshold;
+        var effectiveBatch = _referenceMedia.Count > 0 && imageClearBatch == DefaultImageClearBatch ? 2 : imageClearBatch;
+        _imageClearThreshold = Math.Max(2, effectiveThreshold);
+        _imageClearBatch = Math.Clamp(effectiveBatch, 1, _imageClearThreshold - 1);
         _wireMode = initialWireMode ?? DesktopPlannerWireMode.FunctionCalling;
-        _model = request.Model with { MaxOutputTokens = DefaultOutputTokens };
+        _model = request.Model with { MaxOutputTokens = ComputerUsePlanner.ResolveOutputTokens(request.Model, isRetry: false) };
         _model.ValidateChatRole(AiModelRole.ComputerUse);
         if (!ResponsesCallHelpers.ShouldUseResponses(_model))
             _chat = OpenAiModelRuntimeFactory.CreateClient(_model, _timeout, transport).GetChatClient(_model.Model);
@@ -246,9 +286,13 @@ internal sealed class DesktopUsePlanner
         PruneImagesIfNeeded();
 
         var observationText = BuildObservationText(frame, previousResult, step);
-        var currentTurn = new TurnRecord(step, observationText, frame.Image, frame.MimeType);
+        var (obsImageBytes, obsMimeType) = _referenceMedia.Count > 0 && frame.Image.Length > 0
+            ? ComputerUseMediaLoader.RenderViewportPixelRuler(frame.Image, frame.MimeType)
+            : (frame.Image, frame.MimeType);
+        var currentTurn = new TurnRecord(step, observationText, obsImageBytes, obsMimeType);
         var client = _chat is null ? ResponsesCallHelpers.CreateResponsesClient(_model, _timeout, _transport) : null;
-        var perCallTimeout = TimeSpan.FromSeconds(Math.Clamp(_timeout > 0 ? _timeout : 60, 30, 120));
+        var maxCallTimeoutSeconds = _model.Effort is ReasoningEffort.High or ReasoningEffort.XHigh or ReasoningEffort.Max ? 180 : 120;
+        var perCallTimeout = TimeSpan.FromSeconds(Math.Clamp(_timeout > 0 ? _timeout : 90, 45, maxCallTimeoutSeconds));
 
         string? problem = null;
         var pendingStructuredFallback = false;
@@ -264,7 +308,7 @@ internal sealed class DesktopUsePlanner
                 : retry && _model.Effort is ReasoningEffort.High or ReasoningEffort.XHigh or ReasoningEffort.Max or ReasoningEffort.Medium
                     ? _model with { Effort = ReasoningEffort.Low }
                     : _model;
-            var maxOutput = retry ? RetryOutputTokens : model.MaxOutputTokens;
+            var maxOutput = ComputerUsePlanner.ResolveOutputTokens(model, retry);
             var basePrompt = BuildSystemPrompt(_wireMode == DesktopPlannerWireMode.FunctionCalling);
             var retrySuffix = retry
                 ? $"\nPrevious response could not be executed: {problem} Return one valid decision for the latest observation."
@@ -467,6 +511,8 @@ internal sealed class DesktopUsePlanner
             sb.AppendLine(Clip(result.ClipboardData, 4000));
         }
         last.ToolOutputText = sb.ToString().TrimEnd();
+        last.StepCount = decision.Steps.Count;
+        last.Intention = decision.Intention;
     }
 
     private string BuildSystemPrompt(bool toolMode)
@@ -495,9 +541,10 @@ internal sealed class DesktopUsePlanner
                 - After `focus_window` or `launch_app`, Athena stops the remaining steps in the batch so you observe the newly focused window before clicking inside it.
 
                 EFFICIENT BATCHING, GESTURES & INPUT RULES:
-                - Batch 1 to 5 safe consecutive steps on the SAME window into one `desktop_act` call (for example: `type_text(x, y, text, clear=true, press_enter=false)` on Field A -> `type_text(x2, y2, text2, clear=true)` on Field B -> `click` Submit).
+                - Batch 1 to 32 safe consecutive steps on the SAME window into one `desktop_act` call (for example: form fields, or multiple consecutive drawing strokes of the same tool/color/width).
                 - `type_text` supports Unicode/Chinese text directly (Athena safely uses clipboard paste + restore when needed) and supports `clear: true` (select-all + replace) and `press_enter: true`. Always include `ref` or `x, y` inside the field unless the caret is clearly already focused in it.
-                - Use `drag(x, y, to_x, to_y, duration_ms)` for sliders, drag-and-drop cards, or swipes: pass `duration_ms` around `120-180` for quick flicks/swipes, or `420-900` for slow sliders/drags. Avoid starting a drag on the outermost 4-6 pixels of a window border unless you intentionally want to resize that window (macOS treats outer window borders as resize handles).
+                - Use `drag(x, y, to_x, to_y, duration_ms)` for sliders, drag-and-drop cards, straight strokes, or swipes: pass `duration_ms` around `120-180` for quick flicks/swipes, or `420-900` for slow sliders/drags. Use `drag_path(points: [[x0, y0], [x1, y1], ...])` for multi-point curves or freehand drawing paths. Avoid starting a drag on the outermost 4-6 pixels of a window border unless you intentionally want to resize that window (macOS treats outer window borders as resize handles).
+                - When reference image(s) are attached by the user, they remain permanently pinned in Turn 1 across the entire session: use them directly for visual comparison and fine-grained GUI work; never open a terminal or write scripts to bypass real GUI interaction when asked to draw or operate visually.
                 - Use `scroll(x, y, direction, amount)` with `x, y` inside the scrollable list, pane, or mirrored mobile window (prefer `scroll` over mouse-drag for vertical/horizontal scrolling or flipping mirrored Home Screen pages). On macOS iPhone Mirroring, `Cmd+1` returns to Home Screen, `Cmd+2` opens App Switcher, and `Cmd+3` opens Spotlight (mouse bottom-edge swipe-up is not supported by Apple's iPhone Mirroring window).
                 - Use `clipboard_read` after copying (`Cmd+C`/`Ctrl+C`) to inspect exact copied text without misreading tiny screenshots.
                 - Keep `intention` concise (under 24 characters in the user's language) because it is shown live on the virtual cursor pill.
@@ -517,7 +564,7 @@ internal sealed class DesktopUsePlanner
             - "kind": "act" | "handoff" | "finish"
             - "intention": concise intent text (<= 24 chars)
             - "notes": optional verified visual observations to retain across turns (notes accumulate; older screenshots are archived after ~6 turns)
-            - "steps": array of 1-5 actions when kind is "act" (actions: click, hover, drag [with optional duration_ms 80-2000], type_text, press_key, scroll, focus_window, launch_app, wait, clipboard_read; use "ref" like "e4" when listed or exact screenshot x, y)
+            - "steps": array of 1-32 actions when kind is "act" (actions: click, hover, drag [with optional duration_ms 80-2000], drag_path [points: [[x,y],...]], type_text, press_key, scroll, focus_window, launch_app, wait, clipboard_read; use "ref" like "e4" when listed or exact screenshot x, y)
             - "success": boolean (true only when kind is "finish" and the result is visually verified)
             - "summary": verified result (for finish) or user instruction (for handoff).
             On {osName}, standard shortcuts use {copyShortcut}. Prefer focus_window(pid, window_id) over Alt+Tab/Cmd+Tab when switching to a listed window. Avoid dragging from the outermost 4-6px of a window edge (macOS resize border).
@@ -623,39 +670,79 @@ internal sealed class DesktopUsePlanner
         var list = new List<OpenAI.Chat.ChatMessage>(_turns.Count * 3 + 2);
         foreach (var past in _turns)
         {
-            list.Add(BuildObservationUserMessage(past));
+            list.Add(BuildObservationUserMessage(past, isCurrentTurn: false));
+            var compactedArgs = past.ImageCleared && past.AssistantArgsJson is { Length: > 480 }
+                ? JsonSerializer.Serialize(new
+                {
+                    intention = past.Intention ?? "archived_batch",
+                    archived_steps = past.StepCount,
+                    note = "Coordinate payload archived to save context; rely on latest screenshot and notes."
+                })
+                : past.AssistantArgsJson;
+            var compactedOut = past.ImageCleared && past.ToolOutputText is { Length: > 320 }
+                ? Clip(past.ToolOutputText, 300) + " [archived]"
+                : past.ToolOutputText;
+
             if (toolMode && past.AssistantCallId is not null && past.AssistantToolName is not null)
             {
                 var call = ChatToolCall.CreateFunctionToolCall(
                     past.AssistantCallId,
                     past.AssistantToolName,
-                    BinaryData.FromString(past.AssistantArgsJson ?? "{}"));
+                    BinaryData.FromString(compactedArgs ?? "{}"));
                 list.Add(new AssistantChatMessage([call]));
-                list.Add(new ToolChatMessage(past.AssistantCallId, past.ToolOutputText ?? "Executed."));
+                list.Add(new ToolChatMessage(past.AssistantCallId, compactedOut ?? "Executed."));
             }
             else
             {
-                var assistantText = past.AssistantRawText
-                    ?? (past.AssistantToolName is not null ? $"{past.AssistantToolName}({past.AssistantArgsJson})" : "{}");
+                var assistantText = past.ImageCleared && past.AssistantRawText is { Length: > 480 }
+                    ? $"{{\"intention\":{JsonSerializer.Serialize(past.Intention ?? "archived")},\"archived_steps\":{past.StepCount}}}"
+                    : past.AssistantRawText
+                        ?? (past.AssistantToolName is not null ? $"{past.AssistantToolName}({compactedArgs})" : "{}");
                 list.Add(new AssistantChatMessage(assistantText));
-                if (!string.IsNullOrWhiteSpace(past.ToolOutputText))
-                    list.Add(new UserChatMessage($"Execution result:\n{past.ToolOutputText}"));
+                if (!string.IsNullOrWhiteSpace(compactedOut))
+                    list.Add(new UserChatMessage($"Execution result:\n{compactedOut}"));
             }
         }
-        list.Add(BuildObservationUserMessage(currentTurn, retrySuffix));
+        list.Add(BuildObservationUserMessage(currentTurn, isCurrentTurn: true, retrySuffix));
         return list;
     }
 
-    private static UserChatMessage BuildObservationUserMessage(TurnRecord turn, string? extraNote = null)
+    private UserChatMessage BuildObservationUserMessage(TurnRecord turn, bool isCurrentTurn, string? extraNote = null)
     {
         var text = string.IsNullOrEmpty(extraNote) ? turn.ObservationText : $"{turn.ObservationText}\n{extraNote}";
+        var attachReferenceHere = isCurrentTurn && _griddedReferenceMedia.Count > 0;
+        if (!attachReferenceHere)
+        {
+            if (turn.ImageCleared)
+            {
+                var archivedText = CompactArchivedObservation(text);
+                return new UserChatMessage($"{archivedText}\n[Earlier screenshot from observation {turn.Step + 1} was archived after you already inspected it to save context; rely on the latest observation and your recorded notes.]");
+            }
+            if (turn.ImageBytes.Length == 0)
+                return new UserChatMessage($"{text}\n[No screenshot captured for observation {turn.Step + 1}]");
+            return new UserChatMessage(
+                ChatMessageContentPart.CreateTextPart(text),
+                ChatMessageContentPart.CreateImagePart(BinaryData.FromBytes(turn.ImageBytes), turn.MimeType, ChatImageDetailLevel.High));
+        }
+
+        var parts = new List<ChatMessageContentPart>(_griddedReferenceMedia.Count + 3);
+        ComputerUseMediaLoader.AppendReferenceMediaParts(parts, _griddedReferenceMedia, includeCoordinateGrid: false);
         if (turn.ImageCleared)
-            return new UserChatMessage($"{text}\n[Earlier screenshot from observation {turn.Step + 1} was archived after you already inspected it to save context; rely on your recorded notes and tool actions from that turn rather than treating it as lost.]");
-        if (turn.ImageBytes.Length == 0)
-            return new UserChatMessage($"{text}\n[No screenshot captured for observation {turn.Step + 1}]");
-        return new UserChatMessage(
-            ChatMessageContentPart.CreateTextPart(text),
-            ChatMessageContentPart.CreateImagePart(BinaryData.FromBytes(turn.ImageBytes), turn.MimeType, ChatImageDetailLevel.High));
+        {
+            parts.Add(ChatMessageContentPart.CreateTextPart(
+                $"{text}\n[Earlier screenshot from observation {turn.Step + 1} was archived after you already inspected it to save context.]"));
+        }
+        else if (turn.ImageBytes.Length == 0)
+        {
+            parts.Add(ChatMessageContentPart.CreateTextPart($"{text}\n[No screenshot captured for observation {turn.Step + 1}]"));
+        }
+        else
+        {
+            parts.Add(ChatMessageContentPart.CreateTextPart(text));
+            parts.Add(ChatMessageContentPart.CreateImagePart(
+                BinaryData.FromBytes(turn.ImageBytes), turn.MimeType, ChatImageDetailLevel.High));
+        }
+        return new UserChatMessage(parts);
     }
 
     private string BuildObservationText(ComputerUseFrame frame, string previousResult, int step)
@@ -663,7 +750,11 @@ internal sealed class DesktopUsePlanner
         var sb = new StringBuilder();
         if (step == 0)
             sb.AppendLine($"User goal: {_goal}");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"Observation {step + 1}, screenshot size {frame.Width} × {frame.Height} pixels.");
+        var elapsed = _taskElapsed.Elapsed;
+        var timeInfo = _taskTimeLimit is { } limit && limit > TimeSpan.Zero
+            ? $" | Elapsed: {(int)elapsed.TotalMinutes}m{elapsed.Seconds:00}s / {(int)limit.TotalMinutes}m{limit.Seconds:00}s (remaining: {Math.Max(0, (int)(limit - elapsed).TotalMinutes)}m{Math.Max(0, (limit - elapsed).Seconds):00}s)"
+            : $" | Elapsed: {(int)elapsed.TotalMinutes}m{elapsed.Seconds:00}s";
+        sb.AppendLine(CultureInfo.InvariantCulture, $"Observation {step + 1}, screenshot size {frame.Width} × {frame.Height} pixels{timeInfo}.");
         if (!string.IsNullOrWhiteSpace(previousResult))
             sb.AppendLine($"Latest status: {Clip(previousResult, 1800)}");
 
@@ -682,6 +773,14 @@ internal sealed class DesktopUsePlanner
         sb.AppendLine("Desktop observation:");
         sb.Append(Clip(frame.Tree, 10000));
         return sb.ToString();
+    }
+
+    private static string CompactArchivedObservation(string observationText)
+    {
+        var idx = observationText.IndexOf("\nDesktop observation:", StringComparison.Ordinal);
+        if (idx < 0)
+            return Clip(observationText, 600);
+        return observationText[..idx].TrimEnd();
     }
 
     private static string ReadResponseText(ResponseResult response)
@@ -793,7 +892,7 @@ internal sealed class DesktopUsePlanner
             if (item.ValueKind != JsonValueKind.Object)
                 throw new DesktopDecisionFormatException("Each entry in 'steps' must be a JSON object.");
             steps.Add(ParseSingleStep(ReadUniqueFields(item)));
-            if (steps.Count == 5) break;
+            if (steps.Count == MaxBatchSteps) break;
         }
         if (steps.Count == 0)
             throw new DesktopDecisionFormatException("The 'steps' array must contain at least one action.");
@@ -837,6 +936,16 @@ internal sealed class DesktopUsePlanner
                 var dur = ReadOptionalInt(fields, "duration_ms") ?? ReadOptionalInt(fields, "durationMs");
                 return new("drag", X: x, Y: y, ToX: toX, ToY: toY,
                     DurationMs: dur is { } d ? Math.Clamp(d, 80, 2000) : null);
+            }
+
+            case "drag_path":
+            {
+                IReadOnlyList<ComputerUsePoint> points;
+                try { points = BrowserUsePlanner.ReadPointsArray(fields); }
+                catch (JsonException ex) { throw new DesktopDecisionFormatException(ex.Message); }
+                var dur = ReadOptionalInt(fields, "duration_ms") ?? ReadOptionalInt(fields, "durationMs");
+                return new("drag_path", X: points[0].X, Y: points[0].Y, ToX: points[^1].X, ToY: points[^1].Y,
+                    Points: points, DurationMs: dur is { } d ? Math.Clamp(d, 80, 2000) : null);
             }
 
             case "type_text":
@@ -1023,5 +1132,7 @@ internal sealed class DesktopUsePlanner
         public string? AssistantArgsJson { get; set; }
         public string? AssistantRawText { get; set; }
         public string? ToolOutputText { get; set; }
+        public string? Intention { get; set; }
+        public int StepCount { get; set; }
     }
 }

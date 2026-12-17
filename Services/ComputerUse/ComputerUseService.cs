@@ -176,7 +176,14 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
             .ToArray();
     }
 
-    public Task<FunctionResult> RunAsync(ComputerUseTarget target, string goal, CancellationToken cancellationToken)
+    internal SensitiveLocations GetSensitiveLocations() =>
+        SensitiveLocations.From(config.Load().FileSystemPolicy, config.ConfigFilePath);
+
+    public Task<FunctionResult> RunAsync(
+        ComputerUseTarget target,
+        string goal,
+        CancellationToken cancellationToken,
+        IReadOnlyList<ComputerUseReferenceMedia>? referenceMedia = null)
     {
         var current = config.Load();
         var browserSettings = current.EmbeddedBrowser;
@@ -189,7 +196,8 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
             var browserPlanner = new BrowserUsePlanner(model, goal, modelTransport,
                 browserSettings.ActionRetryCount,
                 onStructuredOutputRejected: () => roleProbes.MarkStructuredOutputUnsupported(model),
-                onEffortResolved: working => roleProbes.RecordWorkingEffort(model, working));
+                onEffortResolved: working => roleProbes.RecordWorkingEffort(model, working),
+                referenceMedia: referenceMedia);
             return RunBrowserPlanAsync(target, browserPlanner, cancellationToken,
                 TimeSpan.FromMinutes(browserSettings.TaskTimeoutMinutes), prepare);
         }
@@ -197,7 +205,8 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
         var desktopPlanner = new DesktopUsePlanner(model, goal, isDesktop: target.IsDesktop, modelTransport,
             browserSettings.ActionRetryCount,
             onStructuredOutputRejected: () => roleProbes.MarkStructuredOutputUnsupported(model),
-            onEffortResolved: working => roleProbes.RecordWorkingEffort(model, working));
+            onEffortResolved: working => roleProbes.RecordWorkingEffort(model, working),
+            referenceMedia: referenceMedia);
         return RunDesktopPlanAsync(target, desktopPlanner, cancellationToken,
             TimeSpan.FromMinutes(browserSettings.TaskTimeoutMinutes), prepare);
     }
@@ -247,9 +256,10 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
         ComputerUseFrame? frame = null;
         ComputerUseFrame? pendingNextFrame = null;
         var completedTurns = 0;
+        planner.SetTaskTimeLimit(timeLimit);
 
-        logger.Information("Desktop task started on {Target} (isDesktop={IsDesktop}, limit={LimitSec:F0}s, effort={Effort}, wire={Wire})",
-            target.DisplayName, target.IsDesktop, timeLimit.TotalSeconds, planner.ActiveEffort, planner.WireMode);
+        logger.Information("Desktop task started on {Target} (isDesktop={IsDesktop}, limit={LimitSec:F0}s, effort={Effort}, wire={Wire}, refMedia={RefMedia})",
+            target.DisplayName, target.IsDesktop, timeLimit.TotalSeconds, planner.ActiveEffort, planner.WireMode, planner.ReferenceMediaCount);
 
         try
         {
@@ -361,6 +371,7 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
                         return FunctionResult.FailureResult(summary, partialOnFinishFail);
                     }
 
+                    progressTracker.SetInFlightDecision(step + 1, decision.Intention);
                     var batchResult = await session.ExecuteBatchAsync(
                         frame,
                         decision,
@@ -378,9 +389,13 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
 
                     pendingNextFrame = batchResult.StoppedForHuman ? null : batchResult.NextFrame;
                     if (pendingNextFrame is not null)
+                    {
                         lastObservedFrame = pendingNextFrame;
+                        progressTracker.RecordObservation(pendingNextFrame);
+                    }
 
                     progressTracker.RecordTurn(step + 1, frame, decision, batchResult);
+                    token.ThrowIfCancellationRequested();
 
                     var (hasSecurityGate, gateSummary) = DesktopFrameAnalyzer.DetectSecurityGate(
                         (pendingNextFrame ?? frame).VisibleWindows,
@@ -447,8 +462,12 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
             logger.Information("Desktop task stopped after {ElapsedMs}ms", taskSw.ElapsedMilliseconds);
             Publish(new(ComputerUsePhase.Stopped, lastObservedFrame ?? frame, InBrowser: false));
             var partialOnStop = progressTracker.BuildFailurePayload(
-                "user_stopped", taskSw.ElapsedMilliseconds, completedTurns, planner.Notes);
-            return FunctionResult.FailureResult("Computer Use stopped.", partialOnStop);
+                "user_stopped", taskSw.ElapsedMilliseconds, completedTurns, planner.Notes,
+                control.IsPaused ? control.PauseReason : null);
+            var stopMessage = partialOnStop is not null
+                ? "Computer Use was interrupted by user. Partial progress gathered before stopping is preserved in data."
+                : "Computer Use was interrupted by user.";
+            return FunctionResult.FailureResult(stopMessage, partialOnStop);
         }
         catch (Exception exception)
         {
@@ -603,6 +622,13 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
         private readonly List<string> _clipboardReads = [];
         private string? _lastFrontmostWindow;
         private string? _lastObservationExcerpt;
+        private string? _inFlightAction;
+
+        public void SetInFlightDecision(int turn, string? intention)
+        {
+            var label = string.IsNullOrWhiteSpace(intention) ? "desktop_act" : Clip(intention, 60);
+            _inFlightAction = $"Turn {turn}: {label}";
+        }
 
         public void RecordObservation(ComputerUseFrame frame)
         {
@@ -623,6 +649,7 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
 
         public void RecordTurn(int turn, ComputerUseFrame frame, DesktopPlanDecision decision, DesktopBatchExecutionResult batch)
         {
+            _inFlightAction = null;
             var intent = string.IsNullOrWhiteSpace(decision.Intention) ? "desktop_act" : Clip(decision.Intention, 40);
             var reportLine = Clip(batch.Report.Replace('\r', ' ').Replace('\n', ' '), 180);
             _recentActions.Enqueue($"Turn {turn} [{intent}]: {reportLine}");
@@ -645,10 +672,13 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
             string stopReason,
             long elapsedMs,
             int completedTurns,
-            IReadOnlyDictionary<string, string>? notes)
+            IReadOnlyDictionary<string, string>? notes,
+            string? pauseReason = null)
         {
             var hasNotes = notes is { Count: > 0 };
-            if (_observedWindows.Count == 0 && _recentActions.Count == 0 && _clipboardReads.Count == 0 && !hasNotes && _lastObservationExcerpt is null)
+            var hasPauseReason = !string.IsNullOrWhiteSpace(pauseReason);
+            if (_observedWindows.Count == 0 && _recentActions.Count == 0 && _clipboardReads.Count == 0
+                && !hasNotes && _lastObservationExcerpt is null && _inFlightAction is null && !hasPauseReason)
                 return null;
 
             return new
@@ -656,6 +686,8 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
                 partialProgress = true,
                 note = "The desktop task did not complete normally, but the exploratory observations and actions gathered before stopping are preserved below. Reuse these findings or resume from the current window instead of repeating earlier steps.",
                 stopReason,
+                pauseReason = hasPauseReason ? Clip(pauseReason!, 400) : null,
+                inFlightAction = _inFlightAction,
                 completedTurns,
                 elapsedMs,
                 observedWindows = _observedWindows.ToArray(),
@@ -721,8 +753,9 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
         var progressTracker = new BrowserRunProgressTracker();
         ComputerUseFrame? frame = null;
         var completedTurns = 0;
-        logger.Information("Browser task started on {Url} (limit={LimitSec:F0}s, effort={Effort}, wire={Wire})",
-            target.BrowserUri, timeLimit.TotalSeconds, planner.ActiveEffort, planner.WireMode);
+        planner.SetTaskTimeLimit(timeLimit);
+        logger.Information("Browser task started on {Url} (limit={LimitSec:F0}s, effort={Effort}, wire={Wire}, refMedia={RefMedia})",
+            target.BrowserUri, timeLimit.TotalSeconds, planner.ActiveEffort, planner.WireMode, planner.ReferenceMediaCount);
         try
         {
             Publish(new(ComputerUsePhase.Observing, Detail: target.Title, InBrowser: true, Address: target.BrowserUri));
@@ -734,6 +767,8 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
 
             var previousResult = "";
             var generation = 0;
+            DesktopFrameFingerprint? prevDragFrameFp = null;
+            var prevTurnExecutedDragStrokes = false;
             for (var step = 0; ;)
             {
                 var (observedGeneration, observationToken, afterTakeover) =
@@ -756,6 +791,19 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
                     observationToken.ThrowIfCancellationRequested();
                     progressTracker.RecordObservation(frame);
                     Publish(new(ComputerUsePhase.Observing, frame, Detail: target.Title, InBrowser: true));
+
+                    if (prevTurnExecutedDragStrokes && prevDragFrameFp is not null && frame.VisualFingerprint is not null)
+                    {
+                        var strokeVisualDiff = DesktopFrameAnalyzer.Compare(prevDragFrameFp, frame.VisualFingerprint);
+                        if (!strokeVisualDiff.VisuallyChanged)
+                        {
+                            previousResult = string.IsNullOrEmpty(previousResult)
+                                ? "[VISUAL WARNING] Your previous drag/drag_path stroke(s) produced NO visible change on the screen! Check whether the active tool's Outline/Stroke opacity is 0%, the color matches the background, or a floating panel/non-drawing tool intercepted the drags."
+                                : $"{previousResult}\n[VISUAL WARNING] Your previous drag/drag_path stroke(s) produced NO visible change on the screen! Check whether the active tool's Outline/Stroke opacity is 0%, the color matches the background, or a floating panel/non-drawing tool intercepted the drags.";
+                        }
+                    }
+                    prevTurnExecutedDragStrokes = false;
+                    prevDragFrameFp = null;
 
                     browserSession.SetThinkingCursor();
                     Publish(new(ComputerUsePhase.Thinking, frame, Detail: target.Title, InBrowser: true));
@@ -792,6 +840,7 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
                         return FunctionResult.FailureResult(summary, partialOnFinishFail);
                     }
 
+                    progressTracker.SetInFlightDecision(step + 1, decision.Intention);
                     var batchResult = await browserSession.ExecuteBatchAsync(
                         frame,
                         decision,
@@ -800,8 +849,9 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
                         token).ConfigureAwait(false);
 
                     progressTracker.RecordTurn(step + 1, frame, decision, batchResult);
+                    token.ThrowIfCancellationRequested();
 
-                    var stag = stagnation.Evaluate(batchResult);
+                    var stag = stagnation.Evaluate(batchResult, frame.VisualFingerprint);
                     if (stag.ShouldHandoff)
                     {
                         var handoffReason = string.IsNullOrWhiteSpace(stag.Message)
@@ -833,6 +883,9 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
                         : batchResult with { Report = enrichedReport };
 
                     planner.RecordExecution(frame, decision, enrichedBatch);
+                    prevTurnExecutedDragStrokes = batchResult.ExecutedCount > 0
+                        && decision.Steps.Take(batchResult.ExecutedCount).Any(s => s.Action is "drag" or "drag_path");
+                    prevDragFrameFp = prevTurnExecutedDragStrokes ? frame.VisualFingerprint : null;
                     previousResult = enrichedReport;
                     completedTurns++;
                     logger.Information("Browser turn {Turn}: steps={Exec}/{Total} effect={Effect} nonInteractive={NonInteractive} elapsed={TurnMs}ms effort={Effort} intent={Intent}",
@@ -861,8 +914,12 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
             logger.Information("Browser task stopped after {ElapsedMs}ms", taskSw.ElapsedMilliseconds);
             Publish(new(ComputerUsePhase.Stopped, frame, InBrowser: true));
             var partialOnStop = progressTracker.BuildFailurePayload(
-                "user_stopped", taskSw.ElapsedMilliseconds, completedTurns, planner.PageNotes, browser.Tabs(true));
-            return FunctionResult.FailureResult("Computer Use stopped.", partialOnStop);
+                "user_stopped", taskSw.ElapsedMilliseconds, completedTurns, planner.PageNotes, browser.Tabs(true),
+                control.IsPaused ? control.PauseReason : null);
+            var stopMessage = partialOnStop is not null
+                ? "Computer Use was interrupted by user. Partial progress gathered before stopping is preserved in data."
+                : "Computer Use was interrupted by user.";
+            return FunctionResult.FailureResult(stopMessage, partialOnStop);
         }
         catch (Exception exception)
         {
@@ -899,6 +956,7 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
         private int _consecutiveNoOpTurns;
         private int _consecutiveNonInteractiveHits;
         private string? _lastFingerprint;
+        private DesktopFrameFingerprint? _lastVisualFingerprint;
         private int _sameFingerprintTurns;
         private int _blockingGateTurns;
 
@@ -909,16 +967,30 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
             _consecutiveNoOpTurns = 0;
             _consecutiveNonInteractiveHits = 0;
             _lastFingerprint = null;
+            _lastVisualFingerprint = null;
             _sameFingerprintTurns = 0;
             _blockingGateTurns = 0;
         }
 
-        public StagnationOutcome Evaluate(BrowserBatchExecutionResult result)
+        public StagnationOutcome Evaluate(BrowserBatchExecutionResult result, DesktopFrameFingerprint? currentVisualFingerprint = null)
         {
             if (result.StoppedForHuman)
             {
                 Reset();
                 return new(false, false, null, "");
+            }
+
+            // Detect real visual canvas/pixel progress (e.g. HTML5 <canvas> drawing, maps, sliders)
+            // even when DOM text/control fingerprints remain unchanged across turns.
+            var visuallyChangedSinceLastTurn = false;
+            if (currentVisualFingerprint is not null)
+            {
+                if (_lastVisualFingerprint is not null)
+                {
+                    var visualDiff = DesktopFrameAnalyzer.Compare(_lastVisualFingerprint, currentVisualFingerprint);
+                    visuallyChangedSinceLastTurn = visualDiff.VisuallyChanged;
+                }
+                _lastVisualFingerprint = currentVisualFingerprint;
             }
 
             // 1. Track persistent blocking login / CAPTCHA gates across turns (even across reloads or URL workarounds)
@@ -939,7 +1011,16 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
             }
 
             // 2. Track identical PageFingerprint across consecutive turns (catches infinite extract/wait/scroll-at-edge loops on dead-end pages)
-            if (!result.StoppedForNavigation && !string.IsNullOrEmpty(result.FinalFingerprint))
+            if (visuallyChangedSinceLastTurn)
+            {
+                _lastFingerprint = result.FinalFingerprint;
+                _sameFingerprintTurns = 0;
+                _lastNoOpTarget = null;
+                _sameTargetNoOpCount = 0;
+                _consecutiveNoOpTurns = 0;
+                _consecutiveNonInteractiveHits = 0;
+            }
+            else if (!result.StoppedForNavigation && !string.IsNullOrEmpty(result.FinalFingerprint))
             {
                 if (string.Equals(_lastFingerprint, result.FinalFingerprint, StringComparison.Ordinal))
                     _sameFingerprintTurns++;
@@ -1073,6 +1154,13 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
         private string? _lastUrl;
         private string? _lastTitle;
         private string? _lastVisibleExcerpt;
+        private string? _inFlightAction;
+
+        public void SetInFlightDecision(int turn, string? intention)
+        {
+            var label = string.IsNullOrWhiteSpace(intention) ? "browser_act" : Clip(intention, 60);
+            _inFlightAction = $"Turn {turn}: {label}";
+        }
 
         public void RecordObservation(ComputerUseFrame frame)
         {
@@ -1099,6 +1187,7 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
 
         public void RecordTurn(int turn, ComputerUseFrame frame, BrowserPlanDecision decision, BrowserBatchExecutionResult batch)
         {
+            _inFlightAction = null;
             var url = frame.BrowserUri?.AbsoluteUri ?? _lastUrl ?? "";
             var intent = string.IsNullOrWhiteSpace(decision.Intention) ? "browser_act" : Clip(decision.Intention, 40);
             var reportLine = Clip(batch.Report.Replace('\r', ' ').Replace('\n', ' '), 180);
@@ -1124,10 +1213,13 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
             long elapsedMs,
             int completedTurns,
             IReadOnlyDictionary<string, string>? pageNotes,
-            IReadOnlyList<ChromeBrowserPage>? openTabs)
+            IReadOnlyList<ChromeBrowserPage>? openTabs,
+            string? pauseReason = null)
         {
             var hasNotes = pageNotes is { Count: > 0 };
-            if (_visitedPages.Count == 0 && _recentActions.Count == 0 && _recentExtracts.Count == 0 && !hasNotes && _lastUrl is null)
+            var hasPauseReason = !string.IsNullOrWhiteSpace(pauseReason);
+            if (_visitedPages.Count == 0 && _recentActions.Count == 0 && _recentExtracts.Count == 0
+                && !hasNotes && _lastUrl is null && _inFlightAction is null && !hasPauseReason)
                 return null;
 
             return new
@@ -1135,6 +1227,8 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
                 partialProgress = true,
                 note = "The browser task did not complete normally, but the exploratory findings gathered before stopping are preserved below. Reuse these verified URLs/extracts directly or resume from the last page instead of starting over from scratch.",
                 stopReason,
+                pauseReason = hasPauseReason ? Clip(pauseReason!, 400) : null,
+                inFlightAction = _inFlightAction,
                 completedTurns,
                 elapsedMs,
                 visitedPages = _visitedPages.Select(p => new { url = p.Url, title = p.Title }).ToArray(),
@@ -1280,7 +1374,7 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
                 return FunctionResult.FailureResult(inBrowser ? "The browser task reached its active time limit." : "The desktop task reached its time limit.");
             }
             Publish(new(ComputerUsePhase.Stopped, frame, InBrowser: inBrowser));
-            return FunctionResult.FailureResult("Computer Use stopped.");
+            return FunctionResult.FailureResult("Computer Use was interrupted by user.");
         }
         catch (Exception exception)
         {
@@ -1407,7 +1501,9 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
             var onlyPassiveActions = true;
             var intention = decision.Intention;
 
-            for (var i = 0; i < steps.Count; i++)
+            try
+            {
+                for (var i = 0; i < steps.Count; i++)
             {
                 if (isSuperseded())
                 {
@@ -1500,6 +1596,40 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
                                 ["duration_ms"] = dragDurationMs,
                                 ["steps"] = dragSteps
                             }, token).ConfigureAwait(false);
+                            executed++;
+                            logLines.Add($"Step {i + 1}: {step.Describe()} -> ok");
+                            break;
+                        }
+
+                        case "drag_path":
+                        {
+                            onlyPassiveActions = false;
+                            if (step.Points is not { Count: >= 2 } pts)
+                                throw new InvalidOperationException("drag_path requires at least 2 points.");
+                            await onPhase(ComputerUsePhase.OtherAction, step.Describe(), null).ConfigureAwait(false);
+                            var segCount = pts.Count - 1;
+                            var segDurationMs = Math.Clamp((step.DurationMs ?? Math.Min(1200, segCount * 90)) / segCount, 40, 600);
+                            var segSteps = Math.Clamp(segDurationMs / 20, 4, 20);
+                            for (var k = 0; k < segCount; k++)
+                            {
+                                var (fx, fy) = ResolvePixel(frame, pts[k].X, pts[k].Y);
+                                var (tx, ty) = ResolvePixel(frame, pts[k + 1].X, pts[k + 1].Y);
+                                var (dfx, dfy) = MapCapture(frame, fx, fy);
+                                var (dtx, dty) = MapCapture(frame, tx, ty);
+                                await owner.CallAsync("drag", new Dictionary<string, object>
+                                {
+                                    ["session"] = id,
+                                    ["pid"] = target.Pid,
+                                    ["window_id"] = target.WindowId,
+                                    ["delivery_mode"] = "foreground",
+                                    ["from_x"] = dfx,
+                                    ["from_y"] = dfy,
+                                    ["to_x"] = dtx,
+                                    ["to_y"] = dty,
+                                    ["duration_ms"] = segDurationMs,
+                                    ["steps"] = segSteps
+                                }, token).ConfigureAwait(false);
+                            }
                             executed++;
                             logLines.Add($"Step {i + 1}: {step.Describe()} -> ok");
                             break;
@@ -1706,8 +1836,28 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
                     await Task.Delay(80, token).ConfigureAwait(false);
             }
 
-            if (!stoppedForHuman && executed > 0)
-                await Task.Delay(180, token).ConfigureAwait(false);
+                if (!stoppedForHuman && executed > 0)
+                    await Task.Delay(180, token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                if (executed == 0 && logLines.Count == 0 && string.IsNullOrEmpty(clipboardData))
+                    throw;
+                logLines.Add($"Interrupted by user after executing {executed}/{steps.Count} step(s).");
+                return new DesktopBatchExecutionResult(
+                    AllSucceeded: false,
+                    ExecutedCount: executed,
+                    TotalCount: steps.Count,
+                    StoppedForWindowChange: false,
+                    StoppedForHuman: stoppedForHuman,
+                    Report: string.Join('\n', logLines),
+                    ClipboardData: clipboardData,
+                    HadAnyEffect: executed > 0 || !string.IsNullOrEmpty(clipboardData),
+                    NoOpTargetKey: null,
+                    FinalFingerprint: null,
+                    FrontmostWindowKey: frame.FrontmostWindowKey,
+                    NextFrame: null);
+            }
 
             DesktopFrameFingerprint? finalFingerprint = null;
             ComputerUseFrame? nextFrame = null;
@@ -1730,6 +1880,10 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
                         noOpTargetKey = lastClickTargetKey;
                         logLines.Add("NO VISUAL CHANGE detected in the target window after executing this batch.");
                     }
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    logLines.Add($"Interrupted by user after executing {executed}/{steps.Count} step(s).");
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {

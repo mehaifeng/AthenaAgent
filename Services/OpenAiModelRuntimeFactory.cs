@@ -150,7 +150,7 @@ public sealed class OpenAiModelRuntimeFactory
         AiModelRole.Embedding => 0,
         AiModelRole.KnowledgeMaintenance => 4096,
         AiModelRole.ImageRecognition => 4096,
-        AiModelRole.ComputerUse => 4096,
+        AiModelRole.ComputerUse => 16384,
         AiModelRole.Companion => 256,
         _ => 64000
     };
