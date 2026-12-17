@@ -1,0 +1,90 @@
+﻿[
+  {
+    "Id": "F-UX-02",
+    "Severity": "P0",
+    "Track": "VisualUX",
+    "Scenario": "U1b/U1c",
+    "Title": "输入框执行 /compact 手动压缩时，正常进度借用橙色「告警横幅」展示，右侧仍显示「手动压缩」且缺失「取消」按钮",
+    "UserImpactPlain": "用户在输入框输入 /compact 后，界面上方弹出带橙色感叹号图标的警告条写着「正在整理上下文 · 第 1/1 段」，右边按钮还写着「手动压缩」，既让用户误以为出错，又无法直接点取消（必须先点开上下文检查器才能找到取消按钮）；而打开检查器后，内外两处会同时重复显示同一句状态文案。",
+    "Evidence": "U1b 实测：橙色警告条可见=True、右侧「手动压缩」按钮可见=True、外部取消按钮可见=False；U1c 打开检查器后重复文案数=2（见 u1_manual_slash_compact.png / u1_inspector_compressing.png）。",
+    "CodeLocation": "Views/MainConversationView.axaml:1113-1136 & ViewModels/MainConversationViewModel.cs:4598-4615",
+    "SuggestedFix": "将「正在手动压缩（进行中）」与「压缩异常/被跳过（警告）」拆分为两种视觉语义：进行中使用中性/主题色进度条 + 旋转图标 + 直接「取消」按钮；打开检查器压缩页时避免在外部输入栏重复渲染同一条告警框。"
+  },
+  {
+    "Id": "F-UX-03",
+    "Severity": "P1",
+    "Track": "VisualUX",
+    "Scenario": "U2b",
+    "Title": "压缩边界分隔线被包在气泡的左/右对齐容器内部，导致短消息结尾时分隔线缩窄且偏在一侧",
+    "UserImpactPlain": "压缩分隔线本应像「历史分界线」一样横贯整条对话区域；但当最后一条被压缩的可见消息是简短的用户消息（如「继续」）时，分隔线会跟着用户气泡缩到右侧一小段，且两端的横线几乎被挤没，破坏界面秩序感。",
+    "Evidence": "宽栏（1120px）下分隔线宽度仅 364px（占比 32.5%），左起点偏移至 x=696px（见 u2_boundary_short_user_light.png / dark / narrow）。",
+    "CodeLocation": "Views/MainConversationView.axaml:605-608 & 870-871",
+    "SuggestedFix": "将 MessageIsCompressionBoundaryTemplate 从按角色左右对齐的 StackPanel 内移出，改为挂在外层 Grid（Grid.Row=1，Grid.Column=1 / ColumnSpan 跨全宽，HorizontalAlignment=Stretch），确保无论气泡长短、用户或助手，分隔线始终满宽居中。"
+  },
+  {
+    "Id": "F-UX-04",
+    "Severity": "P2",
+    "Track": "VisualUX",
+    "Scenario": "U2c",
+    "Title": "压缩分隔线显示的消息条数包含隐藏的工具调用协议消息，与用户肉眼看到的气泡数量不一致",
+    "UserImpactPlain": "用户界面上实际只看到 3 条对话气泡，分隔线却显示「上下文已压缩 · 17 条 → 摘要 · 19:51」，容易让不懂底层工具协议的用户疑惑「为什么凭空多出了 14 条消息」。",
+    "Evidence": "可见气泡=3，隐藏 tool/tool_calls 载体=14，总计=17，分隔线文案=「上下文已压缩 · 17 条 → 摘要 · 19:51」。",
+    "CodeLocation": "ViewModels/MainConversationViewModel.cs:4819",
+    "SuggestedFix": "分隔线文案优先展示用户可感知的口径（例如「已压缩 N 条对话（含 M 次工具记录）→ 摘要」或仅统计可见对话轮次并在悬浮提示里写明底层协议条数）。"
+  },
+  {
+    "Id": "F-UX-05",
+    "Severity": "P2",
+    "Track": "VisualUX",
+    "Scenario": "U2e",
+    "Title": "TokenService 已计算接近/达到压缩阈值（IsWarningLimit / IsNearLimit），但底部用量条未绑定任何颜色或警示样式",
+    "UserImpactPlain": "当对话上下文已达到自动压缩阈值的 85% 甚至超过 100%（即将触发压缩等待）时，底部用量条颜色和样式与刚开对话时完全一样，用户无法提前察觉上下文压力。",
+    "Evidence": "IsWarningLimit=true(222K/256K) 与 IsNearLimit=true(270K/256K) 时的前景色均为 #ff181818，与低负载(41K)完全一致（Views 中零引用 IsWarningLimit/IsNearLimit）。",
+    "CodeLocation": "Views/MainConversationView.axaml:1264-1271 & Services/TokenService.cs:191-196",
+    "SuggestedFix": "为 ContextUsageDisplay 绑定 Classes.warning=\"{Binding TokenService.IsWarningLimit}\" 与 Classes.near-limit=\"{Binding TokenService.IsNearLimit}\"，在 80% 阈值给柔和琥珀色提示、超阈值给醒目橙色提示，同时保持深浅主题对比度达标。"
+  },
+  {
+    "Id": "F-UX-08",
+    "Severity": "P2",
+    "Track": "VisualUX",
+    "Scenario": "U3",
+    "Title": "上下文检查器「概览」页直接显示 32 位内部供应商 GUID 与英文枚举（Matched · ProviderReported）",
+    "UserImpactPlain": "用户在概览页的「当前请求模型」与「所有权与继承链」中看到的是一串 32 位随机字符加模型名（例如 48df4fa9299a4017810cd490c4a77639 / deepseek/deepseek-flash），而不是自己命名的供应商名称（如 TencentTokenHub）。",
+    "Evidence": "ContextInspectorModelText=「48df4fa9299a4017810cd490c4a77639 / deepseek/deepseek-flash」，ContextInspectorMatchText=「Matched · ProviderReported」（见 u3_inspector_overview.png）。",
+    "CodeLocation": "ViewModels/MainConversationViewModel.cs (ContextInspectorModelText / ContextInspectorCompressionModelText / ContextInspectorMatchText)",
+    "SuggestedFix": "将 ProviderId 解析为 OpenAiProviderConfiguration.DisplayName（回退 ProviderPreset），并将 MatchStatus / MetadataValueSource 映射为中文说明（如「已匹配 · 供应商上报」）。"
+  },
+  {
+    "Id": "F-UX-06",
+    "Severity": "P1",
+    "Track": "VisualUX",
+    "Scenario": "U3",
+    "Title": "上下文检查器「当前摘要」页元信息行存在 4 处可读性与一致性缺陷（UTC 时差、英文枚举、→ 0 Token、64 位裸哈希）",
+    "UserImpactPlain": "用户在对话分隔线上看到的是北京时间（例如 19:15），点开上下文检查器看同一条压缩记录却显示早 8 小时的 UTC 时间（11:15）；且紧挨着写着英文「Manual」、压完未发下一句前显示「68,400 → 0 Token」（容易误解为压成了 0）、末尾拖着一长串普通人看不懂的 64 位模型指纹哈希。",
+    "Evidence": "实测 CompressionBoundaryText=「上下文已压缩 · 28 条 → 摘要 · 19:51」vs CompressionSummaryDetails=「Manual · 2026/12/16 11:51 · 28 条消息 · 68,400 → 0 Token · Prompt v2 · a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90」。",
+    "CodeLocation": "ViewModels/MainConversationViewModel.cs:483-501",
+    "SuggestedFix": "1) CreatedAt 统一转 .ToLocalTime() 与分隔线对齐；2) Mode 映射为本地化文案（手动压缩 / 自动压缩）；3) PostCompressionTokens == 0 时显示「待下轮实测（摘要下界 ≥N Token）」而非「→ 0 Token」；4) 去掉或折叠 64 位模型指纹哈希，改为展示人类可读的模型名或放在 Tooltip。"
+  },
+  {
+    "Id": "F-UX-07",
+    "Severity": "P2",
+    "Track": "VisualUX",
+    "Scenario": "U3",
+    "Title": "上下文检查器「当前摘要」页直接裸展 [hard_facts] / [recent_files] / [user_request chars=...] 内部协议块",
+    "UserImpactPlain": "检查器的「当前摘要」页直接展示拼接给模型看的原始纯文本，末尾的机器长度前缀标记（如 `[user_request chars=68]`）对普通用户显得像乱码或底层日志。",
+    "Evidence": "ActiveContextSummary 直接绑定到 SelectableTextBlock，原样渲染 [hard_facts] / [recent_files] / [latest_user_requests] / [user_request chars=...] 块（见 u3_inspector_summary.png）。",
+    "CodeLocation": "Views/MainConversationView.axaml:1483 & Services/Context/CompressionAppendix.cs",
+    "SuggestedFix": "在「当前摘要」页使用 CompressionAppendix.Parse 拆开展示：上方展示可读摘要正文，下方用折叠或分组卡片展示「保留的附件」「最近涉及文件」「保留的最近用户请求」，同时「复制」仍支持复制完整摘要或正文。"
+  },
+  {
+    "Id": "F-CONS-01",
+    "Severity": "P2",
+    "Track": "Consistency",
+    "Scenario": "U4d",
+    "Title": "自动压缩耗时窗口内若触发 Steer 步边界插话，修订号递增会使已完成生成的在途压缩被判 Stale 丢弃",
+    "UserImpactPlain": "当对话较长、自动压缩耗时 10–30 秒时，如果用户在等待期间发了一条插话，前面已经花掉的模型压缩调用在提交阶段会因修订号变化被判过期丢弃，用户会看到「本次上下文压缩未成功」提示并白花一次调用。",
+    "Evidence": "实测结果：CommitStatus=Stale，Error=「Automatic compression plan became stale before commit.」。",
+    "CodeLocation": "ViewModels/MainConversationViewModel.cs:3459-3462 & 4845-4865",
+    "SuggestedFix": "在 AgentLoopEngine 中，步边界 Steer 仅在工具轮结束后注入、不会打断已开始的 PrepareRoundAsync；UI 侧在 IsContextMaintenanceRunning 期间可提示「正在整理上下文，插话将在整理完成后生效」，并确保自动压缩提交前不与 UI 侧抢先改写 Revision。"
+  }
+]

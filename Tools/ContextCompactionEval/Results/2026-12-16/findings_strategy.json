@@ -1,0 +1,46 @@
+﻿[
+  {
+    "Id": "F-STRAT-01",
+    "Severity": "P2",
+    "Track": "Strategy",
+    "Scenario": "S1",
+    "Title": "Layer-1 清理占位符未解包 invoke_tool，丢失原始工具名",
+    "UserImpactPlain": "当模型通过统一目录调用低频工具且该结果被清理后，模型只看到「tool=invoke_tool 已清理」，不知道原本调的是哪个具体工具，可能增加重新查找和重试成本。",
+    "Evidence": "call_03 实际调用 read_system_file，但清理占位符输出：[旧工具结果已清理以节省上下文：tool=invoke_tool，原长 4829 字符。如仍需要，请重新调用该工具。]",
+    "CodeLocation": "Services/Context/ToolResultClearing.cs:BuildToolNameIndex",
+    "SuggestedFix": "解析 ToolCallsJson 时若 FunctionName == \"invoke_tool\"，同步解析 Arguments.tool 字段还原真实工具名（如 invoke_tool:read_system_file 或 read_system_file）。"
+  },
+  {
+    "Id": "F-STRAT-02",
+    "Severity": "P1",
+    "Track": "Strategy",
+    "Scenario": "S1",
+    "Title": "CompressionAppendix.[recent_files] 未解包 invoke_tool 嵌套参数，漏收延迟工具读写的文件路径",
+    "UserImpactPlain": "在统一工具目录（Agent Loop V2）模式下，经 invoke_tool 调用的文件工具参数包在 arguments 子对象里，导致压缩摘要的「最近文件」硬附录漏掉这些关键文件路径。",
+    "Evidence": "直调路径召回 3/3；invoke_tool 路径召回 0/2（漏掉：/workspace/AtlasPay/src/Reconciliation/DailyLedgerReconciler.cs, /workspace/AtlasPay/config/reconciliation.yaml）",
+    "CodeLocation": "Services/Context/CompressionAppendix.cs:ReadPathArguments",
+    "SuggestedFix": "在 ReadPathArguments 中检测 invoke_tool 的嵌套 arguments 对象（或递归扫描一层内嵌对象）以提取标准路径键。"
+  },
+  {
+    "Id": "F-STRAT-03",
+    "Severity": "P1",
+    "Track": "Strategy",
+    "Scenario": "S3b",
+    "Title": "工具循环中途全量压缩后主模型重复执行了已完成的第 1 步工具",
+    "UserImpactPlain": "中途触发压缩后，模型虽然继续了任务，但可能重复调用压缩前已跑过的工具，增加耗时与副作用风险。",
+    "Evidence": "工具调用序列：check_ledger_status -> check_ledger_status -> apply_tz_fix",
+    "CodeLocation": "Services/OpenAIChatService.cs:ContinuationNotice & Models/PromptTemplates.cs:ContextCompressionStrategy",
+    "SuggestedFix": "在压缩提示词第 8/9 节中更明确区分「已完成工具调用及结果」与「尚未执行的下一步」，避免重复调同一只读或写入工具。"
+  },
+  {
+    "Id": "F-STRAT-04",
+    "Severity": "P1",
+    "Track": "Strategy",
+    "Scenario": "S6a",
+    "Title": "短对话上手动执行 /compact 先花完模型耗时与费用，再因「摘要长于原文」被验收否决",
+    "UserImpactPlain": "用户在只有几轮的短对话里手动点「立即压缩」或输 /compact，等待数秒花掉 Token 后却收到「候选未通过验收：摘要不会比原历史更短」，体验挫败且白费调用；根因是 9 段固定结构 + 逐字保留最近 3 条用户请求天然就有 ~1,000+ 字符底噪。",
+    "Evidence": "6 条短消息总材料 557 字符，真实模型产出摘要（含附录）2121 字符，被 InsufficientBenefit 拒绝（白耗 5893ms）。",
+    "CodeLocation": "Services/Context/CompressionPlanner.cs:CreatePlan & Services/Context/CompressionValidator.cs:Validate",
+    "SuggestedFix": "在 CompressionPlanner（零模型调用阶段）对极短历史（如材料字符数 < 最小可压缩下限，或无旧摘要且消息字符数不足以抵消附录+固定标题开销）前置返回友好提示「当前对话还很短，暂不需要压缩」，避免先付费调用再拒收。"
+  }
+]

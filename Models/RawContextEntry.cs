@@ -30,7 +30,11 @@ public sealed partial class RawContextEntry : ObservableObject
 
     /// <summary>是否展开正文。默认折叠。</summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ExpandedContent))]
     private bool _isExpanded;
+
+    /// <summary>折叠时返回 null，避免为未展开的条目提前实例化重型 SelectableTextBlock。</summary>
+    public RawContextEntry? ExpandedContent => IsExpanded ? this : null;
 
     partial void OnIsExpandedChanged(bool value)
         => Text = value ? FullText : PreviewText;

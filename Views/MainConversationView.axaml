@@ -114,9 +114,7 @@
             <StackPanel Orientation="Horizontal" Spacing="6">
                 <PathIcon Data="{StaticResource AthenaIconArchive}" Width="14" Height="14" Opacity="0.6" VerticalAlignment="Center"/>
                 <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding ContextMaintenanceStatus}" FontStyle="Italic" FontSize="{DynamicResource App.FontSize.Subheading}" VerticalAlignment="Center"/>
-                <Button Padding="8,2"
-                        FontSize="{DynamicResource App.FontSize.Caption}"
-                        VerticalAlignment="Center"
+                <Button Classes="compact-inline-btn"
                         Content="{loc:Loc Chat.Context.SkipCompression}"
                         Command="{Binding $parent[UserControl].((vm:MainConversationViewModel)DataContext).SkipCompressionCommand}"
                         ToolTip.Tip="{loc:Loc Chat.Context.SkipCompressionHint}"
@@ -146,7 +144,7 @@
 
         <DataTemplate x:Key="MessageIsCompressionBoundaryTemplate" x:DataType="models:ChatMessage">
             <Grid ColumnDefinitions="*,Auto,*"
-                  Margin="0,10,0,2"
+                  Margin="0,12,0,2"
                   ColumnSpacing="10">
                 <Rectangle Grid.Column="0" Height="1" VerticalAlignment="Center"
                            Fill="{DynamicResource Chat.TimestampFg}" Opacity="0.35"/>
@@ -157,12 +155,12 @@
                                Foreground="{DynamicResource Chat.TimestampFg}"
                                FontSize="{DynamicResource App.FontSize.Caption}"
                                VerticalAlignment="Center"/>
-                    <Button Padding="6,1"
-                            FontSize="{DynamicResource App.FontSize.Caption}"
+                    <Button x:Name="BoundaryInspectorButton"
+                            Classes="boundary-text-btn"
                             Content="{loc:Loc ContextInspector.Title}"
                             Command="{Binding $parent[ItemsControl].((vm:MainConversationViewModel)DataContext).ToggleContextInspectorCommand}"/>
-                    <Button Padding="6,1"
-                            FontSize="{DynamicResource App.FontSize.Caption}"
+                    <Button x:Name="BoundaryUndoButton"
+                            Classes="boundary-text-btn"
                             Content="{loc:Loc ContextInspector.Summary.Undo}"
                             Command="{Binding $parent[ItemsControl].((vm:MainConversationViewModel)DataContext).UndoCompressionCommand}"/>
                 </StackPanel>
@@ -192,6 +190,64 @@
         <Style Selector="TextBlock.raw-role[Tag=assistant]"><Setter Property="Foreground" Value="{DynamicResource App.SuccessForeground}"/></Style>
         <Style Selector="TextBlock.raw-role[Tag=tool]"><Setter Property="Foreground" Value="{DynamicResource App.TextSecondary}"/></Style>
         <Style Selector="TextBlock.raw-role[Tag=error]"><Setter Property="Foreground" Value="{DynamicResource App.DangerForeground}"/></Style>
+
+        <!-- 压缩分隔线右侧按钮：实体无边框的文字按钮形态，字号与高度与左侧说明文字一致。 -->
+        <Style Selector="Button.boundary-text-btn">
+            <Setter Property="Background" Value="{DynamicResource App.HoverOverlayFaded}"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.EmphasisForeground}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="MinHeight" Value="0"/>
+            <Setter Property="MinWidth" Value="0"/>
+            <Setter Property="Padding" Value="4,1"/>
+            <Setter Property="CornerRadius" Value="4"/>
+            <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Caption}"/>
+            <Setter Property="FontWeight" Value="Normal"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" Easing="CubicEaseOut"/>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.boundary-text-btn:pointerover">
+            <Setter Property="Background" Value="{DynamicResource App.HoverOverlay}"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.EmphasisForeground}"/>
+        </Style>
+        <Style Selector="Button.boundary-text-btn:pressed">
+            <Setter Property="Background" Value="{DynamicResource App.PressOverlay}"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.EmphasisForeground}"/>
+        </Style>
+        <Style Selector="Button.boundary-text-btn:disabled">
+            <Setter Property="Opacity" Value="0.45"/>
+        </Style>
+
+        <!-- 状态条内的紧凑按钮：取消默认 32px 最小高度，避免撑高单行提示/进度条。 -->
+        <Style Selector="Button.compact-inline-btn">
+            <Setter Property="MinHeight" Value="0"/>
+            <Setter Property="MinWidth" Value="0"/>
+            <Setter Property="Height" Value="22"/>
+            <Setter Property="Padding" Value="8,0"/>
+            <Setter Property="CornerRadius" Value="4"/>
+            <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Caption}"/>
+            <Setter Property="FontWeight" Value="Normal"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+
+        <!-- 底部上下文用量条：常规柔和，接近压缩阈值（≥80%）转琥珀警示，达到/超过阈值转醒目橙红。 -->
+        <Style Selector="TextBlock.context-usage-bar">
+            <Setter Property="Foreground" Value="{DynamicResource App.TextSecondary}"/>
+        </Style>
+        <Style Selector="TextBlock.context-usage-bar.usage-warning">
+            <Setter Property="Foreground" Value="{DynamicResource App.WarningForeground}"/>
+            <Setter Property="FontWeight" Value="Medium"/>
+        </Style>
+        <Style Selector="TextBlock.context-usage-bar.usage-near-limit">
+            <Setter Property="Foreground" Value="{DynamicResource App.DangerForeground}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
 
         <!-- 加载动画：三点依次缩放。动画仅在思考指示器显示时挂载，避免隐藏气泡持续重绘。 -->
         <Style Selector="Ellipse.loading-dot">
@@ -595,14 +651,15 @@
                 </ItemsControl.ItemsPanel>
                 <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="models:ChatMessage">
-                        <Grid Classes="message-row" Margin="0,0,0,40" IsVisible="{Binding IsBubbleVisible}" Background="Transparent">
+                        <Grid Classes="message-row" RowDefinitions="Auto,Auto" Margin="0,0,0,40" IsVisible="{Binding IsBubbleVisible}" Background="Transparent">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="20*"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
 
-                            <StackPanel Grid.Column="{Binding IsUser, Converter={StaticResource IntToColumnConverter}, ConverterParameter=UserAlign}"
+                            <StackPanel Grid.Row="0"
+                                        Grid.Column="{Binding IsUser, Converter={StaticResource IntToColumnConverter}, ConverterParameter=UserAlign}"
                                         Grid.ColumnSpan="2"
                                         HorizontalAlignment="{Binding IsUser, Converter={StaticResource BoolToAlignmentConverter}}"
                                         Spacing="4">
@@ -623,7 +680,8 @@
                                                Foreground="{DynamicResource Chat.ArchivedFg}" 
                                                FontSize="{DynamicResource App.FontSize.Caption}" 
                                                VerticalAlignment="Center" 
-                                               FontWeight="Bold"/>
+                                               FontWeight="Bold"
+                                               ToolTip.Tip="{loc:Loc Chat.Archived.Tooltip}"/>
                                 </StackPanel>
 
                                 <Border Classes="message-bubble"
@@ -864,12 +922,19 @@
                                                VerticalAlignment="Center"
                                                ToolTip.Tip="{loc:Loc Chat.Duration.Tip}"/>
                                 </StackPanel>
-
-                                <!-- 压缩边界：从这条线往上，模型看到的是摘要而不是原文。
-                                     逐条「已归档」角标答不了这个问题，边界才答得了，所以只标最后一条。 -->
-                                <ContentControl Content="{Binding}" IsVisible="{Binding IsCompressionBoundary}"
-                                                HorizontalContentAlignment="Stretch" ContentTemplate="{StaticResource MessageIsCompressionBoundaryTemplate}"/>
                             </StackPanel>
+
+                            <!-- 压缩边界：挂在外层全宽 Row 1，脱离气泡自身的左右对齐容器；
+                                 无论最后一条归档消息是短用户气泡还是长助手气泡，分隔线始终满宽居中。 -->
+                            <ContentControl x:Name="CompressionBoundaryHost"
+                                            Grid.Row="1"
+                                            Grid.Column="0"
+                                            Grid.ColumnSpan="3"
+                                            Content="{Binding}"
+                                            IsVisible="{Binding IsCompressionBoundary}"
+                                            HorizontalAlignment="Stretch"
+                                            HorizontalContentAlignment="Stretch"
+                                            ContentTemplate="{StaticResource MessageIsCompressionBoundaryTemplate}"/>
                         </Grid>
                     </DataTemplate>
                 </ItemsControl.ItemTemplate>
@@ -1108,11 +1173,40 @@
                                FontSize="{DynamicResource App.FontSize.Body}"
                                Margin="0,0,0,8"/>
 
-                    <!-- 压缩未成功/被跳过：不自动消失。上下文仍然超阈值，下一轮会撞同一堵墙，
-                         用户有权知道，也有权直接去手动压缩。 -->
-                    <Border IsVisible="{Binding HasCompressionStatusMessage}"
+                    <!-- 手动压缩进行中：中性进度态 + 紧凑取消按钮，不借用橙色警告条，也不撑高状态条。 -->
+                    <Border x:Name="ManualCompactionProgressBanner"
+                            IsVisible="{Binding ShowComposerCompactionProgress}"
                             Margin="0,0,0,8"
-                            Padding="8,5"
+                            Padding="8,4"
+                            CornerRadius="5"
+                            Background="{DynamicResource SemiGrey0}">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                            <PathIcon Grid.Column="0"
+                                      Data="{StaticResource AthenaIconLoading}"
+                                      Classes.SlowSpin="{Binding ShowComposerCompactionProgress}"
+                                      Width="12" Height="12"
+                                      VerticalAlignment="Center"
+                                      Foreground="{DynamicResource App.EmphasisForeground}"/>
+                            <TextBlock Grid.Column="1"
+                                       Text="{Binding ManualCompressionProgressMessage}"
+                                       Foreground="{DynamicResource App.TextSecondary}"
+                                       TextWrapping="Wrap"
+                                       VerticalAlignment="Center"
+                                       FontSize="{DynamicResource App.FontSize.Caption}"/>
+                            <Button x:Name="ComposerCancelCompactionButton"
+                                    Grid.Column="2"
+                                    Classes="compact-inline-btn"
+                                    Content="{loc:Loc Common.Cancel}"
+                                    Command="{Binding CancelCompactionCommand}"/>
+                        </Grid>
+                    </Border>
+
+                    <!-- 压缩未成功/被跳过/已取消：不自动消失。上下文仍然超阈值，下一轮会撞同一堵墙，
+                         用户有权知道，也有权直接去手动压缩。 -->
+                    <Border x:Name="CompressionWarningBanner"
+                            IsVisible="{Binding ShowComposerCompressionWarning}"
+                            Margin="0,0,0,8"
+                            Padding="8,4"
                             CornerRadius="5"
                             Background="{DynamicResource SemiGrey0}">
                         <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
@@ -1127,9 +1221,7 @@
                                        VerticalAlignment="Center"
                                        FontSize="{DynamicResource App.FontSize.Caption}"/>
                             <Button Grid.Column="2"
-                                    Padding="8,2"
-                                    FontSize="{DynamicResource App.FontSize.Caption}"
-                                    VerticalAlignment="Center"
+                                    Classes="compact-inline-btn"
                                     Content="{loc:Loc Chat.Context.CompressManually}"
                                     Command="{Binding ToggleContextInspectorCommand}"/>
                         </Grid>
@@ -1247,7 +1339,7 @@
                             Grid.Column="1"
                             HorizontalAlignment="Right" VerticalAlignment="Center"
                             ClipToBounds="True"
-                            ToolTip.Tip="{Binding ContextTokensInfo}">
+                            ToolTip.Tip="{Binding ContextUsageTooltip}">
                         <DockPanel VerticalAlignment="Center">
                             <!-- 压缩刚提交时短暂出现：回答「刚才那段等待换来了什么」，4 秒后自动收起。 -->
                             <Border IsVisible="{Binding HasCompressionSavingBadge}"
@@ -1263,7 +1355,11 @@
                             </Border>
                             <Grid x:Name="ContextUsageDisplay"
                                   IsVisible="{Binding TokenService.HasVisibleUsage}">
-                                <TextBlock Text="{Binding TokenService.TokenUsageBarText}"
+                                <TextBlock x:Name="ContextUsageBarText"
+                                           Classes="context-usage-bar"
+                                           Classes.usage-warning="{Binding TokenService.IsWarningLimit}"
+                                           Classes.usage-near-limit="{Binding TokenService.IsNearLimit}"
+                                           Text="{Binding TokenService.TokenUsageBarText}"
                                            FontFamily="Consolas, 'Courier New', monospace"
                                            FontSize="{DynamicResource App.FontSize.Caption}"
                                            TextTrimming="CharacterEllipsis"
@@ -1474,38 +1570,133 @@
                             </TabItem>
 
                             <TabItem Header="{loc:Loc ContextInspector.Tab.Summary}">
-                                <ScrollViewer>
-                                    <StackPanel Margin="16" Spacing="14">
-                                        <Border Padding="14" BorderThickness="1" BorderBrush="{DynamicResource SemiGreyLowBrush}" CornerRadius="8"
-                                                IsVisible="{Binding HasActiveContextSummary}">
-                                            <StackPanel Spacing="10">
-                                                <TextBlock Text="{loc:Loc ContextInspector.Summary.Active}" FontWeight="SemiBold"/>
-                                                <SelectableTextBlock Text="{Binding ActiveContextSummary}" TextWrapping="Wrap"/>
-                                                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding CompressionSummaryDetails}" TextWrapping="Wrap"/>
-                                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                                    <Button Content="{loc:Loc Common.Copy}"
-                                                            Command="{Binding CopyContextTextCommand}"
-                                                            CommandParameter="{Binding ActiveContextSummary}"/>
-                                                    <Button Content="{loc:Loc ContextInspector.Summary.Undo}"
-                                                            Command="{Binding UndoCompressionCommand}"/>
-                                                </StackPanel>
-                                            </StackPanel>
-                                        </Border>
-                                        <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc ContextInspector.Summary.Empty}"
-                                                   IsVisible="{Binding !HasActiveContextSummary}" TextWrapping="Wrap"/>
-                                        <Border Padding="14" BorderThickness="1" BorderBrush="{DynamicResource SemiOrange5}" CornerRadius="8"
-                                                IsVisible="{Binding HasOrphanedLegacySummary}">
-                                            <StackPanel Spacing="8">
-                                                <TextBlock Text="{loc:Loc ContextInspector.Summary.Orphaned}" FontWeight="SemiBold"/>
-                                                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc ContextInspector.Summary.OrphanedHint}" TextWrapping="Wrap"/>
-                                                <SelectableTextBlock Text="{Binding OrphanedLegacySummary}" TextWrapping="Wrap"/>
-                                                <Button Content="{loc:Loc Common.Copy}" HorizontalAlignment="Left"
+                                <Grid RowDefinitions="Auto,*">
+                                    <!-- 顶部固定操作与元信息栏：无需滚动长文即可直接复制摘要或撤销最近批次。 -->
+                                    <Border Grid.Row="0"
+                                            Margin="16,14,16,0"
+                                            Padding="12,10"
+                                            BorderThickness="1"
+                                            BorderBrush="{DynamicResource SemiGreyLowBrush}"
+                                            CornerRadius="8"
+                                            IsVisible="{Binding HasActiveContextSummary}">
+                                        <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="*,Auto" ColumnSpacing="10" RowSpacing="6">
+                                            <TextBlock Grid.Row="0" Grid.Column="0"
+                                                       Text="{loc:Loc ContextInspector.Summary.Active}"
+                                                       FontWeight="SemiBold"
+                                                       VerticalAlignment="Center"/>
+                                            <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                <Button x:Name="InspectorSummaryCopyButton"
+                                                        Classes="compact-inline-btn"
+                                                        Content="{loc:Loc Common.Copy}"
                                                         Command="{Binding CopyContextTextCommand}"
-                                                        CommandParameter="{Binding OrphanedLegacySummary}"/>
+                                                        CommandParameter="{Binding ActiveContextSummary}"/>
+                                                <Button x:Name="InspectorSummaryUndoButton"
+                                                        Classes="compact-inline-btn"
+                                                        Content="{loc:Loc ContextInspector.Summary.Undo}"
+                                                        Command="{Binding UndoCompressionCommand}"/>
                                             </StackPanel>
-                                        </Border>
-                                    </StackPanel>
-                                </ScrollViewer>
+                                            <TextBlock Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2"
+                                                       Foreground="{DynamicResource App.TextMuted}"
+                                                       FontSize="{DynamicResource App.FontSize.Caption}"
+                                                       Text="{Binding CompressionSummaryDetails}"
+                                                       TextWrapping="Wrap"/>
+                                        </Grid>
+                                    </Border>
+
+                                    <ScrollViewer Grid.Row="1" Margin="0,8,0,0">
+                                        <StackPanel Margin="16,4,16,16" Spacing="12">
+                                            <Border Padding="14" BorderThickness="1" BorderBrush="{DynamicResource SemiGreyLowBrush}" CornerRadius="8"
+                                                    lmd:MarkdownTextBlock.IsSelectionScope="True"
+                                                    IsVisible="{Binding HasActiveSummaryProse}">
+                                                <lmd:MarkdownRenderer
+                                                    loc:MarkdownHelper.Text="{Binding ActiveSummaryProse}"
+                                                    LinkCommand="{Binding OpenMarkdownLinkCommand}"
+                                                    LinkContextMenu="{StaticResource MarkdownLinkContextMenu}"
+                                                    HorizontalAlignment="Stretch"/>
+                                            </Border>
+
+                                            <Border Padding="12" BorderThickness="1" BorderBrush="{DynamicResource SemiGreyLowBrush}" CornerRadius="8"
+                                                    IsVisible="{Binding HasActiveSummaryHardFacts}">
+                                                <StackPanel Spacing="6">
+                                                    <TextBlock Text="{Binding ActiveSummaryHardFactsTitle}" FontWeight="SemiBold" FontSize="{DynamicResource App.FontSize.Body}"/>
+                                                    <ItemsControl ItemsSource="{Binding ActiveSummaryHardFacts}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate x:DataType="x:String">
+                                                                <SelectableTextBlock Text="{Binding}"
+                                                                                     FontFamily="Menlo,Consolas,monospace"
+                                                                                     FontSize="{DynamicResource App.FontSize.Caption}"
+                                                                                     Foreground="{DynamicResource App.TextSecondary}"
+                                                                                     Margin="0,2,0,0"
+                                                                                     TextWrapping="Wrap"/>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </StackPanel>
+                                            </Border>
+
+                                            <Border Padding="12" BorderThickness="1" BorderBrush="{DynamicResource SemiGreyLowBrush}" CornerRadius="8"
+                                                    IsVisible="{Binding HasActiveSummaryRecentFiles}">
+                                                <StackPanel Spacing="6">
+                                                    <TextBlock Text="{Binding ActiveSummaryRecentFilesTitle}" FontWeight="SemiBold" FontSize="{DynamicResource App.FontSize.Body}"/>
+                                                    <ItemsControl ItemsSource="{Binding ActiveSummaryRecentFiles}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate x:DataType="x:String">
+                                                                <SelectableTextBlock Text="{Binding}"
+                                                                                     FontFamily="Menlo,Consolas,monospace"
+                                                                                     FontSize="{DynamicResource App.FontSize.Caption}"
+                                                                                     Foreground="{DynamicResource App.TextSecondary}"
+                                                                                     Margin="0,2,0,0"
+                                                                                     TextWrapping="Wrap"/>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </StackPanel>
+                                            </Border>
+
+                                            <Border Padding="12" BorderThickness="1" BorderBrush="{DynamicResource SemiGreyLowBrush}" CornerRadius="8"
+                                                    IsVisible="{Binding HasActiveSummaryLatestUserRequests}">
+                                                <StackPanel Spacing="8">
+                                                    <TextBlock Text="{Binding ActiveSummaryLatestUserRequestsTitle}" FontWeight="SemiBold" FontSize="{DynamicResource App.FontSize.Body}"/>
+                                                    <ItemsControl ItemsSource="{Binding ActiveSummaryLatestUserRequests}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate x:DataType="vm:SummaryUserRequestItem">
+                                                                <Border Padding="8,6"
+                                                                        Margin="0,0,0,6"
+                                                                        CornerRadius="5"
+                                                                        Background="{DynamicResource SemiGrey0}">
+                                                                    <StackPanel Spacing="4">
+                                                                        <SelectableTextBlock Text="{Binding Text}"
+                                                                                             FontSize="{DynamicResource App.FontSize.Body}"
+                                                                                             TextWrapping="Wrap"/>
+                                                                        <TextBlock Text="{Binding TruncatedNote}"
+                                                                                   IsVisible="{Binding HasTruncatedNote}"
+                                                                                   Foreground="{DynamicResource App.TextMuted}"
+                                                                                   FontSize="{DynamicResource App.FontSize.Caption}"
+                                                                                   TextWrapping="Wrap"/>
+                                                                    </StackPanel>
+                                                                </Border>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </StackPanel>
+                                            </Border>
+
+                                            <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc ContextInspector.Summary.Empty}"
+                                                       IsVisible="{Binding !HasActiveContextSummary}" TextWrapping="Wrap"/>
+                                            <Border Padding="14" BorderThickness="1" BorderBrush="{DynamicResource SemiOrange5}" CornerRadius="8"
+                                                    IsVisible="{Binding HasOrphanedLegacySummary}">
+                                                <StackPanel Spacing="8">
+                                                    <TextBlock Text="{loc:Loc ContextInspector.Summary.Orphaned}" FontWeight="SemiBold"/>
+                                                    <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc ContextInspector.Summary.OrphanedHint}" TextWrapping="Wrap"/>
+                                                    <SelectableTextBlock Text="{Binding OrphanedLegacySummary}" TextWrapping="Wrap"/>
+                                                    <Button Content="{loc:Loc Common.Copy}" HorizontalAlignment="Left"
+                                                            Command="{Binding CopyContextTextCommand}"
+                                                            CommandParameter="{Binding OrphanedLegacySummary}"/>
+                                                </StackPanel>
+                                            </Border>
+                                        </StackPanel>
+                                    </ScrollViewer>
+                                </Grid>
                             </TabItem>
 
                             <TabItem Header="{loc:Loc ContextInspector.Tab.Preview}">
@@ -1527,6 +1718,9 @@
                                                             IsVisible="{Binding IsCompactionRunning}"/>
                                                 </StackPanel>
                                                 <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsCompactionRunning}"/>
+                                                <TextBlock Foreground="{DynamicResource App.TextSecondary}" Text="{Binding ManualCompressionProgressMessage}"
+                                                           IsVisible="{Binding IsCompactionRunning}"
+                                                           TextWrapping="Wrap"/>
                                                 <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding CompressionStatusMessage}"
                                                            IsVisible="{Binding HasCompressionStatusMessage}"
                                                            TextWrapping="Wrap"/>
@@ -1560,73 +1754,73 @@
                                         <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsRawContextLoading}"/>
                                         <TextBlock Text="{Binding RawContextStatus}" IsVisible="{Binding HasRawContextStatus}" TextWrapping="Wrap"/>
                                     </StackPanel>
-                                    <ListBox Grid.Row="2"
-                                             ItemsSource="{Binding RawContextEntries}"
-                                             Background="Transparent"
-                                             BorderThickness="0"
-                                             ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-                                        <ListBox.Styles>
-                                            <!-- 简洁列表：透明背景、无容器嵌套、悬停/选中不变色。 -->
-                                            <Style Selector="ListBoxItem">
-                                                <Setter Property="Padding" Value="0"/>
-                                                <Setter Property="Margin" Value="0,0,0,6"/>
-                                                <Setter Property="Background" Value="Transparent"/>
-                                                <Setter Property="BorderThickness" Value="0"/>
-                                            </Style>
-                                            <Style Selector="ListBoxItem:pointerover /template/ ContentPresenter">
-                                                <Setter Property="Background" Value="Transparent"/>
-                                            </Style>
-                                            <Style Selector="ListBoxItem:selected /template/ ContentPresenter">
-                                                <Setter Property="Background" Value="Transparent"/>
-                                            </Style>
-                                            <Style Selector="ToggleButton.raw-context-toggle">
-                                                <Setter Property="Background" Value="Transparent"/>
-                                                <Setter Property="BorderThickness" Value="0"/>
-                                                <Setter Property="Padding" Value="0"/>
-                                                <Setter Property="HorizontalAlignment" Value="Stretch"/>
-                                                <Setter Property="HorizontalContentAlignment" Value="Left"/>
-                                            </Style>
-                                            <Style Selector="ToggleButton.raw-context-toggle:pointerover /template/ ContentPresenter">
-                                                <Setter Property="Background" Value="Transparent"/>
-                                            </Style>
-                                            <Style Selector="ToggleButton.raw-context-toggle:checked /template/ ContentPresenter">
-                                                <Setter Property="Background" Value="Transparent"/>
-                                            </Style>
-                                            <Style Selector="ToggleButton.raw-context-toggle:pressed /template/ ContentPresenter">
-                                                <Setter Property="Background" Value="Transparent"/>
-                                            </Style>
-                                        </ListBox.Styles>
-                                        <ListBox.ItemTemplate>
-                                            <DataTemplate x:DataType="models:RawContextEntry">
-                                                <StackPanel>
-                                                    <ToggleButton IsChecked="{Binding IsExpanded}"
-                                                                  Classes="raw-context-toggle">
-                                                        <Grid ColumnDefinitions="Auto,*">
-                                                            <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="▸"
-                                                                       IsVisible="{Binding !IsExpanded}"
-                                                                       FontFamily="Menlo,Consolas,monospace"
-                                                                       VerticalAlignment="Center"/>
-                                                            <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="▾"
-                                                                       IsVisible="{Binding IsExpanded}"
-                                                                       FontFamily="Menlo,Consolas,monospace"
-                                                                       VerticalAlignment="Center"/>
-                                                            <TextBlock Grid.Column="1" Classes="raw-role" Tag="{Binding Role}"
-                                                                       Text="{Binding Header}"
-                                                                       Margin="4,0,0,0"
-                                                                       FontWeight="Bold"
-                                                                       FontFamily="Menlo,Consolas,monospace"/>
-                                                        </Grid>
-                                                    </ToggleButton>
-                                                    <SelectableTextBlock Text="{Binding Text}"
-                                                                         IsVisible="{Binding IsExpanded}"
-                                                                         Margin="12,4,0,0"
-                                                                         FontFamily="Menlo,Consolas,monospace"
-                                                                         FontSize="{DynamicResource App.FontSize.Body}"
-                                                                         TextWrapping="Wrap"/>
-                                                </StackPanel>
-                                            </DataTemplate>
-                                        </ListBox.ItemTemplate>
-                                    </ListBox>
+                                    <ScrollViewer x:Name="RawContextScrollViewer"
+                                                  Grid.Row="2"
+                                                  HorizontalScrollBarVisibility="Disabled"
+                                                  VerticalScrollBarVisibility="Auto">
+                                        <ItemsControl x:Name="RawContextItemsControl"
+                                                      ItemsSource="{Binding RawContextEntries}"
+                                                      Background="Transparent">
+                                            <ItemsControl.Styles>
+                                                <Style Selector="ToggleButton.raw-context-toggle">
+                                                    <Setter Property="Background" Value="Transparent"/>
+                                                    <Setter Property="BorderThickness" Value="0"/>
+                                                    <Setter Property="Padding" Value="0"/>
+                                                    <Setter Property="MinHeight" Value="0"/>
+                                                    <Setter Property="HorizontalAlignment" Value="Stretch"/>
+                                                    <Setter Property="HorizontalContentAlignment" Value="Left"/>
+                                                    <Setter Property="Cursor" Value="Hand"/>
+                                                </Style>
+                                                <Style Selector="ToggleButton.raw-context-toggle:pointerover /template/ ContentPresenter">
+                                                    <Setter Property="Background" Value="Transparent"/>
+                                                </Style>
+                                                <Style Selector="ToggleButton.raw-context-toggle:checked /template/ ContentPresenter">
+                                                    <Setter Property="Background" Value="Transparent"/>
+                                                </Style>
+                                                <Style Selector="ToggleButton.raw-context-toggle:pressed /template/ ContentPresenter">
+                                                    <Setter Property="Background" Value="Transparent"/>
+                                                </Style>
+                                            </ItemsControl.Styles>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate x:DataType="models:RawContextEntry">
+                                                    <StackPanel Margin="0,0,0,6">
+                                                        <ToggleButton IsChecked="{Binding IsExpanded}"
+                                                                      Classes="raw-context-toggle"
+                                                                      Click="OnRawContextEntryToggled">
+                                                            <Grid ColumnDefinitions="Auto,*">
+                                                                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="▸"
+                                                                           IsVisible="{Binding !IsExpanded}"
+                                                                           FontFamily="Menlo,Consolas,monospace"
+                                                                           VerticalAlignment="Center"/>
+                                                                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="▾"
+                                                                           IsVisible="{Binding IsExpanded}"
+                                                                           FontFamily="Menlo,Consolas,monospace"
+                                                                           VerticalAlignment="Center"/>
+                                                                <TextBlock Grid.Column="1" Classes="raw-role" Tag="{Binding Role}"
+                                                                           Text="{Binding Header}"
+                                                                           Margin="4,0,0,0"
+                                                                           FontWeight="Bold"
+                                                                           FontFamily="Menlo,Consolas,monospace"/>
+                                                            </Grid>
+                                                        </ToggleButton>
+                                                        <!-- 折叠时 ExpandedContent 为 null，不提前构建重型 SelectableTextBlock；
+                                                             改用 ScrollViewer+ItemsControl 彻底消除 VirtualizingStackPanel 展开高度突增导致的视口向上跳动。 -->
+                                                        <ContentControl Content="{Binding ExpandedContent}">
+                                                            <ContentControl.ContentTemplate>
+                                                                <DataTemplate x:DataType="models:RawContextEntry">
+                                                                    <SelectableTextBlock Text="{Binding Text}"
+                                                                                         Margin="12,4,0,0"
+                                                                                         FontFamily="Menlo,Consolas,monospace"
+                                                                                         FontSize="{DynamicResource App.FontSize.Body}"
+                                                                                         TextWrapping="Wrap"/>
+                                                                </DataTemplate>
+                                                            </ContentControl.ContentTemplate>
+                                                        </ContentControl>
+                                                    </StackPanel>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </ScrollViewer>
                                 </Grid>
                             </TabItem>
                         </TabControl>

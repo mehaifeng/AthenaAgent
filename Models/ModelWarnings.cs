@@ -6,7 +6,7 @@ namespace Athena.UI.Models;
 /// <summary>
 /// 模型元数据与上下文策略解析产出的诊断码，以及它们唯一的展示映射。
 /// 码本身是给日志、断言和跨语言比对用的稳定标识，永远不要直接显示——
-/// 界面一律经 <see cref="Describe"/> 落到 Locale，供应商模型页与上下文检查器共用同一套键，
+/// 界面一律经 <see cref="Describe"/> 落到 Locale，模型供应商页与上下文检查器共用同一套键，
 /// 同一条诊断因此不会出现两种译法，新增码也只需要翻一次。
 /// </summary>
 public static class ModelWarnings

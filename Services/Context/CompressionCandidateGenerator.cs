@@ -146,6 +146,11 @@ public sealed class CompressionCandidateGenerator : ICompressionCandidateGenerat
             var summaries = new List<string>(chunks.Count + 1);
             if (previous.Prose.Length > 0)
                 summaries.Add("[previous_summary]\n" + previous.Prose);
+            // 多分块场景下为每份部分摘要给出明确的目标字数（约分块输入预算的 1/3），
+            // 确保后续 Reduce 层能至少两两打包合并，避免每份超过一半预算导致零归并空转。
+            var multiChunkMapHint = chunks.Count > 1
+                ? $" Keep this partial summary concise (under ~{Math.Clamp(budget / 3, 1_500, 6_000)} characters) so it can be merged cleanly with other parts without dropping key facts, constraints, paths, errors or open tasks."
+                : string.Empty;
             for (var index = 0; index < chunks.Count; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -154,7 +159,7 @@ public sealed class CompressionCandidateGenerator : ICompressionCandidateGenerat
                 var mapped = await MapChunkAsync(
                     systemPrompt,
                     $"Conversation material to summarize (part {index + 1} of {chunks.Count}). "
-                    + "Follow the required nine-section structure.\n\n",
+                    + "Follow the required nine-section structure." + multiChunkMapHint + "\n\n",
                     chunks[index],
                     focusText,
                     maxOutputTokens,
@@ -166,23 +171,70 @@ public sealed class CompressionCandidateGenerator : ICompressionCandidateGenerat
             }
 
             var reduceDepth = 0;
+            var forcedCondenseUsed = false;
             while (summaries.Count > 1)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                var groups = PackGroups(summaries, budget);
+                if (groups == null || groups.Count >= summaries.Count)
+                {
+                    // 零归并进展（任意两份都拼不进分块预算，或单份超预算）：
+                    // 最多执行一次强收缩把偏大的部分摘要压到 budget/3 以内，绝不原地空转浪费多层调用。
+                    if (forcedCondenseUsed)
+                        return CompressionGenerationResult.NotCompressible(
+                            "Partial summaries could not be condensed enough to merge within the compression model input budget.");
+                    forcedCondenseUsed = true;
+                    onProgress?.Invoke(CompressionProgress.Reducing(reduceDepth + 1));
+                    var condenseTargetChars = Math.Clamp(budget / 3, 1_200, 5_000);
+                    var condensed = new List<string>(summaries.Count);
+                    foreach (var item in summaries)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (item.Length <= condenseTargetChars)
+                        {
+                            condensed.Add(item);
+                            continue;
+                        }
+                        var shorter = await _textGenerator.GenerateAsync(
+                            systemPrompt,
+                            $"Condense this partial summary to under ~{condenseTargetChars} characters while keeping the exact nine-section "
+                            + "structure. Preserve every hard constraint, file path, error/fix, user decision, and open task; remove repetition and verbose prose.\n\n"
+                            + item + focusText,
+                            maxOutputTokens,
+                            cancellationToken);
+                        if (string.IsNullOrWhiteSpace(shorter))
+                            return CompressionGenerationResult.Failed("Compression model returned an empty condensed summary.");
+                        condensed.Add(shorter.Trim());
+                    }
+                    summaries = condensed;
+                    groups = PackGroups(summaries, budget);
+                    if (groups == null || groups.Count >= summaries.Count)
+                        return CompressionGenerationResult.NotCompressible(
+                            "Partial summaries could not be condensed enough to merge within the compression model input budget.");
+                }
+
                 if (reduceDepth++ >= MaxReduceDepth)
                     return CompressionGenerationResult.NotCompressible("Map/reduce did not converge within three reduce layers.");
                 onProgress?.Invoke(CompressionProgress.Reducing(reduceDepth));
-                var packed = Pack(summaries, budget);
-                if (packed == null)
-                    return CompressionGenerationResult.NotCompressible("A map summary exceeds the compression model input budget.");
-                var next = new List<string>(packed.Count);
-                foreach (var chunk in packed)
+                var intermediateReduceHint = groups.Count > 1
+                    ? $" Keep this merged intermediate summary concise (under ~{Math.Clamp(budget / 3, 1_500, 6_000)} characters) for the next merge step."
+                    : string.Empty;
+                var next = new List<string>(groups.Count);
+                foreach (var group in groups)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    // 落单的一份摘要无需调用模型“自我合并”，直接透传进下一层。
+                    if (group.Count == 1)
+                    {
+                        next.Add(group[0]);
+                        continue;
+                    }
+                    var mergedChunk = string.Join(PartSeparator, group);
                     var reduced = await _textGenerator.GenerateAsync(
                         systemPrompt,
                         "Merge these partial summaries (and the [previous_summary], if present) into ONE summary with the same nine "
                         + "sections. Lose no facts, decisions, user messages or open tasks; later information overrides earlier "
-                        + "information where they conflict.\n\n" + chunk + focusText,
+                        + "information where they conflict." + intermediateReduceHint + "\n\n" + mergedChunk + focusText,
                         maxOutputTokens,
                         cancellationToken);
                     if (string.IsNullOrWhiteSpace(reduced))
@@ -349,21 +401,31 @@ public sealed class CompressionCandidateGenerator : ICompressionCandidateGenerat
     /// <summary>贪心打包。单位已保证不超预算时恒返回非空；摘要层（reduce）遇到超预算的单位返回 null。</summary>
     private static IReadOnlyList<string>? Pack(IReadOnlyList<string> units, int budget)
     {
-        var chunks = new List<string>();
-        var current = new StringBuilder();
+        var groups = PackGroups(units, budget);
+        return groups?.Select(group => string.Join(PartSeparator, group)).ToList();
+    }
+
+    /// <summary>按组贪心打包，保留组内条目数量以便 Reduce 层直接透传单条目组并检测零归并进展。</summary>
+    private static List<List<string>>? PackGroups(IReadOnlyList<string> units, int budget)
+    {
+        var groups = new List<List<string>>();
+        var current = new List<string>();
+        var currentChars = 0;
         foreach (var unit in units)
         {
             if (unit.Length > budget) return null;
-            if (current.Length > 0 && current.Length + PartSeparator.Length + unit.Length > budget)
+            if (current.Count > 0 && currentChars + PartSeparator.Length + unit.Length > budget)
             {
-                chunks.Add(current.ToString());
-                current.Clear();
+                groups.Add(current);
+                current = [];
+                currentChars = 0;
             }
-            if (current.Length > 0) current.Append(PartSeparator);
-            current.Append(unit);
+            if (current.Count > 0) currentChars += PartSeparator.Length;
+            current.Add(unit);
+            currentChars += unit.Length;
         }
-        if (current.Length > 0) chunks.Add(current.ToString());
-        return chunks;
+        if (current.Count > 0) groups.Add(current);
+        return groups;
     }
 
     private static string RenderMaterial(CompressionMaterialMessage message)

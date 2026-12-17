@@ -2,7 +2,9 @@ using Athena.UI.Models;
 using Athena.UI.Services.Interfaces;
 using OpenAI.Chat;
 using OpenAI.Responses;
+using Serilog;
 using System;
+using System.ClientModel;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -53,16 +55,52 @@ public sealed class OpenAiCompressionTextGenerator : ICompressionTextGenerator
         // 流式下超时只覆盖首字节，长摘要不再被自身的生成耗时判定为网络故障。
         if (ResponsesCallHelpers.ShouldUseResponses(effective))
         {
-            var responses = ResponsesCallHelpers.CreateResponsesClient(effective, timeoutSeconds);
-            var options = ResponsesCallHelpers.CreateOptions(effective, systemPrompt, (float?)effective.Temperature, outputTokens);
-            options.InputItems.Add(ResponseItem.CreateUserMessageItem(userPrompt));
-            var (text, usage) = await ResponsesCallHelpers.StreamOutputTextAsync(responses, options, cancellationToken);
-            LastUsage = usage;
-            return text.Trim();
+            var effortChain = ModelRoleProbeService.BuildEffortFallbackChain(effective.Effort, preferFast: true);
+            var maxAttempts = Math.Min(3, effortChain.Count);
+            ResponsesStreamIncompleteException? lastIncomplete = null;
+
+            for (var attempt = 0; attempt < maxAttempts; attempt++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var candidateModel = effective with { Effort = effortChain[attempt] };
+                var responses = ResponsesCallHelpers.CreateResponsesClient(candidateModel, timeoutSeconds);
+                var options = ResponsesCallHelpers.CreateOptions(candidateModel, systemPrompt, (float?)candidateModel.Temperature, outputTokens);
+                options.InputItems.Add(ResponseItem.CreateUserMessageItem(userPrompt));
+                try
+                {
+                    var (text, usage) = await ResponsesCallHelpers.StreamOutputTextAsync(responses, options, cancellationToken);
+                    LastUsage = usage;
+                    return text.Trim();
+                }
+                catch (ResponsesStreamIncompleteException ex)
+                {
+                    if (ex.Usage != null) LastUsage = ex.Usage;
+                    lastIncomplete = ex;
+                    if (attempt + 1 < maxAttempts)
+                    {
+                        Log.Warning(
+                            "Compression Responses call ended incomplete ({Reason}, partialChars={PartialChars}, outputBudget={Budget}) at effort={CurrentEffort}; stepping down to effort={NextEffort}",
+                            ex.IncompleteReason, ex.PartialOutputChars, outputTokens, effortChain[attempt], effortChain[attempt + 1]);
+                        continue;
+                    }
+                    throw;
+                }
+                catch (ClientResultException ex) when (attempt > 0 && attempt + 1 < maxAttempts && IsEffortRejection(ex))
+                {
+                    // 降档后的推理档位（如 minimal/none）可能不被该端点支持，顺延尝试链中下一档。
+                    Log.Warning(
+                        "Compression fallback effort={Effort} rejected by provider ({Status}); trying next effort={NextEffort}",
+                        effortChain[attempt], ex.Status, effortChain[attempt + 1]);
+                }
+            }
+
+            if (lastIncomplete != null) throw lastIncomplete;
+            return string.Empty;
         }
 
         var builder = new StringBuilder();
         TokenUsageSnapshot? chatUsage = null;
+        ChatFinishReason? finishReason = null;
         var client = _modelFactory.CreateChatClient(AiModelRole.ContextCompression, timeoutSeconds);
         var stream = client.CompleteChatStreamingAsync(
             [new SystemChatMessage(systemPrompt), new UserChatMessage(userPrompt)],
@@ -76,6 +114,8 @@ public sealed class OpenAiCompressionTextGenerator : ICompressionTextGenerator
         // 是几千个事件的反序列化）。
         await foreach (var update in stream.ConfigureAwait(false))
         {
+            if (update.FinishReason is { } fr)
+                finishReason = fr;
             if (update.Usage is { } u)
             {
                 chatUsage = new TokenUsageSnapshot(
@@ -92,6 +132,15 @@ public sealed class OpenAiCompressionTextGenerator : ICompressionTextGenerator
                 builder.Append(part.Text);
         }
         LastUsage = chatUsage;
+        if (finishReason == ChatFinishReason.Length)
+        {
+            throw new ResponsesStreamIncompleteException("max_output_tokens", chatUsage, builder.Length);
+        }
         return builder.ToString().Trim();
     }
+
+    private static bool IsEffortRejection(ClientResultException ex)
+        => ex.Status is 400 or 422
+           && (ex.Message.Contains("effort", StringComparison.OrdinalIgnoreCase)
+               || ex.Message.Contains("reasoning", StringComparison.OrdinalIgnoreCase));
 }

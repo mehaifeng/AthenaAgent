@@ -453,6 +453,9 @@
     <system:String x:Key="Settings.Context.CatalogFresh">fresh</system:String>
     <system:String x:Key="Chat.Context.UsagePending">— (measured on the next request)</system:String>
     <system:String x:Key="Chat.Context.Unanchored">Context usage will appear after the provider first reports Usage.</system:String>
+    <system:String x:Key="Chat.Context.UsageRemainingToThreshold">Current context {0} · {2} remaining before auto-compression ({1})</system:String>
+    <system:String x:Key="Chat.Context.UsageOverThreshold">Current context {0} · auto-compression threshold ({1}) reached</system:String>
+    <system:String x:Key="Chat.Context.UsagePendingWithThreshold">{0} · auto-compression threshold {1}</system:String>
     <system:String x:Key="Common.Copy">Copy</system:String>
     <system:String x:Key="Common.Cancel">Cancel</system:String>
     <system:String x:Key="Common.Confirm">Confirm</system:String>
@@ -635,8 +638,29 @@
     <system:String x:Key="ContextInspector.Workspace.App">App defaults (no Workspace override)</system:String>
     <system:String x:Key="ContextInspector.Workspace.Chain">{0} · Workspace → App → model metadata</system:String>
     <system:String x:Key="ContextInspector.Warning.UnknownModel">Unmatched model: using the 1M / 256K assumption.</system:String>
-    <system:String x:Key="ContextInspector.Summary.Details">{0} · {1:g} · {2} messages · {3:N0} → {4:N0} tokens · Prompt v{5} · {6}</system:String>
+    <system:String x:Key="ContextInspector.Summary.Details">{0} · {1:g} · {2} messages · {3:N0} → {4:N0} tokens · {5}</system:String>
+    <system:String x:Key="ContextInspector.Summary.DetailsPendingWithBound">{0} · {1:g} · {2} messages · {3:N0} → measured on next request (summary ≈{4:N0} tokens) · {5}</system:String>
+    <system:String x:Key="ContextInspector.Summary.DetailsPending">{0} · {1:g} · {2} messages · {3:N0} → measured on next request · {4}</system:String>
+    <system:String x:Key="ContextInspector.Summary.DetailsPendingNoPreWithBound">{0} · {1:g} · {2} messages · summary ≈{3:N0} tokens (full usage measured on next request) · {4}</system:String>
+    <system:String x:Key="ContextInspector.Summary.DetailsPendingNoPre">{0} · {1:g} · {2} messages · usage measured on next request · {3}</system:String>
+    <system:String x:Key="ContextInspector.Summary.ModeManual">Manual</system:String>
+    <system:String x:Key="ContextInspector.Summary.ModeAuto">Automatic</system:String>
+    <system:String x:Key="ContextInspector.Summary.HardFactsTitle">Preserved attachments ({0})</system:String>
+    <system:String x:Key="ContextInspector.Summary.RecentFilesTitle">Recent files ({0})</system:String>
+    <system:String x:Key="ContextInspector.Summary.LatestRequestsTitle">Preserved recent user requests ({0})</system:String>
+    <system:String x:Key="ContextInspector.Summary.RequestTruncated">(originally {0:N0} chars; head and tail kept)</system:String>
+    <system:String x:Key="ContextInspector.Match.Matched">Matched model catalog</system:String>
+    <system:String x:Key="ContextInspector.Match.Ambiguous">Ambiguous catalog match</system:String>
+    <system:String x:Key="ContextInspector.Match.Unmatched">Not in catalog</system:String>
+    <system:String x:Key="ContextInspector.Match.PinnedModelMissing">Pinned catalog entry missing</system:String>
+    <system:String x:Key="ContextInspector.Match.CustomOnly">Custom configuration</system:String>
+    <system:String x:Key="ContextInspector.Source.UserOverride">User override</system:String>
+    <system:String x:Key="ContextInspector.Source.ProviderReported">Provider reported</system:String>
+    <system:String x:Key="ContextInspector.Source.PinnedOpenRouter">Pinned catalog entry</system:String>
+    <system:String x:Key="ContextInspector.Source.AutomaticOpenRouter">Catalog auto-matched</system:String>
+    <system:String x:Key="ContextInspector.Source.ApplicationDefault">App default</system:String>
     <system:String x:Key="ContextInspector.Preview.NothingToCompress">There is no history to compress.</system:String>
+    <system:String x:Key="ContextInspector.Preview.TooShort">This conversation is still short and does not need compression yet.</system:String>
     <system:String x:Key="ContextInspector.Overview.ClearedToolResults">{0} old tool results cleared (≈{1:N0} characters saved)</system:String>
     <system:String x:Key="ContextInspector.CompactNow.Title">Compact now</system:String>
     <system:String x:Key="ContextInspector.CompactNow.Hint">Ignores the threshold and compresses all uncompressed history, the latest turn included, into one summary; undoable. Calls the compression model and may incur provider charges.</system:String>
@@ -979,6 +1003,7 @@
     <system:String x:Key="KbMaint.Exception">Error: {0}</system:String>
 
     <system:String x:Key="Chat.Archived">Archived</system:String>
+    <system:String x:Key="Chat.Archived.Tooltip">This message is archived in the summary. To rewind or fork from here, click "Undo latest batch" on the divider below first.</system:String>
 
     <!-- Total turn time on an assistant bubble: revealed with the action buttons on hover. -->
     <system:String x:Key="Chat.Duration.Seconds">Took {0}s</system:String>
@@ -987,6 +1012,7 @@
     <system:String x:Key="Chat.Duration.Tip">Total time for this turn — from the bubble appearing to the answer finishing, including every tool call and any queue wait</system:String>
 
     <!-- Automatic compression, made visible: the wait gets a name, a progress count and an end -->
+    <system:String x:Key="Chat.Context.CompressingDefault">Condensing context…</system:String>
     <system:String x:Key="Chat.Context.Compressing">Condensing context · part {0}/{1}</system:String>
     <system:String x:Key="Chat.Context.Reducing">Merging summaries · layer {0}</system:String>
     <system:String x:Key="Chat.Context.SkipCompression">Skip compression</system:String>
@@ -998,6 +1024,8 @@
     <system:String x:Key="Chat.Context.ClearedBadge">Old tool results cleared −{0}</system:String>
     <system:String x:Key="Chat.Context.Boundary">Context compressed · {0} messages → summary</system:String>
     <system:String x:Key="Chat.Context.BoundaryAt">Context compressed · {0} messages → summary · {1:t}</system:String>
+    <system:String x:Key="Chat.Context.BoundaryWithTools">Context compressed · {0} messages ({1} tool calls) → summary</system:String>
+    <system:String x:Key="Chat.Context.BoundaryWithToolsAt">Context compressed · {0} messages ({1} tool calls) → summary · {2:t}</system:String>
     <system:String x:Key="Chat.Reasoning.Header">Reasoning</system:String>
     <system:String x:Key="Chat.ProcessRun.Reasoning">Thought {0}×</system:String>
     <system:String x:Key="Chat.ProcessRun.Tools">{0} tool calls</system:String>
@@ -2165,6 +2193,7 @@
     <system:String x:Key="Chat.Queue.RecallRequiresEmptyInput">Clear your current draft before pulling a queued message back to edit.</system:String>
     <system:String x:Key="Chat.Queue.DegradedToQueue">Messages with modes, skills, or references were added to the queue and will send after the current reply.</system:String>
     <system:String x:Key="Chat.Queue.SteerWaitingInteraction">Marked to steer — it will be sent right after you finish the current prompt.</system:String>
+    <system:String x:Key="Chat.Queue.SteerWaitingCompaction">Condensing context; your steer will be sent right after compaction finishes.</system:String>
     <system:String x:Key="Chat.Queue.SteerBlocked.Mode">Contains a turn mode (e.g. /plan) and must run as a new turn after this reply.</system:String>
     <system:String x:Key="Chat.Queue.SteerBlocked.Chips">Contains skills, files, or context references and must run as a new turn.</system:String>
     <system:String x:Key="Chat.Queue.SteerBlocked.Command">Contains a slash command or skill tag and must run as a new turn.</system:String>

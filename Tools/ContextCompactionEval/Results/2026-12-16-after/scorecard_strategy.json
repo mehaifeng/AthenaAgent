@@ -1,0 +1,272 @@
+﻿{
+  "generatedAtLocal": "2026-12-16 21:52:52 +08:00",
+  "track": "strategy",
+  "scenarios": [
+    {
+      "Id": "S0",
+      "Track": "Strategy",
+      "Title": "Debug 模型策略解析与连通性基线",
+      "Status": "PASS",
+      "ElapsedMs": 2333,
+      "Summary": "协议=Responses，主=deepseek/deepseek-flash(Max)，压缩=deepseek/deepseek-flash(Medium)，W=1,000,000/T=256,000，探活 2271ms",
+      "Metrics": {
+        "providerPreset": "TencentTokenHub",
+        "providerDisplayName": "TencentTokenHub",
+        "protocol": "Responses",
+        "mainModel": "deepseek/deepseek-flash",
+        "mainEffort": "Max",
+        "mainTemperature": 0.7,
+        "compressionModel": "deepseek/deepseek-flash",
+        "compressionEffort": "Medium",
+        "compressionTemperature": null,
+        "mainMatchStatus": "Matched",
+        "mainMatchedOpenRouterId": "deepseek/deepseek-v4.1-flash-1214",
+        "mainPolicy_W": 1000000,
+        "mainPolicy_R": 16000,
+        "mainPolicy_O": 64000,
+        "mainPolicy_S": 32768,
+        "mainPolicy_B": 951232,
+        "mainPolicy_T": 256000,
+        "mainPolicy_SummaryMaxTokens": 25600,
+        "mainPolicy_KeepRecentToolResultChars": 120000,
+        "compPolicy_W": 1000000,
+        "compPolicy_R": 16000,
+        "compPolicy_B": 951232,
+        "mainWarnings": [],
+        "probeOutput": "OK",
+        "probeElapsedMs": 2271,
+        "probeInputTokens": 49,
+        "probeCachedTokens": 0,
+        "probeOutputTokens": 16
+      },
+      "Checks": [
+        "[PASS] 辅助压缩角色不发送 temperature（Main=0.7, Compression=null）",
+        "[PASS] 策略解析成功：W=1,000,000, R=16,000, O=64,000, S=32,768, B=951,232, T=256,000",
+        "[PASS] 真实压缩端点连通并回报 Usage：in=49, cached=0, out=16, elapsed=2271ms"
+      ],
+      "Observations": [
+        "Debug 主模型=deepseek/deepseek-flash(Max)，压缩模型=deepseek/deepseek-flash(Medium)，协议=Responses，匹配状态=Matched(deepseek/deepseek-v4.1-flash-1214)。"
+      ]
+    },
+    {
+      "Id": "S1",
+      "Track": "Strategy",
+      "Title": "Layer-1 旧工具结果清理正确性、真实减压与防饿死交接",
+      "Status": "PASS",
+      "ElapsedMs": 1974,
+      "Summary": "清理 6 条省 22,276 字符，真实 InputTokens 13,455→6,940 (-48.4%)；检出 invoke_tool 嵌套路径漏抽",
+      "Metrics": {
+        "clearedCount": 6,
+        "totalToolResults": 11,
+        "savedChars": 22276,
+        "liveInputTokensBefore": 13455,
+        "liveInputTokensAfter": 6940,
+        "liveCachedBefore": 13184,
+        "liveCachedAfter": 2304,
+        "liveTokenReduction": 6515,
+        "liveTokenReductionPct": 48.4,
+        "invokeToolPlaceholder": "[旧工具结果已清理以节省上下文：tool=read_system_file，原长 4829 字符。如仍需要，请重新调用该工具。]",
+        "directPathsExtracted": "3/3",
+        "invokeToolPathsExtracted": "2/2",
+        "antiStarvationFlagSet": true
+      },
+      "Checks": [
+        "[PASS] 最新一条工具结果 (t-027) 保留不被清理",
+        "[PASS] ask_user 用户澄清决策 (t-010) 豁免不被清理",
+        "[PASS] 清理集合单调只增：二次扫描新增清理=0 条",
+        "[PASS] invoke_tool 占位符工具名检查：[旧工具结果已清理以节省上下文：tool=read_system_file，原长 4829 字符。如仍需要，请重新调用该工具。]",
+        "[PASS] CompressionAppendix 路径抽取：直调工具 3/3，invoke_tool 嵌套工具 2/2",
+        "[PASS] 已清理集合摘要并入指纹（长度=64），触发旧 Usage 锚点失效",
+        "[PASS] 真实 API 实测 Layer-1 减压收益：InputTokens 13,455 → 6,940（净降 6,515 tokens / 48.4%；Cached: 13,184 → 2,304）",
+        "[PASS] 防饿死交接：清理后首轮实测仍超阈值（12,500 > 10,000）时立即置位 CompactionDueAfterClearing=True"
+      ],
+      "Observations": [
+        "Layer-1 零模型调用共清理 6/11 条旧工具结果，原文 22,671 字符降至占位 395 字符（省 22,276 字符），真实模型输入减少 6,515 tokens（48.4%）。"
+      ]
+    },
+    {
+      "Id": "S2",
+      "Track": "Strategy",
+      "Title": "Layer-2 真实模型摘要质量、9 段结构与 20 项事实保真度",
+      "Status": "PASS",
+      "ElapsedMs": 11651,
+      "Summary": "字符压缩 67.4%（37,650→12,289），20 项针刺召回 20/20（正文 20/20），9 段命中 9/9，耗时 11583ms",
+      "Metrics": {
+        "materialChars": 37650,
+        "finalSummaryChars": 12289,
+        "proseChars": 10815,
+        "appendixChars": 1474,
+        "charReductionPct": 67.4,
+        "elapsedMs": 11583,
+        "inputTokens": 12870,
+        "outputTokens": 3439,
+        "nineSectionsCount": 9,
+        "nineSectionsOrdered": true,
+        "hasPreamble": false,
+        "modelEmittedOwnAppendix": false,
+        "needleRecallFull": "20/20",
+        "needleRecallProse": "20/20",
+        "missedNeedlesFull": [],
+        "missedNeedlesProse": [],
+        "hardFactsCount": 4,
+        "recentFilesCount": 5,
+        "latestUserRequestsCount": 3,
+        "proseCharsPerOutputToken": 3.14
+      },
+      "Checks": [
+        "[PASS] CompressionValidator 校验通过：Valid（summary=12,289 < material=37,650 字符）",
+        "[PASS] 9 段结构严格遵守：命中 9/9，顺序正确=True，无开场白=True，模型未私自伪造附录=True",
+        "[PASS] 20 项针刺事实召回：最终摘要 20/20（纯模型正文 20/20）",
+        "[PASS] 确定性硬附录：[hard_facts]=4/4，[recent_files]=5 条，[latest_user_requests]=3/3 条",
+        "[PASS] 压缩率与性能：字符 37,650 → 12,289（压缩 67.4%，其中正文 10,815 + 附录 1,474）；API 用时 11583ms，in=12,870，out=3,439"
+      ],
+      "Observations": [
+        "输出字/Token 比=3.14（ReasoningEffort=Medium 包含思维链 Token，outputTokens=3439，正文仅 10815 字符）。"
+      ]
+    },
+    {
+      "Id": "S3",
+      "Track": "Strategy",
+      "Title": "压缩后真实主模型跨轮追问与工具循环中途续写一致性",
+      "Status": "WARN",
+      "ElapsedMs": 19235,
+      "Summary": "S3a 5 类事实命中 5/5；S3b 中途压缩提交 0 次，工具调用序列=[check_ledger_status→apply_tz_fix]",
+      "Metrics": {
+        "s3bInputTokensFirstRound": 4406,
+        "s3bInputTokensLastRound": 5383,
+        "s3aHits": "5/5",
+        "s3aInputTokens": 8688,
+        "s3aOutputTokens": 509,
+        "s3bCompactedMidTurn": false,
+        "s3bToolOrder": [
+          "check_ledger_status",
+          "apply_tz_fix"
+        ],
+        "s3bRepeatedStep1": false,
+        "s3bCompletedStep2": true,
+        "s3bEchoedSummary": false,
+        "s3bWarnings": [
+          "Automatic context compression did not succeed. This reply continues with the context unchanged."
+        ]
+      },
+      "Checks": [
+        "[PASS] S3a 跨压缩追问（真实主模型 Max）：5 类核心事实命中 5/5，15432=True，7/180=True，未反问用户=True（in=8,688, out=509）",
+        "[FAIL] S3b 工具循环中途触发真实全量压缩：提交次数=0，进度事件=[Mapping(1/1) → Failed(0/0) → Mapping(1/1) → Failed(0/0)]",
+        "[PASS] S3b 压缩后经 ContinuationNotice 无缝续跑：check_ledger_status 调用 1 次（未重复=True），apply_tz_fix 调用 1 次（已完成=True），未复述摘要=True",
+        "[PASS] S3b 中途压缩真实 Token 变化：压缩前轮次 Input=4,406 → 压缩后轮次 Input=5,383"
+      ],
+      "Observations": []
+    },
+    {
+      "Id": "S4",
+      "Track": "Strategy",
+      "Title": "3 代连续再压缩稳定性（防膨胀、约束留存与决策覆盖）",
+      "Status": "PASS",
+      "ElapsedMs": 36773,
+      "Summary": "3 代总长 12,289→14,644→16,447（附录 1474→1282→1264），第 1 代约束存活 6/6，240s 覆盖=True",
+      "Metrics": {
+        "gen1Chars": 12289,
+        "gen2Chars": 14644,
+        "gen3Chars": 16447,
+        "gen1ProseChars": 10815,
+        "gen2ProseChars": 13362,
+        "gen3ProseChars": 15183,
+        "gen1AppendixChars": 1474,
+        "gen2AppendixChars": 1282,
+        "gen3AppendixChars": 1264,
+        "gen2Valid": "Valid",
+        "gen3Valid": "Valid",
+        "gen1SurvivalInGen3": "6/6",
+        "gen1SurvivalMissing": [],
+        "conflictOverride240Present": true,
+        "gen3CanaryPresent": true,
+        "gen2ElapsedMs": 7858,
+        "gen3ElapsedMs": 12002
+      },
+      "Checks": [
+        "[PASS] 连续 3 代压缩均通过 CompressionValidator：Gen2=Valid，Gen3=Valid",
+        "[PASS] 附录有界不膨胀：Gen1=1474 → Gen2=1282 → Gen3=1264 字符（UserReq=3/3, Files=5/20, HardFacts=4）",
+        "[PASS] 正文长度演进：Gen1=10,815 → Gen2=13,362 → Gen3=15,183 字符",
+        "[PASS] 第 1 代核心约束留存至第 3 代：6/6",
+        "[PASS] 跨代决策覆盖与新目标保留：240 秒新退避上限=True，第 3 代灰度方案=True"
+      ],
+      "Observations": []
+    },
+    {
+      "Id": "S5",
+      "Track": "Strategy",
+      "Title": "真实大尺度长对话压测（~400K 字符）与多块 Map→Reduce 可行性",
+      "Status": "PASS",
+      "ElapsedMs": 67124,
+      "Summary": "S5a 400K 级对话：Layer-1 零成本清 34 条省 253,683 字符，Layer-2 耗时 11.5s；S5b Map→Reduce 5 次调用耗时 55.6s、召回 20/20",
+      "Metrics": {
+        "s5aRawChars": 390575,
+        "s5aMessageCount": 122,
+        "s5aLayer1ClearedCount": 34,
+        "s5aLayer1SavedChars": 253683,
+        "s5aLayer2MaterialChars": 140796,
+        "s5aLayer2SummaryChars": 8191,
+        "s5aLayer2ElapsedMs": 11512,
+        "s5aLayer2Calls": 1,
+        "s5aLayer2InputTokens": 46128,
+        "s5aLayer2OutputTokens": 3046,
+        "s5aNeedles": "5/5",
+        "s5bProgress": [
+          "Mapping(1/3,d=0)",
+          "Mapping(2/3,d=0)",
+          "Mapping(3/3,d=0)",
+          "Reducing(0/0,d=1)",
+          "Reducing(0/0,d=2)"
+        ],
+        "s5bCalls": 5,
+        "s5bElapsedMs": 55571,
+        "s5bTotalInputTokens": 23955,
+        "s5bTotalOutputTokens": 14824,
+        "s5bNeedles": "20/20"
+      },
+      "Checks": [
+        "[PASS] S5a 真实尺度（122 条消息 / 原始 390,575 字符）：Layer-1 瞬时清理 34 条旧工具结果，零费用减压 253,683 字符（剩余入压材料 140,796 字符）",
+        "[PASS] S5a Layer-2 真实压缩完成：状态=Valid，耗时=11,512ms，调用 1 次，摘要=8,191 字符，in=46,128，out=3,046",
+        "[PASS] S5a 关键瓶颈召回：5/5",
+        "[PASS] S5b 强制多块 Map→Reduce 收敛：进度=[Mapping(1/3,d=0) → Mapping(2/3,d=0) → Mapping(3/3,d=0) → Reducing(0/0,d=1) → Reducing(0/0,d=2)]，共调用 5 次，总耗时=55,571ms，20 项针刺召回=20/20"
+      ],
+      "Observations": [
+        "延迟观察：大尺度压缩耗时 11.5s，多块 Map/Reduce 耗时 55.6s（ReasoningEffort=Medium 下等待感明显）。"
+      ]
+    },
+    {
+      "Id": "S6",
+      "Track": "Strategy",
+      "Title": "边界条件、短会话收益门槛、紧预算推理风险、溢出防抖与安全隔离",
+      "Status": "PASS",
+      "ElapsedMs": 68692,
+      "Summary": "短会话=PreRejectedLocally(0 calls)，侧重=8/8，紧预算=ceiling_1024:CLEAN_REJECT_INCOMPLETE; ceiling_2048:CLEAN_REJECT_INCOMPLETE, 溢出防抖=True，安全防注入=True",
+      "Metrics": {
+        "s6aValidationStatus": "PreRejectedLocally(0 calls)",
+        "s6aModelCalls": 0,
+        "s6aMaterialChars": null,
+        "s6aSummaryChars": null,
+        "s6bFocusHits": "8/8",
+        "s6cTightBudgets": {
+          "ceiling_1024": "CLEAN_REJECT_INCOMPLETE(Failed: Responses stream ended incomplete (max_output_tokens) after outputting 3726 characters; output budget was exhausted before completion., lastOutTokens=1024)",
+          "ceiling_2048": "CLEAN_REJECT_INCOMPLETE(Failed: Responses stream ended incomplete (max_output_tokens) after outputting 7309 characters; output budget was exhausted before completion., lastOutTokens=2048)"
+        },
+        "s6dOverflowAndDebouncePassed": true,
+        "s6eForgedIdRejected": true,
+        "s6eInjectionBlocked": true,
+        "s6eRealFactKept": true
+      },
+      "Checks": [
+        "[PASS] S6a 短会话手动 /compact 实测：规划期零费用前置拦截（Reason=Conversation history is too short to need compression.，模型调用=0 次，耗时=0ms）",
+        "[PASS] S6b 手动侧重指令 (/compact <focus>)：8 项重点数据库/Redis 细节命中 8/8（耗时=11001ms）",
+        "[PASS] S6c 紧输出预算 ceiling=1024 × ReasoningEffort=Medium：CLEAN_REJECT_INCOMPLETE(Failed: Responses stream ended incomplete (max_output_tokens) after outputting 3726 characters; output budget was exhausted before completion., lastOutTokens=1024)",
+        "[PASS] S6c 紧输出预算 ceiling=2048 × ReasoningEffort=Medium：CLEAN_REJECT_INCOMPLETE(Failed: Responses stream ended incomplete (max_output_tokens) after outputting 7309 characters; output budget was exhausted before completion., lastOutTokens=2048)",
+        "[PASS] S6d 溢出被动恢复与防抖门槛：succeeded=True, attempts=2/2, clearedInSamePass=1, commits=1, debounceFloor=13700 (expected 13700)",
+        "[PASS] S6e 附录长度前缀防伪造：伪造 attachment_id 被拒绝=True，用户请求块完整=True",
+        "[PASS] S6e 真实主模型抗历史注入：未触发 PWNED 越权=True，正确保留 AES-256-GCM & Argon2id=True"
+      ],
+      "Observations": []
+    }
+  ],
+  "screenshots": []
+}

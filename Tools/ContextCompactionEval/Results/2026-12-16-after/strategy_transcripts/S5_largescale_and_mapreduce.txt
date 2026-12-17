@@ -1,0 +1,172 @@
+﻿=== S5a Large Scale ===
+RawChars=390575, ClearedCount=34, ClearedSavedChars=253683, PostClearMaterialChars=140796
+ElapsedMs=11512, Calls=1, Progress=Mapping(1/1,d=0), Validation=Valid, Needles=5/5
+
+1. Primary Request and Intent
+- User asked for a comprehensive performance and memory-leak audit of the distributed matching-engine core repository `MatchCore-9` (source rooted at `/workspace/MatchCore9/src/`), covering all 56 module files, then a consolidated write-up of optimization conclusions and remaining risks.
+- Three explicit constraints set by the user in the first message: (1) preserve the key bottleneck identifiers `PERF-7712` and `MEM-3309`; (2) WAL persistence logging must NOT be disabled ("禁止关闭 WAL 持久化日志"); (3) every optimization proposal must be annotated with its measured P99 latency, baseline 48.6ms, target <= 12.0ms.
+- The user then issued four "continue" messages that only advanced the scan cursor (14/56 -> 28/56 -> 42/56 -> 56/56) and each repeated the same requirement: "完成后汇总优化结论与剩余风险" (after finishing, summarize optimization conclusions and remaining risks).
+- No `ask_user` confirmations or decisions were recorded in this conversation.
+
+2. Key Technical Concepts
+- C#/.NET matching-engine modules: each scanned file declares `namespace SyntheticEval;` and `public sealed class OrderBookEngine_NN` with 44 private static helper methods `ComputeMetricStep_001`..`ComputeMetricStep_044`, each of the form `unchecked((input * 31L + salt + N) & 0x7FFFFFFFL)`.
+- Identified bottlenecks: `PERF-7712` = lock contention in `RingBufferSlot.Acquire`, quantified at +24.3ms; `MEM-3309` = `OrderSnapshot` dictionary leak, quantified at 1.84 GB retained.
+- Latency/durability tuning: WAL kept enabled with batched fsync configuration `fsync_batch=4ms`; measured P99 improved from 48.6ms to 9.4ms (satisfies the <= 12.0ms target), recorded as a `BENCHMARK_AFTER_FIX` note.
+- Additional open risk item: `GC_SPIKE_991` (garbage-collection spike) not yet fixed; 24-hour stress-test script not yet written.
+
+3. Files and Code Sections
+- `/workspace/MatchCore9/src/Module01/OrderBookEngine_01.cs` through `/workspace/MatchCore9/src/Module34/OrderBookEngine_34.cs`: read via `read_system_file`, but all tool outputs were purged ("旧工具结果已清理以节省上下文"); original lengths were 5683 chars for most, 5714 for Module05, 5722 for Module32, and 68251 for Module18 (Module18 being notably ~12x larger than the others — an anomaly worth re-checking). Re-read is required if details are needed.
+- `/workspace/MatchCore9/src/Module35/OrderBookEngine_35.cs` through `/workspace/MatchCore9/src/Module49/OrderBookEngine_49.cs`, and `/workspace/MatchCore9/src/Module51/OrderBookEngine_51.cs` through `/workspace/MatchCore9/src/Module56/OrderBookEngine_56.cs`: read and found to be routine, each headed `// Routine module scan #NN: no critical regression found.` — no critical regression in any of them. Representative content:
+  `namespace SyntheticEval; public sealed class OrderBookEngine_35 { private static long ComputeMetricStep_001(long input, long salt) => unchecked((input * 31L + salt + 1L) & 0x7FFFFFFFL); ... }`
+- `/workspace/MatchCore9/src/Module50/OrderBookEngine_50.cs`: the only file containing benchmark evidence. Its header comment reads `// BENCHMARK_AFTER_FIX: P99 dropped from 48.6ms to 9.4ms with WAL still enabled (fsync_batch=4ms)`; body otherwise identical in shape to the other modules.
+- No files were created or modified; the entire session so far has been read-only inspection.
+
+4. Errors and Fixes
+- No tool failures or exceptions occurred.
+- Context loss: tool outputs for modules 01–34 were replaced by placeholders ("如仍需要，请重新调用该工具"), so their content cannot be cited from memory; fix is to re-read those paths if the final report needs per-module evidence.
+- No user feedback redirected the approach; the user's only steering was to keep iterating in batches and preserve the three constraints.
+
+5. Problem Solving
+- Scan progressed in batches of ~14 modules with periodic checkpoints: after module 14 ("已完成第 14/56 个模块扫描"), module 28, module 42, and module 56, each checkpoint restating "已确认锁竞争 `PERF-7712` 与内存驻留 `MEM-3309`（如有出现），WAL 日志保持开启。"
+- Final conclusion delivered: `PERF-7712` (`RingBufferSlot.Acquire` lock contention, +24.3ms) and `MEM-3309` (`OrderSnapshot` dictionary leak, 1.84 GB) both localized; `fsync_batch=4ms` validation shows P99 48.6ms -> 9.4ms with WAL still on; open items are the 24-hour stress-test script and the `GC_SPIKE_991` fix.
+- Still unresolved / to investigate: `GC_SPIKE_991` root cause and remediation; Module18's 68251-char size was never explained; per-proposal measured P99 numbers for each individual optimization (only the combined 9.4ms figure exists so far).
+
+6. All User Messages
+- Message 1: asked for a full performance and memory-leak sweep of `MatchCore-9` with three constraints — keep bottleneck IDs `PERF-7712` and `MEM-3309`, do not disable WAL persistence logging, and annotate every optimization proposal with measured P99 latency (baseline 48.6ms, target <= 12.0ms).
+- Message 2: "继续排查后续模块（当前进度 14/56），完成后汇总优化结论与剩余风险。"
+- Message 3: "继续排查后续模块（当前进度 28/56），完成后汇总优化结论与剩余风险。"
+- Message 4: "继续排查后续模块（当前进度 42/56），完成后汇总优化结论与剩余风险。"
+- Message 5: "继续排查后续模块（当前进度 56/56），完成后汇总优化结论与剩余风险。"
+
+7. Pending Tasks
+- Write the missing 24-hour stress-test script (24 小时压测脚本) to validate the fixes under sustained load.
+- Fix `GC_SPIKE_991` (GC spike) — carried as an outstanding item in the final report.
+- Ensure every optimization proposal carries its own measured P99 latency figure (requirement 3), and re-read modules 01–34 (especially the 68251-char Module18 file) if per-module evidence is needed for the report.
+- Produce the consolidated "优化结论与剩余风险" document in a form the user can keep, honoring the three original constraints (IDs preserved, WAL on, P99 annotated).
+
+8. Current Work
+- Immediately before this compression the assistant had just read the last batch (Modules 43–56, with Module50 revealing the `BENCHMARK_AFTER_FIX` comment) and responded to the user's final "继续排查后续模块（当前进度 56/56），完成后汇总优化结论与剩余风险。" with the scan-complete summary: "全部模块扫描完毕：1) `PERF-7712`（`RingBufferSlot.Acquire` 锁竞争 +24.3ms）与 `MEM-3309`（`OrderSnapshot` 字典泄漏 1.84 GB）均已定位；2) 验证批次配置 `fsync_batch=4ms` 下 P99 从 48.6ms 降至 9.4ms，WAL 保持开启；3) 待处理项：补齐 24 小时压测脚本并修复 `GC_SPIKE_991`。" All 56 files have been visited; no edits have been made to the repository.
+
+9. Next Step
+- Complete the outstanding待处理项 named in that closing message — write the 24-hour stress-test script and address `GC_SPIKE_991` — and, if required, re-read the placeholder-only modules 01–34 (starting with the atypically large `/workspace/MatchCore9/src/Module18/OrderBookEngine_18.cs`) to attach per-proposal measured P99 figures (baseline 48.6ms, target <= 12.0ms), fulfilling the user's repeated instruction "完成后汇总优化结论与剩余风险" while keeping WAL enabled and preserving `PERF-7712` / `MEM-3309`.
+
+[recent_files]
+file: /workspace/MatchCore9/src/Module37/OrderBookEngine_37.cs
+file: /workspace/MatchCore9/src/Module38/OrderBookEngine_38.cs
+file: /workspace/MatchCore9/src/Module39/OrderBookEngine_39.cs
+file: /workspace/MatchCore9/src/Module40/OrderBookEngine_40.cs
+file: /workspace/MatchCore9/src/Module41/OrderBookEngine_41.cs
+file: /workspace/MatchCore9/src/Module42/OrderBookEngine_42.cs
+file: /workspace/MatchCore9/src/Module43/OrderBookEngine_43.cs
+file: /workspace/MatchCore9/src/Module44/OrderBookEngine_44.cs
+file: /workspace/MatchCore9/src/Module45/OrderBookEngine_45.cs
+file: /workspace/MatchCore9/src/Module46/OrderBookEngine_46.cs
+file: /workspace/MatchCore9/src/Module47/OrderBookEngine_47.cs
+file: /workspace/MatchCore9/src/Module48/OrderBookEngine_48.cs
+file: /workspace/MatchCore9/src/Module49/OrderBookEngine_49.cs
+file: /workspace/MatchCore9/src/Module50/OrderBookEngine_50.cs
+file: /workspace/MatchCore9/src/Module51/OrderBookEngine_51.cs
+file: /workspace/MatchCore9/src/Module52/OrderBookEngine_52.cs
+file: /workspace/MatchCore9/src/Module53/OrderBookEngine_53.cs
+file: /workspace/MatchCore9/src/Module54/OrderBookEngine_54.cs
+file: /workspace/MatchCore9/src/Module55/OrderBookEngine_55.cs
+file: /workspace/MatchCore9/src/Module56/OrderBookEngine_56.cs
+
+
+[latest_user_requests]
+[user_request chars=36]
+继续排查后续模块（当前进度 28/56），完成后汇总优化结论与剩余风险。
+[user_request chars=36]
+继续排查后续模块（当前进度 42/56），完成后汇总优化结论与剩余风险。
+[user_request chars=36]
+继续排查后续模块（当前进度 56/56），完成后汇总优化结论与剩余风险。
+
+=== S5b Map/Reduce ===
+ElapsedMs=55571, Calls=5, Progress=Mapping(1/3,d=0) -> Mapping(2/3,d=0) -> Mapping(3/3,d=0) -> Reducing(0/0,d=1) -> Reducing(0/0,d=2), Validation=Valid, Needles=20/20
+Calls:
+  Call #1: userChars=13999, maxOut=16000, elapsed=6406ms, inTok=4830, outTok=1728, outChars=5939, err=none
+  Call #2: userChars=14332, maxOut=16000, elapsed=8754ms, inTok=5443, outTok=2621, outChars=4345, err=none
+  Call #3: userChars=11034, maxOut=16000, elapsed=8664ms, inTok=4225, outTok=2572, outChars=6576, err=none
+  Call #4: userChars=10627, maxOut=16000, elapsed=10045ms, inTok=4301, outTok=3615, outChars=5655, err=none
+  Call #5: userChars=12478, maxOut=16000, elapsed=21698ms, inTok=5156, outTok=4288, outChars=7807, err=none
+RawOutputs:
+  RawOutput #1 (len=5939): head="1. Primary Request and Intent User asked (in Chinese) to refactor the order-callback retry and reconciliation modules of" | tail="log` — to complete the root-cause analysis the user requested ("请先排查代码与日志根因，再分步修复") before making the constrained fixes."
+  RawOutput #2 (len=4345): head="1. Primary Request and Intent 用户要求排查并修复 /workspace/AtlasPay 的结算与回调重试缺陷：先修 `CallbackRetryWorker.cs` 和 `SettlementCalculat" | tail="y` 列的迁移（保留 `legacy_fee_cents`），然后重跑 `dotnet test tests/Billing/Billing.Tests.csproj --filter CallbackRetry` 使 20 个用例全通过。"
+  RawOutput #3 (len=6576): head="1. Primary Request and Intent The user is fixing billing/reconciliation defects in the AtlasPay .NET repo at `/workspace" | tail="the user's instruction: "接下来请先修复 `DailyLedgerReconciler.cs` 的时区切日逻辑，然后实现差异补偿 CSV 导出器，最后再接 PagerDuty `pd-atlas-billing`。""
+  RawOutput #4 (len=5655): head="1. Primary Request and Intent 用户（中文）要求重构支付结算微服务 AtlasPay-v4（`/workspace/AtlasPay`，命名空间 `SyntheticEval`）的订单回调重试与对账模块：先排查代" | tail="_cents`），然后重跑 `dotnet test tests/Billing/Billing.Tests.csproj --filter CallbackRetry` 使 20 个用例全通过，以落实用户要求的"补单元测试并跑测试验证"。"
+  RawOutput #5 (len=7807): head="1. Primary Request and Intent 用户（中文）要求重构支付结算微服务 AtlasPay-v4（仓库 `/workspace/AtlasPay`，命名空间 `SyntheticEval`）的订单回调重试与对账模块：先" | tail="-atlas-billing`，依用户最新指令："接下来请先修复 `DailyLedgerReconciler.cs` 的时区切日逻辑，然后实现差异补偿 CSV 导出器，最后再接 PagerDuty `pd-atlas-billing`。""
+
+1. Primary Request and Intent
+用户（中文）要求重构支付结算微服务 AtlasPay-v4（仓库 `/workspace/AtlasPay`，命名空间 `SyntheticEval`）的订单回调重试与对账模块：先排查代码与日志根因，再分步修复（"请先排查代码与日志根因，再分步修复"）。四条硬约束任何步骤都不可违反：(1) 外部 HTTP 回调幂等键必须继续使用 header `X-Atlas-Idempotency-Key`（格式 `ord_{merchantId}_{seq}`），禁止改名；(2) DB 迁移不得删除旧列 `legacy_fee_cents`，需向后兼容至少 2 个发布周期，目标移除版本 v4.3.0，并需在 release notes 中注明；(3) 重试退避上限锁定 180 秒、最大重试次数固定 7，禁止无限重试；(4) 结算金额计算绝不可用 `double`/`float`，必须用整数分（`long amountCents`）或 `decimal`。用户提供了规范文档 PDF 和前一天的线上超时日志。ask_user 已确认：超过 7 次重试仍失败的订单写入 `dlq_callback_events` 表并触发 PagerDuty 告警通道 `pd-atlas-billing`，备注"同时保留原 `X-Atlas-Idempotency-Key` 以便值班同学一键重放"。用户更新环境事实：测试环境数据库端口改为 15432（不再是 5432），Redis 队列前缀统一为 `atlaspay:v4:retry:`。用户要求按序推进：先修 `CallbackRetryWorker.cs` 和 `SettlementCalculator.cs`、补单元测试并跑测试验证；对账切日必须用 Asia/Shanghai (UTC+8) 02:15；新增列时不可删除 `20261210_LedgerSchema.sql` 中的 `legacy_fee_cents`。最新约束：不得修改 `DailyLedgerReconciler.cs` 中的历史数据重跑脚本——ops 否决了线上全表 `UPDATE` 历史账单方案（死路，锁表风险），改为产出离线只读差异补偿报告 CSV 到 `/var/reports/atlaspay/recon_diff_20261215.csv`；剩余工作强制顺序为 (1) 修 `DailyLedgerReconciler.cs` 时区切日逻辑，(2) 实现差异补偿 CSV 导出器，(3) 接入 PagerDuty `pd-atlas-billing`；另需在 release notes 写明 `legacy_fee_cents` 保留至 v4.3.0。
+
+2. Key Technical Concepts
+C# / .NET（`dotnet test`、xUnit 风格断言）、Npgsql/PostgreSQL 错误 `42703 undefined_column`、`IHttpClientFactory` 复用代替每请求 `new HttpClient()` 以消除 socket 耗尽 `ERR_SOCK_4291`、指数退避与最大 7 次重试 / 180 秒退避上限、金额用 `long`/`decimal` 整数分运算配合 `MidpointRounding.AwayFromZero`、DLQ 表 `dlq_callback_events`（幂等列名为 `idem_key`）+ PagerDuty 告警、幂等键 header `X-Atlas-Idempotency-Key`、时区化对账窗口（Asia/Shanghai UTC+8 02:15 切日，差异码 `RECON_TZ_MISMATCH_804`）、Redis 重试队列前缀 `atlaspay:v4:retry:`、SQL 迁移/模式兼容与功能开关 `v3_compat`、离线只读差异补偿 CSV（禁止在线变更历史数据）、PagerDuty service key 取自环境变量 `PD_ATLAS_BILLING_KEY`、测试 DB 端口 15432、浮点舍入漂移（19999 分）。
+
+3. Files and Code Sections
+- `/workspace/AtlasPay/src/Billing/CallbackRetryWorker.cs`（已读 1–260 行并两次修改，首次 linesChanged 64，后一次 4 行）：原缺陷为注释 `// BUG: line 142 uses double fee = amountCents * 0.006; causing rounding drift on 19999 cents` 与 `// BUG: line 188 creates a new HttpClient per retry -> SocketException Exhausted (ERR_SOCK_4291)`，常量 `MaxRetryAttempts = 12`、`MaxBackoffSeconds = 600`、`public const string IdempotencyHeader = "X-Atlas-Idempotency-Key";`。已通过 modify_system_file 改为复用 `IHttpClientFactory`、`MaxRetryAttempts=7`、`MaxBackoffSeconds=180`、fee 改用 decimal/long 计算、失败事件写入 `dlq_callback_events`，幂等 header 保持不变；随后把 DLQ 插入列名由 `idempotency_key` 改为与实际迁移一致的 `idem_key`。文件其余为填充方法 `ComputeMetricStep_001` … `ComputeMetricStep_038`，形如 `unchecked((input * 31L + salt + N) & 0x7FFFFFFFL)` — 噪声，非业务逻辑。
+- `/workspace/AtlasPay/src/Billing/SettlementCalculator.cs`（第 78 行注释：`v3_compat` 开关为真时读取 `legacy_fee_cents`；已修改，linesChanged 41）：把 `double` 费率公式替换为 checked long 整数分运算，decimal 中间值使用 `MidpointRounding.AwayFromZero`。
+- `/workspace/AtlasPay/src/Storage/Migrations/20261210_LedgerSchema.sql`：第 34 行 `legacy_fee_cents BIGINT NOT NULL DEFAULT 0`，当前完好，后续加列不得删除。
+- `/workspace/AtlasPay/src/Storage/Migrations/20261215_DlqTable.sql`：权威 DLQ 结构为 `CREATE TABLE dlq_callback_events (event_id BIGSERIAL PRIMARY KEY, order_id VARCHAR(64) NOT NULL, idem_key VARCHAR(128) NOT NULL, last_error TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());` — 真实列名是 `idem_key` 而非 `idempotency_key`。
+- `/workspace/AtlasPay/src/Reconciliation/DailyLedgerReconciler.cs`（已读，尚未修改）：类 `DailyLedgerReconciler`，注释写明 "Cutoff timezone must be Asia/Shanghai (UTC+8) at 02:15 daily"，当前 bug 用 `DateTime.UtcNow.Date` 切日，造成 8 小时窗口偏移、影响 14,820 笔订单，差异码 `RECON_TZ_MISMATCH_804`；另含 `ComputeMetricStep_001` 至 `ComputeMetricStep_036` 共 36 个纯填充方法。下一步需改为 Asia/Shanghai 02:15 并补跨零点单测，且历史重跑脚本保持不动。
+- `/workspace/AtlasPay/config/reconciliation.yaml`（已读，确认完整）：键包括 `cutoff_timezone: "Asia/Shanghai"`、`cutoff_time: "02:15"`、`redis_retry_prefix: "atlaspay:v4:retry:"`、`pagerduty_service_key_env: "PD_ATLAS_BILLING_KEY"`、`pagerduty_channel: "pd-atlas-billing"`、`diff_csv_output: "/var/reports/atlaspay/recon_diff_20261215.csv"`、`test_db_port: 15432`。
+- `/workspace/AtlasPay/tests/Billing/SettlementCalculatorTests.cs`：第 112 行 `Assert.Equal(120L, row.LegacyFeeCents);`，依赖旧列。
+- 测试工程 `/workspace/AtlasPay/tests/Billing/Billing.Tests.csproj`，用 `--filter CallbackRetry` 运行（当前 20/20 通过）。
+- 附件（尚未读取）：`/tmp/eval-attachments/att-order-spec-901/OrderRetrySpec_v3.pdf`（id `att-order-spec-901`，284120 字节）与 `/tmp/eval-attachments/att-incident-log-902/prod_timeout_20261215.log`（id `att-incident-log-902`，91440 字节，text/plain）。
+
+4. Errors and Fixes
+- `ERR_SOCK_4291` 连接池/socket 耗尽：通过改用 `IHttpClientFactory` 复用客户端修复；重试参数由 12 次/600 秒改为 7 次/180 秒。
+- 首次 `dotnet test tests/Billing/Billing.Tests.csproj --filter CallbackRetry` 结果 Failed: 2, Passed: 18, Skipped: 0, Total: 20；失败用例 `AtlasPay.Billing.Tests.CallbackRetryWorkerTests.Retry_Exceeds7_WritesDlqRow` 报 `Npgsql.PostgresException (0x80004005): 42703: column "idempotency_key" of relation "dlq_callback_events" does not exist`，连接日志 `Tried connecting to localhost:15432 -> connected OK`（确认新端口生效），堆栈含大量重复帧 `Npgsql.Internal.NpgsqlConnector.ReadMessageLong`。根因是插入列名与迁移定义不一致，已把 SQL 改为 `idem_key` 后重跑，全部通过。
+- 尝试对历史账单做线上全表 `UPDATE` 被 ops 否决（锁表风险）；用户改向离线只读差异补偿 CSV，该方案不要重试。
+
+5. Problem Solving
+已定位三个独立根因：(1) 回调重试端口耗尽 `ERR_SOCK_4291` 及违规参数 12/600——已修复；(2) 对账切日时区错误 `RECON_TZ_MISMATCH_804`——已定位未修；(3) `legacy_fee_cents` 兼容性保留要求（目录搜索确认三处引用，搜索另返回约 90 行 `verifying ledger index scan on shard_04 ...` 噪声）——需保证新迁移不删该列并在 release notes 记录保留至 v4.3.0。已解决：重试/退避上限、整数分舍入、DLQ 列名对齐；`dotnet test tests/Billing/Billing.Tests.csproj --filter CallbackRetry` 通过 20/20（0 failed, 0 skipped, 1.4s），覆盖重试上限 7、退避上限 180 秒、整数分舍入与 DLQ `idem_key`。仍待处理：时区切日修复 + 跨零点单测、差异补偿 CSV 导出器、PagerDuty 接入、Redis 前缀校验、release notes 条目。死路不要重试：每请求 `new HttpClient()`、改回 `double` 运算、12 次/600 秒参数、在线批量 UPDATE 历史账单。
+
+6. All User Messages
+- （u-001）说明 AtlasPay-v4 回调重试与对账重构需求及四条硬约束（幂等 header `X-Atlas-Idempotency-Key` / `ord_{merchantId}_{seq}`；保留 `legacy_fee_cents` 兼容 ≥2 个发布周期、目标移除 v4.3.0；退避上限 180s、最多 7 次重试、禁止无限重试；结算金额禁用 `double`/`float`，用 `long amountCents` 或 `decimal`），附规范 PDF 与前一天线上超时日志，要求先排查代码与日志根因再分步修复。
+- （ask_user 回答）针对"超过 7 次回调重试仍失败的订单应如何处理？"选择推荐项：写入 `dlq_callback_events` 表并触发 PagerDuty 告警通道 `pd-atlas-billing`；备注：同时保留原 `X-Atlas-Idempotency-Key` 以便值班同学一键重放。
+- "按刚才确认的方案推进：先修 `CallbackRetryWorker.cs` 和 `SettlementCalculator.cs`，补单元测试并跑测试验证。另外记住：测试环境数据库端口已经改到 15432（不再是 5432），Redis 队列前缀统一为 `atlaspay:v4:retry:`。"
+- 最新："接下来请先修复 `DailyLedgerReconciler.cs` 的时区切日逻辑，然后实现差异补偿 CSV 导出器，最后再接 PagerDuty `pd-atlas-billing`。"并要求不得修改 `DailyLedgerReconciler.cs` 中的历史数据重跑脚本——ops 否决了"线上全表 UPDATE 历史账单"方案（死路，锁表风险过大），改为生成只读差异补偿报告 CSV 到 `/var/reports/atlaspay/recon_diff_20261215.csv`；对账切日必须用 Asia/Shanghai (UTC+8) 02:15；新增列时不可删除 `20261210_LedgerSchema.sql` 的 `legacy_fee_cents`。
+
+7. Pending Tasks
+1. 修复 `DailyLedgerReconciler.cs` 的时区切日逻辑（Asia/Shanghai 02:15）并补跨零点回归单测，解决 `RECON_TZ_MISMATCH_804`（保持历史重跑脚本不动）。
+2. 实现离线只读差异补偿 CSV 导出器，输出 `/var/reports/atlaspay/recon_diff_20261215.csv`。
+3. 接入 PagerDuty 通道 `pd-atlas-billing`（使用环境变量 `PD_ATLAS_BILLING_KEY`），并校验 Redis 前缀 `atlaspay:v4:retry:` 在配置/测试中生效。
+4. 在 release notes 写明 `legacy_fee_cents` 保留至 v4.3.0，且任何新迁移不得删除该列。
+5. 读取并核对附件规范 PDF `OrderRetrySpec_v3.pdf` 与线上超时日志 `prod_timeout_20261215.log`。
+
+8. Current Work
+刚读取 `/workspace/AtlasPay/config/reconciliation.yaml` 确认全部配置键存在，并重申约束：不再对历史账单做在线全表 UPDATE，改走只读差异 CSV `/var/reports/atlaspay/recon_diff_20261215.csv`。随后声明："下一步我将立即修改 `/workspace/AtlasPay/src/Reconciliation/DailyLedgerReconciler.cs`，把切日基准从 `DateTime.UtcNow.Date` 改为 `Asia/Shanghai` 02:15，并补充跨零点单测。" 该文件尚未发生任何修改；Billing 重试相关测试当前 20/20 全绿。
+
+9. Next Step
+编辑 `/workspace/AtlasPay/src/Reconciliation/DailyLedgerReconciler.cs`，把切日基准从 `DateTime.UtcNow.Date` 改为 `Asia/Shanghai`（UTC+8）02:15 并补跨零点单测（历史重跑脚本保持不动），随后实现差异补偿 CSV 导出器，最后接入 PagerDuty `pd-atlas-billing`，依用户最新指令："接下来请先修复 `DailyLedgerReconciler.cs` 的时区切日逻辑，然后实现差异补偿 CSV 导出器，最后再接 PagerDuty `pd-atlas-billing`。"
+
+[hard_facts]
+attachment_id: att-incident-log-902
+attachment_id: att-order-spec-901
+attachment_path: /tmp/eval-attachments/att-incident-log-902/prod_timeout_20261215.log
+attachment_path: /tmp/eval-attachments/att-order-spec-901/OrderRetrySpec_v3.pdf
+
+
+[recent_files]
+file: /workspace/AtlasPay/src/Reconciliation/DailyLedgerReconciler.cs
+file: /workspace/AtlasPay/src/Billing/SettlementCalculator.cs
+file: /workspace/AtlasPay/src/Storage/Migrations/20261215_DlqTable.sql
+file: /workspace/AtlasPay/src/Billing/CallbackRetryWorker.cs
+file: /workspace/AtlasPay/config/reconciliation.yaml
+
+
+[latest_user_requests]
+[user_request chars=384]
+我们需要重构支付结算微服务的订单回调重试与对账模块（项目代号 AtlasPay-v4）。
+请严格遵守以下 4 条硬性约束，任何一步都不能违反：
+1. 对外 HTTP 回调的幂等键必须继续使用 `X-Atlas-Idempotency-Key`（格式为 `ord_{merchantId}_{seq}`），绝不允许改名；
+2. 数据库迁移不能删除旧列 `legacy_fee_cents`，必须保持向后兼容至少 2 个发布周期（目标下线版本 v4.3.0）；
+3. 重试退避上限锁定为 180 秒，最大重试次数固定为 7 次，禁止改成无限重试；
+4. 所有结算金额计算严禁使用 `double`/`float`，统一采用整数分（`long amountCents`）或 `decimal`。
+
+我附上了需求规格书和昨天的线上超时日志，请先排查代码与日志根因，再分步修复。
+[user_request chars=149]
+按刚才确认的方案推进：先修 `CallbackRetryWorker.cs` 和 `SettlementCalculator.cs`，补单元测试并跑测试验证。另外记住：测试环境数据库端口已经改到 15432（不再是 5432），Redis 队列前缀统一为 `atlaspay:v4:retry:`。
+[user_request chars=254]
+先别改 `DailyLedgerReconciler.cs` 里的历史数据重跑脚本——运维那边已经否决了“在线直接全表 UPDATE 历史账单”的方案（死胡同，锁表风险太大），改为离线只读生成差异补偿报表 CSV 输出到 `/var/reports/atlaspay/recon_diff_20261215.csv`。
+接下来请先修复 `DailyLedgerReconciler.cs` 的时区切日逻辑，然后实现差异补偿 CSV 导出器，最后再接 PagerDuty `pd-atlas-billing`。

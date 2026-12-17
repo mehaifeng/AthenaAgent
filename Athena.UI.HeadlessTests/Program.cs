@@ -278,6 +278,25 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "dual-mode")
     DualModePortalHeadlessTests.Run();
     Environment.Exit(0);
 }
+if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "compaction-ui")
+{
+    Task.Run(TestContextInspectorBehaviorAsync).GetAwaiter().GetResult();
+    TestCompactNowCommandAsync().GetAwaiter().GetResult();
+    TestPendingUsageAndSavingBadgeAsync().GetAwaiter().GetResult();
+    TestCompactionDebounceSurvivesRestart();
+    TestUsageStaysVisibleDuringReplyAndPersistsAsync().GetAwaiter().GetResult();
+    TestContextInspectorScaling(outputPath);
+    Task.Run(TestAutomaticCompressionFailureBudgetBehaviorAsync).GetAwaiter().GetResult();
+    Task.Run(TestSameRevisionNotCompressibleCacheAsync).GetAwaiter().GetResult();
+    Task.Run(TestToolLoopTransactionalCompressionAsync).GetAwaiter().GetResult();
+    Task.Run(TestToolLoopClearsOldToolResultsBeforeCompactingAsync).GetAwaiter().GetResult();
+    Task.Run(TestClearingCannotStarveCompactionAsync).GetAwaiter().GetResult();
+    Task.Run(TestContextOverflowReactiveCompactionAsync).GetAwaiter().GetResult();
+    Task.Run(TestCompactionDebounceAsync).GetAwaiter().GetResult();
+    Task.Run(TestCompressionProgressAlwaysEndsAsync).GetAwaiter().GetResult();
+    ContextCompactionUiImprovementTests.Run();
+    Environment.Exit(0);
+}
 if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "computer-use")
 {
     TestComputerUseToolPolicy();
@@ -402,6 +421,7 @@ TestTokenUsageVisualGate();
 TestCompressionSummaryPermissionBoundary();
 Task.Run(TestContextInspectorBehaviorAsync).GetAwaiter().GetResult();
 TestCompactNowCommandAsync().GetAwaiter().GetResult();
+ContextCompactionUiImprovementTests.Run();
 TestPendingUsageAndSavingBadgeAsync().GetAwaiter().GetResult();
 TestCompactionDebounceSurvivesRestart();
 TestUsageStaysVisibleDuringReplyAndPersistsAsync().GetAwaiter().GetResult();
@@ -2139,7 +2159,9 @@ partial class Program
             || compressedSaved.ForkedAtMessageId != "p0-anchor")
             throw new InvalidOperationException("Compression completion did not immediately persist one atomic snapshot.");
 
-        if (!p0Chat.InternalUndoCompression())
+        var undoTask = p0Chat.InternalUndoCompressionAsync();
+        PumpForCompletion(undoTask, "p0Chat.InternalUndoCompressionAsync");
+        if (!undoTask.Result)
             throw new InvalidOperationException("Persisted compression checkpoint was not undoable.");
         Console.WriteLine("[TRACE] Phase 0 undo applied in memory");
         Dispatcher.UIThread.RunJobs();
@@ -6194,7 +6216,7 @@ partial class Program
             Dispatcher.UIThread.RunJobs();
             expectedWindowSize = window.ClientSize;
             RequirePage<KnowledgeBaseView>("知识库");
-            // 点击落在左侧被虚化遮挡的「供应商模型」入口按钮位置：遮罩必须吸收该点击，既不关闭也不切换页面。
+            // 点击落在左侧被虚化遮挡的「模型供应商」入口按钮位置：遮罩必须吸收该点击，既不关闭也不切换页面。
             var providerLauncher = chatGrid.GetVisualDescendants().OfType<Button>()
                 .Single(button => ReferenceEquals(button.Command, shell.OpenProviderModelsCommand));
             var hiddenLauncherPoint = providerLauncher.TranslatePoint(new Point(providerLauncher.Bounds.Width * 0.25, providerLauncher.Bounds.Height * 0.5), window)!.Value;
@@ -9144,7 +9166,7 @@ partial class Program
             if (store.Items[session.HistoryId].Messages.Any(message => !message.IsCompressed))
                 throw new InvalidOperationException("Compact now must persist the archived state atomically.");
 
-            if (!chat.InternalUndoCompression())
+            if (!await chat.InternalUndoCompressionAsync())
                 throw new InvalidOperationException("The compaction must be undoable.");
             Dispatcher.UIThread.RunJobs();
             if (chat.Messages.Any(message => message.IsCompressed) || chat.ActiveContextSummary != null)
@@ -12786,7 +12808,7 @@ partial class Program
 
         var savedConfig = configService.Load();
         if (savedConfig.AiModels.MainConversation.ReasoningEffort != ReasoningEffort.High)
-            throw new InvalidOperationException("输入框选择的档位必须写进主对话角色的 ReasoningEffort，与供应商模型角色页实时联动。");
+            throw new InvalidOperationException("输入框选择的档位必须写进主对话角色的 ReasoningEffort，与模型供应商角色页实时联动。");
         if (savedConfig.AiModels.ModelMetadataProfiles.Count != 0)
             throw new InvalidOperationException("主对话输入框切换推理强度不得污染模型元数据覆写，以免影响共用同一模型的辅助角色。");
         if (picker.Label != "High" || picker.Choices.Single(choice => choice.IsSelected).Value != ReasoningEffort.High)

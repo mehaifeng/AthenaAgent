@@ -98,7 +98,13 @@ public static class ToolResultClearing
                 {
                     var id = ReadString(call, "Id");
                     var name = ReadString(call, "FunctionName");
-                    if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(name)) names[id] = name;
+                    if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(name)) continue;
+                    if (string.Equals(name, "invoke_tool", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var unwrapped = TryUnwrapInvokeToolName(ReadString(call, "Arguments"));
+                        if (!string.IsNullOrEmpty(unwrapped)) name = unwrapped;
+                    }
+                    names[id] = name;
                 }
             }
             catch (JsonException)
@@ -187,6 +193,23 @@ public static class ToolResultClearing
         => !string.IsNullOrEmpty(message.ToolCallId)
            && toolNames.TryGetValue(message.ToolCallId, out var toolName)
            && ToolRiskClassifier.IsUserInteractionChannel(toolName);
+
+    private static string? TryUnwrapInvokeToolName(string? argumentsJson)
+    {
+        if (string.IsNullOrWhiteSpace(argumentsJson)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(argumentsJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
+            return ReadString(doc.RootElement, "tool")
+                   ?? ReadString(doc.RootElement, "tool_name")
+                   ?? ReadString(doc.RootElement, "name");
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 
     private static string? ReadString(JsonElement element, string name)
     {

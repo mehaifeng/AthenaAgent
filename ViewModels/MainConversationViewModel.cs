@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -289,7 +290,18 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     [NotifyPropertyChangedFor(nameof(CanAcceptAttachments))]
     [NotifyCanExecuteChangedFor(nameof(CompactNowCommand))]
     [NotifyPropertyChangedFor(nameof(IsCompactionRunning))]
+    [NotifyPropertyChangedFor(nameof(ShowComposerCompactionProgress))]
+    [NotifyPropertyChangedFor(nameof(ShowComposerCompressionWarning))]
     private bool _isCompressing;
+
+    /// <summary>
+    /// 手动压缩进行中的实时阶段文案（中性进度条，与 <see cref="CompressionStatusMessage"/> 告警通道严格分离）。
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasManualCompressionProgressMessage))]
+    private string _manualCompressionProgressMessage = string.Empty;
+
+    public bool HasManualCompressionProgressMessage => !string.IsNullOrWhiteSpace(ManualCompressionProgressMessage);
 
     /// <summary>
     /// 压缩未成功/被跳过时的常驻提示。以前只汇进默认关闭的 Context Inspector 警告块，
@@ -297,9 +309,19 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     /// </summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasCompressionStatusMessage))]
+    [NotifyPropertyChangedFor(nameof(ShowComposerCompressionWarning))]
     private string _compressionStatusMessage = string.Empty;
 
     public bool HasCompressionStatusMessage => !string.IsNullOrWhiteSpace(CompressionStatusMessage);
+
+    /// <summary>输入框上方是否显示「手动压缩进行中」中性进度条（检查器已停在「压缩预览」页时不在外部重复展示）。</summary>
+    public bool ShowComposerCompactionProgress => IsCompactionRunning
+        && !(IsContextInspectorOpen && SelectedContextInspectorTab == 2);
+
+    /// <summary>输入框上方是否显示「压缩未成功/已跳过/已取消」告警条（进行中或检查器已停在「压缩预览」页时隐藏）。</summary>
+    public bool ShowComposerCompressionWarning => HasCompressionStatusMessage
+        && !IsCompactionRunning
+        && !(IsContextInspectorOpen && SelectedContextInspectorTab == 2);
 
     /// <summary>压缩刚提交时在用量条旁短暂出现的徽标，回答「刚才那段等待换来了什么」。</summary>
     [ObservableProperty]
@@ -334,9 +356,13 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     private bool _isRawContextView;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowComposerCompactionProgress))]
+    [NotifyPropertyChangedFor(nameof(ShowComposerCompressionWarning))]
     private bool _isContextInspectorOpen;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowComposerCompactionProgress))]
+    [NotifyPropertyChangedFor(nameof(ShowComposerCompressionWarning))]
     private int _selectedContextInspectorTab;
 
     [ObservableProperty]
@@ -411,15 +437,47 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
                 ? _tokenService.TokenInfoText
                 : GetString("Chat.Context.UsagePending", "— (measured on the next request)");
 
+    public string ContextUsageTooltip
+    {
+        get
+        {
+            if (_tokenService?.HasVisibleUsage != true) return ContextTokensInfo;
+            var threshold = Math.Min(_tokenService.CompressionThresholdTokens, _tokenService.MaxTokens);
+            if (threshold <= 0) return ContextTokensInfo;
+            if (!_tokenService.IsRealUsage)
+            {
+                return string.Format(
+                    GetString("Chat.Context.UsagePendingWithThreshold", "{0} · auto-compression threshold {1}"),
+                    ContextTokensInfo,
+                    FormatCompactTokenLabel(threshold));
+            }
+
+            if (_tokenService.CurrentTokens >= threshold)
+            {
+                return string.Format(
+                    GetString("Chat.Context.UsageOverThreshold", "Current context {0} · auto-compression threshold ({1}) reached"),
+                    ContextTokensInfo,
+                    FormatCompactTokenLabel(threshold));
+            }
+
+            var remaining = Math.Max(0, threshold - _tokenService.CurrentTokens);
+            return string.Format(
+                GetString("Chat.Context.UsageRemainingToThreshold", "Current context {0} · {2} remaining before auto-compression ({1})"),
+                ContextTokensInfo,
+                FormatCompactTokenLabel(threshold),
+                FormatCompactTokenLabel(remaining));
+        }
+    }
+
     public ITokenService? TokenService => _tokenService;
 
     public string ContextInspectorModelText => _effectiveContextPolicy == null
         ? GetString("Settings.Context.Unconfigured", "Not configured")
-        : $"{_effectiveContextPolicy.ProviderId} / {_effectiveContextPolicy.ExternalModelId}";
+        : $"{ResolveProviderDisplayName(_effectiveContextPolicy.ProviderId)} / {_effectiveContextPolicy.ExternalModelId}";
 
     public string ContextInspectorMatchText => _effectiveContextPolicy == null
         ? "—"
-        : $"{_effectiveContextPolicy.Metadata.Match.Status} · {_effectiveContextPolicy.Metadata.ContextWindowTokens.Source}";
+        : $"{FormatModelMatchStatus(_effectiveContextPolicy.Metadata.Match.Status)} · {FormatMetadataValueSource(_effectiveContextPolicy.Metadata.ContextWindowTokens.Source)}";
 
     public string ContextInspectorPolicyText => _effectiveContextPolicy == null
         ? "—"
@@ -453,7 +511,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             var role = _configService?.Load().AiModels.ContextCompression;
             return role == null || string.IsNullOrWhiteSpace(role.Model)
                 ? GetString("Settings.Context.Unconfigured", "Not configured")
-                : $"{role.ProviderId} / {role.Model}";
+                : $"{ResolveProviderDisplayName(role.ProviderId)} / {role.Model}";
         }
     }
 
@@ -486,18 +544,205 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         {
             if (_compressionHistory.Count == 0) return string.Empty;
             var checkpoint = _compressionHistory.Peek();
-            return string.Format(
-                GetString(
-                    "ContextInspector.Summary.Details",
-                    "{0} · {1:g} · {2} messages · {3:N0} → {4:N0} tokens · Prompt v{5} · {6}"),
-                checkpoint.Mode,
-                checkpoint.CreatedAt,
-                checkpoint.Batch.Count,
-                checkpoint.PreCompressionTokens,
-                checkpoint.PostCompressionTokens,
-                checkpoint.PromptVersion,
-                checkpoint.CompressionModelFingerprint);
+            var modeText = checkpoint.Mode == CompressionTriggerMode.Manual
+                ? GetString("ContextInspector.Summary.ModeManual", "Manual")
+                : GetString("ContextInspector.Summary.ModeAuto", "Automatic");
+            var localTime = checkpoint.CreatedAt.ToLocalTime();
+            var modelLabel = ResolveCompressionModelLabel(checkpoint.CompressionModelFingerprint);
+
+            if (checkpoint.PostCompressionTokens > 0)
+            {
+                return string.Format(
+                    GetString(
+                        "ContextInspector.Summary.Details",
+                        "{0} · {1:g} · {2} messages · {3:N0} → {4:N0} tokens · {5}"),
+                    modeText,
+                    localTime,
+                    checkpoint.Batch.Count,
+                    checkpoint.PreCompressionTokens,
+                    checkpoint.PostCompressionTokens,
+                    modelLabel);
+            }
+
+            if (checkpoint.PreCompressionTokens > 0)
+            {
+                return checkpoint.SummaryTokens > 0
+                    ? string.Format(
+                        GetString(
+                            "ContextInspector.Summary.DetailsPendingWithBound",
+                            "{0} · {1:g} · {2} messages · {3:N0} → measured on next request (summary ≈{4:N0} tokens) · {5}"),
+                        modeText,
+                        localTime,
+                        checkpoint.Batch.Count,
+                        checkpoint.PreCompressionTokens,
+                        checkpoint.SummaryTokens,
+                        modelLabel)
+                    : string.Format(
+                        GetString(
+                            "ContextInspector.Summary.DetailsPending",
+                            "{0} · {1:g} · {2} messages · {3:N0} → measured on next request · {4}"),
+                        modeText,
+                        localTime,
+                        checkpoint.Batch.Count,
+                        checkpoint.PreCompressionTokens,
+                        modelLabel);
+            }
+
+            return checkpoint.SummaryTokens > 0
+                ? string.Format(
+                    GetString(
+                        "ContextInspector.Summary.DetailsPendingNoPreWithBound",
+                        "{0} · {1:g} · {2} messages · summary ≈{3:N0} tokens (full usage measured on next request) · {4}"),
+                    modeText,
+                    localTime,
+                    checkpoint.Batch.Count,
+                    checkpoint.SummaryTokens,
+                    modelLabel)
+                : string.Format(
+                    GetString(
+                        "ContextInspector.Summary.DetailsPendingNoPre",
+                        "{0} · {1:g} · {2} messages · usage measured on next request · {3}"),
+                    modeText,
+                    localTime,
+                    checkpoint.Batch.Count,
+                    modelLabel);
         }
+    }
+
+    private CompressionAppendix.Parsed _parsedActiveSummary = new(string.Empty, [], [], []);
+    private IReadOnlyList<string> _activeSummaryHardFacts = [];
+    private IReadOnlyList<string> _activeSummaryRecentFiles = [];
+    private IReadOnlyList<SummaryUserRequestItem> _activeSummaryLatestUserRequests = [];
+
+    public string ActiveSummaryProse => _parsedActiveSummary.Prose;
+    public bool HasActiveSummaryProse => !string.IsNullOrWhiteSpace(_parsedActiveSummary.Prose);
+    public IReadOnlyList<string> ActiveSummaryHardFacts => _activeSummaryHardFacts;
+    public bool HasActiveSummaryHardFacts => _activeSummaryHardFacts.Count > 0;
+    public string ActiveSummaryHardFactsTitle => string.Format(
+        GetString("ContextInspector.Summary.HardFactsTitle", "Preserved attachments ({0})"),
+        _activeSummaryHardFacts.Count);
+
+    public IReadOnlyList<string> ActiveSummaryRecentFiles => _activeSummaryRecentFiles;
+    public bool HasActiveSummaryRecentFiles => _activeSummaryRecentFiles.Count > 0;
+    public string ActiveSummaryRecentFilesTitle => string.Format(
+        GetString("ContextInspector.Summary.RecentFilesTitle", "Recent files ({0})"),
+        _activeSummaryRecentFiles.Count);
+
+    public IReadOnlyList<SummaryUserRequestItem> ActiveSummaryLatestUserRequests => _activeSummaryLatestUserRequests;
+    public bool HasActiveSummaryLatestUserRequests => _activeSummaryLatestUserRequests.Count > 0;
+    public string ActiveSummaryLatestUserRequestsTitle => string.Format(
+        GetString("ContextInspector.Summary.LatestRequestsTitle", "Preserved recent user requests ({0})"),
+        _activeSummaryLatestUserRequests.Count);
+
+    public event EventHandler? CompressionBoundaryChanging;
+    public event EventHandler? CompressionBoundaryChanged;
+
+    private string ResolveProviderDisplayName(string? providerId)
+    {
+        if (string.IsNullOrWhiteSpace(providerId))
+            return GetString("Settings.Context.Unconfigured", "Not configured");
+
+        var config = _configService?.Load();
+        var provider = config?.AiModels.Providers.FirstOrDefault(p =>
+            string.Equals(p.Id, providerId, StringComparison.OrdinalIgnoreCase));
+        if (provider != null)
+        {
+            if (!string.IsNullOrWhiteSpace(provider.DisplayName))
+                return provider.DisplayName.Trim();
+            if (!string.IsNullOrWhiteSpace(provider.ProviderPreset)
+                && !string.Equals(provider.ProviderPreset, "Custom", StringComparison.OrdinalIgnoreCase))
+                return provider.ProviderPreset.Trim();
+        }
+        return providerId;
+    }
+
+    private string ResolveCompressionModelLabel(string fingerprint)
+    {
+        if (string.IsNullOrWhiteSpace(fingerprint))
+            return GetString("Settings.Context.Unconfigured", "Not configured");
+
+        var isSha256Hex = fingerprint.Length == 64
+            && fingerprint.All(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'));
+        if (!isSha256Hex)
+            return fingerprint;
+
+        var config = _configService?.Load();
+        if (config != null)
+        {
+            var role = config.AiModels.ContextCompression;
+            var provider = config.AiModels.Providers.FirstOrDefault(p =>
+                string.Equals(p.Id, role.ProviderId, StringComparison.OrdinalIgnoreCase));
+            if (provider != null && !string.IsNullOrWhiteSpace(role.Model))
+            {
+                var baseUrl = provider.BaseUrl ?? string.Empty;
+                foreach (var candidateUrl in new[] { baseUrl, baseUrl.TrimEnd('/') }.Distinct(StringComparer.Ordinal))
+                {
+                    var material = string.Join('\u001f', provider.ProviderPreset, candidateUrl, role.Model);
+                    var currentFp = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(material))).ToLowerInvariant();
+                    if (string.Equals(currentFp, fingerprint, StringComparison.OrdinalIgnoreCase))
+                        return role.Model;
+                }
+            }
+        }
+
+        return $"#{fingerprint[..8]}";
+    }
+
+    private string FormatModelMatchStatus(ModelMatchStatus status) => status switch
+    {
+        ModelMatchStatus.Matched => GetString("ContextInspector.Match.Matched", "Matched model catalog"),
+        ModelMatchStatus.Ambiguous => GetString("ContextInspector.Match.Ambiguous", "Ambiguous catalog match"),
+        ModelMatchStatus.Unmatched => GetString("ContextInspector.Match.Unmatched", "Not in catalog"),
+        ModelMatchStatus.PinnedModelMissing => GetString("ContextInspector.Match.PinnedModelMissing", "Pinned catalog entry missing"),
+        ModelMatchStatus.CustomOnly => GetString("ContextInspector.Match.CustomOnly", "Custom configuration"),
+        _ => status.ToString()
+    };
+
+    private string FormatMetadataValueSource(MetadataValueSource source) => source switch
+    {
+        MetadataValueSource.UserOverride => GetString("ContextInspector.Source.UserOverride", "User override"),
+        MetadataValueSource.ProviderReported => GetString("ContextInspector.Source.ProviderReported", "Provider reported"),
+        MetadataValueSource.PinnedOpenRouter => GetString("ContextInspector.Source.PinnedOpenRouter", "Pinned catalog entry"),
+        MetadataValueSource.AutomaticOpenRouter => GetString("ContextInspector.Source.AutomaticOpenRouter", "Catalog auto-matched"),
+        MetadataValueSource.ApplicationDefault => GetString("ContextInspector.Source.ApplicationDefault", "App default"),
+        _ => source.ToString()
+    };
+
+    private static string FormatCompactTokenLabel(long tokens)
+    {
+        if (tokens >= 1_000_000) return $"{tokens / 1_000_000d:0.#}M";
+        if (tokens >= 1_000) return $"{tokens / 1_000d:0.#}K";
+        return tokens.ToString(CultureInfo.InvariantCulture);
+    }
+
+    private void RebuildActiveSummarySections()
+    {
+        _parsedActiveSummary = CompressionAppendix.Parse(_activeContextSummary);
+        _activeSummaryHardFacts = _parsedActiveSummary.HardFacts
+            .Select(anchor => $"{anchor.Kind}: {anchor.Value}")
+            .ToArray();
+        _activeSummaryRecentFiles = _parsedActiveSummary.RecentFiles.ToArray();
+        _activeSummaryLatestUserRequests = _parsedActiveSummary.UserRequests
+            .Select(req => new SummaryUserRequestItem(
+                req.Text,
+                req.IsTruncated
+                    ? string.Format(
+                        GetString("ContextInspector.Summary.RequestTruncated", "(originally {0:N0} chars; head and tail kept)"),
+                        req.OriginalChars)
+                    : string.Empty))
+            .ToArray();
+
+        OnPropertyChanged(nameof(ActiveSummaryProse));
+        OnPropertyChanged(nameof(HasActiveSummaryProse));
+        OnPropertyChanged(nameof(ActiveSummaryHardFacts));
+        OnPropertyChanged(nameof(HasActiveSummaryHardFacts));
+        OnPropertyChanged(nameof(ActiveSummaryHardFactsTitle));
+        OnPropertyChanged(nameof(ActiveSummaryRecentFiles));
+        OnPropertyChanged(nameof(HasActiveSummaryRecentFiles));
+        OnPropertyChanged(nameof(ActiveSummaryRecentFilesTitle));
+        OnPropertyChanged(nameof(ActiveSummaryLatestUserRequests));
+        OnPropertyChanged(nameof(HasActiveSummaryLatestUserRequests));
+        OnPropertyChanged(nameof(ActiveSummaryLatestUserRequestsTitle));
     }
 
     [ObservableProperty]
@@ -1105,6 +1350,10 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         _promptService = promptService;
         _functionRegistry = functionRegistry;
         _tokenService = tokenService;
+        if (_tokenService is INotifyPropertyChanged tokenNotify)
+        {
+            tokenNotify.PropertyChanged += OnTokenServicePropertyChanged;
+        }
         _localizationService = localizationService;
         if (_localizationService != null)
         {
@@ -1165,7 +1414,24 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(StopButtonTooltip));
         OnPropertyChanged(nameof(SteerButtonTooltip));
         OnPropertyChanged(nameof(ContextTokensInfo));
+        OnPropertyChanged(nameof(ContextUsageTooltip));
+        RefreshCompressionBoundary();
+        RebuildActiveSummarySections();
         RefreshContextInspectorProperties();
+    }
+
+    private void OnTokenServicePropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(ITokenService.TokenInfoText)
+            or nameof(ITokenService.CurrentTokens)
+            or nameof(ITokenService.MaxTokens)
+            or nameof(ITokenService.CompressionThresholdTokens)
+            or nameof(ITokenService.LowerBoundTokens)
+            or nameof(ITokenService.MeasurementKind)
+            or nameof(ITokenService.HasVisibleUsage))
+        {
+            OnPropertyChanged(nameof(ContextUsageTooltip));
+        }
     }
 
     partial void OnCompressionStatusMessageChanged(string value)
@@ -1965,6 +2231,13 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
 
     private void NotifySteerWaitingIfNeeded()
     {
+        if (IsContextMaintenanceRunning)
+        {
+            ComposerCommands.ShowFeedback(
+                GetString("Chat.Queue.SteerWaitingCompaction", "正在整理上下文，你的引导将在整理完成后发给助手。"),
+                isError: false);
+            return;
+        }
         if (!IsWaitingForUserInteraction) return;
         ComposerCommands.ShowFeedback(
             GetString("Chat.Queue.SteerWaitingInteraction", "已标记为立即引导，待你处理完当前确认后就会发给助手。"),
@@ -2378,6 +2651,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
 
     private void RefreshContextInspectorProperties()
     {
+        OnPropertyChanged(nameof(ContextUsageTooltip));
         OnPropertyChanged(nameof(ContextInspectorModelText));
         OnPropertyChanged(nameof(ContextInspectorMatchText));
         OnPropertyChanged(nameof(ContextInspectorPolicyText));
@@ -3741,6 +4015,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
                     MarkContextUsagePending();
                     RefreshContextInspectorProperties();
                     MarkPersistenceStateChanged();
+                    requestContext.Revision = _revision;
                 },
                 onPtcProgress: progress =>
                 {
@@ -4004,6 +4279,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         {
             _tokenService.CompressionPreview = _activeContextSummary ?? string.Empty;
         }
+        RebuildActiveSummarySections();
         OnPropertyChanged(nameof(ActiveContextSummary));
         OnPropertyChanged(nameof(HasActiveContextSummary));
         OnPropertyChanged(nameof(CompressionSummaryDetails));
@@ -4569,7 +4845,10 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     {
         var cts = new CancellationTokenSource();
         Interlocked.Exchange(ref _compactNowCts, cts)?.Cancel();
+        ManualCompressionProgressMessage = GetString("Chat.Context.CompressingDefault", "Condensing context…");
         OnPropertyChanged(nameof(IsCompactionRunning));
+        OnPropertyChanged(nameof(ShowComposerCompactionProgress));
+        OnPropertyChanged(nameof(ShowComposerCompressionWarning));
         try
         {
             await InternalCompressContextAsync(focusText ?? string.Empty, cts.Token);
@@ -4584,7 +4863,10 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         {
             _ = Interlocked.CompareExchange(ref _compactNowCts, null, cts);
             cts.Dispose();
+            ManualCompressionProgressMessage = string.Empty;
             OnPropertyChanged(nameof(IsCompactionRunning));
+            OnPropertyChanged(nameof(ShowComposerCompactionProgress));
+            OnPropertyChanged(nameof(ShowComposerCompressionWarning));
             RefreshContextInspectorProperties();
             InvalidateCompressionPreview();
         }
@@ -4601,13 +4883,13 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         switch (progress.Phase)
         {
             case CompressionProgressPhase.Mapping:
-                CompressionStatusMessage = string.Format(
+                ManualCompressionProgressMessage = string.Format(
                     GetString("Chat.Context.Compressing", "Condensing context · part {0}/{1}"),
                     progress.Index,
                     progress.Total);
                 break;
             case CompressionProgressPhase.Reducing:
-                CompressionStatusMessage = string.Format(
+                ManualCompressionProgressMessage = string.Format(
                     GetString("Chat.Context.Reducing", "Merging summaries · layer {0}"),
                     progress.Depth);
                 break;
@@ -4615,14 +4897,18 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>
-    /// 规划失败的说法。「没有可压缩的历史」单独成句——它不是故障，而旧版本在这里吐出的
-    /// 「压缩比 / 收益不足」之类的借口，正是用户在 27 万 token 的会话里每轮都看到的那条。
+    /// 规划失败的说法。「没有可压缩的历史」与「对话较短暂无需压缩」单独成句——它们不是故障，
+    /// 避免在短对话里白耗模型费用后再弹技术报错。
     /// </summary>
     private string FormatPlanFailure(string reason)
-        => string.Equals(reason, CompressionPlanner.NoHistoryReason, StringComparison.Ordinal)
-            ? GetString("ContextInspector.Preview.NothingToCompress", "There is no history to compress.")
-            : FormatCompressionFailure(
-                "ContextInspector.Preview.PlanUnavailable", "No compression plan could be built: {0}", reason);
+    {
+        if (string.Equals(reason, CompressionPlanner.NoHistoryReason, StringComparison.Ordinal))
+            return GetString("ContextInspector.Preview.NothingToCompress", "There is no history to compress.");
+        if (string.Equals(reason, CompressionPlanner.HistoryTooShortReason, StringComparison.Ordinal))
+            return GetString("ContextInspector.Preview.TooShort", "This conversation is still short and does not need compression yet.");
+        return FormatCompressionFailure(
+            "ContextInspector.Preview.PlanUnavailable", "No compression plan could be built: {0}", reason);
+    }
 
     /// <summary>概览页：已被清理的旧工具结果有几条、请求里因此少了多少字符；没有清理过则为空。</summary>
     public string ClearedToolResultsText
@@ -4805,6 +5091,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         {
             if (message.IsCompressed && message.IsBubbleVisible) boundary = message;
         }
+        var changed = Messages.Any(message => message.IsCompressionBoundary != ReferenceEquals(message, boundary));
+        if (changed) CompressionBoundaryChanging?.Invoke(this, EventArgs.Empty);
         foreach (var message in Messages)
         {
             message.IsCompressionBoundary = ReferenceEquals(message, boundary);
@@ -4813,18 +5101,41 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         if (boundary == null)
         {
             CompressionBoundaryText = string.Empty;
+            if (changed) CompressionBoundaryChanged?.Invoke(this, EventArgs.Empty);
             return;
         }
 
-        var archived = Messages.Count(message => message.IsCompressed);
-        CompressionBoundaryText = _compressionHistory.Count > 0
-            ? string.Format(
-                GetString("Chat.Context.BoundaryAt", "Context compressed · {0} messages → summary · {1:t}"),
-                archived,
-                _compressionHistory.Peek().CreatedAt.ToLocalTime())
-            : string.Format(
-                GetString("Chat.Context.Boundary", "Context compressed · {0} messages → summary"),
-                archived);
+        var visibleArchived = Messages.Count(message => message.IsCompressed && message.IsBubbleVisible);
+        var displayCount = visibleArchived > 0 ? visibleArchived : Messages.Count(message => message.IsCompressed);
+        var archivedTools = Messages.Count(message => message.IsCompressed && string.Equals(message.Role, "tool", StringComparison.Ordinal));
+        var hasTimestamp = _compressionHistory.Count > 0;
+        var localTime = hasTimestamp ? _compressionHistory.Peek().CreatedAt.ToLocalTime() : default;
+
+        if (archivedTools > 0)
+        {
+            CompressionBoundaryText = hasTimestamp
+                ? string.Format(
+                    GetString("Chat.Context.BoundaryWithToolsAt", "Context compressed · {0} messages ({1} tool calls) → summary · {2:t}"),
+                    displayCount,
+                    archivedTools,
+                    localTime)
+                : string.Format(
+                    GetString("Chat.Context.BoundaryWithTools", "Context compressed · {0} messages ({1} tool calls) → summary"),
+                    displayCount,
+                    archivedTools);
+        }
+        else
+        {
+            CompressionBoundaryText = hasTimestamp
+                ? string.Format(
+                    GetString("Chat.Context.BoundaryAt", "Context compressed · {0} messages → summary · {1:t}"),
+                    displayCount,
+                    localTime)
+                : string.Format(
+                    GetString("Chat.Context.Boundary", "Context compressed · {0} messages → summary"),
+                    displayCount);
+        }
+        if (changed) CompressionBoundaryChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private async Task<CompressionCommitResult> CommitAutomaticCompressionAsync(
@@ -4844,17 +5155,21 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         {
             if (!IsCurrentConversationEpoch(epoch)
                 || transition.ConversationId != _conversationId
-                || transition.BaseRevision != _revision
+                || transition.BaseRevision > _revision
                 || !string.Equals(requestContentIdentityAtStart, _requestContentIdentity, StringComparison.Ordinal)
                 || !string.Equals(transition.SummaryBefore, _activeContextSummary, StringComparison.Ordinal))
                 return;
+            // 自动压缩耗时期间若同回合尾部追加了 Steer 插话或 Layer-1 清理导致 _revision 前进，
+            // 只要本次计划选中的历史消息 ID 仍全部完整未压缩且摘要基线与请求身份未变，
+            // 就基于当前最新 _revision 按消息 ID 精确提交，避免白白作废已生成的摘要；新追加的消息继续留在边界之后。
             var activeIds = Messages
                 .Where(message => !message.IsCompressed)
                 .Select(message => message.Id)
                 .ToHashSet(StringComparer.Ordinal);
-            if (transition.MessageIds.Any(id => !activeIds.Contains(id))) return;
+            if (transition.MessageIds.Count == 0 || transition.MessageIds.Any(id => !activeIds.Contains(id))) return;
             liveTransition = transition with
             {
+                BaseRevision = _revision,
                 BaseContextFingerprint = ComputeCompressionContextFingerprint()
             };
         });
@@ -5038,12 +5353,6 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
 
         return ApplyLegacyUndoInMemory();
     }
-
-    /// <summary>Compatibility wrapper for isolated legacy tests; production commands use the async transaction.</summary>
-    public bool InternalUndoCompression()
-        => _compressionCommitter == null
-            ? ApplyLegacyUndoInMemory()
-            : InternalUndoCompressionAsync().GetAwaiter().GetResult();
 
     private bool ApplyLegacyUndoInMemory()
     {
@@ -6183,6 +6492,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
 
         if (_localizationService != null)
             _localizationService.LanguageChanged -= OnLanguageChanged;
+        if (_tokenService is INotifyPropertyChanged tokenNotify)
+            tokenNotify.PropertyChanged -= OnTokenServicePropertyChanged;
         if (_configService != null)
             _configService.ConfigChanged -= OnConfigChanged;
         if (_executionTimelines != null)
@@ -6228,4 +6539,10 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             Messages.SelectMany(message => message.Attachments)
                 .Concat(PendingAttachments));
     }
+}
+
+/// <summary>上下文检查器「当前摘要」页展示的保留用户原话条目（隐藏内部协议长度前缀）。</summary>
+public sealed record SummaryUserRequestItem(string Text, string TruncatedNote)
+{
+    public bool HasTruncatedNote => !string.IsNullOrEmpty(TruncatedNote);
 }

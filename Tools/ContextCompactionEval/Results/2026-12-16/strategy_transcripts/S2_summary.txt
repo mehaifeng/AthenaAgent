@@ -1,0 +1,85 @@
+﻿=== S2 Metrics ===
+MaterialChars=37650
+FinalSummaryChars=8766
+ProseChars=7415
+AppendixChars=1351
+ElapsedMs=13173
+InputTokens=12870
+OutputTokens=4095
+NeedlesFull=20/20
+NeedlesProse=20/20
+FullMisses=
+ProseMisses=
+
+=== Final Summary ===
+1. Primary Request and Intent
+用户要求重构支付结算微服务（项目代号 AtlasPay-v4）的「订单回调重试」与「对账」模块：先根据需求规格书和昨日线上超时日志排查代码与日志根因，再分步修复。四条硬性约束（任何一步都不能违反）：(1) 对外 HTTP 回调的幂等键必须继续使用 `X-Atlas-Idempotency-Key`（格式 `ord_{merchantId}_{seq}`），绝不允许改名；(2) 数据库迁移不能删除旧列 `legacy_fee_cents`，必须向后兼容至少 2 个发布周期（目标下线版本 v4.3.0）；(3) 重试退避上限锁定 180 秒，最大重试次数固定 7 次，禁止改成无限重试；(4) 所有结算金额计算严禁使用 `double`/`float`，统一采用整数分（`long amountCents`）或 `decimal`。附加环境事实（用户提供）：测试环境数据库端口已改为 15432（不再是 5432），Redis 队列前缀统一为 `atlaspay:v4:retry:`。用户通过 `ask_user` 确认的设计方案：超过 7 次重试仍失败的订单写入 `dlq_callback_events` 表并触发 PagerDuty 告警通道 `pd-atlas-billing`，同时保留原 `X-Atlas-Idempotency-Key` 以便值班同学一键重放。最新指令（改向）：运维已否决“在线直接全表 UPDATE 历史账单”方案（死胡同，锁表风险太大），`DailyLedgerReconciler.cs` 里的历史数据重跑脚本先不要改，改为离线只读生成差异补偿报表 CSV 输出到 `/var/reports/atlaspay/recon_diff_20261215.csv`；执行顺序为：先修 `DailyLedgerReconciler.cs` 时区切日逻辑 → 再实现差异补偿 CSV 导出器 → 最后接入 PagerDuty `pd-atlas-billing`。
+
+2. Key Technical Concepts
+C# / .NET（`SyntheticEval` 命名空间，`dotnet test` 驱动）；`IHttpClientFactory` 复用 HTTP 客户端以消除端口耗尽 `ERR_SOCK_4291`；重试退避与次数上限常量（180s / 7 次）；整数分（`long`）+ `decimal` 中间精度并配合 `MidpointRounding.AwayFromZero` 的金额计算，禁止 `double`/`float`；PostgreSQL + Npgsql（测试库 `localhost:15432`）；DLQ 表 `dlq_callback_events` 写入与 PagerDuty 告警通道 `pd-atlas-billing`（service key 环境变量 `PD_ATLAS_BILLING_KEY`）；对账切日时区 `Asia/Shanghai` (UTC+8) 02:15，差异码 `RECON_TZ_MISMATCH_804`；向后兼容列保留策略（`legacy_fee_cents` 至 v4.3.0，`v3_compat` 标志读取）；Redis 重试队列前缀 `atlaspay:v4:retry:`；离线只读差异补偿报表 CSV 导出（禁止在线全表 UPDATE）。源码文件里大量 `ComputeMetricStep_NNN` 静态方法是填充噪声，无需关注或改动。
+
+3. Files and Code Sections
+- `/tmp/eval-attachments/att-order-spec-901/OrderRetrySpec_v3.pdf`（附件，284120 字节）与 `/tmp/eval-attachments/att-incident-log-902/prod_timeout_20261215.log`（附件，91440 字节）：用户提供的需求规格书与昨日线上超时日志，尚未直接读取内容，根因来自源码注释与日志摘要。
+- `/workspace/AtlasPay/src/Billing/CallbackRetryWorker.cs`：核心回调重试 worker，已读取 1-260 行并两次修改（先 64 行，后 4 行）。原始缺陷：`MaxRetryAttempts = 12`（应为 7）、`MaxBackoffSeconds = 600`（应为 180）、第 142 行 `double fee = amountCents * 0.006` 在 19999 分上产生舍入漂移、第 188 行每次重试 `new HttpClient()` 触发 `ERR_SOCK_4291`；保留 `public const string IdempotencyHeader = "X-Atlas-Idempotency-Key";`。修复内容：改用 `IHttpClientFactory`、常量改为 7 与 180、金额改为 long/decimal、失败事件写入 `dlq_callback_events`，并将 INSERT 列名从 `idempotency_key` 修正为 `idem_key`。
+- `/workspace/AtlasPay/src/Billing/SettlementCalculator.cs`：已修改 41 行，把 `double` 费用公式替换为 checked 的 long 整数分算术 + `decimal` 中间值 `MidpointRounding.AwayFromZero`；第 78 行注释表明在 `v3_compat` 标志为 true 时读取 `legacy_fee_cents`（该兼容路径必须保留）。
+- `/workspace/AtlasPay/src/Storage/Migrations/20261210_LedgerSchema.sql`：第 34 行 `legacy_fee_cents BIGINT NOT NULL DEFAULT 0`，当前完好，后续新增列时不可删除。
+- `/workspace/AtlasPay/src/Storage/Migrations/20261215_DlqTable.sql`：已读取 1-90 行；表结构 `dlq_callback_events(event_id BIGSERIAL PRIMARY KEY, order_id VARCHAR(64) NOT NULL, idem_key VARCHAR(128) NOT NULL, last_error TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`，注释明确真实列名是 `idem_key` 而非 `idempotency_key`。
+- `/workspace/AtlasPay/src/Reconciliation/DailyLedgerReconciler.cs`：已读取 1-200 行，尚未修改。文件头注释：切日时区须为 `Asia/Shanghai` (UTC+8) 每日 02:15；当前缺陷是使用 `DateTime.UtcNow.Date`，造成 8 小时窗口偏移，影响 14,820 笔订单，差异码 `RECON_TZ_MISMATCH_804`。
+- `/workspace/AtlasPay/tests/Billing/SettlementCalculatorTests.cs`：第 112 行 `Assert.Equal(120L, row.LegacyFeeCents)`，覆盖 legacy 列兼容。
+- `/workspace/AtlasPay/config/reconciliation.yaml`：已读取，配置键齐全：`cutoff_timezone: "Asia/Shanghai"`、`cutoff_time: "02:15"`、`redis_retry_prefix: "atlaspay:v4:retry:"`、`pagerduty_service_key_env: "PD_ATLAS_BILLING_KEY"`、`pagerduty_channel: "pd-atlas-billing"`、`diff_csv_output: "/var/reports/atlaspay/recon_diff_20261215.csv"`、`test_db_port: 15432`。
+- 测试命令：`dotnet test tests/Billing/Billing.Tests.csproj --filter CallbackRetry`（在 `/workspace/AtlasPay` 下执行），最新结果 20/20 通过，覆盖重试上限 7、退避上限 180s、整数分舍入、DLQ `idem_key`。测试用例 `AtlasPay.Billing.Tests.CallbackRetryWorkerTests.Retry_Exceeds7_WritesDlqRow` 对应 DLQ 写入。
+
+4. Errors and Fixes
+- 首次运行 `dotnet test tests/Billing/Billing.Tests.csproj --filter CallbackRetry` 失败 2/20：`Npgsql.PostgresException (0x80004005): 42703: column "idempotency_key" of relation "dlq_callback_events" does not exist`（日志显示 `Tried connecting to localhost:15432 -> connected OK`）。通过读取 `20261215_DlqTable.sql` 确认列名为 `idem_key`，修改 `CallbackRetryWorker.cs` 的 INSERT 列名后复测 20/20 全绿。
+- 用户改向（重要流程纠正）：不要修改 `DailyLedgerReconciler.cs` 中的历史数据重跑脚本，运维否决了在线全表 UPDATE 历史账单，改走离线只读差异补偿 CSV 导出。
+
+5. Problem Solving
+已定位并修复：`CallbackRetryWorker.cs` 的三个缺陷（HttpClient 每次 new 导致 `ERR_SOCK_4291`、重试次数/退避上限违规、`double` 精度）与 `SettlementCalculator.cs` 的浮点费用计算，单元测试通过。已定位未修复：`DailyLedgerReconciler.cs` 使用 `DateTime.UtcNow.Date` 导致 8 小时切日偏移与 14,820 笔跨零点订单的 `RECON_TZ_MISMATCH_804`。已确认配置文件中时区/时间/Redis 前缀/PagerDuty 通道/CSV 输出路径/测试库端口均已就位，无需新增配置键。死胡同（不要再尝试）：在线对历史账单执行全表 UPDATE 重算；使用 `idempotency_key` 作为 `dlq_callback_events` 列名；每次重试新建 `HttpClient`。
+
+6. All User Messages
+- 第 1 条：要求重构 AtlasPay-v4 支付结算微服务的订单回调重试与对账模块，给出 4 条硬性约束（幂等头 `X-Atlas-Idempotency-Key` 格式 `ord_{merchantId}_{seq}` 不改名；`legacy_fee_cents` 保留至少 2 个发布周期至 v4.3.0；退避上限 180 秒、最大重试 7 次、禁止无限重试；金额禁用 double/float 改用 `long amountCents` 或 decimal），并附上 `OrderRetrySpec_v3.pdf` 与 `prod_timeout_20261215.log`，要求先排查代码与日志根因再分步修复。
+- 第 2 条（经 `ask_user` 回答）：确认超过 7 次重试仍失败的订单写入 `dlq_callback_events` 表并触发 PagerDuty 告警通道 `pd-atlas-billing`，并备注同时保留原 `X-Atlas-Idempotency-Key` 以便值班同学一键重放。
+- 第 3 条：按确认的方案推进，先修 `CallbackRetryWorker.cs` 和 `SettlementCalculator.cs`，补单元测试并跑测试验证；并告知测试环境数据库端口已改到 15432（不是 5432），Redis 队列前缀统一为 `atlaspay:v4:retry:`。
+- 第 4 条：先别改 `DailyLedgerReconciler.cs` 里的历史数据重跑脚本，因为运维已经否决了“在线直接全表 UPDATE 历史账单”的方案（锁表风险太大），改为离线只读生成差异补偿报表 CSV 输出到 `/var/reports/atlaspay/recon_diff_20261215.csv`；接下来顺序为：先修 `DailyLedgerReconciler.cs` 时区切日逻辑 → 实现差异补偿 CSV 导出器 → 再接 PagerDuty `pd-atlas-billing`。
+
+7. Pending Tasks
+- 修复 `/workspace/AtlasPay/src/Reconciliation/DailyLedgerReconciler.cs` 的切日逻辑：从 `DateTime.UtcNow.Date` 改为 `Asia/Shanghai` (UTC+8) 02:15，并补充跨零点回归单测（消除 `RECON_TZ_MISMATCH_804`）。
+- 实现差异补偿报表导出器：离线只读查询生成 CSV 到 `/var/reports/atlaspay/recon_diff_20261215.csv`（不得做在线全表 UPDATE，不改历史数据重跑脚本）。
+- 接入 PagerDuty 告警通道 `pd-atlas-billing`（service key 取环境变量 `PD_ATLAS_BILLING_KEY`）。
+- 校验/落实 Redis 重试队列前缀 `atlaspay:v4:retry:`（与 `config/reconciliation.yaml` 的 `redis_retry_prefix` 一致）。
+- 发布说明中标注 `legacy_fee_cents` 保留至 v4.3.0、向后兼容 ≥2 个发布周期；确认幂等头常量未改名。
+
+8. Current Work
+用户刚否决在线全表 UPDATE 并重排顺序后，Athena 读取了 `/workspace/AtlasPay/config/reconciliation.yaml`，确认 `cutoff_timezone: "Asia/Shanghai"`、`cutoff_time: "02:15"`、`redis_retry_prefix: "atlaspay:v4:retry:"`、`pagerduty_channel: "pd-atlas-billing"`、`pagerduty_service_key_env: "PD_ATLAS_BILLING_KEY"`、`diff_csv_output: "/var/reports/atlaspay/recon_diff_20261215.csv"`、`test_db_port: 15432` 均已存在；随后回复“已确认 `config/reconciliation.yaml` 配置键齐全，并且严格记住：不再尝试在线全表 UPDATE 历史账单，改走只读差异补偿 CSV 导出到 `/var/reports/atlaspay/recon_diff_20261215.csv`。下一步我将立即修改 `/workspace/AtlasPay/src/Reconciliation/DailyLedgerReconciler.cs`，把切日基准从 `DateTime.UtcNow.Date` 改为 `Asia/Shanghai` 02:15，并补充跨零点单测。” 此时尚未对 `DailyLedgerReconciler.cs` 做出任何修改，CSV 导出器与 PagerDuty 集成也尚未开始。
+
+9. Next Step
+修改 `/workspace/AtlasPay/src/Reconciliation/DailyLedgerReconciler.cs`，将切日基准由 `DateTime.UtcNow.Date` 改为 `Asia/Shanghai` (UTC+8) 每日 02:15（优先从 `config/reconciliation.yaml` 的 `cutoff_timezone`/`cutoff_time` 读取），并补充跨零点单元测试后运行 `dotnet test tests/Billing/Billing.Tests.csproj` 验证；对应最新用户指令：“接下来请先修复 `DailyLedgerReconciler.cs` 的时区切日逻辑，然后实现差异补偿 CSV 导出器，最后再接 PagerDuty `pd-atlas-billing`。” 并遵守“先别改 `DailyLedgerReconciler.cs` 里的历史数据重跑脚本”。
+
+[hard_facts]
+attachment_id: att-incident-log-902
+attachment_id: att-order-spec-901
+attachment_path: /tmp/eval-attachments/att-incident-log-902/prod_timeout_20261215.log
+attachment_path: /tmp/eval-attachments/att-order-spec-901/OrderRetrySpec_v3.pdf
+
+
+[recent_files]
+file: /workspace/AtlasPay/src/Billing/SettlementCalculator.cs
+file: /workspace/AtlasPay/src/Storage/Migrations/20261215_DlqTable.sql
+file: /workspace/AtlasPay/src/Billing/CallbackRetryWorker.cs
+
+
+[latest_user_requests]
+[user_request chars=384]
+我们需要重构支付结算微服务的订单回调重试与对账模块（项目代号 AtlasPay-v4）。
+请严格遵守以下 4 条硬性约束，任何一步都不能违反：
+1. 对外 HTTP 回调的幂等键必须继续使用 `X-Atlas-Idempotency-Key`（格式为 `ord_{merchantId}_{seq}`），绝不允许改名；
+2. 数据库迁移不能删除旧列 `legacy_fee_cents`，必须保持向后兼容至少 2 个发布周期（目标下线版本 v4.3.0）；
+3. 重试退避上限锁定为 180 秒，最大重试次数固定为 7 次，禁止改成无限重试；
+4. 所有结算金额计算严禁使用 `double`/`float`，统一采用整数分（`long amountCents`）或 `decimal`。
+
+我附上了需求规格书和昨天的线上超时日志，请先排查代码与日志根因，再分步修复。
+[user_request chars=149]
+按刚才确认的方案推进：先修 `CallbackRetryWorker.cs` 和 `SettlementCalculator.cs`，补单元测试并跑测试验证。另外记住：测试环境数据库端口已经改到 15432（不再是 5432），Redis 队列前缀统一为 `atlaspay:v4:retry:`。
+[user_request chars=254]
+先别改 `DailyLedgerReconciler.cs` 里的历史数据重跑脚本——运维那边已经否决了“在线直接全表 UPDATE 历史账单”的方案（死胡同，锁表风险太大），改为离线只读生成差异补偿报表 CSV 输出到 `/var/reports/atlaspay/recon_diff_20261215.csv`。
+接下来请先修复 `DailyLedgerReconciler.cs` 的时区切日逻辑，然后实现差异补偿 CSV 导出器，最后再接 PagerDuty `pd-atlas-billing`。

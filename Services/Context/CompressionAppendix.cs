@@ -259,14 +259,56 @@ public static class CompressionAppendix
                 using (parsed)
                 {
                     if (parsed.RootElement.ValueKind != JsonValueKind.Object) continue;
-                    foreach (var property in parsed.RootElement.EnumerateObject())
-                    {
-                        if (!PathArgumentKeys.Contains(property.Name)
-                            || property.Value.ValueKind != JsonValueKind.String)
-                            continue;
-                        var value = property.Value.GetString()?.Trim();
-                        if (IsPlausiblePath(value)) yield return value!;
-                    }
+                    foreach (var path in ExtractPathsFromObject(parsed.RootElement, depth: 0))
+                        yield return path;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 提取 JSON 对象里的文件路径；对统一工具目录的 <c>invoke_tool</c>（嵌套 <c>arguments</c> 对象或 JSON 字符串）
+    /// 透明解包一层，避免延迟工具读写的文件路径从 <c>[recent_files]</c> 附录中漏掉。
+    /// </summary>
+    private static IEnumerable<string> ExtractPathsFromObject(JsonElement obj, int depth)
+    {
+        foreach (var property in obj.EnumerateObject())
+        {
+            if (PathArgumentKeys.Contains(property.Name)
+                && property.Value.ValueKind == JsonValueKind.String)
+            {
+                var value = property.Value.GetString()?.Trim();
+                if (IsPlausiblePath(value)) yield return value!;
+                continue;
+            }
+
+            if (depth > 0 || !string.Equals(property.Name, "arguments", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (property.Value.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var nested in ExtractPathsFromObject(property.Value, depth + 1))
+                    yield return nested;
+            }
+            else if (property.Value.ValueKind == JsonValueKind.String)
+            {
+                var rawNested = property.Value.GetString();
+                if (string.IsNullOrWhiteSpace(rawNested)) continue;
+                JsonDocument? nestedDoc = null;
+                try
+                {
+                    nestedDoc = JsonDocument.Parse(rawNested);
+                }
+                catch (JsonException)
+                {
+                    // 内嵌参数非合法 JSON 时安全忽略，不影响外层压缩。
+                }
+                if (nestedDoc == null) continue;
+                using (nestedDoc)
+                {
+                    if (nestedDoc.RootElement.ValueKind != JsonValueKind.Object) continue;
+                    foreach (var nested in ExtractPathsFromObject(nestedDoc.RootElement, depth + 1))
+                        yield return nested;
                 }
             }
         }

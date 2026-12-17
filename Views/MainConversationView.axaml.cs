@@ -5,6 +5,7 @@ using Athena.UI.ViewModels;
 using Athena.UI.ViewModels.GameMode;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
@@ -618,6 +619,8 @@ public partial class MainConversationView : UserControl
             _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
             _viewModel.InputFocusRequested -= OnInputFocusRequested;
             _viewModel.InputEditRequested -= OnInputEditRequested;
+            _viewModel.CompressionBoundaryChanging -= OnCompressionBoundaryChanging;
+            _viewModel.CompressionBoundaryChanged -= OnCompressionBoundaryChanged;
         }
         if (_subAgentsCollection != null)
         {
@@ -633,6 +636,8 @@ public partial class MainConversationView : UserControl
             viewModel.PropertyChanged += OnViewModelPropertyChanged;
             viewModel.InputFocusRequested += OnInputFocusRequested;
             viewModel.InputEditRequested += OnInputEditRequested;
+            viewModel.CompressionBoundaryChanging += OnCompressionBoundaryChanging;
+            viewModel.CompressionBoundaryChanged += OnCompressionBoundaryChanged;
 
             _subAgentsCollection = viewModel.Orchestrator?.ActiveAgents;
             if (_subAgentsCollection != null)
@@ -693,12 +698,134 @@ public partial class MainConversationView : UserControl
         }
     }
 
+    private bool _suppressRawContextBringIntoView;
+    private Control? _boundaryScrollAnchor;
+    private double _boundaryScrollAnchorBeforeY;
+
     private void EnsureContextInspector()
     {
         if (_viewModel?.IsContextInspectorOpen != true) return;
         var drawer = this.FindControl<Border>("ContextInspectorDrawer");
         if (drawer is { Child: null } && drawer.Resources["ContextInspectorBody"] is IDataTemplate body)
-            drawer.Child = body.Build(_viewModel);
+        {
+            var content = body.Build(_viewModel);
+            if (content != null)
+            {
+                content.AddHandler(Control.RequestBringIntoViewEvent, OnRawContextRequestBringIntoView, RoutingStrategies.Bubble);
+            }
+            drawer.Child = content;
+        }
+    }
+
+    private void OnRawContextRequestBringIntoView(object? sender, RequestBringIntoViewEventArgs e)
+    {
+        if (_suppressRawContextBringIntoView)
+        {
+            e.Handled = true;
+        }
+    }
+
+    private void OnRawContextEntryToggled(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not ToggleButton toggle) return;
+        var scrollViewer = toggle.FindAncestorOfType<ScrollViewer>();
+        if (scrollViewer == null) return;
+
+        var beforeTop = toggle.TranslatePoint(default, scrollViewer)?.Y;
+        var beforeOffsetY = scrollViewer.Offset.Y;
+        var isExpanding = toggle.IsChecked == true;
+        _suppressRawContextBringIntoView = true;
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            try
+            {
+                if (beforeTop is double expectedY
+                    && toggle.TranslatePoint(default, scrollViewer) is Point afterPoint)
+                {
+                    var drift = afterPoint.Y - expectedY;
+                    if (Math.Abs(drift) > 0.5)
+                    {
+                        var maxY = Math.Max(0, scrollViewer.Extent.Height - scrollViewer.Viewport.Height);
+                        var correctedY = Math.Clamp(scrollViewer.Offset.Y + drift, 0, maxY);
+                        scrollViewer.Offset = new Avalonia.Vector(scrollViewer.Offset.X, correctedY);
+                    }
+                    else if (isExpanding)
+                    {
+                        // 若被展开条目靠近视口最底边，温和下滚少量像素让展开正文首段立刻露出来，同时确保标题行留在视口内。
+                        var headerBottom = afterPoint.Y + toggle.Bounds.Height;
+                        var spaceBelow = scrollViewer.Viewport.Height - headerBottom;
+                        const double minPreviewBelow = 64;
+                        if (spaceBelow < minPreviewBelow && afterPoint.Y > 12)
+                        {
+                            var maxSafeNudge = Math.Max(0, afterPoint.Y - 12);
+                            var nudge = Math.Min(minPreviewBelow - spaceBelow, maxSafeNudge);
+                            if (nudge > 1)
+                            {
+                                var maxY = Math.Max(0, scrollViewer.Extent.Height - scrollViewer.Viewport.Height);
+                                scrollViewer.Offset = new Avalonia.Vector(
+                                    scrollViewer.Offset.X,
+                                    Math.Clamp(scrollViewer.Offset.Y + nudge, 0, maxY));
+                            }
+                        }
+                    }
+                }
+                else if (isExpanding && scrollViewer.Offset.Y < beforeOffsetY - 1)
+                {
+                    var maxY = Math.Max(0, scrollViewer.Extent.Height - scrollViewer.Viewport.Height);
+                    scrollViewer.Offset = new Avalonia.Vector(scrollViewer.Offset.X, Math.Clamp(beforeOffsetY, 0, maxY));
+                }
+            }
+            finally
+            {
+                _suppressRawContextBringIntoView = false;
+            }
+        }, DispatcherPriority.Render);
+    }
+
+    private void OnCompressionBoundaryChanging(object? sender, EventArgs e)
+    {
+        _boundaryScrollAnchor = null;
+        var itemsControl = this.FindControl<ItemsControl>("MessagesItemsControl");
+        if (!_isUserScrolling || _chatScrollViewer == null || itemsControl == null) return;
+
+        foreach (var child in itemsControl.GetVisualDescendants())
+        {
+            if (child is Grid grid && grid.Classes.Contains("message-row") && grid.IsVisible)
+            {
+                var pt = grid.TranslatePoint(default, _chatScrollViewer);
+                if (pt is Point p && p.Y + grid.Bounds.Height > 4)
+                {
+                    _boundaryScrollAnchor = grid;
+                    _boundaryScrollAnchorBeforeY = p.Y;
+                    break;
+                }
+            }
+        }
+    }
+
+    private void OnCompressionBoundaryChanged(object? sender, EventArgs e)
+    {
+        var anchor = _boundaryScrollAnchor;
+        var beforeY = _boundaryScrollAnchorBeforeY;
+        _boundaryScrollAnchor = null;
+        if (anchor == null || !_isUserScrolling || _chatScrollViewer == null) return;
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_isUserScrolling || _chatScrollViewer == null || !anchor.IsAttachedToVisualTree()) return;
+            var afterPoint = anchor.TranslatePoint(default, _chatScrollViewer);
+            if (afterPoint is not Point p) return;
+            var drift = p.Y - beforeY;
+            if (Math.Abs(drift) > 0.5)
+            {
+                var maxY = Math.Max(0, _chatScrollViewer.Extent.Height - _chatScrollViewer.Viewport.Height);
+                _chatScrollViewer.Offset = new Avalonia.Vector(
+                    _chatScrollViewer.Offset.X,
+                    Math.Clamp(_chatScrollViewer.Offset.Y + drift, 0, maxY));
+                _lastScrollOffset = _chatScrollViewer.Offset.Y;
+            }
+        }, DispatcherPriority.Render);
     }
 
     private void UpdateOwlVillage()
@@ -1033,8 +1160,8 @@ public partial class MainConversationView : UserControl
         var currentOffset = _chatScrollViewer.Offset.Y;
         var maxOffset = _chatScrollViewer.Extent.Height - _chatScrollViewer.Viewport.Height;
         if (currentOffset >= maxOffset - 1) _isUserScrolling = false;
-        else if (!_isUserScrolling && e.ExtentDelta.Y != 0) ScrollToBottom();
         else if (currentOffset < _lastScrollOffset - 5) _isUserScrolling = true;
+        else if (!_isUserScrolling && e.ExtentDelta.Y != 0) ScrollToBottom();
         _lastScrollOffset = currentOffset;
     }
 

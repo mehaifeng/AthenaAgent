@@ -21,6 +21,12 @@ public sealed class CompressionPlanner : ICompressionPlanner
     /// <summary>压缩集为空时的原因。调用方据此给出「没有可压缩的历史」而不是一句故障报告。</summary>
     public const string NoHistoryReason = "There is no history to compress.";
 
+    /// <summary>手动首次压缩时历史过短的原因：9 段模板与用户原话附录底噪大于原文，前置零费用拒绝避免先花钱再验收失败。</summary>
+    public const string HistoryTooShortReason = "Conversation history is too short to need compression.";
+
+    /// <summary>手动首次压缩（无旧摘要）的最小材料字符门槛。</summary>
+    public const int MinManualMaterialCharsWithoutSummary = 1_800;
+
     public CompressionPlanResult CreatePlan(CompressionPlanRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -71,6 +77,11 @@ public sealed class CompressionPlanner : ICompressionPlanner
                 return ToMaterial(message, message.Content);
             })
             .ToArray();
+
+        if (request.TriggerMode == CompressionTriggerMode.Manual
+            && string.IsNullOrWhiteSpace(request.ExistingSummary)
+            && CompressionValidator.MeasureMaterialChars(material) < MinManualMaterialCharsWithoutSummary)
+            return CompressionPlanResult.NotCompressible(HistoryTooShortReason);
 
         return CompressionPlanResult.Ready(new CompressionPlan(
             Guid.NewGuid().ToString("N"),

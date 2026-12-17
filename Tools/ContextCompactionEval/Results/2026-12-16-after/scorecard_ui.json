@@ -1,0 +1,134 @@
+﻿{
+  "generatedAtLocal": "2026-12-16 22:03:34 +08:00",
+  "track": "ui",
+  "scenarios": [
+    {
+      "Id": "U1",
+      "Track": "VisualUX",
+      "Title": "压缩进行中的视觉反馈一致性（自动 / 手动 / 检查器 / 清理）",
+      "Status": "PASS",
+      "ElapsedMs": 1433,
+      "Summary": "自动压缩双状态叠显=False；/compact 误入橙色告警条且无取消按钮=False；节省角标「已清理旧工具结果 −23.5k」",
+      "Metrics": {
+        "u1aShowsLoadingWithCompressing": false,
+        "u1bProgressInOrangeWarningBanner": false,
+        "u1bShowsManualBtnWhileRunning": false,
+        "u1bHasVisibleCancelBtn": true,
+        "u1cDuplicateProgressCount": 1,
+        "u1dSavingBadgeText": "已清理旧工具结果 −23.5k"
+      },
+      "Checks": [
+        "[PASS] U1a 自动压缩进行中：气泡内显示真实分段进度与「跳过压缩」逃生按钮",
+        "[PASS] U1a 状态叠加核查：压缩进行中气泡内同时显示「正在接收数据...」=False",
+        "[PASS] U1b 输入框执行 /compact（检查器关闭）：橙色告警横幅=False，外部取消按钮可见=True（按钮高 22.0px / 状态条高 30.0px）",
+        "[PASS] U1c 打开检查器查看进行中压缩：界面重复渲染同一进度文案次数=1，检查器内有取消按钮=True",
+        "[PASS] U1d Layer-1 清理后首轮回报：底部展示 4 秒绿色节省角标「已清理旧工具结果 −23.5k」，当前用量条「43K/951.2K[▬\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\]5%」"
+      ],
+      "Observations": []
+    },
+    {
+      "Id": "U2",
+      "Track": "VisualUX",
+      "Title": "压缩后消息流视觉层级、分隔线几何、计数口径与滚动稳定性",
+      "Status": "PASS",
+      "ElapsedMs": 897,
+      "Summary": "短消息分隔线宽占比=89%(left=60px)；计数=17(可见 3)；滚动偏移=0.0px；阈值无警示色=False",
+      "Metrics": {
+        "geomWideViewportWidth": 1120,
+        "geomWideDividerWidth": 1000,
+        "geomWideDividerRatio": 0.893,
+        "geomWideDividerLeft": 60,
+        "geomNarrowDividerRatio": 0.956,
+        "geomAsstDividerRatio": 0.893,
+        "visibleBubbles": 3,
+        "totalCompressedMessages": 17,
+        "boundaryText": "上下文已压缩 · 3 条对话（含 7 次工具调用）→ 摘要 · 22:03",
+        "scrollOffsetDeltaPx": 0,
+        "usageWarningColorMissing": false
+      },
+      "Checks": [
+        "[PASS] U2b 短用户消息结尾分隔线几何（宽栏）：viewport=1120px，divider=1000px（占比 89%），left=60px；窄栏（540px）占比=96%",
+        "[PASS] U2b 助手消息结尾分隔线几何：divider=1000px / viewport=1120px（占比 89%，left=60px）",
+        "[PASS] U2c 边界消息计数口径：用户可见气泡=3 条，隐藏协议消息=14 条，分隔线显示「上下文已压缩 · 3 条对话（含 7 次工具调用）→ 摘要 · 22:03」",
+        "[PASS] U2d 压缩提交后滚动位置稳定性（中段向上回看状态）：Offset.Y 420.0 → 420.0（偏移 0.0px）",
+        "[PASS] U2e 底部用量条阈值警示视觉反馈：normal(41K/951.2K[▬\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\]4%, fg=#ff4a4a4a) → warning85%(222K/951.2K[▬▬▬▬\\\\\\\\\\\\\\\\\\\\\\\\]23%, fg=#ff79511d) → near105%(270K/951.2K[▬▬▬▬▬\\\\\\\\\\\\\\\\\\\\\\]28%, fg=#ffa3283b)，视觉无颜色变化=False"
+      ],
+      "Observations": []
+    },
+    {
+      "Id": "U3",
+      "Track": "VisualUX",
+      "Title": "上下文检查器四页签信息架构与可读性审计",
+      "Status": "PASS",
+      "ElapsedMs": 636,
+      "Summary": "摘要元信息检出 UTC 时差=False / 英文枚举=False / →0Token=False / 裸哈希=False；RAW Context 24 项一致",
+      "Metrics": {
+        "summaryDetailsText": "手动压缩 · 2026/12/16 22:03 · 28 条消息 · 压缩前 68,400 → 下次发送后实测（摘要约 1,850 Token） · #a1b2c3d4",
+        "boundaryText": "上下文已压缩 · 6 条对话（含 11 次工具调用）→ 摘要 · 22:03",
+        "rawEnglishEnum": false,
+        "timeMismatchUtcVsLocal": false,
+        "showsZeroPostTokens": false,
+        "showsRawSha256Hash": false,
+        "exposesRawAppendixMarkers": false,
+        "rawContextEntryCount": 24,
+        "rawHasHistoricalEnvelope": true
+      },
+      "Checks": [
+        "[PASS] U3b RAW Context 展开视口稳定性：标题行漂移=0.0px，展开正文紧随标题行落在视口内=True（见 u3_raw_expanded_in_viewport.png）",
+        "[PASS] U3 「概览」页供应商名称可读性：「TencentTokenHub / deepseek/deepseek-flash」（裸露 32 位内部 GUID=False）",
+        "[PASS] U3 「当前摘要」元信息可读性：「手动压缩 · 2026/12/16 22:03 · 28 条消息 · 压缩前 68,400 → 下次发送后实测（摘要约 1,850 Token） · #a1b2c3d4」（英文枚举=False，UTC/本地时差=False，→ 0 Token=False，裸哈希=False）",
+        "[PASS] U3 「当前摘要」正文直接暴露内部协议标记（[hard_facts] / [user_request chars=...]）=False",
+        "[PASS] U3 「RAW Context」准确反映压缩后真实请求结构（条数=24，含历史摘要信封=True）"
+      ],
+      "Observations": []
+    },
+    {
+      "Id": "U4",
+      "Track": "Consistency",
+      "Title": "跨功能使用行为一致性矩阵（Rewind/Fork/多层撤销/跳过/并发/SideChat/重启）",
+      "Status": "PASS",
+      "ElapsedMs": 211,
+      "Summary": "6 大跨功能闭环验证：Rewind/Fork=True，多层撤销=True，Skip=True，Queue/Steer并发(Steer Stale=False)，SideChat联动=True，SQLite重启=True",
+      "Metrics": {
+        "u4aRewindForkPassed": true,
+        "u4bMultiBatchUndoPassed": true,
+        "u4cSkipZeroMutation": true,
+        "u4dCompactDisabledWhileSending": true,
+        "u4dQueueDuringCompaction": true,
+        "u4dSteerRaceCommitStatus": "Committed",
+        "u4eSideChatStaleDetected": true,
+        "u4fSqliteRestartParity": true
+      },
+      "Checks": [
+        "[PASS] U4a Rewind/Fork 一致性：压前可用→压后归档消息隐藏(True/True)→压后新消息可 Fork 并完整继承摘要/检查点(True/True)→回滚压后消息保留摘要(True)→撤销后恢复(True/True)",
+        "[PASS] U4b 两批连续压缩与逐层撤销：2 批后单分隔线在 batch2 末尾=True，撤销 1 批后准确回退至 batch1 末尾与 batch1 摘要=True",
+        "[PASS] U4c 跳过自动压缩：零上下文副作用=True，提示横幅保持可见直至下一轮=True（「已跳过本次上下文压缩，回复带原上下文继续。」）",
+        "[PASS] U4d 发送中并发：/compact 正确禁用=True，压缩期间提交 Queue 排队成功=True（不阻塞不报错）",
+        "[PASS] U4d 压缩耗时窗口内 Steer 插话竞争实测：steerPending=1，在途压缩提交结果=Committed（）",
+        "[PASS] U4e 侧边询问（Side Chat）跨压缩联动：压前 stale=False → 主会话压缩后检测到快照过期 stale=True → ResetAndSync 同步后 stale=False",
+        "[PASS] U4f 搜索、复制与 SQLite 重启 100% 一致：压缩内容仍可检索=True，归档消息可复制=True，重启还原全部压缩状态/分隔线/撤销栈/下界用量(1850)=True"
+      ],
+      "Observations": [
+        "行为一致性观察（U4a）：压缩后历史用户气泡上的「回滚」与「分支」图标会直接消失（无禁用态解释）；新用户若想从旧节点分支，可能不知道需先「撤销最近批次」才能找回按钮。"
+      ]
+    }
+  ],
+  "screenshots": [
+    "u1_auto_compressing_light.png",
+    "u1_auto_compressing_dark.png",
+    "u1_manual_slash_compact.png",
+    "u1_inspector_compressing.png",
+    "u1_saving_badge.png",
+    "u2_boundary_short_user_light.png",
+    "u2_boundary_short_user_dark.png",
+    "u2_boundary_short_user_narrow.png",
+    "u2_boundary_assistant_light.png",
+    "u2_usage_near_limit.png",
+    "u3_inspector_overview.png",
+    "u3_inspector_summary.png",
+    "u3_inspector_summary_bottom.png",
+    "u3_inspector_preview.png",
+    "u3_inspector_raw.png",
+    "u3_raw_expanded_in_viewport.png"
+  ]
+}

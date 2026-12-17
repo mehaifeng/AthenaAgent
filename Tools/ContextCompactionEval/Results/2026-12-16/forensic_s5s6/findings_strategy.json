@@ -1,0 +1,35 @@
+﻿[
+  {
+    "Id": "F-STRAT-04",
+    "Severity": "P1",
+    "Track": "Strategy",
+    "Scenario": "S6a",
+    "Title": "短对话上手动执行 /compact 先花完模型耗时与费用，再因「摘要长于原文」被验收否决",
+    "UserImpactPlain": "用户在只有几轮的短对话里手动点「立即压缩」或输 /compact，等待数秒花掉 Token 后却收到「候选未通过验收：摘要不会比原历史更短」，体验挫败且白费调用；根因是 9 段固定结构 + 逐字保留最近 3 条用户请求天然就有 ~1,000+ 字符底噪。",
+    "Evidence": "6 条短消息总材料 557 字符，真实模型产出摘要（含附录）1873 字符，被 InsufficientBenefit 拒绝（白耗 4266ms）。",
+    "CodeLocation": "Services/Context/CompressionPlanner.cs:CreatePlan & Services/Context/CompressionValidator.cs:Validate",
+    "SuggestedFix": "在 CompressionPlanner（零模型调用阶段）对极短历史（如材料字符数 < 最小可压缩下限，或无旧摘要且消息字符数不足以抵消附录+固定标题开销）前置返回友好提示「当前对话还很短，暂不需要压缩」，避免先付费调用再拒收。"
+  },
+  {
+    "Id": "F-STRAT-05-1024",
+    "Severity": "P0",
+    "Track": "Strategy",
+    "Scenario": "S6c",
+    "Title": "紧摘要预算（1024 tokens）叠加压缩模型 Medium 推理强度时发生静默截断或失败",
+    "UserImpactPlain": "当压缩阈值较低或输出预算受限时，带中等推理强度的压缩模型会在写完 9 个章节前耗尽输出额度；由于流式接口未捕获 response.incomplete，系统把写到一半的残缺摘要直接判为成功并丢失 Usage。",
+    "Evidence": "ceiling=1024, ReasoningEffort=Medium -> TRUNCATED_SILENTLY(sections=1/9, proseChars=931, outTokens=0, ms=4325)",
+    "CodeLocation": "Services/Context/ResponsesCallHelpers.cs:167-205 & Services/Context/OpenAiCompressionTextGenerator.cs",
+    "SuggestedFix": "1) 捕获 StreamingResponseIncompleteUpdate 拒绝静默提交半截摘要；2) 低预算或遇 Incomplete 时自动降低压缩角色的 reasoning.effort（如 Medium→Low/None）重试。"
+  },
+  {
+    "Id": "F-STRAT-05-2048",
+    "Severity": "P0",
+    "Track": "Strategy",
+    "Scenario": "S6c",
+    "Title": "紧摘要预算（2048 tokens）叠加压缩模型 Medium 推理强度时发生静默截断或失败",
+    "UserImpactPlain": "当压缩阈值较低或输出预算受限时，带中等推理强度的压缩模型会在写完 9 个章节前耗尽输出额度；由于流式接口未捕获 response.incomplete，系统把写到一半的残缺摘要直接判为成功并丢失 Usage。",
+    "Evidence": "ceiling=2048, ReasoningEffort=Medium -> TRUNCATED_SILENTLY(sections=5/9, proseChars=7057, outTokens=0, ms=7045)",
+    "CodeLocation": "Services/Context/ResponsesCallHelpers.cs:167-205 & Services/Context/OpenAiCompressionTextGenerator.cs",
+    "SuggestedFix": "1) 捕获 StreamingResponseIncompleteUpdate 拒绝静默提交半截摘要；2) 低预算或遇 Incomplete 时自动降低压缩角色的 reasoning.effort（如 Medium→Low/None）重试。"
+  }
+]

@@ -1,0 +1,51 @@
+{
+  "reportVersion": "1.0",
+  "evaluatedAtLocal": "2026-12-16 19:51:14 +08:00",
+  "targetProject": "AthenaAgent (Athena.UI .NET 10 / Avalonia 12.0)",
+  "debugModelBaseline": {
+    "configSource": "bin/Debug/net10.0/AthenaData/config.json (read-only in-memory, redacted)",
+    "provider": "TencentTokenHub",
+    "protocol": "Responses",
+    "mainModel": "deepseek/deepseek-flash",
+    "mainReasoningEffort": "Max",
+    "mainTemperature": 0.7,
+    "compressionModel": "deepseek/deepseek-flash",
+    "compressionReasoningEffort": "Medium",
+    "compressionTemperature": null,
+    "matchedOpenRouterModelId": "deepseek/deepseek-v4.1-flash-1214",
+    "policy": {
+      "W_ContextWindowTokens": 1000000,
+      "R_OutputReserveTokens": 16000,
+      "O_MaxOutputCeilingTokens": 64000,
+      "S_SafetyMarginTokens": 32768,
+      "B_AvailableInputBudgetTokens": 951232,
+      "T_CompressionThresholdTokens": 256000,
+      "summaryMaxTokens": 25600,
+      "autoCompress": true,
+      "toolResultClearingEnabled": true,
+      "keepRecentToolResultChars": 120000
+    }
+  },
+  "overallSummary": {
+    "totalScenarios": 11,
+    "strategyScenarios": 7,
+    "uiAndConsistencyScenarios": 4,
+    "findingsTotal": 13,
+    "findingsBySeverity": {
+      "P0": 3,
+      "P1": 4,
+      "P2": 6
+    },
+    "screenshotsCaptured": 15,
+    "conclusion": "双层减压核心架构在常规和大尺度单块场景下高度正确且工程可行（20/20 事实召回、3 代附录不膨胀、400K 级两层联动仅 11.1 秒、安全防注入全通过），但实网评测暴露出 2 项 P0 级策略缺陷（Responses 流式未处理 Incomplete 导致截断残片静默提交；Map/Reduce 紧分块零归并空转）与 1 项 P0 + 2 项 P1 级视觉体验痛点（/compact 误入橙色告警条且无取消入口、短消息分隔线右偏拉歪标题栏、检查器摘要页 UTC 8 小时时差与可读性瑕疵）。"
+  },
+  "artifacts": {
+    "strategyScorecard": "Tools/ContextCompactionEval/Results/2026-12-16/scorecard_strategy.json",
+    "strategyForensicS5S6": "Tools/ContextCompactionEval/Results/2026-12-16/forensic_s5s6/scorecard_strategy.json",
+    "uiScorecard": "Tools/ContextCompactionEval/Results/2026-12-16/scorecard_ui.json",
+    "masterFindings": "Tools/ContextCompactionEval/Results/2026-12-16/findings_master.json",
+    "transcriptsDir": "Tools/ContextCompactionEval/Results/2026-12-16/strategy_transcripts",
+    "screenshotsDir": "Docs/images/context-compaction-eval",
+    "readableReport": "Docs/ContextCompaction_Eval_Report_CN.md"
+  }
+}

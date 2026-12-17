@@ -173,6 +173,11 @@ public static class ResponsesCallHelpers
                 case StreamingResponseCompletedUpdate done:
                     completed = done.Response;
                     break;
+                case StreamingResponseIncompleteUpdate incomplete:
+                    // 推理或长摘要撞上 max_output_tokens 时服务端发的是 response.incomplete，
+                    // 而非 response.completed；漏接它会让 completed 为 null、丢失 usage 并静默放行半截残片。
+                    completed = incomplete.Response;
+                    break;
                 case StreamingResponseFailedUpdate failed:
                     throw new ClientResultException(
                         $"Responses request failed (response {failed.Response.Id})", response: null, innerException: null);
@@ -184,6 +189,15 @@ public static class ResponsesCallHelpers
 
         var usage = ExtractUsage(completed);
 
+        // 先判 Incomplete 再返文本：无论输出了 0 字符还是半截正文，只要服务端明确宣告被输出预算截断，
+        // 就绝不能把写到一半的残片当成完整摘要提交。
+        if (completed?.Status == ResponseStatus.Incomplete)
+        {
+            var reason = completed.IncompleteStatusDetails?.Reason.ToString() ?? "unknown";
+            var partialChars = builder.Length > 0 ? builder.Length : GetConcatenatedOutputText(completed).Length;
+            throw new ResponsesStreamIncompleteException(reason, usage, partialChars);
+        }
+
         if (builder.Length > 0) return (builder.ToString(), usage);
         if (completed == null) return (string.Empty, usage);
 
@@ -191,17 +205,6 @@ public static class ResponsesCallHelpers
         var finalText = GetConcatenatedOutputText(completed);
         if (!string.IsNullOrEmpty(finalText)) return (finalText, usage);
 
-        // 一个字都没有还要说清楚为什么。推理模型把输出预算全花在推理上就是这个形状，
-        // 报成「模型返回了空摘要」会让人去换模型，而真正该调的是输出预算或推理强度。
-        if (completed.Status == ResponseStatus.Incomplete)
-        {
-            var reason = completed.IncompleteStatusDetails?.Reason.ToString() ?? "unknown";
-            throw new ClientResultException(
-                $"The response ended incomplete ({reason}) before any text was produced; "
-                + "the whole output budget was consumed (reasoning models spend it on reasoning first).",
-                response: null,
-                innerException: null);
-        }
         return (string.Empty, usage);
     }
 
@@ -336,4 +339,28 @@ public static class ResponsesCallHelpers
         }
         return list;
     }
+}
+
+/// <summary>
+/// Responses 流式（或 Chat Completions 流式）因输出预算耗尽（<c>response.incomplete</c> / <c>finish_reason=length</c>）
+/// 未完整结束时抛出，携带官方 <see cref="Usage"/> 与原因，避免调用方把半截文本当作有效摘要提交。
+/// </summary>
+public sealed class ResponsesStreamIncompleteException : ClientResultException
+{
+    public string IncompleteReason { get; }
+    public TokenUsageSnapshot? Usage { get; }
+    public int PartialOutputChars { get; }
+
+    public ResponsesStreamIncompleteException(string incompleteReason, TokenUsageSnapshot? usage, int partialOutputChars)
+        : base(BuildMessage(incompleteReason, partialOutputChars))
+    {
+        IncompleteReason = incompleteReason;
+        Usage = usage;
+        PartialOutputChars = partialOutputChars;
+    }
+
+    private static string BuildMessage(string reason, int partialOutputChars)
+        => partialOutputChars > 0
+            ? $"Responses stream ended incomplete ({reason}) after outputting {partialOutputChars} characters; output budget was exhausted before completion."
+            : $"Responses stream ended incomplete ({reason}) before producing complete output; output budget was exhausted.";
 }
