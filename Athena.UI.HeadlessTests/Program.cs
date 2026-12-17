@@ -3991,9 +3991,11 @@ partial class Program
             PumpForCompletion(interruptedRun, "stopping the task from the chat composer");
             if (!models.DecisionCancelled.Task.IsCompleted || chat.IsSending || models.ChatRequests != 4
                 || !chat.Messages.Any(message => message.Role == "tool" && message.ToolName == "invoke_tool"
-                    && message.Content!.Contains("interrupted", StringComparison.OrdinalIgnoreCase)))
-                throw new InvalidOperationException("Stopping the chat must cancel the browser decision and record the interrupted tool call.");
-            Console.WriteLine("[PASS] The composer stop button cancels a paused browser task and keeps the tool call paired");
+                    && message.Content!.Contains("interrupted", StringComparison.OrdinalIgnoreCase)
+                    && message.Content.Contains("\"partialProgress\":true", StringComparison.Ordinal)
+                    && message.Content.Contains("user_stopped", StringComparison.Ordinal)))
+                throw new InvalidOperationException("Stopping the chat must cancel the browser decision, keep the tool call paired, and preserve browser partial progress.");
+            Console.WriteLine("[PASS] The composer stop button cancels a paused browser task, keeps the tool call paired, and preserves partial progress");
 
             JsonElement awaitPageValue(ChromeBrowserPage page, string expression) =>
                 PumpForResult(page.Driver.CallAsync("Runtime.evaluate", new { expression, returnByValue = true }, timeout.Token),

@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using Athena.UI.Services.Interfaces;
 using Athena.UI.Services.Mcp;
+using Athena.UI.Services.SubAgents;
 using Serilog;
 
 namespace Athena.UI.Services.Functions;
@@ -357,13 +358,23 @@ public sealed class ToolCatalogFunctions
             return FunctionResult.FailureResult($"未找到 MCP 工具 `{fqName}`。请先调用 search_tools(source=\"mcp\") 确认名称。");
         }
 
+        var ct = ToolExecutionContext.CurrentCancellationToken;
         try
         {
-            var result = await _mcpHost.CallToolAsync(fqName, normalizedArgs, default).ConfigureAwait(false);
+            var result = await _mcpHost.CallToolAsync(fqName, normalizedArgs, ct).ConfigureAwait(false);
             if (result.IsError)
                 return FunctionResult.FailureResult($"MCP 工具 `{fqName}` 返回错误：{result.Content}");
 
             return FunctionResult.SuccessResult("ok", new { content = result.Content });
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            _logger.Information("MCP tool {Name} interrupted by user stop request", fqName);
+            return FunctionResult.FailureResult($"MCP tool '{fqName}' was interrupted by the user.", new
+            {
+                stopReason = "user_stopped",
+                tool = fqName
+            });
         }
         catch (Exception ex)
         {

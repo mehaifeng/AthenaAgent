@@ -6,7 +6,10 @@ using OpenAI.Chat;
 using OpenAI.Responses;
 using Serilog;
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 // OpenAI SDK Experimental 面（OPENAI001）：本文件直接使用 Responses 类型。
@@ -188,21 +191,23 @@ public sealed class SubAgentRunner
             var timedOut = !vm.WasCancelledByUser
                 && vm.TimeoutAt != default
                 && DateTime.UtcNow >= vm.TimeoutAt;
+            var summary = BuildInterruptedSummary(timedOut, subContext, observer.RoundsStarted, observer.GetCurrentRoundText());
             _logger.Information(
-                "SubAgentRunner terminated: Title={Title}, Reason={Reason}, TimeoutAt={TimeoutAt:o}",
-                task.Title, timedOut ? "Timeout" : "Cancelled", vm.TimeoutAt);
+                "SubAgentRunner terminated: Title={Title}, Reason={Reason}, TimeoutAt={TimeoutAt:o}, PartialChars={Chars}",
+                task.Title, timedOut ? "Timeout" : "Cancelled", vm.TimeoutAt, summary.Length);
             uiPost(() =>
             {
                 vm.State = timedOut ? SubAgentState.Error : SubAgentState.Cancelled;
                 vm.CurrentAction = timedOut ? "timeout" : "cancelled";
                 vm.ErrorMessage = timedOut ? "Sub-agent execution timed out." : string.Empty;
+                vm.ResultSummary = summary;
             });
             return new SubAgentResult
             {
                 Title = task.Title,
                 AgentType = task.AgentType,
                 Success = false,
-                Summary = timedOut ? "Timed out." : "Cancelled."
+                Summary = summary
             };
         }
         catch (Exception ex)
@@ -232,8 +237,44 @@ public sealed class SubAgentRunner
         Action<Action> uiPost,
         ILogger logger) : IAgentLoopObserver
     {
+        private const int MaxBufferedDraftChars = 2000;
+        private readonly object _draftLock = new();
+        private readonly StringBuilder _currentRoundText = new();
+        private int _roundsStarted;
+
+        public int RoundsStarted => Volatile.Read(ref _roundsStarted);
+
+        public string GetCurrentRoundText()
+        {
+            lock (_draftLock)
+            {
+                return _currentRoundText.ToString().Trim();
+            }
+        }
+
+        public ValueTask OnTextDeltaAsync(string text, CancellationToken cancellationToken)
+        {
+            if (!string.IsNullOrEmpty(text))
+            {
+                lock (_draftLock)
+                {
+                    if (_currentRoundText.Length < MaxBufferedDraftChars)
+                    {
+                        var remaining = MaxBufferedDraftChars - _currentRoundText.Length;
+                        _currentRoundText.Append(text.Length <= remaining ? text : text[..remaining]);
+                    }
+                }
+            }
+            return ValueTask.CompletedTask;
+        }
+
         public void OnRoundStarting(int iteration)
         {
+            Interlocked.Increment(ref _roundsStarted);
+            lock (_draftLock)
+            {
+                _currentRoundText.Clear();
+            }
             logger.Debug("SubAgentRunner thinking iteration: Title={Title}, Iteration={Iteration}", title, iteration - 1);
             uiPost(() =>
             {
@@ -264,6 +305,121 @@ public sealed class SubAgentRunner
                 Text = $"{call.FunctionName} → {Preview(resultJson)}"
             }));
         }
+    }
+
+    internal static string BuildInterruptedSummary(
+        bool timedOut,
+        ConversationContext subContext,
+        int roundsStarted,
+        string? inFlightText)
+    {
+        const int maxToolSteps = 10;
+        const int maxToolExcerptChars = 320;
+        const int maxDraftChars = 1500;
+        const int maxTotalChars = 4000;
+
+        var prefix = timedOut ? "Timed out." : "Cancelled.";
+        var callLookup = new Dictionary<string, (string Name, string ArgsSummary)>(StringComparer.Ordinal);
+        var toolRecords = new List<(string Name, string ArgsSummary, bool Success, string Excerpt)>();
+        string? lastAssistantText = null;
+
+        foreach (var msg in subContext.Messages)
+        {
+            if (msg.Role == "assistant")
+            {
+                if (!string.IsNullOrWhiteSpace(msg.Content))
+                {
+                    lastAssistantText = msg.Content.Trim();
+                }
+
+                if (!string.IsNullOrWhiteSpace(msg.ToolCallsJson))
+                {
+                    try
+                    {
+                        var calls = JsonSerializer.Deserialize<List<ToolCallInfo>>(msg.ToolCallsJson);
+                        if (calls != null)
+                        {
+                            foreach (var call in calls)
+                            {
+                                if (!string.IsNullOrWhiteSpace(call.Id))
+                                {
+                                    callLookup[call.Id] = (call.FunctionName, SummarizeToolCall(call.FunctionName, call.Arguments));
+                                }
+                            }
+                        }
+                    }
+                    catch (JsonException)
+                    {
+                        // Ignore malformed historical tool call JSON when extracting best-effort progress.
+                    }
+                }
+            }
+            else if (msg.Role == "tool")
+            {
+                var name = "tool";
+                var argsSummary = "tool";
+                if (!string.IsNullOrWhiteSpace(msg.ToolCallId)
+                    && callLookup.TryGetValue(msg.ToolCallId, out var meta))
+                {
+                    name = meta.Name;
+                    argsSummary = meta.ArgsSummary;
+                }
+                var (success, preview) = ToolCallDisplay.ParseResult(name, msg.Content);
+                var compactPreview = CompactInline(preview, maxToolExcerptChars);
+                toolRecords.Add((name, argsSummary, success, compactPreview));
+            }
+        }
+
+        var partialDraft = !string.IsNullOrWhiteSpace(inFlightText) ? inFlightText.Trim() : lastAssistantText;
+        if (toolRecords.Count == 0 && string.IsNullOrWhiteSpace(partialDraft))
+        {
+            return prefix;
+        }
+
+        var sb = new StringBuilder();
+        var effectiveRounds = Math.Max(roundsStarted, toolRecords.Count > 0 ? 1 : 0);
+        var reasonPhrase = timedOut ? "timing out" : "stopping";
+        sb.Append(prefix)
+          .Append($" Partial progress gathered before {reasonPhrase} ({effectiveRounds} round(s), {toolRecords.Count} tool call(s)):");
+
+        if (toolRecords.Count > 0)
+        {
+            sb.Append("\nRecent tool results:");
+            var startIdx = Math.Max(0, toolRecords.Count - maxToolSteps);
+            if (startIdx > 0)
+            {
+                sb.Append($"\n(… {startIdx} earlier tool call(s) omitted)");
+            }
+
+            for (var i = startIdx; i < toolRecords.Count; i++)
+            {
+                var item = toolRecords[i];
+                var statusTag = item.Success ? "OK" : "PARTIAL/FAILED";
+                sb.Append("\n- [").Append(statusTag).Append("] ").Append(item.ArgsSummary);
+                if (!string.IsNullOrEmpty(item.Excerpt))
+                {
+                    sb.Append(" => ").Append(item.Excerpt);
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(partialDraft))
+        {
+            var clippedDraft = partialDraft.Length <= maxDraftChars
+                ? partialDraft
+                : partialDraft[..maxDraftChars] + "…";
+            sb.Append("\nPartial assistant output:\n").Append(clippedDraft);
+        }
+
+        var combined = sb.ToString();
+        return combined.Length <= maxTotalChars ? combined : combined[..maxTotalChars] + "…";
+    }
+
+    private static string CompactInline(string text, int maxChars)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return string.Empty;
+        var singleLine = text.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        return singleLine.Length <= maxChars ? singleLine : singleLine[..maxChars] + "…";
     }
 
     private sealed class ActionScope(Action dispose) : IDisposable

@@ -124,14 +124,8 @@ public sealed class BackgroundJobService : IBackgroundJobService
 
         if (!entry.IsTerminal && timeout > TimeSpan.Zero)
         {
-            try
-            {
-                await Task.WhenAny(entry.CompletedTask, Task.Delay(timeout, cancellationToken)).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
+            await Task.WhenAny(entry.CompletedTask, Task.Delay(timeout, cancellationToken)).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
         }
 
         return entry.ToSnapshot();
@@ -215,10 +209,12 @@ public sealed class BackgroundJobService : IBackgroundJobService
 
         foreach (var entry in targets)
         {
-            if (_jobs.TryRemove(entry.JobId, out var removed))
-            {
-                removed.Dispose();
-            }
+            entry.DisposeCtsIfCompleted();
+        }
+
+        lock (_capacityLock)
+        {
+            PruneCompletedUnsafe(norm);
         }
     }
 
@@ -371,9 +367,21 @@ public sealed class BackgroundJobService : IBackgroundJobService
         }
         catch (OperationCanceledException)
         {
-            completion = entry.WasTimedOut
-                ? new BackgroundJobCompletion(BackgroundJobState.TimedOut, "Background job timed out.")
-                : new BackgroundJobCompletion(BackgroundJobState.Cancelled, "Background job was cancelled.");
+            var tail = entry.GetSummaryTail(1500);
+            if (entry.WasTimedOut)
+            {
+                var summary = string.IsNullOrWhiteSpace(tail)
+                    ? "Background job timed out."
+                    : "Background job timed out. Partial output before timing out:\n" + tail;
+                completion = new BackgroundJobCompletion(BackgroundJobState.TimedOut, summary);
+            }
+            else
+            {
+                var summary = string.IsNullOrWhiteSpace(tail)
+                    ? "Background job was cancelled."
+                    : "Background job was cancelled. Partial output before stopping:\n" + tail;
+                completion = new BackgroundJobCompletion(BackgroundJobState.Cancelled, summary);
+            }
         }
         catch (Exception ex)
         {
@@ -566,6 +574,16 @@ public sealed class BackgroundJobService : IBackgroundJobService
                 _notified = true;
                 snapshot = BuildSnapshotUnsafe();
                 return true;
+            }
+        }
+
+        public string GetSummaryTail(int maxChars)
+        {
+            lock (_lock)
+            {
+                if (_output.Length == 0) return string.Empty;
+                if (_output.Length <= maxChars) return _output.ToString().Trim();
+                return "…\n" + _output.ToString(_output.Length - maxChars, maxChars).Trim();
             }
         }
 

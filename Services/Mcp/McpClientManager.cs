@@ -156,6 +156,10 @@ public sealed class McpClientManager : IMcpToolHost, IMcpPromptHost, IMcpResourc
             var result = await client.CallToolAsync(desc.OriginalName, args, cancellationToken: cancellationToken).ConfigureAwait(false);
             return new McpCallResult(result.IsError == true, ExtractTextContent(result));
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.Error(ex, "MCP tool call exception: Server={Server}, Tool={Tool}", desc.Server, desc.OriginalName);

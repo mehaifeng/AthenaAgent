@@ -83,9 +83,11 @@ public sealed class SubAgentOrchestrator : ISubAgentOrchestrator, IDisposable
 
         var running = runs.Select(async run =>
         {
-            await concurrencyGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            var acquired = false;
             try
             {
+                await concurrencyGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                acquired = true;
                 _logger.Information(
                     "SubAgent starting: Title={Title}, AgentType={AgentType}, TimeoutAt={TimeoutAt:o}",
                     run.Task.Title, run.Task.AgentType, run.Vm.TimeoutAt);
@@ -96,18 +98,28 @@ public sealed class SubAgentOrchestrator : ISubAgentOrchestrator, IDisposable
             }
             catch (OperationCanceledException)
             {
-                _logger.Information("SubAgent cancelled: Title={Title}", run.Task.Title);
+                _logger.Information("SubAgent cancelled before start: Title={Title}", run.Task.Title);
+                var summary = acquired ? "Cancelled." : "Cancelled (queued, did not start before interruption).";
+                Post(() =>
+                {
+                    run.Vm.State = SubAgentState.Cancelled;
+                    run.Vm.CurrentAction = "cancelled";
+                    run.Vm.ResultSummary = summary;
+                });
                 return new SubAgentResult
                 {
                     Title = run.Task.Title,
                     AgentType = run.Task.AgentType,
                     Success = false,
-                    Summary = "Cancelled."
+                    Summary = summary
                 };
             }
             finally
             {
-                concurrencyGate.Release();
+                if (acquired)
+                {
+                    concurrencyGate.Release();
+                }
             }
         }).ToList();
 
@@ -118,9 +130,20 @@ public sealed class SubAgentOrchestrator : ISubAgentOrchestrator, IDisposable
         }
         catch (OperationCanceledException)
         {
-            results = runs
-                .Select(r => new SubAgentResult { Title = r.Task.Title, AgentType = r.Task.AgentType, Success = false, Summary = "Cancelled." })
-                .ToArray();
+            // 保底：即使某个任务在极罕见边界抛出了未捕获的取消，也保留其余已完成/部分完成的子代理结果。
+            results = new SubAgentResult[runs.Count];
+            for (var i = 0; i < runs.Count; i++)
+            {
+                results[i] = running[i].IsCompletedSuccessfully
+                    ? running[i].Result
+                    : new SubAgentResult
+                    {
+                        Title = runs[i].Task.Title,
+                        AgentType = runs[i].Task.AgentType,
+                        Success = false,
+                        Summary = "Cancelled."
+                    };
+            }
         }
 
         var succeeded = results.Count(r => r.Success);

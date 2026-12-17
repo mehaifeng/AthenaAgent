@@ -22,7 +22,7 @@ namespace Athena.UI.Services.AgentLoop;
 /// - Automatic 模式下并发调用审批模型，人工弹窗由 <see cref="OrderedApprovalPromptGate"/> 延迟至流完好后按原序串行弹出，
 ///   绝不用本地只读分类绕过或覆盖审批模型裁决；
 /// - 若模型流截断（Length / ToolCallIncomplete / 非法 JSON）或中途断流，取消并有界排空全部只读预执行，零副作用、零过时弹窗；
-/// - 所有结果一律在隐藏 assistant(tool_calls) 消息发出后按原始提交序 0..N-1 回填，并保留中断配对修复与 PTC 终态结果。
+/// - 所有结果一律在隐藏 assistant(tool_calls) 消息发出后按原始提交序 0..N-1 回填，并在用户中断配对修复时保留所有已完成或优雅中断返回的部分进展结果。
 /// </summary>
 public sealed class StreamingToolExecutor : IAsyncDisposable
 {
@@ -272,9 +272,7 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
             var firstUnstarted = 0;
             while (firstUnstarted < toolCalls.Count
                    && _earlySlots.TryGetValue(firstUnstarted, out var slot)
-                   && !slot.Invalidated
-                   && string.Equals(slot.FunctionName, toolCalls[firstUnstarted].FunctionName, StringComparison.Ordinal)
-                   && string.Equals(slot.ArgsText, NormalizeArgs(toolCalls[firstUnstarted].Arguments), StringComparison.Ordinal))
+                   && IsMatchingEarlySlot(slot, toolCalls[firstUnstarted]))
             {
                 var outcome = await slot.Task;
                 cancellationToken.ThrowIfCancellationRequested();
@@ -408,9 +406,48 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
         }
         catch (Exception)
         {
-            // 中断配对修复：保证每个已入上下文的 assistant(tool_calls) 都有对应 tool 结果。
+            // 中断配对修复：保证每个已入上下文的 assistant(tool_calls) 都有对应 tool 结果，
+            // 并尽量保留所有已完成或优雅中断返回部分进展的真实结果（包括通过 invoke_tool 调用的延迟工具与流式预执行槽位）。
             try
             {
+                var matchingEarly = new List<(ToolCallInfo Call, EarlySlot Slot)>();
+                for (var i = 0; i < toolCalls.Count; i++)
+                {
+                    var call = toolCalls[i];
+                    if (completedToolCallIds.Contains(call.Id) || _finishedPreserved.ContainsKey(call.Id)) continue;
+                    if (_earlySlots.TryGetValue(i, out var earlySlot) && IsMatchingEarlySlot(earlySlot, call))
+                    {
+                        matchingEarly.Add((call, earlySlot));
+                    }
+                }
+
+                if (matchingEarly.Count > 0)
+                {
+                    var pendingEarly = matchingEarly
+                        .Where(item => !item.Slot.Task.IsCompleted)
+                        .Select(item => item.Slot.Task)
+                        .ToArray();
+                    if (pendingEarly.Length > 0)
+                    {
+                        try
+                        {
+                            await Task.WhenAny(Task.WhenAll(pendingEarly), Task.Delay(SpeculativeDrainTimeout, CancellationToken.None)).ConfigureAwait(false);
+                        }
+                        catch (Exception drainEx)
+                        {
+                            Log.Debug(drainEx, "Interrupted early-slot drain observed expected cancellation/error");
+                        }
+                    }
+
+                    foreach (var (call, earlySlot) in matchingEarly)
+                    {
+                        if (earlySlot.Task.IsCompletedSuccessfully && earlySlot.Task.Result.Result is { } earlyResult)
+                        {
+                            _finishedPreserved.TryAdd(call.Id, earlyResult);
+                        }
+                    }
+                }
+
                 foreach (var toolCall in toolCalls)
                 {
                     if (completedToolCallIds.Contains(toolCall.Id)) continue;
@@ -569,7 +606,9 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
                 gate?.Release();
             }
 
-            if (_request.PreserveFinishedResultOnInterrupt?.Invoke(call.FunctionName) == true)
+            // 任何非投机槽位只要产出了真实 FunctionResult（含已完成结果或捕获取消后返回的部分进展），
+            // 在中断配对修复时一律保留，避免回退成丢失过程信息的泛化中断文案。
+            if (!isSpeculative)
             {
                 _finishedPreserved[call.Id] = toolResult;
             }
@@ -601,6 +640,11 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
             barrier.MarkNoPromptNeeded();
         }
     }
+
+    private bool IsMatchingEarlySlot(EarlySlot slot, ToolCallInfo call)
+        => !slot.Invalidated
+           && string.Equals(slot.FunctionName, call.FunctionName, StringComparison.Ordinal)
+           && string.Equals(slot.ArgsText, NormalizeArgs(call.Arguments), StringComparison.Ordinal);
 
     private string NormalizeArgs(string arguments)
         => _request.Policy.DefaultEmptyArgumentsToEmptyObject && string.IsNullOrEmpty(arguments)

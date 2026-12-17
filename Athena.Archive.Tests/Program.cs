@@ -281,6 +281,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("agent-loop: per-role ReasoningEffort overrides model profile with null-omitting JSON and policy revision invalidation", TestPerRoleReasoningEffortOverrideAsync),
     ("agent-loop: BackgroundJobService reactive wakeup coalesces completions, skips daemons, and releases model slot on wait", TestBackgroundJobServiceWakeupCoalescingDaemonAndSlotReleaseAsync),
     ("agent-loop: AgentLoopEngine idle !hasToolCalls suspends reactively, preserves IsUserAuthored=false, and cancels cleanly", TestAgentLoopIdleReactiveWakeupAndCancellationAsync),
+    ("agent-loop: interrupted tools preserve partial progress across invoke_tool, parallel/early slots, background jobs, sub-agents, directory search, and MCP", TestAgentLoopInterruptedToolPreservesPartialProgressAsync),
     ("agent-shell: ShellCommandFraming POSIX/PowerShell split sentinels, heredoc wrap, 1-byte streaming parse, and spoof immunity", TestShellCommandFramingAndStreamingParserAsync),
     ("agent-shell: persistent shell live cwd sensitive detection, shell_working_directory evidence, and state-mutation classification", TestPersistentShellRiskClassificationAndEvidenceAsync),
     ("agent-shell: real Linux bash PTY persistence, resetSession, long payload, Ctrl+C, background detach + send_input + stop, and sub-agent cleanup", TestPersistentPtyShellRealLinuxIntegrationAsync),

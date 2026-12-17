@@ -4,6 +4,7 @@ using System.IO;
 using System.Threading.Tasks;
 using Athena.UI.Models;
 using Athena.UI.Services.Interfaces;
+using Athena.UI.Services.SubAgents;
 using Serilog;
 
 namespace Athena.UI.Services.Functions;
@@ -54,6 +55,7 @@ public class ImageGenerationFunctions
             }
 
             var referenceTurn = referenceResolution.ReferenceTurn;
+            var cancellationToken = ToolExecutionContext.CurrentCancellationToken;
             var result = await _imageGenerationService.GenerateImageAsync(new ImageGenerationRequest
             {
                 Prompt = prompt,
@@ -70,7 +72,7 @@ public class ImageGenerationFunctions
                                 : referenceTurn.MimeType
                         }
                     ]
-            });
+            }, cancellationToken);
             if (!result.Success || result.Attachment == null)
             {
                 return FunctionResult.FailureResult(result.Message);
@@ -115,6 +117,16 @@ public class ImageGenerationFunctions
                 result.Message,
                 data,
                 generatedAttachments: new List<Models.ChatAttachment> { result.Attachment });
+        }
+        catch (OperationCanceledException)
+        {
+            _logger.Information("Image generation interrupted by user stop request.");
+            return FunctionResult.FailureResult("Image generation was interrupted by the user.", new
+            {
+                stopReason = "user_stopped",
+                prompt,
+                continuityMode
+            });
         }
         catch (Exception ex)
         {

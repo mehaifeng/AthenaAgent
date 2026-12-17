@@ -76,9 +76,15 @@ public class SubAgentFunctions
 
                         var combined = await _orchestrator.DispatchBatchAsync(tasks, jobCt).ConfigureAwait(false);
                         sink.AppendOutput(combined);
+                        var summary = combined.Length <= 2000 ? combined : combined[..2000] + "\n…(truncated; use manage_background_jobs status for tail)";
+                        if (jobCt.IsCancellationRequested)
+                        {
+                            return new BackgroundJobCompletion(
+                                BackgroundJobState.Cancelled,
+                                "Background sub-agent batch was cancelled. Partial findings:\n" + summary);
+                        }
                         var allFailed = combined.Contains("— FAILED ---", StringComparison.Ordinal)
                                         && !combined.Contains("— OK ---", StringComparison.Ordinal);
-                        var summary = combined.Length <= 2000 ? combined : combined[..2000] + "\n…(truncated; use manage_background_jobs status for tail)";
                         return new BackgroundJobCompletion(
                             allFailed ? BackgroundJobState.Failed : BackgroundJobState.Succeeded,
                             summary);
@@ -101,11 +107,23 @@ public class SubAgentFunctions
             }
         }
 
-        // 同步模式：取消令牌经 AsyncLocal 由主对话循环传入，让"停止"能终止整批子代理。
+        // 同步模式：取消令牌经 AsyncLocal 由主对话循环传入，让"停止"能终止整批子代理并保留已完成/部分结果。
         var token = ToolExecutionContext.CurrentCancellationToken;
         _logger.Information("dispatch_subagents invoked synchronously with {Count} task(s)", tasks.Length);
 
         var syncCombined = await _orchestrator.DispatchBatchAsync(tasks, token);
+        if (token.IsCancellationRequested)
+        {
+            return FunctionResult.FailureResult(
+                "Sub-agent batch was interrupted by user. Completed and partial progress gathered before stopping is preserved below.\n\n" + syncCombined,
+                new
+                {
+                    partialProgress = true,
+                    stopReason = "user_stopped",
+                    results = syncCombined
+                });
+        }
+
         return FunctionResult.SuccessResult(syncCombined);
     }
 }

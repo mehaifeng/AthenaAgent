@@ -818,74 +818,93 @@ public class FileSystemService : IFileSystemService
         var maxFiles = Math.Clamp(options.MaxFilesScanned, 1, 20_000);
         var regexTimeouts = 0;
 
-        foreach (var file in EnumerateSearchableFiles(rootPath, filePatterns, options.Recursive, options.IncludeGeneratedDirectories))
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            foreach (var file in EnumerateSearchableFiles(rootPath, filePatterns, options.Recursive, options.IncludeGeneratedDirectories))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
 
-            if (result.FilesScanned >= maxFiles)
+                if (result.FilesScanned >= maxFiles)
+                {
+                    result.Truncated = true;
+                    result.Warnings.Add($"Stopped after scanning {maxFiles} files. Narrow the search with filePattern or a deeper starting path.");
+                    break;
+                }
+                if (result.TotalMatches >= maxTotal)
+                {
+                    result.Truncated = true;
+                    result.Warnings.Add($"Stopped at {maxTotal} total matches. Refine the pattern to see the rest.");
+                    break;
+                }
+
+                // 先做零成本的扩展名判定：已知的二进制/媒体文件根本不会被打开，
+                // 也就不必为它们付一次完整的安全校验（每次都要解析软链、展开黑名单目录）。
+                if (BinaryExtensions.Contains(Path.GetExtension(file)))
+                {
+                    result.FilesSkipped++;
+                    continue;
+                }
+
+                // 每个文件都独立过安全策略：黑名单目录/扩展名、体积配额、软链逃逸。
+                // 目录遍历会跟随软链，树内一条软链就能指向 /etc 或 ~/.ssh，因此这一步不能省。
+                // 单个文件被拒不该让整次搜索失败，计入 FilesSkipped 即可。
+                try
+                {
+                    ValidatePathAndSecurity(file, false);
+                }
+                catch (Exception ex) when (ex is UnauthorizedAccessException or InvalidOperationException)
+                {
+                    result.FilesSkipped++;
+                    continue;
+                }
+
+                // 校验通过后才允许打开文件探测内容。
+                if (await HasBinaryContentAsync(file, cancellationToken))
+                {
+                    result.FilesSkipped++;
+                    continue;
+                }
+
+                result.FilesScanned++;
+
+                FileSearchGroup? group = null;
+                try
+                {
+                    group = await SearchOneFileAsync(file, regex, contextLines, maxPerFile, cancellationToken,
+                        () => regexTimeouts++);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _logger.Debug(ex, "FileSystem SearchInDirectory skipped an unreadable file: {Path}", file);
+                    result.FilesSkipped++;
+                    continue;
+                }
+
+                if (group is null) continue;
+
+                result.Files.Add(group);
+                result.TotalMatches += group.TotalMatches;
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            if (result.FilesScanned > 0 || result.TotalMatches > 0)
             {
                 result.Truncated = true;
-                result.Warnings.Add($"Stopped after scanning {maxFiles} files. Narrow the search with filePattern or a deeper starting path.");
-                break;
+                if (regexTimeouts > 0)
+                {
+                    result.Warnings.Add(
+                        $"The regular expression timed out on {regexTimeouts} line(s); those lines were treated as non-matching. Simplify the pattern.");
+                }
+                result.Warnings.Add(
+                    $"Search was interrupted by user after scanning {result.FilesScanned} file(s); partial matches are preserved.");
+                throw new DirectorySearchCancelledException(result, cancellationToken);
             }
-            if (result.TotalMatches >= maxTotal)
-            {
-                result.Truncated = true;
-                result.Warnings.Add($"Stopped at {maxTotal} total matches. Refine the pattern to see the rest.");
-                break;
-            }
-
-            // 先做零成本的扩展名判定：已知的二进制/媒体文件根本不会被打开，
-            // 也就不必为它们付一次完整的安全校验（每次都要解析软链、展开黑名单目录）。
-            if (BinaryExtensions.Contains(Path.GetExtension(file)))
-            {
-                result.FilesSkipped++;
-                continue;
-            }
-
-            // 每个文件都独立过安全策略：黑名单目录/扩展名、体积配额、软链逃逸。
-            // 目录遍历会跟随软链，树内一条软链就能指向 /etc 或 ~/.ssh，因此这一步不能省。
-            // 单个文件被拒不该让整次搜索失败，计入 FilesSkipped 即可。
-            try
-            {
-                ValidatePathAndSecurity(file, false);
-            }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or InvalidOperationException)
-            {
-                result.FilesSkipped++;
-                continue;
-            }
-
-            // 校验通过后才允许打开文件探测内容。
-            if (await HasBinaryContentAsync(file, cancellationToken))
-            {
-                result.FilesSkipped++;
-                continue;
-            }
-
-            result.FilesScanned++;
-
-            FileSearchGroup? group = null;
-            try
-            {
-                group = await SearchOneFileAsync(file, regex, contextLines, maxPerFile, cancellationToken,
-                    () => regexTimeouts++);
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                _logger.Debug(ex, "FileSystem SearchInDirectory skipped an unreadable file: {Path}", file);
-                result.FilesSkipped++;
-                continue;
-            }
-
-            if (group is null) continue;
-
-            result.Files.Add(group);
-            result.TotalMatches += group.TotalMatches;
+            throw;
         }
 
         if (regexTimeouts > 0)

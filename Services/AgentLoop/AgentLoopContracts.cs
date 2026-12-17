@@ -322,7 +322,6 @@ public sealed class AgentLoopRequest
     public Func<ProviderErrorClassification, EffectiveRequestRuntimeSnapshot, string>? FormatApiError { get; init; }
     public Func<string, string, string>? GetLocalized { get; init; }
     public Func<IReadOnlyList<OpenAI.Chat.ChatMessage>, string, PreparedChatRequest?>? PrepareRequest { get; init; }
-    public Func<string, bool>? PreserveFinishedResultOnInterrupt { get; init; }
     public IReadOnlyList<OpenAI.Chat.ChatMessage>? InitialRebuildTail { get; init; }
     public string? InitialDelegatedTask { get; init; }
     public ExecutionTimelineCollector? ExecutionTimeline { get; init; }

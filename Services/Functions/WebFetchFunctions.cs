@@ -82,45 +82,76 @@ public sealed class WebFetchFunctions
                     "Fetch failed: Output file already exists. Set overwrite=true only when replacement is intended.");
 
             timeoutSeconds = Math.Clamp(timeoutSeconds, MinTimeoutSeconds, MaxTimeoutSeconds);
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ToolExecutionContext.CurrentCancellationToken);
+            var userCt = ToolExecutionContext.CurrentCancellationToken;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(userCt);
             timeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+            var progress = new FetchProgressState();
 
-            var (response, finalUri) = await SendFollowingRedirectsAsync(target, timeout.Token);
-            using (response)
+            try
             {
-                if (!response.IsSuccessStatusCode)
-                    return FunctionResult.FailureResult(
-                        $"Fetch failed: {finalUri} returned HTTP {(int)response.StatusCode} {response.ReasonPhrase}."
-                        + (response.StatusCode == HttpStatusCode.TooManyRequests
-                            ? " The host is rate limiting; wait before retrying and space out further requests."
-                            : string.Empty));
-
-                var mediaType = response.Content.Headers.ContentType?.MediaType;
-                if (mediaType is not null && RefusedMediaTypes.Contains(mediaType))
-                    return FunctionResult.FailureResult($"Fetch failed: refusing executable content type '{mediaType}'.");
-
-                var declaredLength = response.Content.Headers.ContentLength;
-                if (declaredLength > AbsoluteMaxBytes)
-                    return FunctionResult.FailureResult(
-                        $"Fetch failed: the resource declares {declaredLength} bytes, over the {AbsoluteMaxBytes} byte limit.");
-
-                var written = await DownloadToFileAsync(response, fullOutputPath, overwrite, timeout.Token);
-
-                _logger.Information("Fetched {Uri} to {Path} ({Bytes} bytes)", finalUri, fullOutputPath, written);
-                return FunctionResult.SuccessResult("Resource fetched successfully.", new
+                var (response, finalUri) = await SendFollowingRedirectsAsync(target, progress, timeout.Token);
+                using (response)
                 {
-                    outputPath = fullOutputPath,
-                    bytes = written,
-                    contentType = mediaType,
-                    finalUrl = finalUri.ToString(),
-                    redirected = finalUri != target
+                    progress.FinalUri = finalUri;
+                    progress.StatusCode = (int)response.StatusCode;
+                    if (!response.IsSuccessStatusCode)
+                        return FunctionResult.FailureResult(
+                            $"Fetch failed: {finalUri} returned HTTP {(int)response.StatusCode} {response.ReasonPhrase}."
+                            + (response.StatusCode == HttpStatusCode.TooManyRequests
+                                ? " The host is rate limiting; wait before retrying and space out further requests."
+                                : string.Empty));
+
+                    var mediaType = response.Content.Headers.ContentType?.MediaType;
+                    progress.ContentType = mediaType;
+                    if (mediaType is not null && RefusedMediaTypes.Contains(mediaType))
+                        return FunctionResult.FailureResult($"Fetch failed: refusing executable content type '{mediaType}'.");
+
+                    var declaredLength = response.Content.Headers.ContentLength;
+                    progress.DeclaredBytes = declaredLength;
+                    if (declaredLength > AbsoluteMaxBytes)
+                        return FunctionResult.FailureResult(
+                            $"Fetch failed: the resource declares {declaredLength} bytes, over the {AbsoluteMaxBytes} byte limit.");
+
+                    var written = await DownloadToFileAsync(response, fullOutputPath, overwrite, progress, timeout.Token);
+
+                    _logger.Information("Fetched {Uri} to {Path} ({Bytes} bytes)", finalUri, fullOutputPath, written);
+                    return FunctionResult.SuccessResult("Resource fetched successfully.", new
+                    {
+                        outputPath = fullOutputPath,
+                        bytes = written,
+                        contentType = mediaType,
+                        finalUrl = finalUri.ToString(),
+                        redirected = finalUri != target
+                    });
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                var byUser = userCt.IsCancellationRequested;
+                var hasProgress = progress.DownloadedBytes > 0 || progress.FinalUri is not null;
+                var summary = byUser
+                    ? progress.DownloadedBytes > 0
+                        ? $"Fetch was interrupted by the user after downloading {progress.DownloadedBytes} byte(s) (partial temporary file removed)."
+                        : "Fetch was interrupted by the user."
+                    : progress.DownloadedBytes > 0
+                        ? $"Fetch timed out after {timeoutSeconds}s ({progress.DownloadedBytes} byte(s) downloaded before timeout; partial temporary file removed)."
+                        : $"Fetch failed: the request did not complete within {timeoutSeconds}s.";
+                return FunctionResult.FailureResult(summary, new
+                {
+                    partialProgress = hasProgress,
+                    stopReason = byUser ? "user_stopped" : "timeout",
+                    finalUrl = (progress.FinalUri ?? target).ToString(),
+                    statusCode = progress.StatusCode,
+                    contentType = progress.ContentType,
+                    declaredBytes = progress.DeclaredBytes,
+                    downloadedBytes = progress.DownloadedBytes,
+                    outputPath = fullOutputPath
                 });
             }
         }
         catch (OperationCanceledException)
         {
-            return FunctionResult.FailureResult(
-                $"Fetch failed: the request did not complete within {timeoutSeconds}s, or was cancelled.");
+            return FunctionResult.FailureResult("Fetch was interrupted by the user.");
         }
         catch (HttpRequestException ex)
         {
@@ -139,11 +170,12 @@ public sealed class WebFetchFunctions
     /// a loopback or link-local address.
     /// </summary>
     private async Task<(HttpResponseMessage Response, Uri FinalUri)> SendFollowingRedirectsAsync(
-        Uri target, CancellationToken cancellationToken)
+        Uri target, FetchProgressState progress, CancellationToken cancellationToken)
     {
         var current = target;
         for (var hop = 0; ; hop++)
         {
+            progress.FinalUri = current;
             await GuardAddressAsync(current, cancellationToken);
 
             using var request = new HttpRequestMessage(HttpMethod.Get, current);
@@ -252,7 +284,7 @@ public sealed class WebFetchFunctions
     /// has landed and passed the sandbox's own size policy.
     /// </summary>
     private async Task<long> DownloadToFileAsync(HttpResponseMessage response, string fullOutputPath,
-        bool overwrite, CancellationToken cancellationToken)
+        bool overwrite, FetchProgressState progress, CancellationToken cancellationToken)
     {
         var directory = Path.GetDirectoryName(fullOutputPath)!;
         Directory.CreateDirectory(directory);
@@ -269,6 +301,7 @@ public sealed class WebFetchFunctions
                 while ((read = await source.ReadAsync(buffer, cancellationToken)) > 0)
                 {
                     written += read;
+                    progress.DownloadedBytes = written;
                     if (written > AbsoluteMaxBytes)
                         throw new InvalidOperationException(
                             $"The response exceeded the {AbsoluteMaxBytes} byte limit and was abandoned.");
@@ -286,5 +319,14 @@ public sealed class WebFetchFunctions
         {
             if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
         }
+    }
+
+    private sealed class FetchProgressState
+    {
+        public Uri? FinalUri { get; set; }
+        public int? StatusCode { get; set; }
+        public string? ContentType { get; set; }
+        public long? DeclaredBytes { get; set; }
+        public long DownloadedBytes { get; set; }
     }
 }

@@ -90,9 +90,27 @@ public sealed class BackgroundJobFunctions
 
                     Task<bool> WaitAnyAsync() => _jobService.WaitForNextCompletionAsync(
                         convId, TimeSpan.FromSeconds(secs), DefaultCoalesceWindow, ct);
-                    var woke = _executionCoordinator != null
-                        ? await _executionCoordinator.RunWithoutModelSlotAsync(convId, WaitAnyAsync, ct)
-                        : await WaitAnyAsync();
+                    bool woke;
+                    try
+                    {
+                        woke = _executionCoordinator != null
+                            ? await _executionCoordinator.RunWithoutModelSlotAsync(convId, WaitAnyAsync, ct)
+                            : await WaitAnyAsync();
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        var interruptedJobs = _jobService.ListJobs(convId);
+                        return FunctionResult.FailureResult(
+                            "Waiting for background jobs was interrupted by the user. Current job states and captured output are preserved in data.",
+                            new
+                            {
+                                partialProgress = interruptedJobs.Count > 0,
+                                stopReason = "user_stopped",
+                                running = interruptedJobs.Count(j => !j.IsTerminal),
+                                runningNonDaemon = interruptedJobs.Count(j => !j.IsTerminal && !j.IsDaemon),
+                                jobs = interruptedJobs.Select(ProjectDetail).ToArray()
+                            });
+                    }
 
                     var jobs = _jobService.ListJobs(convId);
                     var runningCount = jobs.Count(j => !j.IsTerminal);
@@ -113,9 +131,28 @@ public sealed class BackgroundJobFunctions
 
                 Task<Models.BackgroundJobSnapshot?> WaitOneAsync() =>
                     _jobService.WaitForJobAsync(jobId, TimeSpan.FromSeconds(secs), ct, convId);
-                var snap = _executionCoordinator != null
-                    ? await _executionCoordinator.RunWithoutModelSlotAsync(convId, WaitOneAsync, ct)
-                    : await WaitOneAsync();
+                Models.BackgroundJobSnapshot? snap;
+                try
+                {
+                    snap = _executionCoordinator != null
+                        ? await _executionCoordinator.RunWithoutModelSlotAsync(convId, WaitOneAsync, ct)
+                        : await WaitOneAsync();
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    var interruptedSnap = _jobService.GetJob(jobId, convId);
+                    if (interruptedSnap == null)
+                        return FunctionResult.FailureResult($"Waiting for background job '{jobId}' was interrupted by the user.");
+                    return FunctionResult.FailureResult(
+                        $"Waiting for background job '{interruptedSnap.JobId}' was interrupted by the user (current state: {interruptedSnap.State}). Captured output and status are preserved in data.",
+                        new
+                        {
+                            partialProgress = true,
+                            stopReason = "user_stopped",
+                            job = ProjectDetail(interruptedSnap)
+                        });
+                }
+
                 if (snap == null)
                     return FunctionResult.FailureResult($"Background job '{jobId}' was not found in the current conversation.");
                 var msg = snap.IsTerminal
@@ -141,9 +178,12 @@ public sealed class BackgroundJobFunctions
                 if (string.IsNullOrWhiteSpace(jobId))
                     return FunctionResult.FailureResult("'jobId' is required for action 'stop'.");
                 var stopped = await _jobService.StopJobAsync(jobId, convId);
-                return stopped
-                    ? FunctionResult.SuccessResult($"Stop requested for background job '{jobId}'.", new { jobId })
-                    : FunctionResult.FailureResult($"Background job '{jobId}' was not found in the current conversation.");
+                if (!stopped)
+                    return FunctionResult.FailureResult($"Background job '{jobId}' was not found in the current conversation.");
+                var stoppedSnap = _jobService.GetJob(jobId, convId);
+                return FunctionResult.SuccessResult(
+                    $"Stop requested for background job '{jobId}'.",
+                    stoppedSnap != null ? ProjectDetail(stoppedSnap) : new { jobId });
             }
 
             default:

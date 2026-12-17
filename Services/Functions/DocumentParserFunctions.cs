@@ -4,6 +4,7 @@ using Athena.UI.Services.SubAgents;
 using Serilog;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -77,6 +78,7 @@ public class DocumentParserFunctions
         var fileName = Path.GetFileName(fullPath);
         var token = ToolExecutionContext.CurrentCancellationToken;
         _logger.Information("parse_office_document invoked for {FileName}", fileName);
+        var sw = Stopwatch.StartNew();
 
         DocumentParseResult result;
         try
@@ -85,7 +87,16 @@ public class DocumentParserFunctions
         }
         catch (OperationCanceledException)
         {
-            return FunctionResult.FailureResult("Document parsing was cancelled.");
+            sw.Stop();
+            return FunctionResult.FailureResult(
+                $"Document parsing for '{fileName}' was interrupted by the user after {sw.Elapsed.TotalSeconds:F1}s.",
+                new
+                {
+                    stopReason = "user_stopped",
+                    fileName,
+                    path,
+                    elapsedMs = sw.ElapsedMilliseconds
+                });
         }
         catch (Exception ex)
         {

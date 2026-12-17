@@ -953,7 +953,6 @@ public class OpenAIChatService : IChatService
                 imageProjection.IncludeImageBinary, imageProjection.IsFallback),
             FormatApiError = FormatApiError,
             GetLocalized = GetLocalized,
-            PreserveFinishedResultOnInterrupt = isSideChat ? null : static name => name == "execute_program",
             InitialRebuildTail = initialRebuildTail,
             InitialDelegatedTask = delegatedTask,
             ExecutionTimeline = isSideChat ? null : executionTimeline,

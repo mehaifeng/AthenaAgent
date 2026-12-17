@@ -35,7 +35,8 @@ internal static class ToolRoundTests
             await MainAsync(protocol, 6, truncatedRounds: 5);
             await MainAsync(protocol, 100, truncatedRounds: 100);
         }
-        Console.WriteLine("[PASS] unlimited main/sub-agent tool rounds: both protocols past former ceilings, cancellation, timeout and bounded truncation recovery");
+        await SubAgentPartialProgressAndOrchestratorBatchIsolationAsync();
+        Console.WriteLine("[PASS] unlimited main/sub-agent tool rounds: both protocols past former ceilings, cancellation, timeout, partial progress preservation and bounded truncation recovery");
     }
 
     public static void VerifySettings()
@@ -175,14 +176,168 @@ internal static class ToolRoundTests
         {
             Check(!result.Success && registry.Calls == cancelAt && model.RequestCount == cancelAt,
                 "sub-agent cancellation stops after crossing its old default");
+            var expectedPrefix = timedOut ? "Timed out." : "Cancelled.";
             Check(progress.State == (timedOut ? SubAgentState.Error : SubAgentState.Cancelled)
-                && result.Summary == (timedOut ? "Timed out." : "Cancelled."), "timeout and user cancellation remain distinct");
+                && result.Summary.StartsWith(expectedPrefix, StringComparison.Ordinal)
+                && result.Summary.Contains("Partial progress", StringComparison.Ordinal)
+                && result.Summary.Contains("get_file_info", StringComparison.Ordinal),
+                $"timeout and user cancellation remain distinct while preserving partial progress: {result.Summary}");
         }
         else
         {
             Check(result.Success && result.Summary == "done" && progress.State == SubAgentState.Done
                 && progress.Step == rounds && registry.Calls == rounds && model.RequestCount == rounds + 1,
                 $"sub-agent completes beyond its former ceiling on {protocol}: {result.Summary}");
+        }
+    }
+
+    private static async Task SubAgentPartialProgressAndOrchestratorBatchIsolationAsync()
+    {
+        // 1) SubAgentRunner.BuildInterruptedSummary: empty context stays terse; populated context preserves tool results & partial streamed draft.
+        var emptyCtx = new ConversationContext();
+        Check(SubAgentRunner.BuildInterruptedSummary(false, emptyCtx, 0, null) == "Cancelled.",
+            "empty cancelled sub-agent must stay terse");
+        Check(SubAgentRunner.BuildInterruptedSummary(true, emptyCtx, 0, null) == "Timed out.",
+            "empty timed-out sub-agent must stay terse");
+
+        var richCtx = new ConversationContext();
+        richCtx.AddAssistantMessage(
+            string.Empty,
+            JsonSerializer.Serialize(new[] { new ToolCallInfo("c1", "search_in_directory", """{"path":"src","pattern":"Auth"}""") }));
+        richCtx.AddToolMessage(
+            FunctionResult.SuccessResult("Found 3 matches in AuthService.cs").ToJson(),
+            "c1");
+        var richSummary = SubAgentRunner.BuildInterruptedSummary(false, richCtx, 2, "Draft conclusion: AuthService validates tokens.");
+        Check(richSummary.StartsWith("Cancelled.", StringComparison.Ordinal)
+              && richSummary.Contains("search_in_directory", StringComparison.Ordinal)
+              && richSummary.Contains("Found 3 matches in AuthService.cs", StringComparison.Ordinal)
+              && richSummary.Contains("Draft conclusion: AuthService validates tokens.", StringComparison.Ordinal),
+            $"SubAgentRunner.BuildInterruptedSummary must preserve tool results and partial draft: {richSummary}");
+
+        // 2) SubAgentOrchestrator with SubAgentMaxParallel=1 and 3 tasks:
+        //    Task 1 finishes cleanly (OK), Task 2 enters its tool call while Task 3 is still queued on concurrencyGate,
+        //    then batchCts is cancelled -> Task 1's completed result MUST be preserved, Task 2 keeps partial progress,
+        //    and Task 3 reports queued cancellation without wiping the batch.
+        await using var multiModel = new MultiSubAgentLoopbackModel();
+        using var batchCts = new CancellationTokenSource();
+        var cfg = Configuration(multiModel.BaseUrl, ProviderProtocol.ChatCompletions);
+        cfg.SubAgentMaxParallel = 1;
+        var callCount = 0;
+        var registry = new ProbeRegistry(() =>
+        {
+            var n = Interlocked.Increment(ref callCount);
+            if (n == 2)
+            {
+                // Task 1 already completed its round 1 tool + round 2 final answer; Task 2 is now running
+                // while Task 3 is waiting on concurrencyGate.WaitAsync(batchCts.Token).
+                batchCts.Cancel();
+            }
+        });
+        var sp = new ServiceCollection()
+            .AddSingleton<IFunctionRegistry>(registry)
+            .AddSingleton<ISubAgentPresenterFactory>(new TrackingSubAgentPresenterFactory(onFirstDone: () => { }))
+            .BuildServiceProvider();
+        using var orchestrator = new SubAgentOrchestrator(new HeadlessConfigService(cfg), sp, Log.Logger);
+
+        var merged = await orchestrator.DispatchBatchAsync(
+            [
+                new SubAgentTaskInput { Title = "First Completed Task", Instruction = "Do work 1", AgentType = "researcher" },
+                new SubAgentTaskInput { Title = "Second Running Task", Instruction = "Do work 2", AgentType = "researcher" },
+                new SubAgentTaskInput { Title = "Third Queued Task", Instruction = "Do work 3", AgentType = "researcher" }
+            ],
+            batchCts.Token);
+        Check(merged.Contains("--- [1] First Completed Task (researcher) — OK ---", StringComparison.Ordinal)
+              && merged.Contains("\ndone\n", StringComparison.Ordinal)
+              && merged.Contains("--- [2] Second Running Task (researcher) — FAILED ---", StringComparison.Ordinal)
+              && merged.Contains("Partial progress", StringComparison.Ordinal)
+              && merged.Contains("--- [3] Third Queued Task (researcher) — FAILED ---", StringComparison.Ordinal)
+              && merged.Contains("did not start before interruption", StringComparison.Ordinal),
+            $"SubAgentOrchestrator must preserve completed & partial siblings when queued task is cancelled: {merged}");
+    }
+
+    private sealed class MultiSubAgentLoopbackModel : IAsyncDisposable
+    {
+        private readonly HttpListener _listener = new();
+        private readonly Task _pump;
+        private int _requests;
+        private volatile bool _stopping;
+
+        public MultiSubAgentLoopbackModel()
+        {
+            using var port = new TcpListener(IPAddress.Loopback, 0);
+            port.Start();
+            var number = ((IPEndPoint)port.LocalEndpoint).Port;
+            port.Stop();
+            BaseUrl = $"http://127.0.0.1:{number}/v1";
+            _listener.Prefixes.Add($"http://127.0.0.1:{number}/");
+            _listener.Start();
+            _pump = Task.Run(ServeAsync);
+        }
+
+        public string BaseUrl { get; }
+
+        private async Task ServeAsync()
+        {
+            try
+            {
+                while (!_stopping)
+                {
+                    var request = await _listener.GetContextAsync();
+                    using (var reader = new StreamReader(request.Request.InputStream, Encoding.UTF8))
+                        await reader.ReadToEndAsync();
+                    var reqNum = Interlocked.Increment(ref _requests);
+                    // Req 1 (Task 1 round 1) -> tool call; Req 2 (Task 1 round 2) -> "done"; Req 3+ (Task 2 round 1) -> tool call.
+                    var isTool = reqNum != 2;
+                    object message = isTool
+                        ? new { role = "assistant", tool_calls = new[] { new { index = 0, id = "call_" + reqNum, type = "function", function = new { name = "get_file_info", arguments = "{}" } } } }
+                        : new { role = "assistant", content = "done" };
+                    var payload = new
+                    {
+                        id = "chat_multi_" + reqNum,
+                        @object = "chat.completion.chunk",
+                        created = 1785580000,
+                        model = "tool-round-model",
+                        choices = new[] { new { index = 0, delta = message, finish_reason = isTool ? "tool_calls" : "stop" } },
+                        usage = new { prompt_tokens = 40, completion_tokens = 5, total_tokens = 45 }
+                    };
+                    var body = "data: " + JsonSerializer.Serialize(payload) + "\n\ndata: [DONE]\n\n";
+                    var bytes = Encoding.UTF8.GetBytes(body);
+                    request.Response.ContentType = "text/event-stream; charset=utf-8";
+                    request.Response.ContentLength64 = bytes.Length;
+                    await request.Response.OutputStream.WriteAsync(bytes);
+                    request.Response.Close();
+                }
+            }
+            catch (HttpListenerException) when (_stopping) { }
+            catch (ObjectDisposedException) when (_stopping) { }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _stopping = true;
+            _listener.Close();
+            await _pump;
+        }
+    }
+
+    private sealed class TrackingSubAgentPresenterFactory(Action onFirstDone) : ISubAgentPresenterFactory
+    {
+        private int _created;
+        public ISubAgentProgress Create()
+        {
+            var idx = Interlocked.Increment(ref _created);
+            var vm = new SubAgentViewModel();
+            if (idx == 1)
+            {
+                vm.PropertyChanged += (_, args) =>
+                {
+                    if (args.PropertyName == nameof(SubAgentViewModel.State) && vm.State == SubAgentState.Done)
+                    {
+                        onFirstDone();
+                    }
+                };
+            }
+            return vm;
         }
     }
 

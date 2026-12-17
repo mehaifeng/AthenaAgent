@@ -99,6 +99,16 @@ public class DirectorySearchResult
     public List<string> Warnings { get; set; } = new();
 }
 
+/// <summary>
+/// 目录搜索被用户中断时抛出的取消异常，携带中断前已扫描文件数与部分命中结果，
+/// 在保持标准 <see cref="OperationCanceledException"/> 契约的同时不丢弃已查到的搜索结果。
+/// </summary>
+public sealed class DirectorySearchCancelledException(DirectorySearchResult partialResult, CancellationToken cancellationToken)
+    : OperationCanceledException("Directory search was cancelled.", cancellationToken)
+{
+    public DirectorySearchResult PartialResult { get; } = partialResult ?? throw new ArgumentNullException(nameof(partialResult));
+}
+
 /// <summary>某一个文件内的命中集合。按文件聚合，避免上千条散装命中淹没结果。</summary>
 public class FileSearchGroup
 {

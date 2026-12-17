@@ -14,6 +14,16 @@ using System.Threading.Tasks;
 namespace Athena.UI.Services.Shell;
 
 /// <summary>
+/// 用户主动中断终端命令时抛出的取消异常，随异常携带中断前已捕获的局部输出、工作目录与运行状态，
+/// 既保持标准 <see cref="OperationCanceledException"/> 取消契约，又避免丢弃终端过程输出。
+/// </summary>
+public sealed class AgentShellCancelledException(AgentShellCommandResult partialResult, CancellationToken cancellationToken)
+    : OperationCanceledException("Terminal command execution was cancelled by the user.", cancellationToken)
+{
+    public AgentShellCommandResult PartialResult { get; } = partialResult ?? throw new ArgumentNullException(nameof(partialResult));
+}
+
+/// <summary>
 /// 面向 Agent 的持久 PTY Shell 会话池实现：
 /// - 复用仓库既有 <see cref="TerminalSession"/>（Porta.Pty 1.0.7，保留 macOS 2 秒 ReaderShutdownTimeout 保护）；
 /// - 主对话按 <c>conv:&lt;id&gt;</c> 复用会话，跨轮保留 cwd 与环境变量；
@@ -268,9 +278,36 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
-                    // 用户点“停止”：先发 Ctrl+C，给 1.5s 优雅中断窗口，卡死则 kill 并销毁会话。
-                    await SoftInterruptOrKillAsync(slot, session, completedTcs).ConfigureAwait(false);
-                    throw;
+                    sw.Stop();
+                    // 用户点“停止”：先发 Ctrl+C，给 1.5s 优雅中断窗口，卡死则 kill 并销毁会话；
+                    // 在退订输出前捕获全部已打印输出（含 SIGINT 刷新内容），供主模型保留过程信息。
+                    var killed = await SoftInterruptOrKillAsync(slot, session, completedTcs).ConfigureAwait(false);
+                    string partialOutput;
+                    string cwd;
+                    int exitCode;
+                    lock (parserLock)
+                    {
+                        partialOutput = parser.GetCurrentOutput();
+                        cwd = parser.WorkingDirectory ?? slot.CurrentWorkingDirectory ?? defaultCwd;
+                        exitCode = parser.IsCompleted ? parser.ExitCode : -1;
+                    }
+                    if (!killed)
+                    {
+                        slot.CurrentWorkingDirectory = cwd;
+                    }
+
+                    var partialResult = new AgentShellCommandResult(
+                        IsSuccess: false,
+                        ExitCode: exitCode,
+                        Output: partialOutput,
+                        RunTime: sw.Elapsed,
+                        ProcessId: session.ProcessId,
+                        WorkingDirectory: cwd,
+                        SessionReset: sessionReset || killed,
+                        Backgrounded: false,
+                        TimedOut: false,
+                        Message: "Terminal command execution was interrupted by the user.");
+                    throw new AgentShellCancelledException(partialResult, cancellationToken);
                 }
                 catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested)
                 {
@@ -392,7 +429,22 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                         {
                             // 退出清理阶段尽力发送 Ctrl+C，随后 DisposeAsync 强制终止。
                         }
-                        throw;
+
+                        string tail;
+                        int? exitCode;
+                        lock (parserLock)
+                        {
+                            parser.FlushPartialLineToSink();
+                            parser.AttachBodySink(null);
+                            tail = parser.GetCurrentOutput();
+                            exitCode = parser.IsCompleted ? parser.ExitCode : null;
+                        }
+
+                        var summary = string.IsNullOrWhiteSpace(tail)
+                            ? "Background shell command was cancelled."
+                            : "Background shell command was cancelled. Partial output before stopping:\n"
+                              + (tail.Length <= 1500 ? tail : "…\n" + tail[^1500..]);
+                        return new BackgroundJobCompletion(BackgroundJobState.Cancelled, summary, ExitCode: exitCode);
                     }
                     finally
                     {

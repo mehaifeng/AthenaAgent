@@ -956,6 +956,297 @@ partial class Program
         await jobs.StopConversationJobsAsync("conv-cancel");
     }
 
+    static async Task TestAgentLoopInterruptedToolPreservesPartialProgressAsync()
+    {
+        // 1) Deferred tool via invoke_tool (e.g. run_computer_task) + unstarted sibling:
+        //    when user cancels mid-tool and the tool returns structured partialProgress,
+        //    StreamingToolExecutor MUST preserve it instead of overwriting with generic "Tool execution was interrupted".
+        {
+            using var stopCts = new CancellationTokenSource();
+            var computerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var transport = new ScriptedTransport("responses", [
+                _ => YieldInvokeComputerUseAndUnstartedSiblingAsync()
+            ]);
+            var registry = new DelegateRegistry(async (name, args, ct) =>
+            {
+                if (name == "invoke_tool")
+                {
+                    computerEntered.TrySetResult();
+                    try
+                    {
+                        await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        return FunctionResult.FailureResult(
+                            "Computer Use was interrupted by user. Partial progress gathered before stopping is preserved in data.",
+                            new
+                            {
+                                partialProgress = true,
+                                stopReason = "user_stopped",
+                                visitedPages = new[] { new { url = "https://example.com/search", title = "Search Results" } },
+                                recentExtracts = new[] { new { url = "https://example.com/search", content = "Item A: ¥199" } }
+                            });
+                    }
+                }
+                return FunctionResult.SuccessResult("should-not-run");
+            });
+
+            var (req, context) = BuildTestLoopRequest(transport, registry, ToolApprovalMode.Off, maxParallel: 2);
+            var engine = new AgentLoopEngine();
+            var runTask = engine.RunAsync(req, NullAgentLoopObserver.Instance, stopCts.Token);
+
+            await computerEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            stopCts.Cancel();
+            var threwCancel = false;
+            try { await runTask.WaitAsync(TimeSpan.FromSeconds(3)); }
+            catch (OperationCanceledException) { threwCancel = true; }
+            AssertTrue(threwCancel, "cancelled tool round must still propagate OperationCanceledException to stop the turn");
+
+            var invokeMsg = context.Messages.First(m => m.Role == "tool" && m.ToolCallId == "cu_call_0");
+            AssertTrue(invokeMsg.Content!.Contains("\"partialProgress\":true", StringComparison.Ordinal)
+                       && invokeMsg.Content.Contains("https://example.com/search", StringComparison.Ordinal)
+                       && invokeMsg.Content.Contains("Item A: ¥199", StringComparison.Ordinal),
+                $"interrupted invoke_tool partial progress must be preserved in context, got: {invokeMsg.Content}");
+            AssertTrue(!invokeMsg.Content.Contains("Stop requested by user", StringComparison.Ordinal),
+                $"preserved partial progress must not be overwritten by generic interruption text: {invokeMsg.Content}");
+
+            var unstartedMsg = context.Messages.First(m => m.Role == "tool" && m.ToolCallId == "cu_call_1");
+            AssertTrue(unstartedMsg.Content!.Contains("Tool execution was interrupted", StringComparison.Ordinal),
+                $"unstarted sibling call must keep generic interruption marker, got: {unstartedMsg.Content}");
+        }
+
+        // 2) Parallel read-only early-dispatched slots: completed slot[0] + interrupted partial slot[1] MUST BOTH be preserved.
+        {
+            using var stopCts = new CancellationTokenSource();
+            var slot1Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var transport = new ScriptedTransport("responses", [
+                _ => YieldTwoReadsAsync()
+            ]);
+            var registry = new DelegateRegistry(async (name, args, ct) =>
+            {
+                if (args.Contains("first", StringComparison.Ordinal))
+                {
+                    return FunctionResult.SuccessResult("COMPLETE_CONTENT_A");
+                }
+                slot1Entered.TrySetResult();
+                try { await Task.Delay(Timeout.InfiniteTimeSpan, ct); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    return FunctionResult.FailureResult("Interrupted with partial data", new { partialProgress = true, snippet = "PARTIAL_B" });
+                }
+                return FunctionResult.SuccessResult("unreachable");
+            });
+
+            var (req, context) = BuildTestLoopRequest(transport, registry, ToolApprovalMode.Off, maxParallel: 4);
+            var runTask = new AgentLoopEngine().RunAsync(req, NullAgentLoopObserver.Instance, stopCts.Token);
+            await slot1Entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            stopCts.Cancel();
+            try { await runTask.WaitAsync(TimeSpan.FromSeconds(3)); }
+            catch (OperationCanceledException) { }
+
+            var m0 = context.Messages.First(m => m.Role == "tool" && m.ToolCallId == "r0");
+            var m1 = context.Messages.First(m => m.Role == "tool" && m.ToolCallId == "r1");
+            AssertTrue(m0.Content!.Contains("COMPLETE_CONTENT_A", StringComparison.Ordinal),
+                $"already-completed parallel read must be preserved on interrupt, got: {m0.Content}");
+            AssertTrue(m1.Content!.Contains("PARTIAL_B", StringComparison.Ordinal),
+                $"gracefully interrupted early read slot must preserve partial data, got: {m1.Content}");
+        }
+
+        // 3) Background jobs: partial output preserved in Summary on cancel, StopConversationJobsAsync retains terminal snapshots,
+        //    manage_background_jobs(wait) preserves live snapshots on user cancel, and stop returns job details.
+        {
+            await using var bgJobs = new BackgroundJobService(Log.Logger);
+            var sessions = new StubSessionAccessor();
+            var jobOutputReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var snap = bgJobs.StartJob("conv-bg-partial", BackgroundJobKind.ShellCommand, "long-build", async (sink, ct) =>
+            {
+                sink.AppendOutput("STEP 1: compiled 42 files\nSTEP 2: running tests...\n");
+                jobOutputReady.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                return new BackgroundJobCompletion(BackgroundJobState.Succeeded, "done", 0);
+            });
+            await jobOutputReady.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+            // Interrupt manage_background_jobs(wait) mid-wait -> must return live job state & outputTail instead of throwing.
+            var mgmt = new BackgroundJobFunctions(bgJobs, sessions);
+            using (var waitCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(80)))
+            using (sessions.Enter("conv-bg-partial"))
+            using (ToolExecutionContext.Enter(waitCts.Token))
+            {
+                var waitRes = await mgmt.ManageBackgroundJobsAsync("wait", snap.JobId, waitSeconds: 10);
+                var rawWait = waitRes.SerializeRaw();
+                AssertTrue(!waitRes.Success && rawWait.Contains("compiled 42 files", StringComparison.Ordinal)
+                           && rawWait.Contains("\"partialProgress\":true", StringComparison.Ordinal),
+                    $"interrupted manage_background_jobs(wait) must preserve live job outputTail, got: {rawWait}");
+            }
+
+            // StopConversationJobsAsync must terminate jobs and retain their terminal Cancelled snapshot with partial output in Summary.
+            await bgJobs.StopConversationJobsAsync("conv-bg-partial");
+            var retained = bgJobs.GetJob(snap.JobId, "conv-bg-partial");
+            AssertTrue(retained is { State: BackgroundJobState.Cancelled }
+                       && retained.Summary.Contains("compiled 42 files", StringComparison.Ordinal)
+                       && retained.OutputTail.Contains("running tests", StringComparison.Ordinal),
+                $"StopConversationJobsAsync must retain terminal Cancelled snapshot with partial output in Summary, got: state={retained?.State}, summary={retained?.Summary}");
+
+            // manage_background_jobs(stop) returns stopped job's outputTail & summary.
+            var stopJobReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var snap2 = bgJobs.StartJob("conv-bg-partial", BackgroundJobKind.ShellCommand, "stop-detail", async (sink, ct) =>
+            {
+                sink.AppendOutput("STOP_DETAIL_LINE\n");
+                stopJobReady.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                return new BackgroundJobCompletion(BackgroundJobState.Succeeded, "done", 0);
+            });
+            await stopJobReady.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            using (sessions.Enter("conv-bg-partial"))
+            {
+                var stopRes = await mgmt.ManageBackgroundJobsAsync("stop", snap2.JobId);
+                var rawStop = stopRes.SerializeRaw();
+                AssertTrue(stopRes.Success && rawStop.Contains("STOP_DETAIL_LINE", StringComparison.Ordinal),
+                    $"manage_background_jobs(stop) should return captured outputTail, got: {rawStop}");
+            }
+        }
+
+        // 4) SubAgentFunctions sync & background cancellation preserve partial findings with honest status.
+        {
+            await using var bgJobs = new BackgroundJobService(Log.Logger);
+            var sessions = new StubSessionAccessor();
+            var orch = new StubSubAgentOrchestrator(async (tasks, ct) =>
+            {
+                try { await Task.Delay(Timeout.InfiniteTimeSpan, ct); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+                return "--- [1] Alpha (researcher) — OK ---\nFound key config in Program.cs\n--- [2] Beta (researcher) — FAILED ---\nCancelled. Partial progress gathered before stopping.";
+            });
+            var fn = new SubAgentFunctions(orch, Log.Logger, bgJobs, sessions);
+            var twoTasks = new[]
+            {
+                new SubAgentTaskInput { Title = "Alpha", Instruction = "Find A", AgentType = "researcher" },
+                new SubAgentTaskInput { Title = "Beta", Instruction = "Find B", AgentType = "researcher" }
+            };
+
+            using (var syncCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50)))
+            using (ToolExecutionContext.Enter(syncCts.Token))
+            {
+                var syncRes = await fn.DispatchSubagentsAsync(twoTasks, background: false);
+                var raw = syncRes.SerializeRaw();
+                AssertTrue(!syncRes.Success && raw.Contains("\"partialProgress\":true", StringComparison.Ordinal)
+                           && raw.Contains("Found key config in Program.cs", StringComparison.Ordinal),
+                    $"cancelled sync dispatch_subagents must return FailureResult with preserved partial results, got: {raw}");
+            }
+
+            using (sessions.Enter("conv-sub-bg-cancel"))
+            using (ToolApprovalContext.EnterInteractive("research", null))
+            {
+                var bgStart = await fn.DispatchSubagentsAsync(twoTasks, background: true);
+                using var doc = JsonDocument.Parse(bgStart.SerializeRaw());
+                var jobId = doc.RootElement.GetProperty("data").GetProperty("jobId").GetString()!;
+                await Task.Delay(30);
+                await bgJobs.StopJobAsync(jobId, "conv-sub-bg-cancel");
+                var jobSnap = bgJobs.GetJob(jobId, "conv-sub-bg-cancel");
+                AssertTrue(jobSnap is { State: BackgroundJobState.Cancelled }
+                           && jobSnap.Summary.Contains("Found key config in Program.cs", StringComparison.Ordinal),
+                    $"cancelled background sub-agent job must keep Cancelled state with partial summary, got: {jobSnap?.State} | {jobSnap?.Summary}");
+            }
+        }
+
+        // 5) FileSystemService.SearchInDirectoryAsync interrupted mid-scan throws DirectorySearchCancelledException carrying partial matches.
+        {
+            using var harness = new TestHarness();
+            var fs = new FileSystemService(
+                new FakeConfigService(CreateReadUnrestrictedConfig()), harness.PathService, Log.Logger);
+            for (var i = 0; i < 600; i++)
+            {
+                await System.IO.File.WriteAllTextAsync(
+                    System.IO.Path.Combine(harness.Root, $"f_{i:D3}.txt"),
+                    $"MATCH_TOKEN_PARTIAL line in file {i}\n" + new string('x', 8000));
+            }
+
+            static async Task<DirectorySearchCancelledException?> TryCancelSearchAsync(FileSystemService service, string root, int delayMs)
+            {
+                using var searchCts = new CancellationTokenSource();
+                searchCts.CancelAfter(delayMs);
+                try
+                {
+                    await service.SearchInDirectoryAsync(root, "MATCH_TOKEN_PARTIAL", new DirectorySearchOptions { MaxTotalMatches = 500 }, searchCts.Token);
+                    return null;
+                }
+                catch (DirectorySearchCancelledException ex)
+                {
+                    return ex;
+                }
+                catch (OperationCanceledException)
+                {
+                    return null;
+                }
+            }
+
+            DirectorySearchCancelledException? partialEx = null;
+            foreach (var delayMs in new[] { 10, 4, 2, 1 })
+            {
+                partialEx = await TryCancelSearchAsync(fs, harness.Root, delayMs);
+                if (partialEx is not null) break;
+            }
+
+            AssertTrue(partialEx is not null && partialEx.PartialResult.FilesScanned > 0 && partialEx.PartialResult.Truncated && partialEx.PartialResult.TotalMatches > 0,
+                $"DirectorySearchCancelledException must carry partial matches when interrupted mid-scan (caught={partialEx != null}, scanned={partialEx?.PartialResult.FilesScanned}, matches={partialEx?.PartialResult.TotalMatches})");
+        }
+
+        // 6) ToolCatalogFunctions.InvokeMcpToolAsync forwards ToolExecutionContext.CurrentCancellationToken and returns user_stopped.
+        {
+            var observedCtCancelled = false;
+            var mcpHost = new CancellationObservingMcpHost(async (_, _, ct) =>
+            {
+                try { await Task.Delay(Timeout.InfiniteTimeSpan, ct); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    observedCtCancelled = true;
+                    throw;
+                }
+                return new Athena.UI.Services.Mcp.McpCallResult(false, "ok");
+            });
+            var catalog = new ToolCatalogFunctions(null, mcpHost, () => true, Log.Logger);
+            using var mcpCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(40));
+            using (ToolExecutionContext.Enter(mcpCts.Token))
+            {
+                using var empty = JsonDocument.Parse("{}");
+                var res = await catalog.InvokeMcpToolAsync("mcp__demo__slow_tool", empty.RootElement);
+                AssertTrue(observedCtCancelled && !res.Success && res.SerializeRaw().Contains("user_stopped", StringComparison.Ordinal),
+                    $"InvokeMcpToolAsync must forward CancellationToken and return user_stopped, got observed={observedCtCancelled}, raw={res.SerializeRaw()}");
+            }
+        }
+    }
+
+    private static async IAsyncEnumerable<NormalizedUpdate> YieldInvokeComputerUseAndUnstartedSiblingAsync()
+    {
+        yield return new NormalizedUpdate(
+            ToolCallIndex: 0,
+            ToolCallId: "cu_call_0",
+            ToolCallName: "invoke_tool",
+            ToolCallArgumentsDelta: """{"name":"run_computer_task","arguments":{"instruction":"search","target":"browser"}}""");
+        yield return new NormalizedUpdate(ToolCallIndex: 0, ToolCallCompleted: true);
+        yield return new NormalizedUpdate(
+            ToolCallIndex: 1,
+            ToolCallId: "cu_call_1",
+            ToolCallName: "write_system_file",
+            ToolCallArgumentsDelta: """{"path":"out.txt","content":"x"}""");
+        yield return new NormalizedUpdate(ToolCallIndex: 1, ToolCallCompleted: true);
+        yield return new NormalizedUpdate(FinishReason: TransportFinishReason.ToolCalls);
+        await Task.CompletedTask;
+    }
+
+    private sealed class CancellationObservingMcpHost(
+        Func<string, JsonElement, CancellationToken, Task<Athena.UI.Services.Mcp.McpCallResult>> handler) : Athena.UI.Services.Mcp.IMcpToolHost
+    {
+        private readonly Athena.UI.Models.Mcp.McpToolDescriptor _desc = new(
+            "demo", "slow_tool", "mcp__demo__slow_tool", "slow tool", JsonDocument.Parse("{}").RootElement, null);
+        public IReadOnlyList<Athena.UI.Models.Mcp.McpToolDescriptor> ListTools(string? serverFilter = null) => [_desc];
+        public Athena.UI.Models.Mcp.McpToolDescriptor? Find(string fullyQualifiedName)
+            => string.Equals(fullyQualifiedName, _desc.FullyQualifiedName, StringComparison.OrdinalIgnoreCase) ? _desc : null;
+        public Task<Athena.UI.Services.Mcp.McpCallResult> CallToolAsync(string fullyQualifiedName, JsonElement arguments, CancellationToken cancellationToken)
+            => handler(fullyQualifiedName, arguments, cancellationToken);
+    }
+
     private sealed class CaptureTextObserver(System.Text.StringBuilder buffer) : IAgentLoopObserver
     {
         public List<bool> WaitStates { get; } = [];

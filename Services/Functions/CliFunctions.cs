@@ -172,10 +172,43 @@ public class CliFunctions
                 }
             };
         }
+        catch (AgentShellCancelledException ex)
+        {
+            var partial = ex.PartialResult;
+            var maxChars = _configService.Load().MaxTerminalOutputChars;
+            var output = TerminalOutputTruncator.Process(partial.Output, maxChars);
+            var note = TruncationNote(output.OmittedChars, output.CollapsedLines);
+            var hasOutput = !string.IsNullOrWhiteSpace(output.Text);
+            _logger.Information("Terminal command execution cancelled by user stop request (capturedChars={Chars}).", partial.Output.Length);
+            var msg = (hasOutput
+                ? "Terminal command execution was interrupted by the user. Partial output captured before stopping is preserved in data."
+                : "Terminal command execution was interrupted by the user.") + note;
+            return new FunctionResult
+            {
+                Success = false,
+                Message = msg,
+                Data = new
+                {
+                    partialProgress = hasOutput,
+                    stopReason = "user_stopped",
+                    stdout = output.Text,
+                    stderr = string.Empty,
+                    stdoutOmitted = output.OmittedChars,
+                    stderrOmitted = 0,
+                    stdoutCollapsedLines = output.CollapsedLines,
+                    stderrCollapsedLines = 0,
+                    runTime = partial.RunTime.TotalSeconds + "s",
+                    pid = partial.ProcessId,
+                    cwd = partial.WorkingDirectory,
+                    sessionReset = partial.SessionReset,
+                    exitCode = partial.ExitCode
+                }
+            };
+        }
         catch (OperationCanceledException)
         {
             _logger.Information("Terminal command execution cancelled by user stop request.");
-            return FunctionResult.FailureResult("Terminal command execution was cancelled by the user.");
+            return FunctionResult.FailureResult("Terminal command execution was interrupted by the user.");
         }
         catch (Exception ex)
         {

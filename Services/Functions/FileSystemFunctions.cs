@@ -172,9 +172,35 @@ public class FileSystemFunctions
                 })
             });
         }
+        catch (DirectorySearchCancelledException ex)
+        {
+            var partial = ex.PartialResult;
+            var msg = partial.TotalMatches > 0
+                ? $"Directory search was interrupted by the user after scanning {partial.FilesScanned} file(s); found {partial.TotalMatches} match(es) across {partial.Files.Count} file(s) so far. Partial matches are preserved in data."
+                : $"Directory search was interrupted by the user after scanning {partial.FilesScanned} file(s) (0 matches found so far).";
+            return FunctionResult.FailureResult(msg, new
+            {
+                partialProgress = true,
+                stopReason = "user_stopped",
+                root = path,
+                totalMatches = partial.TotalMatches,
+                filesMatched = partial.Files.Count,
+                filesScanned = partial.FilesScanned,
+                filesSkipped = partial.FilesSkipped,
+                truncated = true,
+                warnings = partial.Warnings,
+                files = partial.Files.Select(group => new
+                {
+                    path = group.Path,
+                    totalMatches = group.TotalMatches,
+                    returnedMatches = group.Matches.Count,
+                    matches = group.Matches
+                })
+            });
+        }
         catch (OperationCanceledException)
         {
-            return FunctionResult.FailureResult("Directory search was cancelled by the user.");
+            return FunctionResult.FailureResult("Directory search was interrupted by the user.");
         }
         catch (UnauthorizedAccessException ex)
         {
@@ -224,6 +250,10 @@ public class FileSystemFunctions
                 outline = await _fileSystemService.GetDocumentOutlineAsync(fullPath);
             }
             return FunctionResult.SuccessResult("Document outline retrieved successfully.", outline);
+        }
+        catch (OperationCanceledException)
+        {
+            return FunctionResult.FailureResult($"Document outline parsing for '{Path.GetFileName(path)}' was interrupted by the user.");
         }
         catch (Exception ex)
         {

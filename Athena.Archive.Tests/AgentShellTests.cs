@@ -151,7 +151,9 @@ partial class Program
         if (OperatingSystem.IsWindows())
             return; // 本测试在 Linux/macOS POSIX shell 上实测；Windows ConPTY 需在 Windows 环境独立验证。
 
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"athena-pty-test-{Guid.NewGuid():N}");
+        var rawTempRoot = Path.Combine(Path.GetTempPath(), $"athena-pty-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(rawTempRoot);
+        var tempRoot = FileSystemService.TryResolveFully(rawTempRoot, out var resolvedRoot) ? resolvedRoot : rawTempRoot;
         var subDir = Path.Combine(tempRoot, "nested");
         Directory.CreateDirectory(subDir);
         try
@@ -192,19 +194,22 @@ partial class Program
                 scope, "bash", ["-c", "exit 17"], null, tempRoot, true, 15, false, false), CancellationToken.None);
             AssertTrue(!rFail.IsSuccess && rFail.ExitCode == 17, $"expected exit code 17, got {rFail.ExitCode}");
 
-            // 4) 用户停止（CancellationToken）触发 Ctrl+C 软中断，且随后可继续执行命令。
-            using var stopCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(350));
-            var cancelled = false;
+            // 4) 用户停止（CancellationToken）触发 Ctrl+C 软中断，抛出 AgentShellCancelledException 并保留中断前已打印的部分输出，且随后可继续执行命令。
+            using var stopCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(450));
+            AgentShellCancelledException? shellCancelled = null;
             try
             {
                 await shells.ExecuteAsync(new AgentShellCommandRequest(
-                    scope, "sleep", ["10"], null, tempRoot, true, 15, false, false), stopCts.Token);
+                    scope, "bash", ["-c", "printf 'PARTIAL_LINE_ALPHA\\nPARTIAL_LINE_BETA\\n'; sleep 10"], null, tempRoot, true, 15, false, false), stopCts.Token);
             }
-            catch (OperationCanceledException)
+            catch (AgentShellCancelledException ex)
             {
-                cancelled = true;
+                shellCancelled = ex;
             }
-            AssertTrue(cancelled, "cancelling sleep must throw OperationCanceledException");
+            AssertTrue(shellCancelled is not null, "cancelling long shell command must throw AgentShellCancelledException (OperationCanceledException)");
+            AssertTrue(shellCancelled!.PartialResult.Output.Contains("PARTIAL_LINE_ALPHA", StringComparison.Ordinal)
+                       && shellCancelled.PartialResult.Output.Contains("PARTIAL_LINE_BETA", StringComparison.Ordinal),
+                $"cancelled shell must preserve partial stdout before Ctrl+C, got: {shellCancelled.PartialResult.Output}");
 
             var rAfterCancel = await shells.ExecuteAsync(new AgentShellCommandRequest(
                 scope, "printf", ["alive"], null, tempRoot, true, 15, false, false), CancellationToken.None);
@@ -228,15 +233,18 @@ partial class Program
             AssertTrue(finishedBg is { State: BackgroundJobState.Succeeded } && finishedBg.OutputTail.Contains("GOT:hello_pty", StringComparison.Ordinal),
                 $"interactive background job failed: state={finishedBg?.State}, tail={finishedBg?.OutputTail}");
 
-            // 6) 超时自动转后台（backgroundOnTimeout=true）+ stop 终止。
+            // 6) 超时自动转后台（backgroundOnTimeout=true）+ stop 终止并保留局部输出。
             var rBgTimeout = await shells.ExecuteAsync(new AgentShellCommandRequest(
-                scope, "sleep", ["30"], null, tempRoot,
+                scope, "bash", ["-c", "printf 'BG_PARTIAL_OUT\\n'; sleep 30"], null, tempRoot,
                 WaitForExit: true, TimeoutSeconds: 1, ResetSession: false, BackgroundOnTimeout: true), CancellationToken.None);
             AssertTrue(rBgTimeout.IsSuccess && rBgTimeout.Backgrounded && rBgTimeout.TimedOut && !string.IsNullOrWhiteSpace(rBgTimeout.JobId),
                 $"backgroundOnTimeout should detach running job: {rBgTimeout.Message}");
             AssertTrue(await bgJobs.StopJobAsync(rBgTimeout.JobId!, "conv-pty-1"), "stop timed-out background job should succeed");
             var stoppedBg = await bgJobs.WaitForJobAsync(rBgTimeout.JobId!, TimeSpan.FromSeconds(5), CancellationToken.None, "conv-pty-1");
-            AssertTrue(stoppedBg is { State: BackgroundJobState.Cancelled }, $"expected Cancelled, got {stoppedBg?.State}");
+            AssertTrue(stoppedBg is { State: BackgroundJobState.Cancelled }
+                       && stoppedBg.Summary.Contains("BG_PARTIAL_OUT", StringComparison.Ordinal)
+                       && stoppedBg.OutputTail.Contains("BG_PARTIAL_OUT", StringComparison.Ordinal),
+                $"stopped background shell must retain Cancelled state and partial output, got: state={stoppedBg?.State}, summary={stoppedBg?.Summary}, tail={stoppedBg?.OutputTail}");
 
             // 7) 子代理一次性隔离作用域与销毁后零残留进程校验。
             var subScope = AgentShellSessionService.SubAgentScopeKey(Guid.NewGuid().ToString("N"));
@@ -264,6 +272,18 @@ partial class Program
                 using var doc = JsonDocument.Parse(pwdRes.SerializeRaw());
                 var cwdProp = doc.RootElement.GetProperty("data").GetProperty("cwd").GetString();
                 AssertTrue(!string.IsNullOrWhiteSpace(cwdProp), "CliFunctions result must expose cwd");
+
+                // 9) CliFunctions 在用户中断时保留局部 stdout 与 partialProgress=true。
+                using var cliStopCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(450));
+                using (Athena.UI.Services.SubAgents.ToolExecutionContext.Enter(cliStopCts.Token))
+                {
+                    var cancelledCli = await cli.ExecuteTerminalCommandAsync("bash", ["-c", "printf 'CLI_PARTIAL_PROOF\\n'; sleep 10"]);
+                    var rawCli = cancelledCli.SerializeRaw();
+                    AssertTrue(!cancelledCli.Success
+                               && rawCli.Contains("\"partialProgress\":true", StringComparison.Ordinal)
+                               && rawCli.Contains("CLI_PARTIAL_PROOF", StringComparison.Ordinal),
+                        $"CliFunctions must preserve partial stdout when interrupted by user, got: {rawCli}");
+                }
             }
         }
         finally
