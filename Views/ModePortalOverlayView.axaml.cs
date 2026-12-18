@@ -3,6 +3,8 @@ using Athena.UI.Controls;
 using Athena.UI.Models;
 using Athena.UI.ViewModels;
 using Avalonia;
+using Avalonia.Animation;
+using Avalonia.Animation.Easings;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -12,13 +14,19 @@ namespace Athena.UI.Views;
 
 public partial class ModePortalOverlayView : UserControl
 {
+    private const double EntranceTypographyFadeMs = 480.0;
+    private const double SelectionTypographyFadeMs = 560.0;
+    private const double DismissTypographyFadeMs = 240.0;
+
     private ModePortalCanvas? _canvas;
+    private Panel? _typographyLayer;
     private bool _isAttachedToVisualTree;
 
     public ModePortalOverlayView()
     {
         InitializeComponent();
         _canvas = this.FindControl<ModePortalCanvas>("PortalCanvas");
+        _typographyLayer = this.FindControl<Panel>("PortalTypographyLayer");
         if (_canvas != null)
         {
             _canvas.EntranceChromeReady += OnCanvasEntranceChromeReady;
@@ -88,12 +96,14 @@ public partial class ModePortalOverlayView : UserControl
         if (!visible)
         {
             _canvas?.SetActive(false);
+            SetTypographyOpacity(0.0, animate: false);
             return;
         }
 
         if (DataContext is ModePortalViewModel vm)
         {
             var (playReverseEntrance, origin) = vm.ConsumeEntranceRequest();
+            SetTypographyOpacity(playReverseEntrance ? 0.0 : 1.0, animate: false);
             _canvas?.SetActive(true, playReverseEntrance, origin);
             Focus();
             if (!IsFocused)
@@ -107,8 +117,31 @@ public partial class ModePortalOverlayView : UserControl
         }
         else if (_isAttachedToVisualTree)
         {
+            SetTypographyOpacity(1.0, animate: false);
             _canvas?.SetActive(true);
         }
+    }
+
+    private void SetTypographyOpacity(double targetOpacity, bool animate, double durationMs = SelectionTypographyFadeMs)
+    {
+        if (_typographyLayer == null) return;
+        if (!animate)
+        {
+            _typographyLayer.Transitions = null;
+            _typographyLayer.Opacity = targetOpacity;
+            return;
+        }
+
+        _typographyLayer.Transitions =
+        [
+            new DoubleTransition
+            {
+                Property = OpacityProperty,
+                Duration = TimeSpan.FromMilliseconds(durationMs),
+                Easing = new SineEaseOut()
+            }
+        ];
+        _typographyLayer.Opacity = targetOpacity;
     }
 
     /// <summary>触发同款主题色薄雾柔和退回当前会话（供返回按钮与 Esc 键调用）。</summary>
@@ -118,6 +151,7 @@ public partial class ModePortalOverlayView : UserControl
             return;
 
         vm.NotifyDismissStarted();
+        SetTypographyOpacity(0.0, animate: true, DismissTypographyFadeMs);
         _canvas.BeginDismiss();
     }
 
@@ -185,12 +219,14 @@ public partial class ModePortalOverlayView : UserControl
     {
         if (DataContext is ModePortalViewModel vm)
             vm.NotifyEntranceChromeReady();
+        SetTypographyOpacity(1.0, animate: true, EntranceTypographyFadeMs);
     }
 
     private void OnCanvasTransitionStarted(object? sender, AppMode mode)
     {
         if (DataContext is ModePortalViewModel vm)
             vm.NotifyTransitionStarted(mode);
+        SetTypographyOpacity(0.0, animate: true, SelectionTypographyFadeMs);
     }
 
     private void OnCanvasTransitionCompleted(object? sender, AppMode mode)

@@ -3,6 +3,7 @@ using Athena.UI;
 using Athena.UI.Controls;
 using Athena.UI.Models;
 using Athena.UI.Services;
+using Athena.UI.Services.ComputerUse;
 using Athena.UI.Services.Interfaces;
 using Athena.UI.ViewModels;
 using Athena.UI.Views;
@@ -140,6 +141,9 @@ internal static class DualModePortalHeadlessTests
 
             var portalOverlay = window.GetVisualDescendants().OfType<ModePortalOverlayView>().FirstOrDefault();
             Check(portalOverlay != null && portalOverlay.IsVisible, "MainWindow 中应渲染可见的 ModePortalOverlayView");
+            var startupTypography = portalOverlay!.FindControl<Panel>("PortalTypographyLayer");
+            Check(startupTypography != null && startupTypography.IsVisible && startupTypography.Opacity >= 0.99,
+                "首启直出模式门廊的文字标识层应立即完整显示");
             Check(portalOverlay!.FindControl<Button>("PortalThemeToggleButton") == null,
                 "门廊界面不得包含独立的深/浅主题切换按钮");
             var canvas = window.GetVisualDescendants().OfType<ModePortalCanvas>().FirstOrDefault();
@@ -217,6 +221,7 @@ internal static class DualModePortalHeadlessTests
             ActiveAppMode = AppMode.Ergasterion,
             Theme = "Dark"
         };
+        config.MainLayout.RightPanelCollapsed = false;
         var configService = new DualModeTestConfigService(config, Path.Combine(root, "config.json"));
         File.WriteAllText(configService.ConfigFilePath, "{}");
         var pathService = new TemporaryPathService(root);
@@ -232,32 +237,44 @@ internal static class DualModePortalHeadlessTests
             new HeadlessInteractionService(confirmResult: true),
             watcher,
             new GitBranchService(new RepositoryActivityGate()));
-
-        using var vm = new MainWindowViewModel(
-            chatService: null,
-            configService: configService,
-            promptService: null,
-            logService: null,
-            knowledgeBaseService: null,
-            localizationService: localization,
-            fileSystemService: null,
-            platformPathService: pathService,
-            functionRegistry: null,
-            tokenService: new TokenService(),
-            attachmentStoreService: null,
-            systemAudioService: null,
-            archiveService: null,
-            imageGenerationSessionService: null,
-            workspaceService: workspaceService,
-            conversationStore: store,
-            workbench: workbench,
-            configurationSession: configSession);
-
-        var timerField = typeof(ModePortalCanvas).GetField("_timer", BindingFlags.Instance | BindingFlags.NonPublic)!;
-
-        Window? window = null;
+        var browserHost = new EmbeddedBrowser(
+            BrowserRuntime.DefaultDirectory,
+            Path.Combine(root, "Browser"),
+            configService);
         try
         {
+            var computerUse = new ComputerUseService(configService, Log.Logger, browserHost, new ModelRoleProbeService());
+            Window? window = null;
+            try
+            {
+                using var browserVm = new EmbeddedBrowserViewModel(
+                browserHost,
+                computerUse,
+                localization,
+                new NoOpUrlOpener());
+
+            using var vm = new MainWindowViewModel(
+                chatService: null,
+                configService: configService,
+                promptService: null,
+                logService: null,
+                knowledgeBaseService: null,
+                localizationService: localization,
+                fileSystemService: null,
+                platformPathService: pathService,
+                functionRegistry: null,
+                tokenService: new TokenService(),
+                attachmentStoreService: null,
+                systemAudioService: null,
+                archiveService: null,
+                imageGenerationSessionService: null,
+                workspaceService: workspaceService,
+                conversationStore: store,
+                workbench: workbench,
+                configurationSession: configSession,
+                browser: browserVm);
+
+            var timerField = typeof(ModePortalCanvas).GetField("_timer", BindingFlags.Instance | BindingFlags.NonPublic)!;
             PumpUntil(() => !vm.IsConversationTreeLoading, 5000, "冷启动测试会话树应加载完成");
             Check(!vm.TryActivateStartupModePortal(forceOverride: false),
                 "ModePortalCompleted=true 时启动门廊不得弹出");
@@ -270,22 +287,55 @@ internal static class DualModePortalHeadlessTests
 
             var overlay = window.FindControl<ModePortalOverlayView>("ModePortalOverlay")!;
             var canvas = overlay.FindControl<ModePortalCanvas>("PortalCanvas")!;
+            var typographyLayer = overlay.FindControl<Panel>("PortalTypographyLayer")!;
             var hitGrid = overlay.FindControl<Grid>("PortalHitGrid")!;
             var backBtn = overlay.FindControl<Button>("PortalBackButton")!;
+            var browserPane = window.FindControl<EmbeddedBrowserView>("EmbeddedBrowserPane")!;
+            var cefHost = browserPane.FindControl<CefBrowserHostControl>("CefHost")!;
+            var workbenchView = window.FindControl<WorkspaceWorkbenchView>("WorkspaceWorkbench")!;
+
+            // 打开内置浏览器标签并确认打开门廊前原生预览处于激活状态
+            browserVm.RevealCommand.Execute(null);
+            PumpUntil(() => vm.RightPane.ShowBrowserContent && vm.IsBrowserPreviewActive && browserPane.PreviewEnabled,
+                3000, "打开内置浏览器后 IsBrowserPreviewActive 与 PreviewEnabled 应为 true");
+            Check(!vm.IsNativeOfficePreviewSuppressed && !workbenchView.IsNativePreviewSuppressed,
+                "未打开门廊时不应抑制原生预览");
 
             Check(!canvas.IsActive && timerField.GetValue(canvas) == null,
                 "门廊隐藏时画布应保持未激活且无计时器开销");
+            Check(typographyLayer.Opacity == 0.0,
+                "门廊隐藏时文字标识层初始不透明度应为 0，避免打开瞬间出现淡出残影");
 
             // 1) 进程中首次点击「选择会话模式」：PortalCanvas 在此时才因首次 ApplyTemplate 挂入视觉树，
-            //    OnAttachedToVisualTree 不得把刚启动的 Entering 覆盖回 Idle 而导致 IsEntering 永久卡死。
+            //    OnAttachedToVisualTree 不得把刚启动的 Entering 覆盖回 Idle 而导致 IsEntering 永久卡死；
+            //    同时必须立即抑制内置浏览器/Office 原生宿主防止穿透门廊，且在配图显形前严格隐藏两侧文字标示。
             vm.OpenModePortalFromShell(new Avalonia.Point(0.11, 0.08));
+            Dispatcher.UIThread.RunJobs();
             Check(vm.IsModePortalVisible && vm.ModePortal.IsEntering && !vm.ModePortal.ShowOverlayChrome,
                 "首次点击入口后应立即进入反向薄雾入场态");
+            Check(!vm.IsBrowserPreviewActive && !browserPane.PreviewEnabled && !cefHost.IsVisible,
+                "打开模式选择门廊时必须立即停用内置浏览器原生宿主，防止浏览器覆盖门廊");
+            Check(vm.IsNativeOfficePreviewSuppressed && workbenchView.IsNativePreviewSuppressed,
+                "打开模式选择门廊时必须同时抑制 Office 原生 WebView 预览");
+            Check(!typographyLayer.IsVisible && typographyLayer.Opacity == 0.0,
+                "点击切换门廊瞬间，配图尚未遮盖主窗体时，文字标识层必须不可见且透明度为 0");
+
+            // 入场前期（薄雾尚在扩散、配图尚未显形遮盖主窗体）期间，文字层必须全程保持完全隐身
+            PumpWithRenderTicks(320);
+            Check(vm.ModePortal.IsEntering && !typographyLayer.IsVisible && typographyLayer.Opacity == 0.0,
+                "入场前期配图未遮盖主窗体时，文字标识层不得提前显现在主窗体上");
+            Check(!vm.IsBrowserPreviewActive && !browserPane.PreviewEnabled && !cefHost.IsVisible,
+                "入场动画期间内置浏览器原生宿主应持续保持隐藏");
 
             PumpWithRenderTicksUntil(
-                () => !vm.ModePortal.IsEntering && vm.ModePortal.ShowOverlayChrome && hitGrid.IsVisible && backBtn.IsVisible,
+                () => !vm.ModePortal.IsEntering && vm.ModePortal.ShowOverlayChrome
+                      && typographyLayer.IsVisible && hitGrid.IsVisible && backBtn.IsVisible,
+                6000,
+                "冷启动首次进入门廊后入场动效必须完成并解锁文字层、命中层与返回按钮");
+            PumpWithRenderTicksUntil(
+                () => typographyLayer.Opacity >= 0.99,
                 3000,
-                "冷启动首次进入门廊后入场动效必须完成并解锁命中层与返回按钮");
+                "配图显形后门廊文字标识层应平滑渐显至完全可见");
             Check(hitGrid.Bounds.Width > 0 && hitGrid.Bounds.Height > 0,
                 "入场完成后 50/50 命中层必须完成布局并可接收点击");
 
@@ -294,22 +344,36 @@ internal static class DualModePortalHeadlessTests
             {
                 canvas.UpdatePointer(new Avalonia.Point(200, 400));
                 return vm.ModePortal.HoveredMode == AppMode.Peripatos;
-            }, 1500, "首次打开门廊入场结束后，鼠标游走左侧应触发 Peripatos 悬停态");
+            }, 3000, "首次打开门廊入场结束后，鼠标游走左侧应触发 Peripatos 悬停态");
             canvas.UpdatePointer(new Avalonia.Point(1080, 400));
             Check(vm.ModePortal.HoveredMode == AppMode.Ergasterion,
                 "首次打开门廊入场结束后，鼠标游走右侧应触发 Ergasterion 悬停态");
 
-            // 验证 Esc 退场正常关闭
+            // 验证 Esc 退场正常关闭，且退场期间持续抑制浏览器、关闭后恢复内置浏览器预览且文字层归零
             overlay.RequestAnimatedDismiss();
+            Dispatcher.UIThread.RunJobs();
+            Check(vm.IsModePortalVisible && vm.ModePortal.IsTransitioning
+                  && !vm.IsBrowserPreviewActive && !browserPane.PreviewEnabled && !cefHost.IsVisible,
+                "退场动画尚未完成前不得提前恢复内置浏览器原生宿主");
             PumpWithRenderTicksUntil(() => !vm.IsModePortalVisible && !vm.ModePortal.IsTransitioning,
-                2000, "首次打开门廊后按 Esc 应正常播放退场并关闭门廊");
+                4000, "首次打开门廊后按 Esc 应正常播放退场并关闭门廊");
             Check(!canvas.IsActive && timerField.GetValue(canvas) == null,
                 "门廊关闭后应停表并释放激活状态");
+            Check(vm.IsBrowserPreviewActive && browserPane.PreviewEnabled,
+                "门廊关闭回到工坊会话后应恢复内置浏览器原生预览");
+            Check(typographyLayer.Opacity == 0.0,
+                "门廊关闭后文字标识层应立即归零，防止下次打开时闪现");
 
-            // 2) 窗口隐藏/恢复韧性：Entering 期间隐藏主窗口，定时阶段仍应完成解锁且 Idle 休眠停表；
+            // 2) 再次打开门廊 + 窗口隐藏/恢复韧性：再次进入仍不得提前显示文字且继续抑制浏览器；
+            //    Entering 期间隐藏主窗口，定时阶段仍应完成解锁且 Idle 休眠停表；
             //    窗口重新显示后渲染/悬停自动续启计时器；Dismissing 期间隐藏也不得卡死 IsTransitioning。
             vm.OpenModePortalFromShell(new Avalonia.Point(0.11, 0.08));
+            Dispatcher.UIThread.RunJobs();
+            Check(!typographyLayer.IsVisible && typographyLayer.Opacity == 0.0 && !vm.IsBrowserPreviewActive && !browserPane.PreviewEnabled,
+                "二次打开门廊时文字标识层不得提前闪现，且仍须立即抑制内置浏览器");
             PumpWithRenderTicks(180);
+            Check(!typographyLayer.IsVisible && typographyLayer.Opacity == 0.0,
+                "二次打开门廊入场前期文字标识层必须持续保持隐藏");
             window.Hide();
             PumpWithRenderTicksUntil(
                 () => !vm.ModePortal.IsEntering && vm.ModePortal.ShowOverlayChrome && timerField.GetValue(canvas) == null,
@@ -329,11 +393,22 @@ internal static class DualModePortalHeadlessTests
             PumpWithRenderTicksUntil(() => !vm.IsModePortalVisible && !vm.ModePortal.IsTransitioning,
                 2000,
                 "Dismissing 期间窗口隐藏仍应完成退场，不得永久锁死 IsTransitioning");
+            Check(vm.IsBrowserPreviewActive && browserPane.PreviewEnabled,
+                "二次退场关闭门廊后应恢复内置浏览器预览");
+            window?.Close();
+            window = null;
+            Dispatcher.UIThread.RunJobs();
+        }
+            finally
+            {
+                window?.Close();
+                Dispatcher.UIThread.RunJobs();
+                PumpTask(computerUse.DisposeAsync().AsTask(), "释放测试 ComputerUse 服务");
+            }
         }
         finally
         {
-            window?.Close();
-            Dispatcher.UIThread.RunJobs();
+            PumpTask(browserHost.DisposeAsync().AsTask(), "释放测试浏览器宿主");
             TryDeleteDir(root);
         }
     }
@@ -559,6 +634,11 @@ internal static class DualModePortalHeadlessTests
     {
         if (!condition)
             throw new InvalidOperationException($"[DualModePortalHeadlessTests] {message}");
+    }
+
+    private sealed class NoOpUrlOpener : IExternalUrlOpener
+    {
+        public bool TryOpen(string url) => true;
     }
 
     private sealed class DualModeTestConfigService(AppConfig initial, string filePath) : IConfigService

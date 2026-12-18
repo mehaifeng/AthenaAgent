@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Threading;
 using Athena.UI.Models;
 using Avalonia;
 using Avalonia.Controls;
@@ -90,10 +91,10 @@ public sealed class ModePortalCanvas : Control
     public event EventHandler? DismissCompleted;
 
     private static readonly object AssetGate = new();
-    private static SKBitmap? _peripatosDark;
-    private static SKBitmap? _peripatosLight;
-    private static SKBitmap? _ergasterionDark;
-    private static SKBitmap? _ergasterionLight;
+    private static SKImage? _peripatosDark;
+    private static SKImage? _peripatosLight;
+    private static SKImage? _ergasterionDark;
+    private static SKImage? _ergasterionLight;
     private static bool _assetsLoaded;
 
     private DispatcherTimer? _timer;
@@ -105,6 +106,8 @@ public sealed class ModePortalCanvas : Control
     private Point _originNormalized = new(0.5, 0.5);
     private bool _completionRaised;
     private bool _entranceChromeSignaled;
+    private float _committedEnterFog;
+    private float _committedEnterReveal;
 
     internal bool IsActive => _isActive;
 
@@ -125,7 +128,7 @@ public sealed class ModePortalCanvas : Control
     private const double EnterFogDurationMs = 760.0;
     private const double EnterRevealStartMs = 460.0;
     private const double EnterRevealDurationMs = 1040.0;
-    private const double EnterChromeReadyMs = 1040.0;
+    private const double EnterChromeReadyMs = 1220.0;
     private const double EnterTotalMs = 1560.0;
 
     // Graceful reverse theme-veil dismiss timeline (~680 ms total)
@@ -205,6 +208,8 @@ public sealed class ModePortalCanvas : Control
         ResetHoverStateImmediate();
         _completionRaised = false;
         _entranceChromeSignaled = !playReverseEntrance;
+        Volatile.Write(ref _committedEnterFog, playReverseEntrance ? 0f : 1f);
+        Volatile.Write(ref _committedEnterReveal, playReverseEntrance ? 0f : 1f);
 
         if (playReverseEntrance)
         {
@@ -495,12 +500,18 @@ public sealed class ModePortalCanvas : Control
         if (_phase == PortalMotionPhase.Entering)
         {
             var elapsedMs = Stopwatch.GetElapsedTime(_phaseStartTimestamp).TotalMilliseconds;
-            if (!_entranceChromeSignaled && elapsedMs >= EnterChromeReadyMs)
+            // 窗口可见时，必须确认画布已实际绘制出「主窗体被完全遮盖且双像已清晰显形」的帧，
+            // 再通知文字层渐显，杜绝慢帧/软渲染场景下时钟跑过导致文字抢先浮现在主窗体上。
+            // 窗口隐藏时跳回纯时间推进，保持隐藏/恢复韧性不卡态。
+            var portraitFrameCommitted = !IsEffectivelyVisible
+                || (Volatile.Read(ref _committedEnterFog) >= 0.99f
+                    && Volatile.Read(ref _committedEnterReveal) >= 0.75f);
+            if (!_entranceChromeSignaled && elapsedMs >= EnterChromeReadyMs && portraitFrameCommitted)
             {
                 _entranceChromeSignaled = true;
                 EntranceChromeReady?.Invoke(this, EventArgs.Empty);
             }
-            if (elapsedMs >= EnterTotalMs)
+            if (elapsedMs >= EnterTotalMs && (_entranceChromeSignaled || !IsEffectivelyVisible))
             {
                 _phase = PortalMotionPhase.Idle;
             }
@@ -590,6 +601,7 @@ public sealed class ModePortalCanvas : Control
         }
 
         context.Custom(new PortalDrawOperation(
+            this,
             bounds,
             _peripatosDark, _peripatosLight,
             _ergasterionDark, _ergasterionLight,
@@ -606,6 +618,12 @@ public sealed class ModePortalCanvas : Control
             enterFog, enterReveal));
     }
 
+    private void NotifyEntranceFrameCommitted(float enterFog, float enterReveal)
+    {
+        Volatile.Write(ref _committedEnterFog, enterFog);
+        Volatile.Write(ref _committedEnterReveal, enterReveal);
+    }
+
     private static double EaseOutSine(double t) => Math.Sin(t * Math.PI * 0.5);
     private static double EaseInOutSine(double t) => 0.5 - 0.5 * Math.Cos(Math.PI * t);
 
@@ -616,19 +634,23 @@ public sealed class ModePortalCanvas : Control
         {
             if (_assetsLoaded) return;
             _assetsLoaded = true;
-            _peripatosDark = LoadSkBitmap("Portal/PeripatosDark.webp");
-            _peripatosLight = LoadSkBitmap("Portal/PeripatosLight.webp");
-            _ergasterionDark = LoadSkBitmap("Portal/ErgasterionDark.webp");
-            _ergasterionLight = LoadSkBitmap("Portal/ErgasterionLight.webp");
+            _peripatosDark = LoadSkImage("Portal/PeripatosDark.webp");
+            _peripatosLight = LoadSkImage("Portal/PeripatosLight.webp");
+            _ergasterionDark = LoadSkImage("Portal/ErgasterionDark.webp");
+            _ergasterionLight = LoadSkImage("Portal/ErgasterionLight.webp");
+            _ = ModePortalShaders.PortalEffect;
         }
     }
 
-    private static SKBitmap? LoadSkBitmap(string relativeAsset)
+    private static SKImage? LoadSkImage(string relativeAsset)
     {
         try
         {
             using var stream = AssetLoader.Open(new Uri("avares://Athena.UI/Assets/" + relativeAsset));
-            return SKBitmap.Decode(stream);
+            using var bitmap = SKBitmap.Decode(stream);
+            if (bitmap == null) return null;
+            bitmap.SetImmutable();
+            return SKImage.FromBitmap(bitmap);
         }
         catch (Exception ex)
         {
@@ -638,11 +660,12 @@ public sealed class ModePortalCanvas : Control
     }
 
     private sealed class PortalDrawOperation(
+        ModePortalCanvas owner,
         Rect bounds,
-        SKBitmap? leftDark,
-        SKBitmap? leftLight,
-        SKBitmap? rightDark,
-        SKBitmap? rightLight,
+        SKImage? leftDark,
+        SKImage? leftLight,
+        SKImage? rightDark,
+        SKImage? rightLight,
         float themeMix,
         float[] themeCanvas,
         float[] themeSurface,
@@ -679,7 +702,12 @@ public sealed class ModePortalCanvas : Control
             if (Math.Abs(chosenSide) < 0.5f && enterFog <= 0.002f) return;
 
             var leaseFeature = context.TryGetFeature<ISkiaSharpApiLeaseFeature>();
-            if (leaseFeature == null) return;
+            if (leaseFeature == null)
+            {
+                if (Math.Abs(chosenSide) < 0.5f)
+                    owner.NotifyEntranceFrameCommitted(enterFog, enterReveal);
+                return;
+            }
             using var lease = leaseFeature.Lease();
             var canvas = lease.SkCanvas;
             var w = (float)bounds.Width;
@@ -695,13 +723,15 @@ public sealed class ModePortalCanvas : Control
                 var alphaScalar = Math.Abs(chosenSide) > 0.5f ? (1f - veilLift) : enterFog;
                 using var fallbackPaint = new SKPaint { Color = bg.WithAlpha((byte)(Math.Clamp(alphaScalar, 0f, 1f) * 255)) };
                 canvas.DrawRect(0, 0, w, h, fallbackPaint);
+                if (Math.Abs(chosenSide) < 0.5f)
+                    owner.NotifyEntranceFrameCommitted(enterFog, enterReveal);
                 return;
             }
 
-            using var sLD = SKShader.CreateBitmap(leftDark, SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
-            using var sLL = SKShader.CreateBitmap(leftLight, SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
-            using var sRD = SKShader.CreateBitmap(rightDark, SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
-            using var sRL = SKShader.CreateBitmap(rightLight, SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+            using var sLD = leftDark.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+            using var sLL = leftLight.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+            using var sRD = rightDark.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+            using var sRL = rightLight.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
 
             using var uniforms = new SKRuntimeEffectUniforms(effect)
             {
@@ -744,6 +774,8 @@ public sealed class ModePortalCanvas : Control
             using var shader = effect.ToShader(uniforms, children);
             using var paint = new SKPaint { Shader = shader, IsAntialias = true };
             canvas.DrawRect(0, 0, w, h, paint);
+            if (Math.Abs(chosenSide) < 0.5f)
+                owner.NotifyEntranceFrameCommitted(enterFog, enterReveal);
         }
     }
 }

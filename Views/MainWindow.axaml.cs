@@ -519,7 +519,10 @@ public partial class MainWindow : Window
 
     private void UpdateGameRenderVisibility()
         => _viewModel?.GameMode?.SetWindowVisible(
-            IsVisible && WindowState != WindowState.Minimized && _viewModel.IsConversationPageActive);
+            IsVisible
+            && WindowState != WindowState.Minimized
+            && _viewModel.IsConversationPageActive
+            && !_viewModel.IsModePortalVisible);
 
     private void UpdateModalBackdropState()
     {

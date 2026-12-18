@@ -38,15 +38,11 @@
                                    ThemeAccentColor="{Binding ThemeAccentColor}"
                                    HoveredMode="{Binding HoveredMode, Mode=TwoWay}" />
 
-        <!-- 顶栏品牌标识 + 左右模式标题与简洁说明层（入场定焦后浮现，选中后缓慢淡出，不拦截点击） -->
+        <!-- 顶栏品牌标识 + 左右模式标题与简洁说明层（入场配图显形遮盖主窗体后才柔和浮现，选中/返回时提前淡出，不拦截点击） -->
         <Panel x:Name="PortalTypographyLayer"
-               Opacity="{Binding ChromeOpacity}"
+               IsVisible="{Binding !IsEntering}"
+               Opacity="0"
                IsHitTestVisible="False">
-            <Panel.Transitions>
-                <Transitions>
-                    <DoubleTransition Property="Opacity" Duration="0:0:0.56" Easing="SineEaseOut" />
-                </Transitions>
-            </Panel.Transitions>
 
             <TextBlock Margin="28,18,0,0"
                        VerticalAlignment="Top"

@@ -960,6 +960,7 @@
                             <MultiBinding Converter="{x:Static BoolConverters.Or}">
                                 <Binding Path="$parent[Window].((vm:MainWindowViewModel)DataContext).IsGameModeActive"/>
                                 <Binding Path="!$parent[Window].((vm:MainWindowViewModel)DataContext).IsConversationPageActive"/>
+                                <Binding Path="$parent[Window].((vm:MainWindowViewModel)DataContext).IsModePortalVisible"/>
                                 <Binding Path="$parent[Window].((vm:MainWindowViewModel)DataContext).IsPetSuppressedByExpandedRight"/>
                             </MultiBinding>
                         </views:VirtualPetView.IsSuppressed>
@@ -1132,12 +1133,12 @@
                         Margin="0,0,6,0"
                         HorizontalAlignment="Right"
                         VerticalAlignment="Center">
-                <!-- 右侧放大态期间的待审批/追问提醒胶囊：避免中间栏隐藏时漏看待办 -->
+                <!-- 右侧放大态期间的待审批/追问提醒胶囊：避免中间栏隐藏时漏看待办（门廊开启时同主聊天控件一并让位） -->
                 <StackPanel Orientation="Horizontal"
                             Spacing="4"
                             Margin="0,0,4,0"
                             VerticalAlignment="Center"
-                            IsVisible="{Binding IsConversationPageActive}">
+                            IsVisible="{Binding ShowTopRightChatControls}">
                     <Button x:Name="ExpandedApprovalStatusButton"
                             Classes="modal-approval-pill titlebar-interactive"
                             IsVisible="{Binding ShowExpandedApprovalPill}"

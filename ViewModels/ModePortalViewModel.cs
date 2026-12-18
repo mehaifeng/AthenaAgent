@@ -96,11 +96,12 @@ public partial class ModePortalViewModel : ViewModelBase
         bool playReverseEntrance = false,
         Point? entranceOriginNormalized = null)
     {
-        IsTransitioning = false;
         CanDismiss = canDismiss;
         PendingReverseEntrance = playReverseEntrance;
         EntranceOriginNormalized = entranceOriginNormalized;
+        // 先置入场态再清退出态，避免 ChromeOpacity 在重置瞬间出现 0 -> 1 -> 0 抖动
         IsEntering = playReverseEntrance;
+        IsTransitioning = false;
         HoveredMode = null;
     }
 
@@ -138,9 +139,10 @@ public partial class ModePortalViewModel : ViewModelBase
 
     public void NotifyDismissCompleted()
     {
+        // 先通知关闭门廊隐藏覆盖层，再清理状态，防止隐藏瞬间触发文字层反弹显现
+        DismissRequested?.Invoke(this, EventArgs.Empty);
         IsTransitioning = false;
         IsEntering = false;
-        DismissRequested?.Invoke(this, EventArgs.Empty);
     }
 
     [RelayCommand]

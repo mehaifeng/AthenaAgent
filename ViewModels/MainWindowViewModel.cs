@@ -71,6 +71,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     /// <summary>启动模式选择门廊是否可见（默认关闭，仅在桌面启动门禁命中时开启，避免干扰无头测试）。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowTopRightChatControls))]
+    [NotifyPropertyChangedFor(nameof(IsBrowserPreviewActive))]
+    [NotifyPropertyChangedFor(nameof(IsNativeOfficePreviewSuppressed))]
     private bool _isModePortalVisible;
 
     public bool ShowTopRightChatControls => IsConversationPageActive && !IsModePortalVisible;
@@ -132,9 +134,14 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     public bool ShowExpandedApprovalPill => IsRightPanelExpanded && _approvalQueue?.HasPending == true;
     public bool ShowExpandedClarificationPill => IsRightPanelExpanded && _clarificationQueue?.HasPending == true;
 
-    public bool IsBrowserPreviewActive => !IsRightPanelCollapsed && IsConversationPageActive && RightPane.ShowBrowserContent;
+    public bool IsBrowserPreviewActive =>
+        !IsRightPanelCollapsed
+        && IsConversationPageActive
+        && !IsModePortalVisible
+        && RightPane.ShowBrowserContent;
     public bool IsNativeOfficePreviewSuppressed =>
         !IsConversationPageActive
+        || IsModePortalVisible
         || IsRightPanelCollapsed
         || (Workbench?.SelectedEditorTab?.Mode == WorkspaceEditorMode.Office && !RightPane.ShowEditorContent);
     public bool IsPetSuppressedByExpandedRight => IsRightPanelExpanded && (RightPane.ShowBrowserContent || RightPane.IsOfficePreviewActive);

@@ -70,11 +70,9 @@ internal static class ModePortalShaders
             return clamp(uv, float2(0.0), float2(1.0)) * uImgRes;
         }
 
-        // Computes both the graded RGB and the engraving filigree prominence (0..1) for a portrait half.
-        // Returns float4(rgb, filigreePriority).
-        float4 gradePortrait(
+        // Computes graded RGB + engraving filigree priority for a portrait half (dark theme).
+        float4 gradePortraitDark(
             half3 cD,
-            half3 cL,
             float isHovered,
             float isOtherHovered,
             float spotMask,
@@ -101,8 +99,19 @@ internal static class ModePortalShaders
             float3 awakenedD = clamp(mix(vividD, uThemeAccent, softBloomD * 0.48) + vividD * (softBloomD * 0.20), 0.0, 1.0);
             float3 outD = mix(mutedD, awakenedD, litMaskD);
             outD = mix(outD, mutedD * 0.72, isUnchosen * uUnchosenWash * 0.55);
+            return float4(outD, prioD);
+        }
 
-            // Light theme grading (museum ivory-alabaster & etched ink)
+        // Computes graded RGB + engraving filigree priority for a portrait half (light theme).
+        float4 gradePortraitLight(
+            half3 cL,
+            float isHovered,
+            float isOtherHovered,
+            float spotMask,
+            float isChosen,
+            float isUnchosen,
+            float radialWave)
+        {
             float3 colL = float3(cL);
             float lumL = dot(colL, float3(0.299, 0.587, 0.114));
             float chromaL = clamp((max(colL.r, max(colL.g, colL.b)) - min(colL.r, min(colL.g, colL.b))) * 2.4, 0.0, 1.0);
@@ -121,51 +130,82 @@ internal static class ModePortalShaders
             float3 awakenedL = clamp(mix(vividL, uThemeCanvas, softBloomL * 0.28), 0.0, 1.0);
             float3 outL = mix(mutedL, awakenedL, litMaskL);
             outL = mix(outL, mutedL, isUnchosen * uUnchosenWash * 0.40);
-
-            float3 rgb = mix(outD, outL, uThemeMix);
-            float filigree = clamp(mix(prioD, prioL, uThemeMix) / 1.15, 0.0, 1.0);
-            return float4(rgb, filigree);
+            return float4(outL, prioL);
         }
 
         half4 main(float2 fragCoord) {
+            float viewAspect = uRes.x / max(1.0, uRes.y);
+            float2 vUv = fragCoord / max(float2(1.0), uRes);
+            float clickDist = length((vUv - uOrigin) * float2(viewAspect, 1.0));
+            float isSelecting = abs(uChosenSide) > 0.5 ? 1.0 : 0.0;
+
+            float sidebarBand = 1.0 - smoothstep(0.14, 0.27, vUv.x);
+            float3 baseThemeRgb = mix(uThemeCanvas, uThemeSurface, sidebarBand * 0.82);
+
+            // Fast path: pure theme-colored mist before portraits begin emerging (or after dismiss wash)
+            if (isSelecting < 0.5 && uEnterReveal <= 0.001) {
+                float accentWave = sin(clamp(uEnterFog * 0.35, 0.0, 1.0) * 3.14159);
+                float accentHalo = exp(-pow(clickDist * 1.10, 2.0)) * accentWave;
+                float accentAmt = mix(0.13, 0.08, uThemeMix) * smoothstep(0.0, 0.35, uEnterFog);
+                float3 enterAtmosphere = mix(baseThemeRgb, uThemeAccent, clamp(accentHalo * accentAmt, 0.0, 0.16));
+
+                float fogProgress = clamp(uEnterFog * 1.56 - clickDist * 0.26, 0.0, 1.0);
+                float fogStart = smoothstep(0.0, 0.14, uEnterFog);
+                float fogComplete = smoothstep(0.86, 1.0, uEnterFog);
+                float finalAlpha = clamp(max(smoothstep(0.0, 1.0, fogProgress) * fogStart, fogComplete), 0.0, 1.0);
+                return half4(half3(enterAtmosphere * finalAlpha), half(finalAlpha));
+            }
+
             float seamX = uRes.x * (0.5 + uSeamOffset);
             float halfW = uRes.x * 0.57;
-
-            float2 uvL = mapHalfUv(fragCoord, 0.0, halfW, 0.44, 0.36, uLeftScale, uLeftParallax);
-            float2 uvR = mapHalfUv(fragCoord, uRes.x - halfW, halfW, 0.56, 0.36, uRightScale, uRightParallax);
-
-            float dL = length(fragCoord - uLeftSpot * uRes);
-            float spotL = (1.0 - smoothstep(uLeftRadius * 0.28, max(1.0, uLeftRadius), dL)) * uLeftLit;
-
-            float dR = length(fragCoord - uRightSpot * uRes);
-            float spotR = (1.0 - smoothstep(uRightRadius * 0.28, max(1.0, uRightRadius), dR)) * uRightLit;
+            float seamBand = max(72.0, uRes.x * 0.075);
+            float blend = smoothstep(seamX - seamBand, seamX + seamBand, fragCoord.x);
 
             float leftHovered = uHoverSide < -0.5 ? 1.0 : 0.0;
             float rightHovered = uHoverSide > 0.5 ? 1.0 : 0.0;
 
-            float isSelecting = abs(uChosenSide) > 0.5 ? 1.0 : 0.0;
             float leftChosen = uChosenSide < -0.5 ? 1.0 : 0.0;
             float rightChosen = uChosenSide > 0.5 ? 1.0 : 0.0;
             float leftUnchosen = rightChosen;
             float rightUnchosen = leftChosen;
 
-            float viewAspect = uRes.x / max(1.0, uRes.y);
-            float2 vUv = fragCoord / max(float2(1.0), uRes);
-            float clickDist = length((vUv - uOrigin) * float2(viewAspect, 1.0));
             float radialWave = smoothstep(0.0, 1.0, clamp(uAwaken * 1.42 - clickDist * 0.36, 0.0, 1.0));
 
-            float4 resL = gradePortrait(
-                uLeftDark.eval(uvL).rgb, uLeftLight.eval(uvL).rgb,
-                leftHovered, rightHovered, spotL, leftChosen, leftUnchosen, radialWave);
-            float4 resR = gradePortrait(
-                uRightDark.eval(uvR).rgb, uRightLight.eval(uvR).rgb,
-                rightHovered, leftHovered, spotR, rightChosen, rightUnchosen, radialWave);
+            float4 resL = float4(0.0);
+            if (blend < 0.999) {
+                float2 uvL = mapHalfUv(fragCoord, 0.0, halfW, 0.44, 0.36, uLeftScale, uLeftParallax);
+                float dL = length(fragCoord - uLeftSpot * uRes);
+                float spotL = (1.0 - smoothstep(uLeftRadius * 0.28, max(1.0, uLeftRadius), dL)) * uLeftLit;
+                if (uThemeMix <= 0.001) {
+                    resL = gradePortraitDark(uLeftDark.eval(uvL).rgb, leftHovered, rightHovered, spotL, leftChosen, leftUnchosen, radialWave);
+                } else if (uThemeMix >= 0.999) {
+                    resL = gradePortraitLight(uLeftLight.eval(uvL).rgb, leftHovered, rightHovered, spotL, leftChosen, leftUnchosen, radialWave);
+                } else {
+                    float4 dRes = gradePortraitDark(uLeftDark.eval(uvL).rgb, leftHovered, rightHovered, spotL, leftChosen, leftUnchosen, radialWave);
+                    float4 lRes = gradePortraitLight(uLeftLight.eval(uvL).rgb, leftHovered, rightHovered, spotL, leftChosen, leftUnchosen, radialWave);
+                    resL = mix(dRes, lRes, uThemeMix);
+                }
+            }
+
+            float4 resR = float4(0.0);
+            if (blend > 0.001) {
+                float2 uvR = mapHalfUv(fragCoord, uRes.x - halfW, halfW, 0.56, 0.36, uRightScale, uRightParallax);
+                float dR = length(fragCoord - uRightSpot * uRes);
+                float spotR = (1.0 - smoothstep(uRightRadius * 0.28, max(1.0, uRightRadius), dR)) * uRightLit;
+                if (uThemeMix <= 0.001) {
+                    resR = gradePortraitDark(uRightDark.eval(uvR).rgb, rightHovered, leftHovered, spotR, rightChosen, rightUnchosen, radialWave);
+                } else if (uThemeMix >= 0.999) {
+                    resR = gradePortraitLight(uRightLight.eval(uvR).rgb, rightHovered, leftHovered, spotR, rightChosen, rightUnchosen, radialWave);
+                } else {
+                    float4 dRes = gradePortraitDark(uRightDark.eval(uvR).rgb, rightHovered, leftHovered, spotR, rightChosen, rightUnchosen, radialWave);
+                    float4 lRes = gradePortraitLight(uRightLight.eval(uvR).rgb, rightHovered, leftHovered, spotR, rightChosen, rightUnchosen, radialWave);
+                    resR = mix(dRes, lRes, uThemeMix);
+                }
+            }
 
             // Soft feathered blend across the blurred central seam band
-            float seamBand = max(72.0, uRes.x * 0.075);
-            float blend = smoothstep(seamX - seamBand, seamX + seamBand, fragCoord.x);
             float3 color = mix(resL.rgb, resR.rgb, blend);
-            float filigree = mix(resL.a, resR.a, blend);
+            float filigree = clamp(mix(resL.a, resR.a, blend) / 1.15, 0.0, 1.0);
 
             // Harmonize seam mist & subtle vignettes with the active main window theme color
             float3 defaultMist = mix(float3(0.039, 0.043, 0.055), float3(0.86, 0.84, 0.80), uThemeMix);
@@ -188,9 +228,6 @@ internal static class ModePortalShaders
             float3 defaultVig = mix(float3(0.024, 0.027, 0.036), float3(0.95, 0.935, 0.905), uThemeMix);
             float3 vigCol = mix(defaultVig, uThemeCanvas, 0.60);
             color = mix(color, vigCol, clamp(topVig + botVig, 0.0, 0.91));
-
-            float sidebarBand = 1.0 - smoothstep(0.14, 0.27, vUv.x);
-            float3 baseThemeRgb = mix(uThemeCanvas, uThemeSurface, sidebarBand * 0.82);
 
             float finalAlpha = 1.0;
             if (isSelecting > 0.5) {
