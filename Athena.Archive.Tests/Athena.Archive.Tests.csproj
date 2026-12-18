@@ -8,7 +8,7 @@
   <ItemGroup>
     <Compile Remove="Stubs/AppConfig.cs" />
     <Compile Remove="Stubs/PromptType.cs" />
-    <PackageReference Include="Avalonia" Version="12.1.1" />
+    <PackageReference Include="Avalonia" Version="12.2.2" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <PackageReference Include="Cronos" Version="0.13.0" />
     <PackageReference Include="DiffPlex" Version="1.9.0" />

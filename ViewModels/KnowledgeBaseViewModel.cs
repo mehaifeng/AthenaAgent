@@ -32,9 +32,11 @@ public partial class KnowledgeBaseViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(SelectedFileDisplayPath))]
+    [NotifyPropertyChangedFor(nameof(SelectedFileLanguageId))]
     private KnowledgeFileNode? _selectedFile;
 
     public string SelectedFileDisplayPath => SelectedFile?.FullPath ?? GetString("Knowledge.SelectFile", "Select a file to view");
+    public string SelectedFileLanguageId => EditorLanguageResolver.FromPath(SelectedFile?.FullPath);
 
     [ObservableProperty]
     private string _editingFileContent = string.Empty;

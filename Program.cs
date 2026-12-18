@@ -96,7 +96,7 @@ class Program
 
     // Avalonia configuration, don't remove; also used by visual designer.
     public static AppBuilder BuildAvaloniaApp()
-        => AppBuilder.Configure<App>()
+        => App.ConfigureArc(AppBuilder.Configure<App>()
             .UsePlatformDetect()
             // macOS 专用（其他平台忽略此选项）：Avalonia 12 默认优先 Metal 后端，
             // 连续出帧时中间调颜色会产生肉眼可见的频闪（Metal 后端尚不稳定，
@@ -115,7 +115,7 @@ class Program
             })
 #pragma warning restore AVALONIA_X11_CSD
             .WithInterFont()
-            .LogToTrace();
+            .LogToTrace());
 
     private static void WriteCrashLog(string source, Exception? ex, string? message = null, DateTimeOffset? timestamp = null)
     {

@@ -229,7 +229,6 @@ internal static class ThemeResources
         Alias("TextBoxDefaultForeground", "App.TextPrimary");
         Alias("TextBoxDefaultBackground", "App.CanvasBackground");
         Alias("TextBoxSelectionBrush", "App.SelectedBackground");
-        Alias("TextBoxSelectionForegroundBrush", "App.TextPrimary");
         // Semi's tab aliases otherwise retain its built-in blue after a palette switch.
         Alias("TabControlSeparatorBorderBrush", "App.SurfaceBorder");
         Alias("TabItemLinePipeSelectedBackground", "App.EmphasisForeground");

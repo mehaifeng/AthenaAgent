@@ -87,13 +87,13 @@ if (OperatingSystem.IsMacOS())
     CefNativeBridge.TryPreloadFramework(string.IsNullOrWhiteSpace(preloadDir) ? null : preloadDir);
 }
 
-AppBuilder.Configure<App>()
+App.ConfigureArc(AppBuilder.Configure<App>()
     .UseSkia()
     .UseHeadless(new AvaloniaHeadlessPlatformOptions
     {
         UseHeadlessDrawing = false
     })
-    .WithInterFont()
+    .WithInterFont())
     .SetupWithoutStarting();
 
 if (Environment.GetEnvironmentVariable("ATHENA_BROWSER_PERSISTENCE_WORKER") is { Length: > 0 } browserWorkerPhase)
@@ -181,6 +181,12 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "knowledge-ind
 if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "git-branches")
 {
     GitBranchTests.Run(outputPath);
+    Environment.Exit(0);
+}
+if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "code-editor")
+{
+    CodeEditorHeadlessTests.Run();
+    TestWorkspaceWorkbenchDiffAndEdit(outputPath);
     Environment.Exit(0);
 }
 if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "process-runs")
@@ -356,6 +362,7 @@ ClarificationHeadlessTests.Run();
 ComposerCommandHeadlessTests.Run();
 PromptQueueHeadlessTests.Run();
 AgentLoopHeadlessTests.Run();
+CodeEditorHeadlessTests.Run();
 Task.Run(TestResponsesTruncatedToolCallRetryAsync).GetAwaiter().GetResult();
 Task.Run(TestResponsesReasoningTextAsync).GetAwaiter().GetResult();
 Task.Run(TestResponsesThirdPartyNoIncludeAsync).GetAwaiter().GetResult();
@@ -2498,6 +2505,7 @@ partial class Program
         var closedFolderGeometry = folderIcon.Data
                                    ?? throw new InvalidOperationException("A collapsed workspace directory rendered no icon.");
         folderTreeItem.IsExpanded = true;
+        diffWindow.UpdateLayout();
         Dispatcher.UIThread.RunJobs();
         if (!fileTreeFolder.IsExpanded)
             throw new InvalidOperationException("Expanding a workspace folder did not persist to its node view model.");
@@ -2523,18 +2531,20 @@ partial class Program
             || WorkspaceFileIcons.ForFileName(".gitignore") != "AthenaIconFileVcs"
             || WorkspaceFileIcons.ForFileName("mystery.qqq") != WorkspaceFileIcons.Generic)
             throw new InvalidOperationException("Workspace file-type icon classification regressed.");
-        if (!diffWindow.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "    string Mode = \"old\";"))
-            throw new InvalidOperationException("Visual diff did not render the removed line.");
-        if (!diffWindow.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "    string Mode = \"new\";"))
-            throw new InvalidOperationException("Visual diff did not render the inserted line.");
-        var diffLinesList = diffWindow.GetVisualDescendants()
-                                .OfType<ListBox>()
-                                .FirstOrDefault(list => ReferenceEquals(list.ItemsSource, diffTab.DiffLines))
-                            ?? throw new InvalidOperationException("Visual diff line list was not created.");
-        var diffScroller = diffLinesList.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault()
-                           ?? throw new InvalidOperationException("Visual diff does not have a scroll host.");
-        if (diffScroller.Extent.Width <= diffScroller.Viewport.Width)
-            throw new InvalidOperationException("A long diff line did not create a horizontal scroll range.");
+        var diffEditor = diffWindow.GetVisualDescendants()
+                             .OfType<TKCode.Arc.DiffEditor>()
+                             .FirstOrDefault(ed => ed.IsEffectivelyVisible)
+                         ?? throw new InvalidOperationException("Visual DiffEditor was not created.");
+        if (!diffEditor.OriginalText.Contains("    string Mode = \"old\";", StringComparison.Ordinal))
+            throw new InvalidOperationException("Visual diff did not receive the removed line.");
+        if (!diffEditor.ModifiedText.Contains("    string Mode = \"new\";", StringComparison.Ordinal))
+            throw new InvalidOperationException("Visual diff did not receive the inserted line.");
+        if (diffEditor.LanguageId != "csharp" || !diffEditor.IsReadOnly)
+            throw new InvalidOperationException($"Visual diff must bind read-only C# syntax highlighting, got lang={diffEditor.LanguageId}, ro={diffEditor.IsReadOnly}.");
+        var diffHScroll = diffEditor.GetVisualDescendants()
+                              .OfType<Avalonia.Controls.Primitives.ScrollBar>()
+                              .FirstOrDefault(sb => sb.Orientation == Avalonia.Layout.Orientation.Horizontal && sb.Maximum > 0)
+                          ?? throw new InvalidOperationException("A long diff line did not create a horizontal scroll range in DiffEditor.");
         var editorTabs = workbenchView.FindControl<ListBox>("EditorTabsList")
                          ?? throw new InvalidOperationException("Scrollable editor tab list was not created.");
         var tabItems = editorTabs.GetVisualDescendants().OfType<ListBoxItem>().ToList();
@@ -6356,7 +6366,7 @@ partial class Program
             if (!shell.IsConversationPageActive || pageOverlay.IsEffectivelyVisible || backdropLayer.Effect != null)
                 throw new InvalidOperationException("点击弹窗顶栏待审批胶囊必须关闭弹窗并回到主屏幕。");
             if (!approvalView.IsEffectivelyVisible || approvalView.Bounds.Bottom > composer.Bounds.Top
-                || !approvalView.GetVisualDescendants().OfType<TextBox>().Any(box => box.IsReadOnly && box.Text == request.PrettyArguments))
+                || !approvalView.GetVisualDescendants().OfType<TKCode.Arc.CodeEditor>().Any(ed => ed.IsReadOnly && ed.Text == request.PrettyArguments && ed.LanguageId == "json"))
                 throw new InvalidOperationException("待审批项必须在输入框上方展示，参数可以完整查阅。");
             var allowOnce = approvalView.GetVisualDescendants().OfType<Button>()
                 .Single(button => ReferenceEquals(button.Command, queue.Pending[0].AllowOnceCommand));

@@ -5,30 +5,11 @@
              xmlns:services="using:Athena.UI.Services"
              xmlns:local="using:Athena.UI.Controls"
              xmlns:loc="using:Athena.UI.Markup"
+             xmlns:arc="using:TKCode.Arc"
              xmlns:lmd="clr-namespace:LiveMarkdown.Avalonia;assembly=LiveMarkdown.Avalonia"
              x:Class="Athena.UI.Views.WorkspaceWorkbenchView"
              x:Name="WorkbenchRoot"
              x:DataType="vm:WorkspaceWorkbenchViewModel">
-    <UserControl.Resources>
-        <!-- 共用的文本 Diff 列表模板（用于文件编辑器的 Diff 模式与差异审查内嵌 Diff 查看） -->
-        <DataTemplate x:Key="DiffLineItemTemplate" x:DataType="services:WorkspaceDiffLine">
-            <Grid ColumnDefinitions="38,38,22,Auto" MinHeight="22">
-                <Border Grid.ColumnSpan="4" Background="{DynamicResource Editor.AddedBackground}" IsVisible="{Binding IsAdded}"/>
-                <Border Grid.ColumnSpan="4" Background="{DynamicResource Editor.RemovedBackground}" IsVisible="{Binding IsRemoved}"/>
-                <Border Grid.Column="0" Background="{DynamicResource App.SurfaceBackground}"/>
-                <Border Grid.Column="1" Background="{DynamicResource App.SurfaceBackground}"/>
-                <TextBlock Foreground="{DynamicResource App.TextMuted}" Grid.Column="0" Text="{Binding OldLineNumberText}" FontFamily="Menlo, Consolas, monospace"
-                           FontSize="{DynamicResource App.FontSize.Caption}" TextAlignment="Right" Padding="0,3,6,2"/>
-                <TextBlock Foreground="{DynamicResource App.TextMuted}" Grid.Column="1" Text="{Binding NewLineNumberText}" FontFamily="Menlo, Consolas, monospace"
-                           FontSize="{DynamicResource App.FontSize.Caption}" TextAlignment="Right" Padding="0,3,6,2"/>
-                <TextBlock Grid.Column="2" Text="{Binding Prefix}" FontFamily="Menlo, Consolas, monospace"
-                           FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                <TextBlock Grid.Column="3" Text="{Binding Text}" FontFamily="Menlo, Consolas, monospace"
-                           FontSize="{DynamicResource App.FontSize.Body}" TextWrapping="NoWrap" Padding="4,3,8,2"/>
-            </Grid>
-        </DataTemplate>
-    </UserControl.Resources>
-
     <UserControl.Styles>
         <Style Selector="Button.editor-command">
             <Setter Property="Background" Value="Transparent"/>
@@ -95,17 +76,6 @@
             <Setter Property="Padding" Value="0"/>
             <Setter Property="Margin" Value="0,0,0,3"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-        </Style>
-        <Style Selector="ListBox.diff-lines ListBoxItem">
-            <Setter Property="Padding" Value="0"/>
-            <Setter Property="MinHeight" Value="22"/>
-            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-        </Style>
-        <Style Selector="ListBox.diff-lines ListBoxItem:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="Transparent"/>
-        </Style>
-        <Style Selector="ListBox.diff-lines ListBoxItem:selected /template/ ContentPresenter">
-            <Setter Property="Background" Value="Transparent"/>
         </Style>
         <Style Selector="GridSplitter.layout-splitter">
             <Setter Property="Background" Value="{DynamicResource SemiColorBorder}"/>
@@ -455,13 +425,19 @@
                             <ContentControl.ContentTemplate>
                                 <DataTemplate x:DataType="vm:WorkspaceEditorTabViewModel">
                                     <Grid>
-                                        <ListBox Classes="diff-lines"
-                                                 ItemsSource="{Binding DiffLines}"
-                                                 ItemTemplate="{StaticResource DiffLineItemTemplate}"
-                                                 Background="Transparent"
-                                                 ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                                                 ScrollViewer.VerticalScrollBarVisibility="Auto"
-                                                 IsVisible="{Binding Mode, Converter={StaticResource EnumEqualsConverter}, ConverterParameter=Diff}"/>
+                                        <arc:DiffEditor x:Name="ReviewInlineDiffEditor"
+                                                        OriginalText="{Binding DiffOriginalText}"
+                                                        ModifiedText="{Binding DiffModifiedText}"
+                                                        LanguageId="{Binding LanguageId}"
+                                                        IsReadOnly="True"
+                                                        RenderSideBySide="False"
+                                                        HideUnchangedRegions="False"
+                                                        Background="{DynamicResource Editor.Background}"
+                                                        Foreground="{DynamicResource Editor.Foreground}"
+                                                        BorderThickness="0"
+                                                        CornerRadius="0"
+                                                        FontSize="{DynamicResource App.FontSize.Body}"
+                                                        IsVisible="{Binding Mode, Converter={StaticResource EnumEqualsConverter}, ConverterParameter=Diff}"/>
                                         <ScrollViewer IsVisible="{Binding Mode, Converter={StaticResource EnumEqualsConverter}, ConverterParameter=Image}">
                                             <Image Source="{Binding Image}" Stretch="Uniform" Margin="12"/>
                                         </ScrollViewer>
@@ -595,20 +571,29 @@
                         <ContentControl.ContentTemplate>
                             <DataTemplate x:DataType="vm:WorkspaceEditorTabViewModel">
                                 <Grid>
-                                    <TextBox Text="{Binding Text, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                             Foreground="{DynamicResource Editor.Foreground}"
-                                             Background="{DynamicResource Editor.Background}"
-                                             BorderThickness="0"
-                                             CornerRadius="0"
-                                             VerticalAlignment="Stretch"
-                                             AcceptsReturn="True"
-                                             TextWrapping="NoWrap"
-                                             FontFamily="Menlo, Consolas, monospace"
-                                             HorizontalContentAlignment="Stretch"
-                                             VerticalContentAlignment="Top"
-                                             IsVisible="{Binding Mode, Converter={StaticResource EnumEqualsConverter}, ConverterParameter=Edit}"/>
+                                    <arc:CodeEditor x:Name="WorkspaceCodeEditor"
+                                                    Text="{Binding Text, Mode=TwoWay}"
+                                                    LanguageId="{Binding LanguageId}"
+                                                    ShowLineNumbers="True"
+                                                    WordWrap="False"
+                                                    ShowMinimap="False"
+                                                    SmoothScrolling="False"
+                                                    StickyScroll="False"
+                                                    ShowIndentGuides="True"
+                                                    Folding="True"
+                                                    Foreground="{DynamicResource Editor.Foreground}"
+                                                    Background="{DynamicResource Editor.Background}"
+                                                    BorderThickness="0"
+                                                    CornerRadius="0"
+                                                    FontSize="{DynamicResource App.FontSize.Body}"
+                                                    VerticalAlignment="Stretch"
+                                                    HorizontalAlignment="Stretch"
+                                                    TextChanged="OnCodeEditorTextChanged"
+                                                    LostFocus="OnCodeEditorLostFocus"
+                                                    IsVisible="{Binding Mode, Converter={StaticResource EnumEqualsConverter}, ConverterParameter=Edit}"/>
                                     <!-- ScrollViewer 默认 VerticalContentAlignment=Center，短内容会垂直居中留白；必须显式 Top -->
-                                    <ScrollViewer IsVisible="{Binding Mode, Converter={StaticResource EnumEqualsConverter}, ConverterParameter=Preview}"
+                                    <ScrollViewer x:Name="WorkspacePreviewScrollViewer"
+                                                  IsVisible="{Binding Mode, Converter={StaticResource EnumEqualsConverter}, ConverterParameter=Preview}"
                                                   VerticalContentAlignment="Top">
                                         <lmd:MarkdownRenderer Margin="16" loc:MarkdownHelper.Text="{Binding Text}"/>
                                     </ScrollViewer>
@@ -623,14 +608,19 @@
                                                            Foreground="{DynamicResource SemiRed6}" FontSize="{DynamicResource App.FontSize.Body}"/>
                                             </Grid>
                                         </Border>
-                                        <ListBox x:Name="DiffLinesList"
-                                                 Grid.Row="1"
-                                                 Classes="diff-lines"
-                                                 ItemsSource="{Binding DiffLines}"
-                                                 ItemTemplate="{StaticResource DiffLineItemTemplate}"
-                                                 Background="Transparent"
-                                                 ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                                                 ScrollViewer.VerticalScrollBarVisibility="Auto"/>
+                                        <arc:DiffEditor x:Name="WorkspaceDiffEditor"
+                                                        Grid.Row="1"
+                                                        OriginalText="{Binding DiffOriginalText}"
+                                                        ModifiedText="{Binding DiffModifiedText}"
+                                                        LanguageId="{Binding LanguageId}"
+                                                        IsReadOnly="True"
+                                                        RenderSideBySide="{Binding #WorkbenchRoot.IsDiffSideBySide}"
+                                                        HideUnchangedRegions="False"
+                                                        Background="{DynamicResource Editor.Background}"
+                                                        Foreground="{DynamicResource Editor.Foreground}"
+                                                        BorderThickness="0"
+                                                        CornerRadius="0"
+                                                        FontSize="{DynamicResource App.FontSize.Body}"/>
                                     </Grid>
                                     <ScrollViewer IsVisible="{Binding Mode, Converter={StaticResource EnumEqualsConverter}, ConverterParameter=Image}">
                                         <Image Source="{Binding Image}" Stretch="Uniform" Margin="12"/>

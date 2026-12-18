@@ -221,6 +221,8 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
     private readonly List<SessionArtifactItem> _allArtifacts = new();
     private MainConversationViewModel? _observedConversation;
     private bool _syncing;
+    private bool _pendingEditorSync;
+    private bool _pendingEditorSyncActivate;
     private bool _disposed;
 
     public RightPaneViewModel(
@@ -1072,48 +1074,65 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
 
     private void SyncFromEditorTabs(bool activateSelected)
     {
-        if (_workbench == null || _syncing) return;
-        _syncing = true;
-        try
+        if (_workbench == null) return;
+        if (_syncing)
         {
-            var liveTabs = new HashSet<WorkspaceEditorTabViewModel>(_workbench.EditorTabs);
-            for (var i = Tabs.Count - 1; i >= 0; i--)
+            _pendingEditorSync = true;
+            _pendingEditorSyncActivate |= activateSelected;
+            return;
+        }
+
+        do
+        {
+            _pendingEditorSync = false;
+            var shouldActivate = activateSelected || _pendingEditorSyncActivate;
+            _pendingEditorSyncActivate = false;
+            RightPaneTabItemViewModel? tabToActivate = null;
+
+            _syncing = true;
+            try
             {
-                if (Tabs[i].Kind == RightPaneTabKind.FileEditor
-                    && (Tabs[i].EditorTab == null || !liveTabs.Contains(Tabs[i].EditorTab!)))
+                var liveTabs = new HashSet<WorkspaceEditorTabViewModel>(_workbench.EditorTabs);
+                for (var i = Tabs.Count - 1; i >= 0; i--)
                 {
-                    RemoveUnifiedTabIfPresent(Tabs[i], i);
+                    if (Tabs[i].Kind == RightPaneTabKind.FileEditor
+                        && (Tabs[i].EditorTab == null || !liveTabs.Contains(Tabs[i].EditorTab!)))
+                    {
+                        RemoveUnifiedTabIfPresent(Tabs[i], i);
+                    }
                 }
+
+                foreach (var editorTab in _workbench.EditorTabs)
+                {
+                    if (Tabs.Any(t => ReferenceEquals(t.EditorTab, editorTab))) continue;
+                    var item = new RightPaneTabItemViewModel(
+                        this,
+                        EditorTabId(editorTab.FullPath),
+                        RightPaneTabKind.FileEditor,
+                        editorTab.FileName,
+                        WorkspaceFileIcons.ForFileName(editorTab.FileName),
+                        editorTab.RelativePath.Length > 0 ? editorTab.RelativePath : editorTab.FullPath,
+                        editorTab: editorTab);
+                    Tabs.Add(item);
+                }
+
+                if (shouldActivate && _workbench.SelectedEditorTab is { } selected)
+                    tabToActivate = Tabs.FirstOrDefault(t => ReferenceEquals(t.EditorTab, selected));
+            }
+            finally
+            {
+                _syncing = false;
             }
 
-            foreach (var editorTab in _workbench.EditorTabs)
+            if (tabToActivate != null && Tabs.Contains(tabToActivate))
             {
-                if (Tabs.Any(t => ReferenceEquals(t.EditorTab, editorTab))) continue;
-                var item = new RightPaneTabItemViewModel(
-                    this,
-                    EditorTabId(editorTab.FullPath),
-                    RightPaneTabKind.FileEditor,
-                    editorTab.FileName,
-                    WorkspaceFileIcons.ForFileName(editorTab.FileName),
-                    editorTab.RelativePath.Length > 0 ? editorTab.RelativePath : editorTab.FullPath,
-                    editorTab: editorTab);
-                Tabs.Add(item);
+                IsLauncherActive = false;
+                ActiveTab = tabToActivate;
             }
 
-            if (activateSelected && _workbench.SelectedEditorTab is { } selected)
-            {
-                var match = Tabs.FirstOrDefault(t => ReferenceEquals(t.EditorTab, selected));
-                if (match != null)
-                {
-                    IsLauncherActive = false;
-                    ActiveTab = match;
-                }
-            }
+            activateSelected = false;
         }
-        finally
-        {
-            _syncing = false;
-        }
+        while (_pendingEditorSync);
     }
 
     private void OnLanguageChanged(object? sender, EventArgs e)

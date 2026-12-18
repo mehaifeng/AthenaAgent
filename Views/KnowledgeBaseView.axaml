@@ -4,6 +4,7 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:loc="using:Athena.UI.Markup"
+             xmlns:arc="using:TKCode.Arc"
              xmlns:lmd="clr-namespace:LiveMarkdown.Avalonia;assembly=LiveMarkdown.Avalonia"
              mc:Ignorable="d"
              d:DesignWidth="1080"
@@ -259,7 +260,8 @@
                 </Grid>
 
                 <Grid Grid.Row="3" Margin="10,0,10,10">
-                    <ScrollViewer IsVisible="{Binding !IsEditingFile}"
+                    <ScrollViewer x:Name="KnowledgeBasePreviewScrollViewer"
+                                  IsVisible="{Binding !IsEditingFile}"
                                   HorizontalAlignment="Stretch"
                                   VerticalAlignment="Stretch">
                         <lmd:MarkdownRenderer loc:MarkdownHelper.Text="{Binding EditingFileContent}">
@@ -271,17 +273,24 @@
                         </lmd:MarkdownRenderer>
                     </ScrollViewer>
 
-                    <TextBox Text="{Binding EditingFileContent}"
-                             IsVisible="{Binding IsEditingFile}"
-                             VerticalContentAlignment="Top"
-                             HorizontalAlignment="Stretch"
-                             VerticalAlignment="Stretch"
-                             AcceptsReturn="True"
-                             TextWrapping="Wrap"
-                             Background="Transparent"
-                             BorderThickness="0"
-                             Padding="16"
-                             PlaceholderText="{loc:Loc Files.NoFileSelected}"/>
+                    <arc:CodeEditor x:Name="KnowledgeBaseCodeEditor"
+                                    Text="{Binding EditingFileContent, Mode=TwoWay}"
+                                    LanguageId="{Binding SelectedFileLanguageId}"
+                                    IsVisible="{Binding IsEditingFile}"
+                                    WordWrap="True"
+                                    ShowLineNumbers="False"
+                                    ShowMinimap="False"
+                                    SmoothScrolling="False"
+                                    StickyScroll="False"
+                                    ShowIndentGuides="False"
+                                    Folding="False"
+                                    HorizontalAlignment="Stretch"
+                                    VerticalAlignment="Stretch"
+                                    Background="{DynamicResource Editor.Background}"
+                                    Foreground="{DynamicResource Editor.Foreground}"
+                                    BorderThickness="0"
+                                    FontSize="{DynamicResource App.FontSize.Body}"
+                                    LostFocus="OnCodeEditorLostFocus"/>
                 </Grid>
             </Grid>
         </Border>

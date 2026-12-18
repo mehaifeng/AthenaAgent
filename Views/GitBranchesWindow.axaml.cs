@@ -1,8 +1,10 @@
+using System;
+using System.ComponentModel;
+using Athena.UI.Controls;
 using Athena.UI.ViewModels;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Serilog;
-using System;
 
 namespace Athena.UI.Views;
 
@@ -13,8 +15,20 @@ public partial class GitBranchesWindow : Window
     public GitBranchesWindow(GitBranchManagerViewModel viewModel) : this()
     {
         DataContext = viewModel;
+        viewModel.PropertyChanged += OnViewModelPropertyChanged;
         Opened += OnOpened;
-        Closed += (_, _) => viewModel.Dispose();
+        Closed += (_, _) =>
+        {
+            viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+            viewModel.Dispose();
+        };
+    }
+
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(GitBranchManagerViewModel.ComparisonText)) return;
+        if (this.FindControl<TKCode.Arc.CodeEditor>("BranchComparisonEditor") is { } editor)
+            CodeEditorScrollHelper.ApplyScroll(editor, 0, 0, resetCaretAndFind: true);
     }
 
     private async void OnOpened(object? sender, EventArgs e)

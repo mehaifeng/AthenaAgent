@@ -4,6 +4,7 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:loc="using:Athena.UI.Markup"
+             xmlns:arc="using:TKCode.Arc"
              xmlns:appconv="using:Athena.UI.Converters"
              mc:Ignorable="d"
              x:Name="McpRoot"
@@ -226,12 +227,22 @@
 
                         <!-- Claude Desktop JSON 导入 -->
                         <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Config.Mcp.ImportTitle}" FontWeight="SemiBold"/>
-                        <TextBox Text="{Binding McpImportJson}"
-                                 AcceptsReturn="True"
-                                 TextWrapping="Wrap"
-                                 MinHeight="80"
-                                 IsEnabled="{Binding Config.EnableMcp}"
-                                 PlaceholderText="{loc:Loc Config.Mcp.ImportPlaceholder}"/>
+                        <arc:CodeEditor x:Name="McpImportJsonEditor"
+                                        Text="{Binding McpImportJson, Mode=TwoWay}"
+                                        LanguageId="json"
+                                        WordWrap="True"
+                                        ShowLineNumbers="False"
+                                        ShowMinimap="False"
+                                        SmoothScrolling="False"
+                                        StickyScroll="False"
+                                        ShowIndentGuides="False"
+                                        Folding="False"
+                                        Height="120"
+                                        IsEnabled="{Binding Config.EnableMcp}"
+                                        Background="{DynamicResource Editor.Background}"
+                                        Foreground="{DynamicResource Editor.Foreground}"
+                                        FontSize="{DynamicResource App.FontSize.Body}"
+                                        LostFocus="OnCodeEditorLostFocus"/>
                         <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
                             <Button Grid.Column="0"
                                     Command="{Binding ImportMcpJsonCommand}"

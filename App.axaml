@@ -9,6 +9,7 @@
              xmlns:semi="https://irihi.tech/semi"
              xmlns:u-semi="https://irihi.tech/ursa/themes/semi"
              xmlns:lmd="clr-namespace:LiveMarkdown.Avalonia;assembly=LiveMarkdown.Avalonia"
+             xmlns:arc="clr-namespace:TKCode.Arc;assembly=TKCode.Arc.Editor.Controls"
              RequestedThemeVariant="Default">
 
     <Application.DataTemplates>
@@ -114,9 +115,14 @@
             <!-- Shared readable content width for feature views and dialogs. -->
             <x:Double x:Key="App.ContentMaxWidth">1000</x:Double>
 
+            <!-- Semi 默认将 ButtonDefaultFontWeight 设为 SemiBold，导致按钮内的常规文本（会话列表行、导航项、
+                 启动器副标题、工具栏命令）全部继承粗体；改为 Normal，仅由主操作按钮和显式标题自行加粗。 -->
+            <FontWeight x:Key="ButtonDefaultFontWeight">Normal</FontWeight>
+
             <ControlTheme x:Key="AccentButtonTheme"
                           BasedOn="{StaticResource SolidButton}"
                           TargetType="Button">
+                <Setter Property="FontWeight" Value="Medium" />
                 <Setter Property="Foreground" Value="{DynamicResource App.EmphasisForeground}" />
                 <Setter Property="Background" Value="{DynamicResource App.AccentButtonBackground}" />
                 <Setter Property="BorderBrush" Value="{DynamicResource App.AccentButtonBorderBrush}" />
@@ -148,6 +154,16 @@
         <Style Selector="Window">
             <Setter Property="Background" Value="{DynamicResource App.CanvasBackground}"/>
             <Setter Property="Foreground" Value="{DynamicResource App.TextPrimary}"/>
+        </Style>
+
+        <!-- 规避 Avalonia 12 TextBox / SelectableTextBlock 在 SelectionForegroundBrush 非空时触发
+             FormattedTextSource.CoerceLength 的 O(行数×字符数) 退化；
+             App.SelectedBackground 已在 ThemeContrastTests 中覆盖全部 9 套色板 ≥ 4.5:1 对比度。 -->
+        <Style Selector="TextBox">
+            <Setter Property="SelectionForegroundBrush" Value="{x:Null}"/>
+        </Style>
+        <Style Selector="SelectableTextBlock">
+            <Setter Property="SelectionForegroundBrush" Value="{x:Null}"/>
         </Style>
 
         <Style Selector="lmd|MarkdownRenderer">
@@ -292,7 +308,7 @@
 
         <Style Selector="lmd|MarkdownTextBlock">
             <Setter Property="SelectionBrush" Value="{DynamicResource App.SelectedBackground}"/>
-            <Setter Property="SelectionForegroundBrush" Value="{DynamicResource App.TextPrimary}"/>
+            <Setter Property="SelectionForegroundBrush" Value="{x:Null}"/>
         </Style>
 
         <Style Selector="lmd|CodeBlock">
@@ -462,6 +478,15 @@
         <Style Selector="lmd|MarkdownRenderer SelectableTextBlock">
             <Setter Property="FontFamily" Value="{DynamicResource MainFontFamily}"/>
             <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Body}"/>
+        </Style>
+
+        <!-- DiffEditor 内部嵌套的 CodeEditor 同步性能优先与主题色，避免窄栏下小地图占用宽度 -->
+        <Style Selector="arc|DiffEditor /template/ arc|CodeEditor">
+            <Setter Property="ShowMinimap" Value="False"/>
+            <Setter Property="SmoothScrolling" Value="False"/>
+            <Setter Property="StickyScroll" Value="False"/>
+            <Setter Property="Background" Value="{DynamicResource Editor.Background}"/>
+            <Setter Property="Foreground" Value="{DynamicResource Editor.Foreground}"/>
         </Style>
 
         <!-- 标题栏内的交互控件显式标注 User 角色，确保 Windows WM_NCHITTEST 直接返回 HTCLIENT -->

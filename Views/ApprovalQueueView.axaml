@@ -2,6 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Athena.UI.ViewModels"
              xmlns:loc="using:Athena.UI.Markup"
+             xmlns:arc="using:TKCode.Arc"
              x:Class="Athena.UI.Views.ApprovalQueueView"
              x:DataType="vm:ApprovalQueueViewModel">
     <UserControl.Styles>
@@ -58,13 +59,23 @@
                                                IsVisible="{Binding Request.RiskReason, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
                                     <TextBlock Text="{Binding Request.ReviewReason}" TextWrapping="Wrap"
                                                IsVisible="{Binding Request.ReviewReason, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
-                                    <TextBox x:Name="ApprovalArguments" Text="{Binding Request.PrettyArguments, Mode=OneWay}"
-                                             IsVisible="{Binding Request.PrettyArguments, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                                             IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="88"
-                                             ScrollViewer.VerticalScrollBarVisibility="Auto"
-                                             FontFamily="Menlo,Consolas,monospace" FontSize="{DynamicResource App.FontSize.Caption}"
-                                             Background="{DynamicResource Editor.Background}"
-                                             AutomationProperties.Name="{loc:Loc Dialog.ToolApproval.Details}"/>
+                                    <arc:CodeEditor x:Name="ApprovalArguments"
+                                                    Text="{Binding Request.PrettyArguments, Mode=OneWay}"
+                                                    LanguageId="json"
+                                                    IsVisible="{Binding Request.PrettyArguments, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                                    IsReadOnly="True"
+                                                    WordWrap="True"
+                                                    ShowLineNumbers="False"
+                                                    ShowMinimap="False"
+                                                    SmoothScrolling="False"
+                                                    StickyScroll="False"
+                                                    ShowIndentGuides="False"
+                                                    Folding="False"
+                                                    Height="88"
+                                                    FontSize="{DynamicResource App.FontSize.Caption}"
+                                                    Background="{DynamicResource Editor.Background}"
+                                                    Foreground="{DynamicResource Editor.Foreground}"
+                                                    AutomationProperties.Name="{loc:Loc Dialog.ToolApproval.Details}"/>
                                     <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource App.TextMuted}"
                                                FontSize="{DynamicResource App.FontSize.Caption}"
                                                IsVisible="{Binding Request.ApprovalScope, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">

@@ -77,8 +77,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
 
     private ConversationSessionItemViewModel? _lastSelectedPeripatosConversation;
     private ConversationSessionItemViewModel? _lastSelectedErgasterionConversation;
-    private WorkspaceProfile? _pendingWorkbenchWorkspace;
-    private bool _hasPendingWorkbenchWorkspace;
     private bool _workbenchHasActiveWorkspace;
 
     [ObservableProperty]
@@ -243,7 +241,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             if (IsRightPanelCollapsed && IsRightPanelExpanded)
                 IsRightPanelExpanded = false;
             RaiseShellLayoutPropertiesChanged();
-            FlushPendingWorkbenchIfVisible();
         }
     }
 
@@ -503,8 +500,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         {
             // 漫游模式零工作区监视开销：不挂 WorkspaceWorkbench，若此前挂着工坊工作区则显式释放以停止 Watcher 与 Git 轮询。
             _workspaceService?.SetActiveWorkspace(null);
-            _hasPendingWorkbenchWorkspace = false;
-            _pendingWorkbenchWorkspace = null;
             if (Workbench != null && _workbenchHasActiveWorkspace)
             {
                 _workbenchHasActiveWorkspace = false;
@@ -520,42 +515,14 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         _workspaceService?.SetActiveWorkspace(session.Workspace);
         if (Workbench != null)
         {
-            if (ShowRightPanelGrid && RightPane.ShowWorkbenchContent)
-            {
-                _hasPendingWorkbenchWorkspace = false;
-                _pendingWorkbenchWorkspace = null;
-                _workbenchHasActiveWorkspace = session.Workspace != null;
-                _ = Workbench.SetWorkspaceAsync(session.Workspace);
-            }
-            else if (session.Workspace == null && _workbenchHasActiveWorkspace)
-            {
-                _hasPendingWorkbenchWorkspace = false;
-                _pendingWorkbenchWorkspace = null;
-                _workbenchHasActiveWorkspace = false;
-                _ = Workbench.SetWorkspaceAsync(null);
-            }
-            else
-            {
-                // 惰性激活：右栏未展示工作台时不提前启动递归文件监视器，待切到 Files/Review/Editor 时一次性落位。
-                _pendingWorkbenchWorkspace = session.Workspace;
-                _hasPendingWorkbenchWorkspace = true;
-            }
+            // 工坊模式立即绑定工作区：保证中间输入框 Git 分支标志、启动器「工作区文件树 / 差异审查」状态立即可见，
+            // 并避免首次打开文件触发惰性 SetWorkspaceAsync 时同步清空刚创建的编辑器标签页。
+            _workbenchHasActiveWorkspace = session.Workspace != null;
+            _ = Workbench.SetWorkspaceAsync(session.Workspace);
         }
         TerminalPanelViewModel.ActivateScope(session.Workspace?.Id, session.Workspace?.DirectoryPath);
         if (RightPane.ShowTerminalContent)
             _ = TerminalPanelViewModel.EnsureTerminalAsync();
-    }
-
-    private void FlushPendingWorkbenchIfVisible()
-    {
-        if (!IsErgasterionMode || Workbench == null || !_hasPendingWorkbenchWorkspace) return;
-        if (!ShowRightPanelGrid || !RightPane.ShowWorkbenchContent) return;
-
-        var workspace = _pendingWorkbenchWorkspace;
-        _hasPendingWorkbenchWorkspace = false;
-        _pendingWorkbenchWorkspace = null;
-        _workbenchHasActiveWorkspace = workspace != null;
-        _ = Workbench.SetWorkspaceAsync(workspace);
     }
 
 
@@ -925,7 +892,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         OnPropertyChanged(nameof(IsBrowserPreviewActive));
         OnPropertyChanged(nameof(IsNativeOfficePreviewSuppressed));
         OnPropertyChanged(nameof(IsPetSuppressedByExpandedRight));
-        FlushPendingWorkbenchIfVisible();
     }
 
     /// <summary>
@@ -1054,7 +1020,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         }
 
         EnsureSelectedConversationMatchesMode(targetMode);
-        FlushPendingWorkbenchIfVisible();
     }
 
     private async Task PersistAppModeSelectionAsync(AppMode mode)

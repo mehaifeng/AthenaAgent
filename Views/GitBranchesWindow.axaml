@@ -3,6 +3,7 @@
         xmlns:vm="using:Athena.UI.ViewModels"
         xmlns:controls="using:Athena.UI.Controls"
         xmlns:loc="using:Athena.UI.Markup"
+        xmlns:arc="using:TKCode.Arc"
         x:Class="Athena.UI.Views.GitBranchesWindow"
         x:DataType="vm:GitBranchManagerViewModel"
         Title="{Binding Title}" Width="720" Height="670" MinWidth="440" MinHeight="480"
@@ -95,8 +96,24 @@
                     </StackPanel>
                 </StackPanel>
             </StackPanel>
-            <TextBox Grid.Row="2" Text="{Binding ComparisonText}" IsVisible="{Binding HasComparison}" IsReadOnly="True"
-                     AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="150" AutomationProperties.Name="{loc:Loc Git.Branches.Compare}"/>
+            <arc:CodeEditor x:Name="BranchComparisonEditor"
+                            Grid.Row="2"
+                            Text="{Binding ComparisonText, Mode=OneWay}"
+                            LanguageId="plaintext"
+                            IsVisible="{Binding HasComparison}"
+                            IsReadOnly="True"
+                            WordWrap="False"
+                            ShowLineNumbers="False"
+                            ShowMinimap="False"
+                            SmoothScrolling="False"
+                            StickyScroll="False"
+                            ShowIndentGuides="False"
+                            Folding="False"
+                            Height="150"
+                            Background="{DynamicResource Editor.Background}"
+                            Foreground="{DynamicResource Editor.Foreground}"
+                            FontSize="{DynamicResource App.FontSize.Caption}"
+                            AutomationProperties.Name="{loc:Loc Git.Branches.Compare}"/>
         </Grid>
         <StackPanel Grid.Row="4" Spacing="6">
             <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsBusy}" Height="3"/>

@@ -4,11 +4,13 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Athena.UI.Controls;
 using Athena.UI.Services.Interfaces;
 using Athena.UI.ViewModels;
 using System;
 using System.ComponentModel;
+using System.Linq;
 using System.Threading.Tasks;
 
 namespace Athena.UI.Views;
@@ -31,6 +33,7 @@ public partial class WorkspaceWorkbenchView : UserControl
     private const double FileTreePaneMinWidth = 100;
     private const double SplitterWidth = 1;
     internal const double ReviewWideLayoutThreshold = 660;
+    internal const double DiffSideBySideWidthThreshold = 780;
 
     private ColumnDefinition? _reviewColumn;
     private ColumnDefinition? _reviewSplitterColumn;
@@ -81,6 +84,9 @@ public partial class WorkspaceWorkbenchView : UserControl
     public static readonly DirectProperty<WorkspaceWorkbenchView, bool> IsReviewWideLayoutProperty =
         AvaloniaProperty.RegisterDirect<WorkspaceWorkbenchView, bool>(nameof(IsReviewWideLayout), o => o.IsReviewWideLayout);
 
+    public static readonly DirectProperty<WorkspaceWorkbenchView, bool> IsDiffSideBySideProperty =
+        AvaloniaProperty.RegisterDirect<WorkspaceWorkbenchView, bool>(nameof(IsDiffSideBySide), o => o.IsDiffSideBySide);
+
     private bool _showReviewSection;
     private bool _showEditorSection;
     private bool _showFilesSection = true;
@@ -88,6 +94,7 @@ public partial class WorkspaceWorkbenchView : UserControl
     private bool _showEditorSplitter;
     private bool _showStandaloneEditorChrome = true;
     private bool _isReviewWideLayout;
+    private bool _isDiffSideBySide;
 
     public WorkspaceWorkbenchView()
     {
@@ -180,6 +187,12 @@ public partial class WorkspaceWorkbenchView : UserControl
         private set => SetAndRaise(IsReviewWideLayoutProperty, ref _isReviewWideLayout, value);
     }
 
+    public bool IsDiffSideBySide
+    {
+        get => _isDiffSideBySide;
+        private set => SetAndRaise(IsDiffSideBySideProperty, ref _isDiffSideBySide, value);
+    }
+
     public event EventHandler? MinimumRequiredWidthChanged;
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
@@ -227,21 +240,140 @@ public partial class WorkspaceWorkbenchView : UserControl
     private void AttachViewModel(WorkspaceWorkbenchViewModel? viewModel)
     {
         if (ReferenceEquals(_viewModel, viewModel)) return;
-        if (_viewModel != null) _viewModel.PropertyChanged -= OnWorkbenchPropertyChanged;
+        if (_viewModel != null)
+        {
+            _viewModel.PropertyChanged -= OnWorkbenchPropertyChanged;
+            _viewModel.EditorTabSwitching -= OnEditorTabSwitching;
+            _viewModel.ReviewDiffTabSwitching -= OnReviewDiffTabSwitching;
+        }
         _viewModel = viewModel;
-        if (_viewModel != null) _viewModel.PropertyChanged += OnWorkbenchPropertyChanged;
+        if (_viewModel != null)
+        {
+            _viewModel.PropertyChanged += OnWorkbenchPropertyChanged;
+            _viewModel.EditorTabSwitching += OnEditorTabSwitching;
+            _viewModel.ReviewDiffTabSwitching += OnReviewDiffTabSwitching;
+        }
         UpdateSectionVisibility();
         NotifyMinimumRequiredWidthChanged();
         ApplyPaneLayoutFromPreferences();
         ApplyReviewSubLayout();
     }
 
+    private void OnEditorTabSwitching(object? sender, WorkspaceEditorTabViewModel? oldTab)
+    {
+        if (oldTab == null || EditorPaneBorder == null) return;
+
+        var codeEditor = EditorPaneBorder.GetVisualDescendants()
+            .OfType<TKCode.Arc.CodeEditor>()
+            .FirstOrDefault(e => e.Name == "WorkspaceCodeEditor");
+        if (codeEditor != null && ReferenceEquals(codeEditor.DataContext, oldTab))
+        {
+            // 切走标签前强制刷新大文件（> 16 KB）防抖文本同步，防止非聚焦标签栏点击丢弃最后 200ms 击键。
+            _ = codeEditor.Text;
+            var (top, left) = CodeEditorScrollHelper.ReadScroll(codeEditor);
+            oldTab.EditScrollTop = top;
+            oldTab.EditScrollLeft = left;
+            oldTab.HasSavedEditScroll = true;
+        }
+
+        var diffEditor = EditorPaneBorder.GetVisualDescendants()
+            .OfType<TKCode.Arc.DiffEditor>()
+            .FirstOrDefault(e => e.Name == "WorkspaceDiffEditor");
+        if (diffEditor != null && ReferenceEquals(diffEditor.DataContext, oldTab))
+        {
+            var (top, left) = CodeEditorScrollHelper.ReadScroll(diffEditor);
+            oldTab.DiffScrollTop = top;
+            oldTab.DiffScrollLeft = left;
+        }
+
+        var previewScroll = EditorPaneBorder.GetVisualDescendants()
+            .OfType<ScrollViewer>()
+            .FirstOrDefault(s => s.Name == "WorkspacePreviewScrollViewer");
+        if (previewScroll != null && ReferenceEquals(previewScroll.DataContext, oldTab))
+            oldTab.PreviewScrollTop = previewScroll.Offset.Y;
+    }
+
+    private void OnReviewDiffTabSwitching(object? sender, WorkspaceEditorTabViewModel? oldTab)
+    {
+        if (oldTab == null || ReviewInlineDiffHost == null) return;
+        var reviewDiff = ReviewInlineDiffHost.GetVisualDescendants()
+            .OfType<TKCode.Arc.DiffEditor>()
+            .FirstOrDefault(e => e.Name == "ReviewInlineDiffEditor");
+        if (reviewDiff != null && ReferenceEquals(reviewDiff.DataContext, oldTab))
+        {
+            var (top, left) = CodeEditorScrollHelper.ReadScroll(reviewDiff);
+            oldTab.DiffScrollTop = top;
+            oldTab.DiffScrollLeft = left;
+        }
+    }
+
+    private void RestoreEditorTabScroll(WorkspaceEditorTabViewModel? tab)
+    {
+        if (tab == null || EditorPaneBorder == null) return;
+        bool IsCurrent() => ReferenceEquals(_viewModel?.SelectedEditorTab, tab);
+
+        var codeEditor = EditorPaneBorder.GetVisualDescendants()
+            .OfType<TKCode.Arc.CodeEditor>()
+            .FirstOrDefault(e => e.Name == "WorkspaceCodeEditor");
+        if (codeEditor != null)
+        {
+            CodeEditorScrollHelper.ApplyScroll(
+                codeEditor,
+                tab.EditScrollTop,
+                tab.EditScrollLeft,
+                resetCaretAndFind: !tab.HasSavedEditScroll,
+                isStillCurrent: IsCurrent);
+        }
+
+        var diffEditor = EditorPaneBorder.GetVisualDescendants()
+            .OfType<TKCode.Arc.DiffEditor>()
+            .FirstOrDefault(e => e.Name == "WorkspaceDiffEditor");
+        if (diffEditor != null)
+        {
+            CodeEditorScrollHelper.ApplyScroll(
+                diffEditor,
+                tab.DiffScrollTop,
+                tab.DiffScrollLeft,
+                isStillCurrent: IsCurrent);
+        }
+
+        var previewScroll = EditorPaneBorder.GetVisualDescendants()
+            .OfType<ScrollViewer>()
+            .FirstOrDefault(s => s.Name == "WorkspacePreviewScrollViewer");
+        if (previewScroll != null)
+            CodeEditorScrollHelper.ApplyScroll(previewScroll, tab.PreviewScrollTop, isStillCurrent: IsCurrent);
+    }
+
+    private void RestoreReviewDiffScroll(WorkspaceEditorTabViewModel? tab)
+    {
+        if (tab == null || ReviewInlineDiffHost == null) return;
+        var reviewDiff = ReviewInlineDiffHost.GetVisualDescendants()
+            .OfType<TKCode.Arc.DiffEditor>()
+            .FirstOrDefault(e => e.Name == "ReviewInlineDiffEditor");
+        if (reviewDiff != null)
+        {
+            CodeEditorScrollHelper.ApplyScroll(
+                reviewDiff,
+                tab.DiffScrollTop,
+                tab.DiffScrollLeft,
+                isStillCurrent: () => ReferenceEquals(_viewModel?.ReviewDiffTab, tab));
+        }
+    }
+
     private void OnWorkbenchPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(WorkspaceWorkbenchViewModel.SelectedEditorTab))
+        {
+            RestoreEditorTabScroll(_viewModel?.SelectedEditorTab);
+            return;
+        }
+
         if (e.PropertyName is nameof(WorkspaceWorkbenchViewModel.ReviewDiffTab)
             or nameof(WorkspaceWorkbenchViewModel.HasReviewDiffTab))
         {
             ApplyReviewSubLayout();
+            if (e.PropertyName == nameof(WorkspaceWorkbenchViewModel.ReviewDiffTab))
+                RestoreReviewDiffScroll(_viewModel?.ReviewDiffTab);
             return;
         }
 
@@ -302,6 +434,7 @@ public partial class WorkspaceWorkbenchView : UserControl
 
         var wide = Bounds.Width >= ReviewWideLayoutThreshold;
         IsReviewWideLayout = wide;
+        UpdateDiffLayoutMode();
         var hasInlineDiff = _viewModel?.HasReviewDiffTab == true;
 
         if (wide)
@@ -336,6 +469,14 @@ public partial class WorkspaceWorkbenchView : UserControl
         }
     }
 
+    private void UpdateDiffLayoutMode()
+    {
+        var editorWidth = ActiveSection == WorkspaceWorkbenchSection.Editor
+            ? Bounds.Width
+            : (_editorColumn?.ActualWidth > 0 ? _editorColumn.ActualWidth : Bounds.Width);
+        IsDiffSideBySide = editorWidth >= DiffSideBySideWidthThreshold;
+    }
+
     private void QueuePaneLayoutFromPreferences()
     {
         if (_isPaneLayoutQueued) return;
@@ -352,6 +493,7 @@ public partial class WorkspaceWorkbenchView : UserControl
     private void OnWorkbenchSizeChanged(object? sender, SizeChangedEventArgs e)
     {
         ApplyReviewSubLayout();
+        UpdateDiffLayoutMode();
         if (ActiveSection != WorkspaceWorkbenchSection.Auto)
             return;
         if (_isApplyingLayout || e.NewSize.Width <= 0) return;
@@ -638,6 +780,21 @@ public partial class WorkspaceWorkbenchView : UserControl
                 return;
             }
         }
+    }
+
+    private void OnCodeEditorTextChanged(object? sender, EventArgs e)
+    {
+        // 大文件（> 16 KB）下 CodeEditor 会对 TextProperty 同步做 200ms 防抖以保障输入帧率；
+        // 借助 CanUndo 区分真实用户输入与外部加载，第一时间亮起未保存标记与保存/取消按钮。
+        if (sender is TKCode.Arc.CodeEditor { CanUndo: true, DataContext: WorkspaceEditorTabViewModel tab })
+            tab.MarkEdited();
+    }
+
+    private void OnCodeEditorLostFocus(object? sender, RoutedEventArgs e)
+    {
+        // 失焦（如点击保存或切换标签）时立即刷新大文件防抖缓冲，避免丢弃最后 200ms 内的击键。
+        if (sender is TKCode.Arc.CodeEditor editor)
+            _ = editor.Text;
     }
 
     private void OnCommitMessageKeyDown(object? sender, KeyEventArgs e)

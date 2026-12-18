@@ -15,7 +15,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../Athena.UI.csproj" AdditionalProperties="SkipAthenaBrowserRuntime=true;SkipAthenaNativeDesktopDriver=true" />
-    <PackageReference Include="Avalonia.Headless" Version="12.1.1" />
+    <PackageReference Include="Avalonia.Headless" Version="12.2.2" />
   </ItemGroup>
 
   <Target Name="CopyBuiltInSkillsToEvalPublish" AfterTargets="Publish" Condition="Exists('../../BuiltInSkills')">

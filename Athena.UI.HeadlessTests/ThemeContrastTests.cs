@@ -107,6 +107,8 @@ internal static class ThemeContrastTests
             {
                 App.SetColorScheme(scheme);
                 Application.Current!.RequestedThemeVariant = variant;
+                Check(TKCode.Arc.ArcTheme.Manager.IsDark == (variant == ThemeVariant.Dark),
+                    $"{scheme}/{variant.Key}: ArcTheme dark/light state must follow RequestedThemeVariant");
                 Dispatcher.UIThread.RunJobs();
                 var pair = App.GetColorSchemeDictionaries(scheme);
                 var dict = variant == ThemeVariant.Dark ? pair.Dark : pair.Light;
@@ -251,9 +253,9 @@ internal static class ThemeContrastTests
         var unifiedEditorTab = vm.RightPane.Tabs.First(t => ReferenceEquals(t.EditorTab, tab));
         vm.RightPane.SelectTab(unifiedEditorTab);
         Settle();
-        var editor = window.GetVisualDescendants().OfType<TextBox>().Single(x => x.Text?.Contains("Theme resources", StringComparison.Ordinal) == true);
-        Check(editor.Bounds.Height > 200 && editor.VerticalContentAlignment == Avalonia.Layout.VerticalAlignment.Top,
-            "editor text must fill its pane and start at the top");
+        var editor = window.GetVisualDescendants().OfType<TKCode.Arc.CodeEditor>().Single(x => x.Text?.Contains("Theme resources", StringComparison.Ordinal) == true);
+        Check(editor.Bounds.Height > 200 && editor.LanguageId == "csharp" && editor.ShowLineNumbers,
+            "code editor must fill its pane with C# syntax highlighting and line numbers");
         var bubbles = chatView.FindControl<ItemsControl>("MessagesItemsControl")!;
         Check(window.GetVisualDescendants().OfType<Border>().Count(b => b.Classes.Contains("message-bubble")) >= 2,
             $"Shell preview must show both messages. History {vm.DisplayedConversation.Messages.Count}, projected {bubbles.ItemCount}, realized {bubbles.GetRealizedContainers().Count()}, list bounds {bubbles.Bounds}.");
@@ -265,6 +267,8 @@ internal static class ThemeContrastTests
             {
                 App.SetColorScheme(scheme);
                 Application.Current!.RequestedThemeVariant = variant;
+                Check(TKCode.Arc.ArcTheme.Manager.IsDark == (variant == ThemeVariant.Dark),
+                    $"{scheme}/{variant.Key}: ArcTheme dark/light state must follow RequestedThemeVariant");
                 foreach (var layout in new[] { 0, 1, 2 })
                 {
                     if (vm.IsLeftPanelCollapsed != (layout == 1)) vm.ToggleLeftPanelCommand.Execute(null);

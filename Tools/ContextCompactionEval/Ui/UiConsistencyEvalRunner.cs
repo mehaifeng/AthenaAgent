@@ -61,13 +61,13 @@ public sealed class UiConsistencyEvalRunner
         CultureInfo.CurrentUICulture = zh;
         CultureInfo.CurrentCulture = zh;
 
-        AppBuilder.Configure<App>()
+        App.ConfigureArc(AppBuilder.Configure<App>()
             .UseSkia()
             .UseHeadless(new AvaloniaHeadlessPlatformOptions
             {
                 UseHeadlessDrawing = false
             })
-            .WithInterFont()
+            .WithInterFont())
             .SetupWithoutStarting();
         _avaloniaInitialized = true;
     }

@@ -124,6 +124,7 @@ public partial class WorkspaceEditorTabViewModel : ViewModelBase, IDisposable
     public string FullPath { get; init; } = string.Empty;
     public string RelativePath { get; init; } = string.Empty;
     public string FileName => Path.GetFileName(FullPath);
+    public string LanguageId => EditorLanguageResolver.FromPath(FullPath);
     public bool IsMarkdown => string.Equals(Path.GetExtension(FullPath), ".md", StringComparison.OrdinalIgnoreCase)
                               || string.Equals(Path.GetExtension(FullPath), ".markdown", StringComparison.OrdinalIgnoreCase);
     public bool IsImage => ImageExtensions.Contains(Path.GetExtension(FullPath));
@@ -135,6 +136,14 @@ public partial class WorkspaceEditorTabViewModel : ViewModelBase, IDisposable
 
     /// <summary>Office 预览服务器会话 ID，关闭 tab 时用于释放只读会话。</summary>
     public string? PreviewSessionId { get; set; }
+
+    /// <summary>同一编辑器控件在多标签间复用时，独立记录本标签的滚动进度（新打开文件默认为 0）。</summary>
+    internal double EditScrollTop { get; set; }
+    internal double EditScrollLeft { get; set; }
+    internal double DiffScrollTop { get; set; }
+    internal double DiffScrollLeft { get; set; }
+    internal double PreviewScrollTop { get; set; }
+    internal bool HasSavedEditScroll { get; set; }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanEdit))]
@@ -162,6 +171,12 @@ public partial class WorkspaceEditorTabViewModel : ViewModelBase, IDisposable
     private string _text = string.Empty;
 
     public BulkObservableCollection<WorkspaceDiffLine> DiffLines { get; } = new();
+
+    [ObservableProperty]
+    private string _diffOriginalText = string.Empty;
+
+    [ObservableProperty]
+    private string _diffModifiedText = string.Empty;
 
     [ObservableProperty]
     private int _diffAddedCount;
@@ -196,6 +211,12 @@ public partial class WorkspaceEditorTabViewModel : ViewModelBase, IDisposable
     partial void OnTextChanged(string value)
     {
         if (_suppressLocalEdit) return;
+        MarkEdited();
+    }
+
+    public void MarkEdited()
+    {
+        if (_suppressLocalEdit) return;
         LastLocalEditAt = DateTime.UtcNow;
         IsDirty = true;
     }
@@ -226,10 +247,26 @@ public partial class WorkspaceEditorTabViewModel : ViewModelBase, IDisposable
 
     public void SetDiff(IReadOnlyList<WorkspaceDiffLine> lines)
     {
+        var original = lines.Count == 0
+            ? string.Empty
+            : string.Join('\n', lines.Where(line => !line.IsAdded).Select(line => line.Text));
+        var modified = lines.Count == 0
+            ? string.Empty
+            : string.Join('\n', lines.Where(line => !line.IsRemoved).Select(line => line.Text));
+        SetDiff(original, modified, lines);
+    }
+
+    public void SetDiff(string originalText, string modifiedText, IReadOnlyList<WorkspaceDiffLine> lines)
+    {
+        DiffOriginalText = NormalizeDiffLineEndings(originalText);
+        DiffModifiedText = NormalizeDiffLineEndings(modifiedText);
         DiffLines.ReplaceAll(lines);
         DiffAddedCount = lines.Count(line => line.IsAdded);
         DiffRemovedCount = lines.Count(line => line.IsRemoved);
     }
+
+    private static string NormalizeDiffLineEndings(string? text)
+        => (text ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n');
 
     public void Dispose()
     {
@@ -271,6 +308,7 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
     private bool _refreshFilesPending;
     private bool _refreshGitStatePending;
     private int _gitChangeSelectionVersion;
+    private int _workspaceLoadVersion;
     private WorkspaceProfile? _workspace;
     // 加载时的根目录。工作区对象是共享的活对象，重新定位（只改 DirectoryPath）后 Id 不变，
     // 只比 Id 会把新位置当成"同一个工作区"而什么都不做。
@@ -330,6 +368,15 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
     [ObservableProperty]
     private WorkspaceEditorTabViewModel? _selectedEditorTab;
 
+    /// <summary>在 <see cref="SelectedEditorTab"/> 真正切换前触发，供视图层在旧标签卸载前刷新防抖缓冲并保存滚动位置。</summary>
+    internal event EventHandler<WorkspaceEditorTabViewModel?>? EditorTabSwitching;
+
+    partial void OnSelectedEditorTabChanging(WorkspaceEditorTabViewModel? oldValue, WorkspaceEditorTabViewModel? newValue)
+    {
+        if (!ReferenceEquals(oldValue, newValue) && oldValue != null)
+            EditorTabSwitching?.Invoke(this, oldValue);
+    }
+
     [ObservableProperty]
     private WorkspaceFileNodeViewModel? _selectedFile;
 
@@ -367,6 +414,15 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasReviewDiffTab))]
     private WorkspaceEditorTabViewModel? _reviewDiffTab;
+
+    /// <summary>在 <see cref="ReviewDiffTab"/> 切换前触发，供视图层保存旧差异标签的滚动位置。</summary>
+    internal event EventHandler<WorkspaceEditorTabViewModel?>? ReviewDiffTabSwitching;
+
+    partial void OnReviewDiffTabChanging(WorkspaceEditorTabViewModel? oldValue, WorkspaceEditorTabViewModel? newValue)
+    {
+        if (!ReferenceEquals(oldValue, newValue) && oldValue != null)
+            ReviewDiffTabSwitching?.Invoke(this, oldValue);
+    }
 
     public bool HasReviewDiffTab => ReviewDiffTab != null;
 
@@ -465,7 +521,9 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
     {
         if (_workspace?.Id == workspace?.Id
             && string.Equals(_workspaceRoot, workspace?.DirectoryPath, StringComparison.Ordinal)) return;
+        var loadVersion = ++_workspaceLoadVersion;
         await PersistStateAsync();
+        if (loadVersion != _workspaceLoadVersion || _disposed) return;
         _watcherService.Watch(null, null);
         CancelScheduledRefresh();
         CancelRenameFile(_renamingFile);
@@ -512,8 +570,11 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(HasEditorTabs));
         if (workspace == null || !Directory.Exists(workspace.DirectoryPath)) return;
         await RefreshFilesAsync();
+        if (loadVersion != _workspaceLoadVersion || _disposed) return;
         await RefreshRepositoryStateAsync();
-        await RestoreStateAsync();
+        if (loadVersion != _workspaceLoadVersion || _disposed) return;
+        await RestoreStateAsync(loadVersion);
+        if (loadVersion != _workspaceLoadVersion || _disposed) return;
         StartWatcher(workspace.DirectoryPath);
     }
 
@@ -1235,7 +1296,8 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
                     else
                     {
                         tab.CanDiff = true;
-                        tab.SetDiff(WorkspaceDiffBuilder.Build(head ?? string.Empty, current));
+                        var headText = head ?? string.Empty;
+                        tab.SetDiff(headText, current, WorkspaceDiffBuilder.Build(headText, current));
                         tab.Mode = WorkspaceEditorMode.Diff;
                     }
                 }
@@ -1348,7 +1410,8 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
         else
         {
             tab.CanDiff = true;
-            tab.SetDiff(WorkspaceDiffBuilder.Build(head ?? string.Empty, current));
+            var headText = head ?? string.Empty;
+            tab.SetDiff(headText, current, WorkspaceDiffBuilder.Build(headText, current));
             tab.Mode = WorkspaceEditorMode.Diff;
         }
         return tab;
@@ -1548,7 +1611,8 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
         }
 
         var head = await ReadHeadVersionAsync(tab.RelativePath);
-        tab.SetDiff(WorkspaceDiffBuilder.Build(head ?? string.Empty, tab.Text));
+        var headText = head ?? string.Empty;
+        tab.SetDiff(headText, tab.Text, WorkspaceDiffBuilder.Build(headText, tab.Text));
         tab.Mode = WorkspaceEditorMode.Diff;
     }
 
@@ -2301,15 +2365,17 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
         catch (Exception ex) { _logger.Debug(ex, "Failed to save editor workspace state"); }
     }
 
-    private async Task RestoreStateAsync()
+    private async Task RestoreStateAsync(int loadVersion)
     {
         if (!File.Exists(StatePath)) return;
         try
         {
             var state = JsonSerializer.Deserialize<WorkspaceEditorState>(await File.ReadAllTextAsync(StatePath));
-            if (state == null) return;
+            if (state == null || loadVersion != _workspaceLoadVersion || _disposed) return;
+            var userSelectedBeforeRestore = SelectedEditorTab;
             foreach (var tabState in state.Tabs.Where(tab => File.Exists(tab.FullPath)))
             {
+                if (loadVersion != _workspaceLoadVersion || _disposed) return;
                 var node = new WorkspaceFileNodeViewModel
                 {
                     Name = Path.GetFileName(tabState.FullPath),
@@ -2336,10 +2402,20 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
                 else
                     tab.Mode = tabState.Mode;
             }
-            SelectedEditorTab = EditorTabs.FirstOrDefault(
-                                    tab => string.Equals(tab.FullPath, state.SelectedPath, PathComparison))
-                                ?? EditorTabs.FirstOrDefault();
-            IsEditorVisible = state.IsEditorVisible && EditorTabs.Count > 0;
+            if (loadVersion != _workspaceLoadVersion || _disposed) return;
+            // 若用户在异步扫描/恢复期间已主动打开某个文件，保留用户的当前标签，不被历史存档顶掉或隐藏。
+            if (userSelectedBeforeRestore != null && EditorTabs.Contains(userSelectedBeforeRestore))
+            {
+                SelectedEditorTab = userSelectedBeforeRestore;
+                IsEditorVisible = true;
+            }
+            else if (SelectedEditorTab == null)
+            {
+                SelectedEditorTab = EditorTabs.FirstOrDefault(
+                                        tab => string.Equals(tab.FullPath, state.SelectedPath, PathComparison))
+                                    ?? EditorTabs.FirstOrDefault();
+                IsEditorVisible = state.IsEditorVisible && EditorTabs.Count > 0;
+            }
         }
         catch (Exception ex) { _logger.Debug(ex, "Failed to restore editor workspace state"); }
     }

@@ -437,7 +437,8 @@ public partial class MainWindow : Window
                 return;
             }
             if (sourceVisual.FindAncestorOfType<MainConversationView>(includeSelf: true) is null
-                && sourceVisual.FindAncestorOfType<TextBox>(includeSelf: true) is { IsReadOnly: false })
+                && (sourceVisual.FindAncestorOfType<TextBox>(includeSelf: true) is { IsReadOnly: false }
+                    || sourceVisual.FindAncestorOfType<TKCode.Arc.CodeEditor>(includeSelf: true) is { IsReadOnly: false }))
             {
                 chat.DisarmStopEscape();
                 return;

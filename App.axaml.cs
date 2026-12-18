@@ -29,7 +29,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Serilog;
 using Athena.UI.Markup;
 using Athena.UI.Controls;
+using Avalonia.Media;
 using Avalonia.Styling;
+using TKCode.Arc;
 
 namespace Athena.UI;
 
@@ -64,6 +66,21 @@ public partial class App : Application, IAsyncDisposable
     /// <summary>启动计时起点：App 类型首次加载时记录（≈进程启动瞬间）。</summary>
     private static readonly DateTime StartupTimestamp = DateTime.UtcNow;
 
+    private bool _syncingArcTheme;
+
+    /// <summary>
+    /// 统一注册 TKCode.Arc 的 CodeEditor / DiffEditor（PieceTree + Monarch 语法高亮），
+    /// 供桌面入口与无头测试共用。ArcBaseTheme 仅补齐 Semi 未提供的缺失基类主题，不覆盖 Semi 控件外观。
+    /// </summary>
+    public static AppBuilder ConfigureArc(AppBuilder builder)
+        => builder.UseArc(arc => arc
+            .UseArcCodeEditor()
+            .WithTheme(t => t
+                .Appearance(ArcAppearance.System)
+                .Accent(ArcAccentPreset.Neutral)
+                .MonoFontFamily(new FontFamily(
+                    "Cascadia Code, Consolas, Monaco, Menlo, Courier New, Courier, Noto Sans CJK SC, Microsoft YaHei, PingFang SC, Monospace"))));
+
     public override void Initialize()
     {
         // Optional parsers and nodes must be registered before XAML creates a renderer.
@@ -83,6 +100,43 @@ public partial class App : Application, IAsyncDisposable
         var (dark, light) = GetColorSchemeDictionaries("Default");
         Resources.ThemeDictionaries[ThemeVariant.Dark] = dark;
         Resources.ThemeDictionaries[ThemeVariant.Light] = light;
+        ActualThemeVariantChanged += OnActualThemeVariantChanged;
+    }
+
+    private void OnActualThemeVariantChanged(object? sender, EventArgs e)
+        => SyncArcThemeToCurrentVariant();
+
+    internal void SyncArcThemeToCurrentVariant()
+    {
+        if (_syncingArcTheme) return;
+        ArcThemeManager manager;
+        try
+        {
+            manager = ArcTheme.Manager;
+        }
+        catch (InvalidOperationException)
+        {
+            return;
+        }
+
+        var targetAppearance = RequestedThemeVariant == ThemeVariant.Dark
+            ? ArcAppearance.Dark
+            : RequestedThemeVariant == ThemeVariant.Light
+                ? ArcAppearance.Light
+                : ArcAppearance.System;
+        var expectedIsDark = ActualThemeVariant == ThemeVariant.Dark;
+        if (manager.IsDark == expectedIsDark && manager.State.Appearance == targetAppearance)
+            return;
+
+        _syncingArcTheme = true;
+        try
+        {
+            ArcTheme.Apply(t => t.Appearance(targetAppearance));
+        }
+        finally
+        {
+            _syncingArcTheme = false;
+        }
     }
 
     private void TrayIcon_OnClicked(object? sender, EventArgs e)
