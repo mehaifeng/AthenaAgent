@@ -37,6 +37,7 @@ public sealed partial class EmbeddedBrowserView : UserControl
     private int _frozenPreviewVersion;
     private DispatcherTimer? _zoomPollTimer;
     private bool _attached;
+    private bool _postLayoutSyncPending;
 
     private bool CanShowSurface => _attached && PreviewEnabled && IsEffectivelyVisible
         && _owner is not { WindowState: WindowState.Minimized } && _owner is not { IsVisible: false };
@@ -55,9 +56,21 @@ public sealed partial class EmbeddedBrowserView : UserControl
     {
         InitializeComponent();
         DataContextChanged += (_, _) => BindModel();
-        BrowserSurface.SizeChanged += (_, _) => SyncSurfaceAndCursor();
-        CefHost.SizeChanged += (_, _) => SyncSurfaceAndCursor();
-        CefHost.NativeHandleChanged += _ => SyncSurfaceAndCursor();
+        BrowserSurface.SizeChanged += (_, _) =>
+        {
+            SyncSurfaceAndCursor();
+            SchedulePostLayoutSync();
+        };
+        CefHost.SizeChanged += (_, _) =>
+        {
+            SyncSurfaceAndCursor();
+            SchedulePostLayoutSync();
+        };
+        CefHost.NativeHandleChanged += _ =>
+        {
+            SyncSurfaceAndCursor();
+            SchedulePostLayoutSync();
+        };
         AddressBox.GotFocus += (_, _) => _model?.SetAddressEditing(true);
         AddressBox.LostFocus += (_, _) => _model?.SetAddressEditing(false);
         AddHandler(KeyDownEvent, OnBrowserKeyDown, RoutingStrategies.Tunnel);
@@ -75,11 +88,13 @@ public sealed partial class EmbeddedBrowserView : UserControl
             owner.PositionChanged += OnOwnerPositionChanged;
         }
         BindModel();
+        SchedulePostLayoutSync();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         _attached = false;
+        _postLayoutSyncPending = false;
         if (_owner is not null)
         {
             _owner.PropertyChanged -= OnOwnerPropertyChanged;
@@ -109,7 +124,10 @@ public sealed partial class EmbeddedBrowserView : UserControl
     {
         base.OnPropertyChanged(change);
         if (change.Property == PreviewEnabledProperty || change.Property == IsVisibleProperty)
+        {
             SyncSurfaceAndCursor();
+            SchedulePostLayoutSync();
+        }
     }
 
     private void OnOwnerPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
@@ -117,11 +135,28 @@ public sealed partial class EmbeddedBrowserView : UserControl
         if (e.Property == Window.WindowStateProperty || e.Property == IsVisibleProperty)
         {
             SyncSurfaceAndCursor();
-            Dispatcher.UIThread.Post(SyncSurfaceAndCursor, DispatcherPriority.Render);
+            SchedulePostLayoutSync();
         }
     }
 
-    private void OnOwnerScalingChanged(object? sender, EventArgs e) => SyncSurfaceAndCursor();
+    private void OnOwnerScalingChanged(object? sender, EventArgs e)
+    {
+        SyncSurfaceAndCursor();
+        SchedulePostLayoutSync();
+    }
+
+    private void SchedulePostLayoutSync()
+    {
+        if (!_attached || _postLayoutSyncPending)
+            return;
+        _postLayoutSyncPending = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _postLayoutSyncPending = false;
+            if (_attached)
+                SyncSurfaceAndCursor();
+        }, DispatcherPriority.Loaded);
+    }
 
     private void OnOwnerPositionChanged(object? sender, EventArgs e) => RefreshCursor();
 
@@ -156,6 +191,7 @@ public sealed partial class EmbeddedBrowserView : UserControl
             or nameof(EmbeddedBrowserViewModel.HasLivePage) or nameof(EmbeddedBrowserViewModel.ActivePage))
         {
             SyncSurfaceAndCursor();
+            SchedulePostLayoutSync();
         }
         else if (e.PropertyName is nameof(EmbeddedBrowserViewModel.CanTakeOver)
                  or nameof(EmbeddedBrowserViewModel.CanResume)
@@ -188,19 +224,21 @@ public sealed partial class EmbeddedBrowserView : UserControl
 
         if (_model is not null)
         {
-            var bounds = BrowserSurface.Bounds;
+            var bounds = CefHost.IsVisible && CefHost.Bounds.Width > 0 && CefHost.Bounds.Height > 0
+                ? CefHost.Bounds
+                : BrowserSurface.Bounds;
             var scale = _owner?.RenderScaling ?? 1d;
-            var surfaceSize = bounds.Width > 0 && bounds.Height > 0
+            BrowserViewportSize? measuredSize = bounds.Width > 0 && bounds.Height > 0
                 ? new BrowserViewportSize(
                     Math.Max(1, (int)Math.Round(bounds.Width)),
                     Math.Max(1, (int)Math.Round(bounds.Height)),
                     scale)
-                : new BrowserViewportSize(800, 720, scale);
+                : null;
 
-            if (visible && bounds.Width > 0 && bounds.Height > 0)
+            if (visible && measuredSize is { } surfaceSize)
             {
                 ClearFrozenPreview();
-                _model.UpdateSurface(CefHost.NativeHandle, surfaceSize, visible: page is not null, displayedPage: page);
+                _model.UpdateSurface(CefHost.NativeHandle, surfaceSize, visible: page is not null, displayedPage: page, displayScale: scale);
                 if (CefNativeBridge.IsHeadlessRuntime && page is not null && surfaceSize != _lastHeadlessSize)
                 {
                     _lastHeadlessSize = surfaceSize;
@@ -209,7 +247,7 @@ public sealed partial class EmbeddedBrowserView : UserControl
             }
             else
             {
-                _model.UpdateSurface(CefHost.NativeHandle, surfaceSize, visible: false, displayedPage: null);
+                _model.UpdateSurface(CefHost.NativeHandle, measuredSize, visible: false, displayedPage: null, displayScale: scale);
                 UpdateFrozenPreviewBackdrop();
             }
         }

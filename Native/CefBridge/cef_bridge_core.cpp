@@ -496,6 +496,9 @@ struct LifeSpanHandlerBox : RefBox<LifeSpanHandlerBox, cef_life_span_handler_t> 
         if (!st->windowless) {
             athena_cef::PlatformAttachBrowserView(b.get(), st->parent_handle, st->width, st->height,
                                                   st->scale, st->visible);
+            if (host && st->parent_handle != 0 && st->visible) {
+                host->notify_screen_info_changed(host.get());
+            }
         }
         if (g.cb.on_tab_opened) {
             g.cb.on_tab_opened(g.cb.user_data, st->request_id, tab_id, st->opener_id,
@@ -1429,12 +1432,19 @@ ATHENA_CEF_API void athena_cef_set_tab_parent(int32_t tab_id, int64_t parent_han
     RunOnUiThread([st, parent_handle, width, height, scale, visible]() {
         CefHandle<cef_browser_t> browser;
         bool windowless = false;
+        int64_t prev_parent = 0;
+        bool prev_visible = false;
+        double prev_scale = 1.0;
+        double effective_scale = scale > 0 ? scale : 1.0;
         {
             std::lock_guard<std::mutex> lock(g.mu);
+            prev_parent = st->parent_handle;
+            prev_visible = st->visible;
+            prev_scale = st->scale;
             st->parent_handle = parent_handle;
             st->width = std::max(1, width);
             st->height = std::max(1, height);
-            st->scale = scale > 0 ? scale : 1.0;
+            st->scale = effective_scale;
             st->visible = visible != 0;
             browser = st->browser;
             windowless = st->windowless;
@@ -1449,7 +1459,14 @@ ATHENA_CEF_API void athena_cef_set_tab_parent(int32_t tab_id, int64_t parent_han
             return;
         }
         athena_cef::PlatformAttachBrowserView(browser.get(), parent_handle, std::max(1, width),
-                                              std::max(1, height), scale > 0 ? scale : 1.0, visible != 0);
+                                              std::max(1, height), effective_scale, visible != 0);
+        if (visible != 0 && parent_handle != 0
+            && (prev_parent != parent_handle || !prev_visible || std::fabs(effective_scale - prev_scale) > 0.001)) {
+            auto host = CefHandle<cef_browser_host_t>::Adopt(browser->get_host(browser.get()));
+            if (host) {
+                host->notify_screen_info_changed(host.get());
+            }
+        }
     });
 }
 
@@ -1460,11 +1477,14 @@ ATHENA_CEF_API void athena_cef_set_tab_bounds(int32_t tab_id, int32_t width, int
     RunOnUiThread([st, width, height, scale, visible]() {
         CefHandle<cef_browser_t> browser;
         bool windowless = false;
+        double prev_scale = 1.0;
+        double effective_scale = scale > 0 ? scale : 1.0;
         {
             std::lock_guard<std::mutex> lock(g.mu);
+            prev_scale = st->scale;
             st->width = std::max(1, width);
             st->height = std::max(1, height);
-            st->scale = scale > 0 ? scale : 1.0;
+            st->scale = effective_scale;
             st->visible = visible != 0;
             browser = st->browser;
             windowless = st->windowless;
@@ -1479,7 +1499,13 @@ ATHENA_CEF_API void athena_cef_set_tab_bounds(int32_t tab_id, int32_t width, int
             return;
         }
         athena_cef::PlatformResizeBrowserView(browser.get(), std::max(1, width), std::max(1, height),
-                                              scale > 0 ? scale : 1.0, visible != 0);
+                                              effective_scale, visible != 0);
+        if (visible != 0 && std::fabs(effective_scale - prev_scale) > 0.001) {
+            auto host = CefHandle<cef_browser_host_t>::Adopt(browser->get_host(browser.get()));
+            if (host) {
+                host->notify_screen_info_changed(host.get());
+            }
+        }
     });
 }
 

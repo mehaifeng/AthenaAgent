@@ -102,8 +102,8 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
 
     internal void SetClipboardHandler(Func<string, Task>? handler) => _viewClipboard = handler;
     internal void SetPreferredViewport(BrowserViewportSize size) => _browser.SetPreferredViewport(size);
-    internal void UpdateSurface(nint parentHandle, BrowserViewportSize size, bool visible, ChromeBrowserPage? displayedPage) =>
-        _browser.UpdateSurface(parentHandle, size, visible, displayedPage);
+    internal void UpdateSurface(nint parentHandle, BrowserViewportSize? size, bool visible, ChromeBrowserPage? displayedPage, double? displayScale = null) =>
+        _browser.UpdateSurface(parentHandle, size, visible, displayedPage, displayScale);
     internal void DetachSurface() => _browser.DetachSurface();
     internal void SetSurfaceFocus(bool focused) => _browser.SetSurfaceFocus(focused);
     internal void PollActiveZoom() => _browser.QueryActiveZoom();

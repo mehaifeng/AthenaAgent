@@ -99,6 +99,7 @@ internal static class BrowserRuntimeTests
                 await VerifyHorizontalScrollingAsync(browser, site, token);
                 await VerifyFastTaskTabCloseAsync(browser, site, token);
                 await VerifyResizeImmunityAsync(browser, site, token);
+                await VerifyViewportPreservationAcrossHiddenOpenAsync(browser, site, token);
                 await VerifyBatchExecutionAndExtractionAsync(browser, site, token);
                 await VerifyMultiTabTaskSessionAsync(browser, site, token);
                 await VerifyInnerScrollAndInteractionLockAsync(browser, site, token);
@@ -532,6 +533,39 @@ internal static class BrowserRuntimeTests
         Assert(page.Cursor is { HighlightRect: { Left: > 0.5 } },
             "Live DOM resolution must track the target element's new highlight rectangle on the widened layout.");
         Console.WriteLine("[PASS] Semantic ref clicks survive responsive viewport resizing with live cursor tracking while raw-pixel clicks remain safely guarded");
+    }
+
+    private static async Task VerifyViewportPreservationAcrossHiddenOpenAsync(EmbeddedBrowser browser, Uri site, CancellationToken token)
+    {
+        // 1. Before any visible layout, reporting an unmeasured hidden surface with a HiDPI scale must carry
+        //    the display scale forward without clobbering existing dimensions.
+        browser.SetPreferredViewport(new BrowserViewportSize(800, 720, 1));
+        browser.UpdateSurface(parentHandle: 0, size: null, visible: false, displayedPage: null, displayScale: 1.5);
+        Assert(browser.PreferredViewport == new BrowserViewportSize(800, 720, 1.5),
+            $"Hidden unmeasured surface must propagate HiDPI scale without changing dimensions (got {browser.PreferredViewport}).");
+
+        // 2. Once a real surface size is measured, later collapsing/hiding with null bounds must NOT reset
+        //    PreferredViewport back to 800x720.
+        var measured = new BrowserViewportSize(540, 820, 1.5);
+        browser.UpdateSurface(parentHandle: 0, size: measured, visible: true, displayedPage: null, displayScale: 1.5);
+        browser.UpdateSurface(parentHandle: 0, size: null, visible: false, displayedPage: null, displayScale: 1.5);
+        Assert(browser.PreferredViewport == measured,
+            $"Hiding the browser surface with 0x0 bounds must preserve the last measured viewport {measured} (got {browser.PreferredViewport}).");
+
+        // 3. Opening a task tab while hidden must observe the preserved HiDPI viewport rather than stale 800x720@1.
+        var page = await browser.OpenTaskAsync(new Uri(site, "responsive-resize"), token);
+        await using var session = new BrowserComputerUseSession(browser, page);
+        var frame = await session.ObserveAsync(token);
+        Assert(frame.Width == measured.PixelWidth && frame.Height == measured.PixelHeight,
+            $"Task tab opened while hidden must preserve measured HiDPI viewport {measured.PixelWidth}x{measured.PixelHeight} (got {frame.Width}x{frame.Height}).");
+
+        // 4. SetInitialViewportSizeIfUnset must never overwrite an already-established ViewportSize.
+        var revBefore = page.ViewportRevision;
+        page.SetInitialViewportSizeIfUnset(new BrowserViewportSize(800, 720, 1));
+        Assert(page.ViewportSize == measured && page.ViewportRevision == revBefore,
+            "SetInitialViewportSizeIfUnset must not overwrite an existing viewport or bump ViewportRevision.");
+
+        Console.WriteLine("[PASS] Hidden/unmeasured browser surface updates preserve measured viewport & HiDPI scale across task tab opens");
     }
 
     private static async Task VerifyBatchExecutionAndExtractionAsync(EmbeddedBrowser browser, Uri site, CancellationToken token)

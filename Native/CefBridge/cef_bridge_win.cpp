@@ -122,9 +122,11 @@ void PlatformAttachBrowserView(cef_browser_t* browser, int64_t parent_handle,
     int px_w = ToPixels(width, scale);
     int px_h = ToPixels(height, scale);
     RECT rc{};
-    if (target != g_parking_hwnd && GetClientRect(target, &rc) && (rc.right - rc.left) > 0 && (rc.bottom - rc.top) > 0) {
+    if (target != g_parking_hwnd && GetClientRect(target, &rc) && (rc.right - rc.left) > 1 && (rc.bottom - rc.top) > 1) {
         px_w = rc.right - rc.left;
         px_h = rc.bottom - rc.top;
+    } else if (target == g_parking_hwnd) {
+        SetWindowPos(g_parking_hwnd, nullptr, -10000, -10000, px_w, px_h, SWP_NOZORDER | SWP_NOACTIVATE);
     }
     SetWindowPos(child, nullptr, 0, 0, px_w, px_h, SWP_NOZORDER | SWP_NOACTIVATE);
     ShowWindow(child, (parent_handle != 0 && visible) ? SW_SHOW : SW_HIDE);
@@ -143,9 +145,11 @@ void PlatformResizeBrowserView(cef_browser_t* browser, int32_t width, int32_t he
     int px_h = ToPixels(height, scale);
     HWND parent = GetParent(child);
     RECT rc{};
-    if (parent && parent != g_parking_hwnd && GetClientRect(parent, &rc) && (rc.right - rc.left) > 0 && (rc.bottom - rc.top) > 0) {
+    if (parent && parent != g_parking_hwnd && GetClientRect(parent, &rc) && (rc.right - rc.left) > 1 && (rc.bottom - rc.top) > 1) {
         px_w = rc.right - rc.left;
         px_h = rc.bottom - rc.top;
+    } else if (parent == g_parking_hwnd && g_parking_hwnd) {
+        SetWindowPos(g_parking_hwnd, nullptr, -10000, -10000, px_w, px_h, SWP_NOZORDER | SWP_NOACTIVATE);
     }
     SetWindowPos(child, nullptr, 0, 0, px_w, px_h, SWP_NOZORDER | SWP_NOACTIVATE);
     ShowWindow(child, visible ? SW_SHOW : SW_HIDE);

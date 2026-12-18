@@ -75,6 +75,7 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
     internal event Action<ChromeBrowserPage>? UserInteracted;
     internal event Action<ChromeBrowserPage>? ZoomChanged;
 
+    internal BrowserViewportSize PreferredViewport => Volatile.Read(ref _preferredViewport);
     internal void SetPreferredViewport(BrowserViewportSize size) => Volatile.Write(ref _preferredViewport, size);
 
     internal static bool IsPageUri(Uri address) => address.IsAbsoluteUri
@@ -349,29 +350,33 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
         }
     }
 
-    internal void AttachSurface(nint parentHandle, BrowserViewportSize size, bool visible, ChromeBrowserPage? displayedPage = null)
-    {
-        lock (_pagesGate)
-        {
-            _surfaceParent = parentHandle;
-            _surfaceSize = size;
-            _surfaceVisible = visible;
-            _displayedPage = displayedPage;
-        }
-        SetPreferredViewport(size);
-        SyncSurfaceToPages();
-    }
+    internal void AttachSurface(nint parentHandle, BrowserViewportSize? size, bool visible, ChromeBrowserPage? displayedPage = null, double? displayScale = null) =>
+        UpdateSurface(parentHandle, size, visible, displayedPage, displayScale);
 
-    internal void UpdateSurface(nint parentHandle, BrowserViewportSize size, bool visible, ChromeBrowserPage? displayedPage = null)
+    internal void UpdateSurface(nint parentHandle, BrowserViewportSize? size, bool visible, ChromeBrowserPage? displayedPage = null, double? displayScale = null)
     {
+        BrowserViewportSize? nextPreferred = null;
         lock (_pagesGate)
         {
             _surfaceParent = parentHandle;
-            _surfaceSize = size;
             _surfaceVisible = visible;
             _displayedPage = displayedPage;
+            if (size is { Width: > 0, Height: > 0 } measured)
+            {
+                _surfaceSize = measured;
+                nextPreferred = measured;
+            }
+            else if (displayScale is > 0 and var scale && double.IsFinite(scale))
+            {
+                if (Math.Abs(_surfaceSize.Scale - scale) > 0.0001)
+                    _surfaceSize = _surfaceSize with { Scale = scale };
+                var currentPreferred = Volatile.Read(ref _preferredViewport);
+                if (Math.Abs(currentPreferred.Scale - scale) > 0.0001)
+                    nextPreferred = currentPreferred with { Scale = scale };
+            }
         }
-        SetPreferredViewport(size);
+        if (nextPreferred is not null)
+            SetPreferredViewport(nextPreferred);
         SyncSurfaceToPages();
     }
 
@@ -432,6 +437,7 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
             else
             {
                 var parkedSize = page.ViewportSize ?? size;
+                page.SetInitialViewportSizeIfUnset(parkedSize);
                 session.SetTabParent(page.TabId, 0, parkedSize.Width, parkedSize.Height, parkedSize.Scale, visible: false);
             }
         }
@@ -571,7 +577,16 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
             {
                 if (promoteMuted)
                     await page.SetMutedAsync(true, token).ConfigureAwait(false);
-                await page.InitializeViewportAsync(size, token).ConfigureAwait(false);
+                if (CefNativeBridge.IsHeadlessRuntime)
+                {
+                    await page.InitializeViewportAsync(Volatile.Read(ref _preferredViewport), token).ConfigureAwait(false);
+                }
+                else
+                {
+                    // Windowed tabs are sized and attached authoritatively by SyncSurfaceToPages();
+                    // avoid issuing a stale SetTabBounds(visible: true) that races against UI host layout.
+                    SyncSurfaceToPages();
+                }
                 if (address != Blank) await page.NavigateAsync(address, token).ConfigureAwait(false);
                 SyncSurfaceToPages();
                 return page;
@@ -1121,7 +1136,10 @@ internal sealed class ChromeBrowserPage
         [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
 
     private readonly SemaphoreSlim _viewportGate = new(1, 1);
+    private readonly object _viewportStateGate = new();
     private readonly CefNativeSession? _session;
+    private BrowserViewportSize? _viewportSize;
+    private int _viewportRevision;
     private Uri _address = EmbeddedBrowser.Blank;
     private string _title = "";
     private int _isMuted;
@@ -1155,8 +1173,14 @@ internal sealed class ChromeBrowserPage
     public bool CanGoForward => Volatile.Read(ref _canGoForward) != 0;
     public double ZoomLevel => Volatile.Read(ref _zoomLevel);
     public int ZoomPercent => ZoomLevelToPercent(ZoomLevel);
-    public BrowserViewportSize? ViewportSize { get; private set; }
-    public int ViewportRevision { get; private set; }
+    public BrowserViewportSize? ViewportSize
+    {
+        get { lock (_viewportStateGate) return _viewportSize; }
+    }
+    public int ViewportRevision
+    {
+        get { lock (_viewportStateGate) return _viewportRevision; }
+    }
     public event Action<ChromeBrowserPage>? CursorChanged;
     public event Action<ChromeBrowserPage>? ViewportChanged;
 
@@ -1214,13 +1238,24 @@ internal sealed class ChromeBrowserPage
         Volatile.Write(ref _canGoForward, canGoForward ? 1 : 0);
     }
 
+    internal void SetInitialViewportSizeIfUnset(BrowserViewportSize size)
+    {
+        lock (_viewportStateGate)
+        {
+            _viewportSize ??= size;
+        }
+    }
+
     internal void UpdateNativeViewportSize(BrowserViewportSize size)
     {
-        if (ViewportSize == size) return;
-        // Preserve the active virtual cursor across pane resizes so semantic actions and
-        // ambient thinking/observing visuals never flicker or vanish while dragging the splitter.
-        ViewportSize = size;
-        ViewportRevision++;
+        lock (_viewportStateGate)
+        {
+            if (_viewportSize == size) return;
+            // Preserve the active virtual cursor across pane resizes so semantic actions and
+            // ambient thinking/observing visuals never flicker or vanish while dragging the splitter.
+            _viewportSize = size;
+            _viewportRevision++;
+        }
         ViewportChanged?.Invoke(this);
     }
 
@@ -1251,6 +1286,11 @@ internal sealed class ChromeBrowserPage
     private async Task ResizeAsync(BrowserViewportSize size, CancellationToken token, bool onlyIfUnset)
     {
         using var viewport = await LockViewportAsync(token).ConfigureAwait(false);
+        if (onlyIfUnset && !CefNativeBridge.IsHeadlessRuntime)
+        {
+            SetInitialViewportSizeIfUnset(size);
+            return;
+        }
         if (size == ViewportSize || (onlyIfUnset && ViewportSize is not null)) return;
         token.ThrowIfCancellationRequested();
         using var resize = new CancellationTokenSource(TimeSpan.FromSeconds(3));
@@ -1270,8 +1310,11 @@ internal sealed class ChromeBrowserPage
                 mobile = false
             }, token).ConfigureAwait(false);
         }
-        ViewportSize = size;
-        ViewportRevision++;
+        lock (_viewportStateGate)
+        {
+            _viewportSize = size;
+            _viewportRevision++;
+        }
         ViewportChanged?.Invoke(this);
     }
 

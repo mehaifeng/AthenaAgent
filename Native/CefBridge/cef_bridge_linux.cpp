@@ -32,6 +32,18 @@ static int ToPixels(int32_t dips, double scale) {
     return px > 0 ? px : 1;
 }
 
+static Window GetX11Parent(Display* dpy, Window w) {
+    Window root = 0;
+    Window parent = 0;
+    Window* children = nullptr;
+    unsigned int nchildren = 0;
+    if (!XQueryTree(dpy, w, &root, &parent, &children, &nchildren)) {
+        return 0;
+    }
+    if (children) XFree(children);
+    return parent;
+}
+
 static Window CreateDefaultVisualChildWindow(Display* dpy, Window parent, int x, int y,
                                              unsigned int width, unsigned int height) {
     int screen = DefaultScreen(dpy);
@@ -305,13 +317,54 @@ void PlatformAttachBrowserView(cef_browser_t* browser, int64_t parent_handle,
     std::lock_guard<std::mutex> lock(g_x11_mu);
     Display* dpy = EnsureDisplay();
     if (!dpy) return;
+    Window child_win = static_cast<Window>(child);
     Window target = (parent_handle != 0 && visible) ? static_cast<Window>(parent_handle) : g_parking_xid;
     if (target == 0) return;
-    XReparentWindow(dpy, static_cast<Window>(child), target, 0, 0);
-    XMoveResizeWindow(dpy, static_cast<Window>(child), 0, 0, ToPixels(width, scale), ToPixels(height, scale));
-    if (parent_handle != 0 && visible) XMapWindow(dpy, static_cast<Window>(child));
-    else XUnmapWindow(dpy, static_cast<Window>(child));
-    XFlush(dpy);
+
+    int px_w = ToPixels(width, scale);
+    int px_h = ToPixels(height, scale);
+    if (target != g_parking_xid) {
+        // Match macOS/Windows: trust the Avalonia host container's live X11 pixel geometry once arranged
+        // (> 1x1 initial placeholder) so CEF never clips or overflows its host pane on HiDPI/layout races.
+        XWindowAttributes target_attrs{};
+        if (XGetWindowAttributes(dpy, target, &target_attrs)
+            && target_attrs.width > 1 && target_attrs.height > 1) {
+            px_w = target_attrs.width;
+            px_h = target_attrs.height;
+        }
+    } else {
+        XMoveResizeWindow(dpy, g_parking_xid, -10000, -10000, px_w, px_h);
+    }
+
+    Window current_parent = GetX11Parent(dpy, child_win);
+    bool reparented = (current_parent != target);
+    if (reparented) {
+        XReparentWindow(dpy, child_win, target, 0, 0);
+    }
+
+    bool needs_resize = true;
+    bool already_mapped = false;
+    if (!reparented) {
+        XWindowAttributes child_attrs{};
+        if (XGetWindowAttributes(dpy, child_win, &child_attrs)) {
+            needs_resize = (child_attrs.x != 0 || child_attrs.y != 0
+                            || child_attrs.width != px_w || child_attrs.height != px_h);
+            already_mapped = (child_attrs.map_state != IsUnmapped);
+        }
+    }
+    if (needs_resize) {
+        XMoveResizeWindow(dpy, child_win, 0, 0, px_w, px_h);
+    }
+
+    bool should_map = (parent_handle != 0 && visible);
+    if (should_map) {
+        if (reparented || !already_mapped) XMapWindow(dpy, child_win);
+    } else {
+        if (reparented || already_mapped) XUnmapWindow(dpy, child_win);
+    }
+    // Sync on reparent/resize so CEF's separate X11 connection observes the updated geometry immediately.
+    if (reparented || needs_resize) XSync(dpy, False);
+    else XFlush(dpy);
 }
 
 void PlatformResizeBrowserView(cef_browser_t* browser, int32_t width, int32_t height,
@@ -326,9 +379,23 @@ void PlatformResizeBrowserView(cef_browser_t* browser, int32_t width, int32_t he
     std::lock_guard<std::mutex> lock(g_x11_mu);
     Display* dpy = EnsureDisplay();
     if (!dpy) return;
-    XMoveResizeWindow(dpy, static_cast<Window>(child), 0, 0, ToPixels(width, scale), ToPixels(height, scale));
-    if (visible) XMapWindow(dpy, static_cast<Window>(child));
-    else XUnmapWindow(dpy, static_cast<Window>(child));
+    Window child_win = static_cast<Window>(child);
+    int px_w = ToPixels(width, scale);
+    int px_h = ToPixels(height, scale);
+    Window current_parent = GetX11Parent(dpy, child_win);
+    if (current_parent != 0 && current_parent != g_parking_xid) {
+        XWindowAttributes parent_attrs{};
+        if (XGetWindowAttributes(dpy, current_parent, &parent_attrs)
+            && parent_attrs.width > 1 && parent_attrs.height > 1) {
+            px_w = parent_attrs.width;
+            px_h = parent_attrs.height;
+        }
+    } else if (current_parent == g_parking_xid && g_parking_xid != 0) {
+        XMoveResizeWindow(dpy, g_parking_xid, -10000, -10000, px_w, px_h);
+    }
+    XMoveResizeWindow(dpy, child_win, 0, 0, px_w, px_h);
+    if (visible) XMapWindow(dpy, child_win);
+    else XUnmapWindow(dpy, child_win);
     XFlush(dpy);
 }
 
