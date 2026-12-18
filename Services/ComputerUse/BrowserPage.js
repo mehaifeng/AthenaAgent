@@ -114,6 +114,120 @@ globalThis.athenaPage ??= (() => {
         return root?.clientWidth || innerWidth;
     }
 
+    function collectInnerHorizontalScrollHints() {
+        const hints = [];
+        const root = document.scrollingElement || document.documentElement;
+        const allRoots = [];
+        collectRoots(document, { x: 0, y: 0 }, allRoots);
+        for (const { root: r, frameOffset } of allRoots) {
+            const nodes = r.querySelectorAll('div,section,main,article,aside,table,tbody,[role="grid"],[role="table"]');
+            let checked = 0;
+            for (const el of nodes) {
+                if (++checked > 400) break;
+                if (el === root || el === document.body) continue;
+                const overflowX = (el.scrollWidth || 0) - (el.clientWidth || 0);
+                if (overflowX <= 16) continue;
+                const style = getComputedStyle(el);
+                if (!/^(auto|scroll|overlay)$/.test(style.overflowX)) continue;
+                if (style.display === 'none' || style.visibility === 'hidden') continue;
+                const rect = getTopViewportRect(el, frameOffset);
+                if (rect.width < 100 || rect.height < 40) continue;
+                if (rect.right <= 0 || rect.left >= innerWidth || rect.bottom <= 0 || rect.top >= innerHeight) continue;
+                const cx = Math.round((Math.max(0, rect.left) + Math.min(innerWidth, rect.right)) / 2);
+                const cy = Math.round((Math.max(0, rect.top) + Math.min(innerHeight, rect.bottom)) / 2);
+                const cur = Math.round(el.scrollLeft || 0);
+                const canLeft = cur > 2;
+                const canRight = overflowX - cur > 2;
+                if (!canLeft && !canRight) continue;
+                hints.push({
+                    x: cx,
+                    y: cy,
+                    canLeft,
+                    canRight,
+                    remainingRight: Math.max(0, Math.round(overflowX - cur)),
+                    remainingLeft: cur,
+                    hasTable: !!el.querySelector('table,[role="table"],[role="grid"]')
+                });
+                if (hints.length >= 3) return hints;
+            }
+        }
+        return hints;
+    }
+
+    function findInnerScrollTarget(direction) {
+        const dir = String(direction || 'down').toLowerCase();
+        const isHoriz = dir === 'left' || dir === 'right';
+        const root = document.scrollingElement || document.documentElement;
+        // If the document root itself can scroll in this direction, keep normal page scrolling.
+        if (root) {
+            if (dir === 'right' && (root.scrollWidth - root.clientWidth - (scrollX || root.scrollLeft || 0)) > 4)
+                return { ok: false };
+            if (dir === 'left' && (scrollX || root.scrollLeft || 0) > 4)
+                return { ok: false };
+            if (dir === 'down' && (root.scrollHeight - root.clientHeight - (scrollY || root.scrollTop || 0)) > 4)
+                return { ok: false };
+            if (dir === 'up' && (scrollY || root.scrollTop || 0) > 4)
+                return { ok: false };
+        }
+        const allRoots = [];
+        collectRoots(document, { x: 0, y: 0 }, allRoots);
+        let best = null;
+        for (const { root: r, frameOffset } of allRoots) {
+            const nodes = r.querySelectorAll('div,section,main,article,aside,ul,ol,table,tbody,[role="listbox"],[role="grid"]');
+            let checked = 0;
+            for (const el of nodes) {
+                if (++checked > 500) break;
+                if (el === root || el === document.body) continue;
+                const style = getComputedStyle(el);
+                if (style.display === 'none' || style.visibility === 'hidden') continue;
+                const ov = isHoriz ? style.overflowX : style.overflowY;
+                if (!/^(auto|scroll|overlay)$/.test(ov)) continue;
+                const remaining = dir === 'right' ? (el.scrollWidth - el.clientWidth - el.scrollLeft)
+                    : dir === 'left' ? el.scrollLeft
+                    : dir === 'down' ? (el.scrollHeight - el.clientHeight - el.scrollTop)
+                    : el.scrollTop;
+                if (remaining <= 4) continue;
+                const rect = getTopViewportRect(el, frameOffset);
+                if (rect.width < 80 || rect.height < 40) continue;
+                if (rect.right <= 0 || rect.left >= innerWidth || rect.bottom <= 0 || rect.top >= innerHeight) continue;
+                const visW = Math.min(innerWidth, rect.right) - Math.max(0, rect.left);
+                const visH = Math.min(innerHeight, rect.bottom) - Math.max(0, rect.top);
+                const area = visW * visH;
+                if (!best || area > best.area) {
+                    best = {
+                        ok: true,
+                        x: Math.max(0, rect.left) + visW / 2,
+                        y: Math.max(0, rect.top) + visH / 2,
+                        area
+                    };
+                }
+            }
+        }
+        return best || { ok: false };
+    }
+
+    function scrollContainerBy(x, y, deltaX, deltaY) {
+        const root = document.scrollingElement || document.documentElement;
+        const target = deepElementFromPoint(document, x, y);
+        const wantX = Math.abs(deltaX || 0) > 0.5;
+        const wantY = Math.abs(deltaY || 0) > 0.5;
+        for (let el = target; el && el !== root; el = el.parentElement ?? el.getRootNode()?.host) {
+            if (!(el instanceof Element)) continue;
+            const style = getComputedStyle(el);
+            const canX = wantX && el.scrollWidth > el.clientWidth + 2 && /^(auto|scroll|overlay)$/.test(style.overflowX);
+            const canY = wantY && el.scrollHeight > el.clientHeight + 2 && /^(auto|scroll|overlay)$/.test(style.overflowY);
+            if (!canX && !canY) continue;
+            const prevL = el.scrollLeft, prevT = el.scrollTop;
+            if (canX) el.scrollLeft = Math.max(0, Math.min(el.scrollWidth - el.clientWidth, prevL + deltaX));
+            if (canY) el.scrollTop = Math.max(0, Math.min(el.scrollHeight - el.clientHeight, prevT + deltaY));
+            if (Math.abs(el.scrollLeft - prevL) >= 1 || Math.abs(el.scrollTop - prevT) >= 1) {
+                el.dispatchEvent(new Event('scroll', { bubbles: false }));
+                return { moved: true, scrollLeft: Math.round(el.scrollLeft), scrollTop: Math.round(el.scrollTop) };
+            }
+        }
+        return { moved: false };
+    }
+
     function isPasswordInput(el) {
         return el?.localName === 'input' && (el.type || '').toLowerCase() === 'password';
     }
@@ -672,6 +786,7 @@ globalThis.athenaPage ??= (() => {
         return {
             ...state,
             horizontalPageDirections: horizontalPageDirections(),
+            innerHorizontalScrollHints: collectInnerHorizontalScrollHints(),
             scrollInfo: getScrollInfo(),
             blockingGate,
             controls: outputControls,
@@ -947,15 +1062,47 @@ globalThis.athenaPage ??= (() => {
                 return false;
             }
         }
+        let selected = false;
         if (typeof active.select === 'function') {
             try {
                 active.select();
-                return true;
+                selected = true;
             } catch {
-                return false;
+                // input[type=number] may ignore or throw on select() in some builds
             }
         }
-        return false;
+        try {
+            if (document.execCommand) {
+                document.execCommand('selectAll', false, null);
+                selected = true;
+            }
+        } catch {
+            // ignore
+        }
+        return selected;
+    }
+
+    function focusedTextValue() {
+        const active = getDeepActiveElement();
+        if (!active || isPasswordInput(active)) return { ok: false, isInput: false, value: '' };
+        if (active.localName === 'input' || active.localName === 'textarea')
+            return { ok: true, isInput: true, value: String(active.value || '') };
+        return { ok: true, isInput: false, value: String(active.textContent || '') };
+    }
+
+    function setFocusedValueAtomic(nextText) {
+        const active = getDeepActiveElement();
+        if (!active || isPasswordInput(active)) return { ok: false, value: '' };
+        if (active.localName !== 'input' && active.localName !== 'textarea')
+            return { ok: false, value: String(active.textContent || '') };
+        const proto = active.localName === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+        const str = String(nextText ?? '');
+        if (setter) setter.call(active, str);
+        else active.value = str;
+        active.dispatchEvent(new Event('input', { bubbles: true }));
+        active.dispatchEvent(new Event('change', { bubbles: true }));
+        return { ok: true, value: String(active.value || '') };
     }
 
     function extract(kind, selector, maxChars) {
@@ -1279,7 +1426,9 @@ globalThis.athenaPage ??= (() => {
                 const parent = cur.parentElement;
                 if (style.cursor === 'pointer' && (!parent || getComputedStyle(parent).cursor !== 'pointer')) {
                     const txt = (cur.innerText || '').trim();
-                    if (txt.length > 0 && txt.length <= 120) {
+                    const rect = cur.getBoundingClientRect();
+                    const isCompactIconBtn = txt.length === 0 && rect.width >= 12 && rect.height >= 12 && rect.width <= 56 && rect.height <= 56;
+                    if ((txt.length > 0 && txt.length <= 120) || isCompactIconBtn) {
                         interactive = true;
                         interactiveTag = cur.localName || '';
                         break;
@@ -1338,11 +1487,15 @@ globalThis.athenaPage ??= (() => {
         selectOption,
         clearFocused,
         selectFocusedAll,
+        focusedTextValue,
+        setFocusedValueAtomic,
         extract,
         checkCondition,
         hasEditableFocus,
         focusedTextLength,
         horizontalScrollWidth,
+        findInnerScrollTarget,
+        scrollContainerBy,
         fingerprint,
         inspectPoint,
         hits

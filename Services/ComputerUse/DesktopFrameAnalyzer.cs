@@ -117,6 +117,7 @@ internal static class DesktopFrameAnalyzer
     {
         var sha = imageBytes is { Length: > 0 } ? SHA256.HashData(imageBytes) : [];
         var grid = Array.Empty<byte>();
+        byte[]? rgbGrid = null;
         if (imageBytes is { Length: > 8 })
         {
             try
@@ -134,6 +135,9 @@ internal static class DesktopFrameAnalyzer
                     if (span.Length >= w * h * 4)
                     {
                         var sums = new long[GridLength];
+                        var rSums = new long[GridLength];
+                        var gSums = new long[GridLength];
+                        var bSums = new long[GridLength];
                         var counts = new int[GridLength];
                         var step = (w > 640 || h > 480) ? 2 : 1;
                         for (var y = 0; y < h; y += step)
@@ -146,31 +150,48 @@ internal static class DesktopFrameAnalyzer
                                 var gx = Math.Min(GridSize - 1, x * GridSize / w);
                                 var idx = rowBase + x * 4;
                                 // BGRA8888: B=0, G=1, R=2
-                                var lum = (77 * span[idx + 2] + 150 * span[idx + 1] + 29 * span[idx]) >> 8;
+                                var b = span[idx];
+                                var g = span[idx + 1];
+                                var r = span[idx + 2];
+                                var lum = (77 * r + 150 * g + 29 * b) >> 8;
                                 var cell = gridRow + gx;
                                 sums[cell] += lum;
+                                rSums[cell] += r;
+                                gSums[cell] += g;
+                                bSums[cell] += b;
                                 counts[cell]++;
                             }
                         }
                         grid = new byte[GridLength];
+                        rgbGrid = new byte[GridLength * 3];
                         for (var i = 0; i < GridLength; i++)
-                            grid[i] = counts[i] > 0 ? (byte)Math.Clamp((int)(sums[i] / counts[i]), 0, 255) : (byte)0;
+                        {
+                            var c = counts[i];
+                            if (c > 0)
+                            {
+                                grid[i] = (byte)Math.Clamp((int)(sums[i] / c), 0, 255);
+                                rgbGrid[i * 3] = (byte)Math.Clamp((int)(rSums[i] / c), 0, 255);
+                                rgbGrid[i * 3 + 1] = (byte)Math.Clamp((int)(gSums[i] / c), 0, 255);
+                                rgbGrid[i * 3 + 2] = (byte)Math.Clamp((int)(bSums[i] / c), 0, 255);
+                            }
+                        }
                     }
                 }
             }
             catch
             {
                 grid = [];
+                rgbGrid = null;
             }
         }
 
-        return new DesktopFrameFingerprint(grid, sha, frontmostWindowKey ?? "", width, height);
+        return new DesktopFrameFingerprint(grid, sha, frontmostWindowKey ?? "", width, height, rgbGrid);
     }
 
     /// <summary>
-    /// Compares two desktop frame fingerprints. Ignores tiny localized ambient changes (such as a clock
-    /// minute tick in the top-right status bar or a single blinking caret) while reliably detecting real
-    /// button toggles, typed text, scrolling, dialogs, or foreground window changes.
+    /// Compares two desktop frame fingerprints using RGB perceptual cells (detecting both luminance and
+    /// isoluminant chrominance changes such as colored strokes or color swatch toggles) while ignoring
+    /// tiny localized ambient changes such as a top-right menu-bar clock tick.
     /// </summary>
     internal static DesktopVisualDiff Compare(DesktopFrameFingerprint? before, DesktopFrameFingerprint? after)
     {
@@ -187,6 +208,7 @@ internal static class DesktopFrameAnalyzer
         if (before.Grid16x16.Length != GridLength || after.Grid16x16.Length != GridLength)
             return new(VisuallyChanged: true, ExactSameBytes: false, WindowChanged: false, MeanAbsDiff: 255, ChangedBlockFraction: 1);
 
+        var hasRgb = before.RgbGrid32x32 is { Length: GridLength * 3 } && after.RgbGrid32x32 is { Length: GridLength * 3 };
         long totalDiff = 0;
         var changedBlocks = 0;
         var maxNonTopBarDiff = 0;
@@ -195,6 +217,15 @@ internal static class DesktopFrameAnalyzer
         for (var i = 0; i < GridLength; i++)
         {
             var diff = Math.Abs(before.Grid16x16[i] - after.Grid16x16[i]);
+            if (hasRgb)
+            {
+                var off = i * 3;
+                var dr = Math.Abs(before.RgbGrid32x32![off] - after.RgbGrid32x32![off]);
+                var dg = Math.Abs(before.RgbGrid32x32[off + 1] - after.RgbGrid32x32[off + 1]);
+                var db = Math.Abs(before.RgbGrid32x32[off + 2] - after.RgbGrid32x32[off + 2]);
+                var maxCh = Math.Max(dr, Math.Max(dg, db));
+                if (maxCh > diff) diff = maxCh;
+            }
             totalDiff += diff;
             if (diff > maxAnyDiff) maxAnyDiff = diff;
 
@@ -204,16 +235,16 @@ internal static class DesktopFrameAnalyzer
             if (!isTopRightClockZone && diff > maxNonTopBarDiff)
                 maxNonTopBarDiff = diff;
 
-            if (diff >= 6 && !isTopRightClockZone)
+            if (diff >= 5 && !isTopRightClockZone)
                 changedBlocks++;
         }
 
         var meanAbsDiff = totalDiff / (double)GridLength;
         var changedFraction = changedBlocks / (double)GridLength;
-        var visuallyChanged = meanAbsDiff >= 0.35
-            || changedBlocks >= 3
-            || maxNonTopBarDiff >= 9
-            || maxAnyDiff >= 18;
+        var visuallyChanged = meanAbsDiff >= 0.30
+            || changedBlocks >= 2
+            || maxNonTopBarDiff >= 7
+            || maxAnyDiff >= 16;
 
         return new(visuallyChanged, ExactSameBytes: false, WindowChanged: false, meanAbsDiff, changedFraction);
     }

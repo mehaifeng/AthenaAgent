@@ -22,6 +22,7 @@ internal static class BrowserPlannerAndCursorTests
         VerifyBrowserStagnationGuard();
         await VerifyReferenceMediaPinningAndMultiStepDragPathAsync();
         VerifyPartialProgressTrackerPayload();
+        await VerifyCuaLongHorizonMemoryCycleGuardAndVisualQaAsync();
         VerifyStatefulCursorRendering();
         Console.WriteLine("[PASS] BrowserUsePlanner effort fallback, stagnation guard, partial progress payload, bounded handoff timeout, error-streak breaker, and minimalist cursor/shield rendering");
     }
@@ -678,6 +679,175 @@ internal static class BrowserPlannerAndCursorTests
             && json.Contains("准备翻页查看下一班次", StringComparison.Ordinal)
             && json.Contains("等待扫码登录", StringComparison.Ordinal),
             $"Failure FunctionResult JSON must preserve exploratory findings for the main model: {json}");
+    }
+
+    private static async Task VerifyCuaLongHorizonMemoryCycleGuardAndVisualQaAsync()
+    {
+        // 1. CompactArchivedObservation strips stale [eN] coordinates while retaining page title, URL, and text facts.
+        var rawObs = """
+            Observation 1, screenshot size 1120 × 760 pixels | Elapsed: 0m05s.
+            Page observation:
+            ERP Purchase Orders
+            http://127.0.0.1:9000/s12/orders
+            Viewport: 1120x760 CSS px
+            [e1] button Approve at (420, 180)
+            [e2] input Filter at (210, 95)
+            PO-9921 Vendor=AlphaCorp Total=48200
+            """;
+        var compacted = BrowserUsePlanner.CompactArchivedObservation(rawObs);
+        Assert(!compacted.Contains("[e1]", StringComparison.Ordinal) && !compacted.Contains("at (420, 180)", StringComparison.Ordinal),
+            $"CompactArchivedObservation must strip stale interactive coordinates: {compacted}");
+        Assert(compacted.Contains("ERP Purchase Orders", StringComparison.Ordinal)
+            && compacted.Contains("http://127.0.0.1:9000/s12/orders", StringComparison.Ordinal)
+            && compacted.Contains("PO-9921 Vendor=AlphaCorp Total=48200", StringComparison.Ordinal),
+            $"CompactArchivedObservation must retain title, URL, and visible text facts: {compacted}");
+
+        // 2. Archived Extracted data retention (>320 chars) + hard anti-inspect chaining guard (rejects 3rd consecutive inspect-only turn).
+        var requests = new List<JsonElement>();
+        var callCount = 0;
+        using var handler = new DelegateHandler(async (req, ct) =>
+        {
+            var body = await req.Content!.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(body);
+            requests.Add(doc.RootElement.Clone());
+            var n = Interlocked.Increment(ref callCount);
+            string toolArgs = n switch
+            {
+                1 => """{"intention":"extract table","steps":[{"action":"extract","extract_kind":"table"}]}""",
+                2 => """{"intention":"inspect 1","steps":[{"action":"inspect_region","x":10,"y":10,"to_x":120,"to_y":120}]}""",
+                3 => """{"intention":"inspect 2","steps":[{"action":"inspect_region","x":20,"y":20,"to_x":140,"to_y":140}]}""",
+                4 => """{"intention":"inspect 3 blocked","steps":[{"action":"inspect_region","x":30,"y":30,"to_x":150,"to_y":150}]}""",
+                _ => """{"intention":"click real control","steps":[{"action":"click","x":100,"y":100}]}"""
+            };
+            var respJson = JsonSerializer.Serialize(new
+            {
+                id = $"chatcmpl-cua-{n}",
+                @object = "chat.completion",
+                created = 1785580000,
+                model = "vision-chat",
+                choices = new[]
+                {
+                    new
+                    {
+                        index = 0,
+                        finish_reason = "tool_calls",
+                        message = new
+                        {
+                            role = "assistant",
+                            content = (string?)null,
+                            tool_calls = new[]
+                            {
+                                new
+                                {
+                                    id = $"call_{n}",
+                                    type = "function",
+                                    function = new { name = "browser_act", arguments = toolArgs }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(respJson, Encoding.UTF8, "application/json")
+            };
+        });
+        using var http = new HttpClient(handler, disposeHandler: false);
+        using var transport = new System.ClientModel.Primitives.HttpClientPipelineTransport(http);
+        var model = new EffectiveOpenAiModel("custom", "test", "https://chat.test.invalid/v1", "k", "vision-chat",
+            Temperature: null, MaxOutputTokens: 4096, Protocol: ProviderProtocol.ChatCompletions);
+        var roleReq = new RoleModelRequest(AiModelRole.ComputerUse, "p1", model, 30, CapabilitySupport.Supported, true, false);
+        var planner = new BrowserUsePlanner(roleReq, "Extract ERP table then interact", transport, actionRetryCount: 1,
+            imageClearThreshold: 2, imageClearBatch: 1);
+
+        var pngStub = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7Z0WQAAAAASUVORK5CYII=");
+        var frame = new ComputerUseFrame(pngStub, "image/png", 800, 600, "Orders\nhttps://erp.local/orders\nRow 1", null, [],
+            BrowserUri: new Uri("https://erp.local/orders"));
+        var longExtract = new string('A', 600) + "_MARKER_END_900";
+        var d0 = await planner.DecideAsync(frame, "", 0, CancellationToken.None);
+        planner.RecordExecution(frame, d0, new BrowserBatchExecutionResult(true, 1, 1, false, false, "Step 1/1 (extract): ok", ExtractedData: longExtract));
+
+        var dummyCrop = new ComputerUseRegionCrop("crop", pngStub, "image/png", 10, 10, 120, 120, pngStub);
+        var d1 = await planner.DecideAsync(frame, "ok", 1, CancellationToken.None);
+        planner.RecordExecution(frame, d1, new BrowserBatchExecutionResult(true, 1, 1, false, false, "inspect 1", InspectedRegions: [dummyCrop]));
+
+        var d2 = await planner.DecideAsync(frame, "ok", 2, CancellationToken.None);
+        planner.RecordExecution(frame, d2, new BrowserBatchExecutionResult(true, 1, 1, false, false, "inspect 2", InspectedRegions: [dummyCrop]));
+
+        // Turn 3: first model response tries a 3rd consecutive inspect_region-only batch -> planner rejects & retries -> accepts click.
+        var d3 = await planner.DecideAsync(frame, "ok", 3, CancellationToken.None);
+        Assert(callCount == 5, $"Expected planner to reject 3rd consecutive inspect_region turn and retry once (calls={callCount}).");
+        Assert(d3.Kind == BrowserDecisionKind.Act && d3.Steps.Count == 1 && d3.Steps[0].Action == "click",
+            $"Expected retry after anti-inspect rejection to return click action, got {d3.Steps[0].Action}.");
+
+        // Verify archived Turn 0 preserved Extracted data past 320 chars!
+        Assert(planner.ClearedImageCount >= 1, "Turn 0 screenshot must be archived after threshold=2.");
+        var lastReqJson = requests[^1].GetRawText();
+        Assert(lastReqJson.Contains("_MARKER_END_900", StringComparison.Ordinal),
+            "Archived turn tool output must preserve Extracted data past 320 chars (up to 2800 chars).");
+
+        // 3. Cross-page revisit cycle detection in BrowserStagnationGuard.
+        var cycleGuard = new ComputerUseService.BrowserStagnationGuard();
+        const string fpA = "https://erp.local/a|10|0|0|0|0|0|txA|visA";
+        const string fpB = "https://erp.local/b|10|0|0|0|0|0|txB|visB";
+        var sawCycleWarning = false;
+        var sawCycleAbort = false;
+        for (var i = 0; i < 14; i++)
+        {
+            var fp = (i % 2 == 0) ? fpA : fpB;
+            var outcome = cycleGuard.Evaluate(new BrowserBatchExecutionResult(true, 1, 1, true, false, "nav", HadAnyEffect: true, FinalFingerprint: fp));
+            if (!string.IsNullOrEmpty(outcome.Warning) && outcome.Warning.Contains("[CYCLE WARNING]", StringComparison.Ordinal))
+                sawCycleWarning = true;
+            if (outcome.ShouldAbort)
+            {
+                sawCycleAbort = outcome.Message.Contains("cross-page revisit loop", StringComparison.Ordinal);
+                break;
+            }
+        }
+        Assert(sawCycleWarning, "BrowserStagnationGuard must emit [CYCLE WARNING] on repeated unchanged cross-page revisits.");
+        Assert(sawCycleAbort, "BrowserStagnationGuard must abort after persistent unchanged cross-page revisit loop.");
+
+        // 4. Quantitative 3-panel mismatch hotspots + 3x3 median eyedropper with percentage safety-net.
+        byte[] MakeSplitRefPng()
+        {
+            using var surf = SkiaSharp.SKSurface.Create(new SkiaSharp.SKImageInfo(200, 200));
+            using var leftPaint = new SkiaSharp.SKPaint { Color = SkiaSharp.SKColor.Parse("#DC2626") };
+            using var rightPaint = new SkiaSharp.SKPaint { Color = SkiaSharp.SKColor.Parse("#2563EB") };
+            surf.Canvas.DrawRect(0, 0, 100, 200, leftPaint);
+            surf.Canvas.DrawRect(100, 0, 100, 200, rightPaint);
+            // Inject single-pixel white noise right at (50, 100) to verify 3x3 median immunity.
+            using var noisePaint = new SkiaSharp.SKPaint { Color = SkiaSharp.SKColors.White };
+            surf.Canvas.DrawRect(50, 100, 1, 1, noisePaint);
+            using var snap = surf.Snapshot();
+            using var enc = snap.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
+            return enc.ToArray();
+        }
+        byte[] MakeWhitePng()
+        {
+            using var surf = SkiaSharp.SKSurface.Create(new SkiaSharp.SKImageInfo(200, 200));
+            surf.Canvas.Clear(SkiaSharp.SKColors.White);
+            using var snap = surf.Snapshot();
+            using var enc = snap.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
+            return enc.ToArray();
+        }
+
+        var refPng = MakeSplitRefPng();
+        var livePng = MakeWhitePng();
+        var sbs = ComputerUseMediaLoader.RenderSideBySideComparison(refPng, livePng, 0, 0, 200, 200, [0, 0, 100, 100], "split.png");
+        Assert(sbs is not null
+            && sbs.Value.Description.Contains("pixel match=0.0%", StringComparison.Ordinal)
+            && sbs.Value.Description.Contains("Top mismatch hotspots (exact screen px):", StringComparison.Ordinal)
+            && (sbs.Value.Description.Contains("ref #DC2626 vs live #FFFFFF", StringComparison.Ordinal)
+                || sbs.Value.Description.Contains("ref #2563EB vs live #FFFFFF", StringComparison.Ordinal)),
+            $"RenderSideBySideComparison must report quantitative pixel match and mismatch hotspots: {sbs?.Description}");
+
+        // Sample points in 0..100% space passed alongside a calibrated box (200..800, 100..600): safety net must treat them as percentages & 3x3 median must ignore single-pixel noise!
+        var sampled = ComputerUseMediaLoader.SampleReferenceColors(refPng, [new(25, 50), new(75, 50)], calibratedBox: (200, 100, 800, 600));
+        Assert(sampled is not null
+            && sampled.Contains("(25%,50%)=#DC2626", StringComparison.OrdinalIgnoreCase)
+            && sampled.Contains("(75%,50%)=#2563EB", StringComparison.OrdinalIgnoreCase),
+            $"SampleReferenceColors must apply percentage safety-net and 3x3 median noise filtering, got '{sampled}'.");
     }
 
     private static void VerifyStatefulCursorRendering()

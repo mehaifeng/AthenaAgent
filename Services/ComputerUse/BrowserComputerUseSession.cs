@@ -157,6 +157,31 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
         if (horizontal.GetArrayLength() > 0)
             text.AppendLine($"Horizontal page scroll available: {string.Join(", ", horizontal.EnumerateArray().Select(direction => direction.GetString()))}.");
 
+        if (state.TryGetProperty("innerHorizontalScrollHints", out var innerHints)
+            && innerHints.ValueKind == JsonValueKind.Array
+            && innerHints.GetArrayLength() > 0)
+        {
+            foreach (var h in innerHints.EnumerateArray())
+            {
+                var hx = h.GetProperty("x").GetDouble() * width / viewport.Width;
+                var hy = h.GetProperty("y").GetDouble() * height / viewport.Height;
+                var canL = h.TryGetProperty("canLeft", out var cl) && cl.ValueKind == JsonValueKind.True;
+                var canR = h.TryGetProperty("canRight", out var cr) && cr.ValueKind == JsonValueKind.True;
+                var remR = h.TryGetProperty("remainingRight", out var rr) ? rr.GetInt32() : 0;
+                var remL = h.TryGetProperty("remainingLeft", out var rl) ? rl.GetInt32() : 0;
+                var hasTbl = h.TryGetProperty("hasTable", out var ht) && ht.ValueKind == JsonValueKind.True;
+                var dirs = new List<string>(2);
+                if (canR) dirs.Add($"right (+{remR}px)");
+                if (canL) dirs.Add($"left (+{remL}px)");
+                if (dirs.Count > 0)
+                {
+                    var tableHint = hasTbl ? " or call extract(extract_kind=\"table\") to read all columns directly" : "";
+                    text.AppendLine(CultureInfo.InvariantCulture,
+                        $"Inner horizontal scroll container at ({hx:F0}, {hy:F0}) can scroll {string.Join(" / ", dirs)}{tableHint}.");
+                }
+            }
+        }
+
         if (state.TryGetProperty("blockingGate", out var gateProp) && gateProp.ValueKind == JsonValueKind.Object)
         {
             var gateKind = gateProp.TryGetProperty("kind", out var gk) && gk.ValueKind == JsonValueKind.String ? gk.GetString() ?? "login" : "login";
@@ -534,7 +559,7 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
         if (step.Action == "navigate")
         {
             if (!Uri.TryCreate(step.Url?.Trim(), UriKind.Absolute, out var address) || !EmbeddedBrowser.IsPageUri(address))
-                return new(false, "No navigation occurred. Use a complete HTTP or HTTPS URL without embedded credentials.");
+                return new(false, "No navigation occurred. Use a complete HTTP or HTTPS URL without embedded credentials.", HadEffect: false);
             onPhase?.Invoke(ComputerUsePhase.Navigating, stepLabel ?? address.Host);
             var msg = await NavigateAsync(address, token).ConfigureAwait(false);
             await WaitForNavigationStartAsync(token).ConfigureAwait(false);
@@ -591,7 +616,7 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
         if (step.Action == "press_key")
         {
             if (string.IsNullOrWhiteSpace(step.Key))
-                return new(false, "press_key requires a non-empty key.");
+                return new(false, "press_key requires a non-empty key.", HadEffect: false);
             _page.SetAgentInputActive(true);
             try
             {
@@ -673,11 +698,12 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
                 if (!(await EvaluateAsync("athenaPage.hasEditableFocus()", token).ConfigureAwait(false)).GetBoolean())
                     return new(false, "No editable field currently has keyboard focus. Provide ref, selector, or x,y to focus the field first.", HadEffect: false);
                 var typeStatus = stepLabel ?? $"输入 {ClipLabel(step.Text, 14)}";
-                if (step.Clear)
-                    await ClearFocusedEditableAsync(token).ConfigureAwait(false);
                 onPhase?.Invoke(ComputerUsePhase.Typing, typeStatus);
                 var curPos = _page.Cursor?.Position ?? (0.5, 0.5);
-                await TypeAsync(step.Text, curPos.Item1, curPos.Item2, typeStatus, null, token).ConfigureAwait(false);
+                if (step.Clear)
+                    await ReplaceFocusedEditableAsync(step.Text, curPos.Item1, curPos.Item2, typeStatus, null, token).ConfigureAwait(false);
+                else
+                    await TypeAsync(step.Text, curPos.Item1, curPos.Item2, typeStatus, null, token).ConfigureAwait(false);
                 if (step.PressEnter)
                     await PressKeyAsync(DevTools, "Return", token).ConfigureAwait(false);
                 return new(true, $"Chrome typed into focused field{(step.PressEnter ? " and pressed Enter" : "")}.", HadEffect: true);
@@ -696,7 +722,7 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
         {
             var resolved = await ResolveLiveTargetAsync(step, scrollIfNeeded: true, token).ConfigureAwait(false);
             if (!resolved.Ok)
-                return new(false, $"Target could not be located on the live page ({resolved.Reason}). Observe again before retrying.");
+                return new(false, $"Target could not be located on the live page ({resolved.Reason}). Observe again before retrying.", HadEffect: false);
             cssX = resolved.X;
             cssY = resolved.Y;
             vw = resolved.ViewportWidth;
@@ -712,6 +738,16 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
             cssX = vw / 2.0;
             cssY = vh / 2.0;
             targetDescription = "viewport center";
+            var dirArg = JsonSerializer.Serialize(step.Direction ?? "down");
+            var innerTarget = await EvaluateAsync($"athenaPage.findInnerScrollTarget({dirArg})", token).ConfigureAwait(false);
+            if (innerTarget.ValueKind == JsonValueKind.Object
+                && innerTarget.TryGetProperty("ok", out var innerOk)
+                && innerOk.ValueKind == JsonValueKind.True)
+            {
+                cssX = innerTarget.GetProperty("x").GetDouble();
+                cssY = innerTarget.GetProperty("y").GetDouble();
+                targetDescription = "inner scrollable container";
+            }
         }
         else
         {
@@ -740,13 +776,28 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
                 _page.Cursor = ComputerUseCursor.ScrollAt(_page.Cursor, nx, ny, dir, status, highlight);
                 await Task.Delay(ComputerUseCursor.BrowserMoveMilliseconds, token).ConfigureAwait(false);
                 await DevTools.CallAsync("Input.dispatchMouseEvent", new { type = "mouseMoved", x = cssX, y = cssY }, token).ConfigureAwait(false);
-                await DispatchScrollAsync(cssX, cssY, dir, step.Amount, vh, token).ConfigureAwait(false);
+                var (deltaX, deltaY) = await DispatchScrollAsync(cssX, cssY, dir, step.Amount, vh, token).ConfigureAwait(false);
                 await Task.Delay(60, token).ConfigureAwait(false);
                 var afterScroll = await TryCaptureFingerprintAsync(token).ConfigureAwait(false);
                 var scrollDiff = DescribeEffect(beforeScroll, afterScroll);
                 if (!scrollDiff.Changed)
+                {
+                    // On Linux offscreen CEF, mouseWheel deltaX (or nested overflow containers) can occasionally be ignored;
+                    // apply a safe DOM scrollContainerBy fallback on the scrollable ancestor at (cssX, cssY).
+                    var fallbackArgs = FormattableString.Invariant($"{cssX:F2},{cssY:F2},{deltaX:F2},{deltaY:F2}");
+                    var fb = await EvaluateAsync($"athenaPage.scrollContainerBy({fallbackArgs})", token).ConfigureAwait(false);
+                    if (fb.ValueKind == JsonValueKind.Object && fb.TryGetProperty("moved", out var moved) && moved.ValueKind == JsonValueKind.True)
+                    {
+                        await Task.Delay(40, token).ConfigureAwait(false);
+                        afterScroll = await TryCaptureFingerprintAsync(token).ConfigureAwait(false);
+                        scrollDiff = DescribeEffect(beforeScroll, afterScroll);
+                        if (scrollDiff.Changed)
+                            return new(true, $"Chrome scrolled {dir} at {targetDescription} ({scrollDiff.Summary}).", HadEffect: true);
+                        return new(true, $"Chrome scrolled {dir} at {targetDescription} (inner container moved).", HadEffect: true);
+                    }
                     return new(true, $"Chrome scrolled {dir} at {targetDescription}, but scroll position did not change (already at edge or non-scrollable area).",
                         HadEffect: false, TargetKey: $"scroll:{dir}");
+                }
                 return new(true, $"Chrome scrolled {dir} at {targetDescription} ({scrollDiff.Summary}).", HadEffect: true);
             }
 
@@ -830,10 +881,11 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
                     await Task.Delay(25, token).ConfigureAwait(false);
                     if (!(await EvaluateAsync("athenaPage.hasEditableFocus()", token).ConfigureAwait(false)).GetBoolean())
                         return new(false, "The click did not focus an editable field. No text was entered.", HadEffect: false, TargetKey: targetKey);
-                    if (step.Clear)
-                        await ClearFocusedEditableAsync(token).ConfigureAwait(false);
                     onPhase?.Invoke(ComputerUsePhase.Typing, typeStatus);
-                    await TypeAsync(step.Text, nx, ny, typeStatus, highlight, token).ConfigureAwait(false);
+                    if (step.Clear)
+                        await ReplaceFocusedEditableAsync(step.Text, nx, ny, typeStatus, highlight, token).ConfigureAwait(false);
+                    else
+                        await TypeAsync(step.Text, nx, ny, typeStatus, highlight, token).ConfigureAwait(false);
                     if (step.PressEnter)
                         await PressKeyAsync(DevTools, "Return", token).ConfigureAwait(false);
                     return new(true, $"Chrome typed into {targetDescription}{(step.PressEnter ? " and pressed Enter" : "")}.", HadEffect: true);
@@ -1045,7 +1097,7 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
             exact = step.ExactText
         });
 
-    private async Task DispatchScrollAsync(double cssX, double cssY, string direction, string? amount, double viewportHeight, CancellationToken token)
+    private async Task<(double DeltaX, double DeltaY)> DispatchScrollAsync(double cssX, double cssY, string direction, string? amount, double viewportHeight, CancellationToken token)
     {
         var deltaX = 0.0;
         var deltaY = 0.0;
@@ -1071,6 +1123,7 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
         }
         await DevTools.CallAsync("Input.dispatchMouseEvent",
             new { type = "mouseWheel", x = cssX, y = cssY, deltaX, deltaY }, token).ConfigureAwait(false);
+        return (deltaX, deltaY);
     }
 
     private async Task WaitForNavigationStartAsync(CancellationToken token)
@@ -1090,6 +1143,41 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
                 _context = 0;
             }
         }
+    }
+
+    /// <summary>
+    /// Atomically replaces the focused field's contents without passing through an empty intermediate state,
+    /// avoiding default/min-value clamping bugs in controlled numeric/color inputs (e.g. brush size, qty, hex).
+    /// </summary>
+    private async Task ReplaceFocusedEditableAsync(
+        string text, double nx, double ny, string? statusText, NormalizedRect? highlight, CancellationToken token)
+    {
+        _page.Cursor = ComputerUseCursor.TypeAt(_page.Cursor, nx, ny, statusText, highlight);
+        await EvaluateAsync("athenaPage.selectFocusedAll()", token).ConfigureAwait(false);
+        await DevTools.CallAsync("Input.insertText", new { text }, token).ConfigureAwait(false);
+
+        var check = await EvaluateAsync("athenaPage.focusedTextValue()", token).ConfigureAwait(false);
+        var isInput = check.ValueKind == JsonValueKind.Object
+            && check.TryGetProperty("isInput", out var ii) && ii.ValueKind == JsonValueKind.True;
+        var actual = check.ValueKind == JsonValueKind.Object
+            && check.TryGetProperty("value", out var v) && v.ValueKind == JsonValueKind.String
+            ? v.GetString() ?? "" : "";
+        if (string.Equals(actual.Trim(), text.Trim(), StringComparison.OrdinalIgnoreCase))
+            return;
+
+        if (isInput)
+        {
+            var atomic = await EvaluateAsync($"athenaPage.setFocusedValueAtomic({JsonSerializer.Serialize(text)})", token).ConfigureAwait(false);
+            var atomicVal = atomic.ValueKind == JsonValueKind.Object
+                && atomic.TryGetProperty("value", out var av) && av.ValueKind == JsonValueKind.String
+                ? av.GetString() ?? "" : "";
+            if (string.Equals(atomicVal.Trim(), text.Trim(), StringComparison.OrdinalIgnoreCase))
+                return;
+        }
+
+        // Fallback for custom contenteditable widgets that intercept insertText/setter.
+        await ClearFocusedEditableAsync(token).ConfigureAwait(false);
+        await TypeAsync(text, nx, ny, statusText, highlight, token).ConfigureAwait(false);
     }
 
     private async Task ClearFocusedEditableAsync(CancellationToken token)

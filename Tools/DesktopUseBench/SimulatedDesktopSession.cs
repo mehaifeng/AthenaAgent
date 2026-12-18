@@ -11,7 +11,7 @@ namespace DesktopUseBench;
 /// full DesktopUsePlanner + RunDesktopPlanAsync + DesktopFrameAnalyzer + DesktopStagnationGuard +
 /// DesktopRunProgressTracker pipeline even on hosts without macOS TCC Screen Recording grants.
 /// </summary>
-internal sealed class SimulatedDesktopSession : IDesktopBatchSession
+internal sealed partial class SimulatedDesktopSession : IDesktopBatchSession
 {
     private const int Width = 1280;
     private const int Height = 800;
@@ -103,6 +103,7 @@ internal sealed class SimulatedDesktopSession : IDesktopBatchSession
         string? clipboardData = null;
         string? lastClickTargetKey = null;
         var onlyPassive = true;
+        List<ComputerUseRegionCrop>? inspectedRegions = null;
 
         for (var i = 0; i < decision.Steps.Count; i++)
         {
@@ -142,6 +143,14 @@ internal sealed class SimulatedDesktopSession : IDesktopBatchSession
                         executed++;
                         logs.Add($"Step {i + 1}: {step.Describe()} -> ok");
                         break;
+                    case "drag_path":
+                        onlyPassive = false;
+                        await onPhase(ComputerUsePhase.OtherAction, step.Describe(), null).ConfigureAwait(false);
+                        if (step.Points is { Count: >= 2 } pts)
+                            HandleDragPath(pts);
+                        executed++;
+                        logs.Add($"Step {i + 1}: {step.Describe()} -> ok");
+                        break;
                     case "type_text":
                     {
                         onlyPassive = false;
@@ -176,6 +185,8 @@ internal sealed class SimulatedDesktopSession : IDesktopBatchSession
                         await onPhase(ComputerUsePhase.Navigating, step.Describe(), null).ConfigureAwait(false);
                         if (_scenarioId.StartsWith("D2", StringComparison.Ordinal) && step.Pid is 2001 or 2002)
                             _d2ActivePid = step.Pid.Value;
+                        else
+                            HandleHardFocusWindow(step.Pid);
                         executed++;
                         stoppedForWindowChange = true;
                         logs.Add($"Step {i + 1}: {step.Describe()} -> focused");
@@ -195,10 +206,22 @@ internal sealed class SimulatedDesktopSession : IDesktopBatchSession
                         break;
                     case "clipboard_read":
                         await onPhase(ComputerUsePhase.Extracting, step.Describe(), null).ConfigureAwait(false);
-                        clipboardData = _d2Clipboard;
+                        clipboardData = _scenarioId.StartsWith("D7", StringComparison.Ordinal) ? _d7Clipboard : _d2Clipboard;
                         executed++;
                         logs.Add($"Step {i + 1}: clipboard_read -> {clipboardData.Length} chars");
                         break;
+                    case "inspect_region":
+                    {
+                        if (!NativeDesktopSession.TryCreateRegionCrop(frame, step, out var crop, out var cropMsg))
+                            throw new InvalidOperationException(cropMsg);
+                        await onPhase(ComputerUsePhase.Extracting, step.Describe(), null).ConfigureAwait(false);
+                        inspectedRegions ??= [];
+                        if (inspectedRegions.Count < 2)
+                            inspectedRegions.Add(crop!);
+                        executed++;
+                        logs.Add($"Step {i + 1}: {cropMsg}");
+                        break;
+                    }
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -213,22 +236,29 @@ internal sealed class SimulatedDesktopSession : IDesktopBatchSession
         ComputerUseFrame? nextFrame = null;
         DesktopFrameFingerprint? finalFp = null;
         string? finalWin = frame.FrontmostWindowKey;
-        var hadEffect = stoppedForWindowChange || !string.IsNullOrEmpty(clipboardData);
+        var hadEffect = stoppedForWindowChange || !string.IsNullOrEmpty(clipboardData) || inspectedRegions is { Count: > 0 };
         string? noOpKey = null;
 
         if (!stoppedForHuman && executed > 0)
         {
-            nextFrame = await observeFresh(token).ConfigureAwait(false);
-            finalFp = nextFrame.VisualFingerprint;
-            finalWin = nextFrame.FrontmostWindowKey;
-            var diff = DesktopFrameAnalyzer.Compare(frame.VisualFingerprint, finalFp);
-            if (diff.VisuallyChanged)
-                hadEffect = true;
-            else if (!onlyPassive && !stoppedForWindowChange && string.IsNullOrEmpty(clipboardData))
+            if (onlyPassive && inspectedRegions is { Count: > 0 } && !stoppedForWindowChange)
             {
-                hadEffect = false;
-                noOpKey = lastClickTargetKey;
-                logs.Add("NO VISUAL CHANGE detected after executing this batch.");
+                finalFp = frame.VisualFingerprint;
+            }
+            else
+            {
+                nextFrame = await observeFresh(token).ConfigureAwait(false);
+                finalFp = nextFrame.VisualFingerprint;
+                finalWin = nextFrame.FrontmostWindowKey;
+                var diff = DesktopFrameAnalyzer.Compare(frame.VisualFingerprint, finalFp);
+                if (diff.VisuallyChanged)
+                    hadEffect = true;
+                else if (!onlyPassive && !stoppedForWindowChange && string.IsNullOrEmpty(clipboardData))
+                {
+                    hadEffect = false;
+                    noOpKey = lastClickTargetKey;
+                    logs.Add("NO VISUAL CHANGE detected after executing this batch.");
+                }
             }
         }
 
@@ -244,7 +274,8 @@ internal sealed class SimulatedDesktopSession : IDesktopBatchSession
             NoOpTargetKey: noOpKey,
             FinalFingerprint: finalFp,
             FrontmostWindowKey: finalWin,
-            NextFrame: nextFrame);
+            NextFrame: nextFrame,
+            InspectedRegions: inspectedRegions);
     }
 
     public Task EndAsync(CancellationToken token) => Task.CompletedTask;
@@ -310,13 +341,19 @@ internal sealed class SimulatedDesktopSession : IDesktopBatchSession
                 if (el?.Index == 2 || InRect(x, y, 220, rowY, 540, 42))
                     _d3Row24Clicked = true;
             }
+            return;
         }
+        HandleHardClick(x, y, el, ref windowChanged);
     }
 
     private void HandleDrag(double fx, double fy, double tx, double ty)
     {
         if (_scenarioId.StartsWith("D3", StringComparison.Ordinal) && fy is >= 150 and <= 250)
+        {
             _d3SliderValue = Math.Clamp((int)Math.Round((tx - 220) / 540.0 * 100), 0, 100);
+            return;
+        }
+        HandleHardDrag(fx, fy, tx, ty);
     }
 
     private void HandleTypeText(string text, bool clear, bool pressEnter)
@@ -333,7 +370,9 @@ internal sealed class SimulatedDesktopSession : IDesktopBatchSession
         {
             _d2TargetInput = clear ? text : _d2TargetInput + text;
             if (pressEnter) _d2Submitted = true;
+            return;
         }
+        HandleHardTypeText(text, clear, pressEnter);
     }
 
     private void HandleKey(string key)
@@ -342,22 +381,29 @@ internal sealed class SimulatedDesktopSession : IDesktopBatchSession
             && (key.Equals("Cmd+V", StringComparison.OrdinalIgnoreCase) || key.Equals("Ctrl+V", StringComparison.OrdinalIgnoreCase)))
         {
             _d2TargetInput += _d2Clipboard;
+            return;
         }
-        else if (_scenarioId.StartsWith("D3", StringComparison.Ordinal))
+        if (_scenarioId.StartsWith("D3", StringComparison.Ordinal))
         {
             if (key.Equals("PageDown", StringComparison.OrdinalIgnoreCase) || key.Equals("Page_Down", StringComparison.OrdinalIgnoreCase))
                 _d3ScrollOffset = Math.Min(22, _d3ScrollOffset + 6);
             else if (key.Equals("Down", StringComparison.OrdinalIgnoreCase))
                 _d3ScrollOffset = Math.Min(22, _d3ScrollOffset + 2);
+            return;
         }
+        HandleHardKey(key);
     }
 
     private void HandleScroll(string direction, int amount)
     {
-        if (!_scenarioId.StartsWith("D3", StringComparison.Ordinal)) return;
-        var delta = Math.Max(2, amount * 2);
-        if (direction == "down") _d3ScrollOffset = Math.Min(22, _d3ScrollOffset + delta);
-        else if (direction == "up") _d3ScrollOffset = Math.Max(0, _d3ScrollOffset - delta);
+        if (_scenarioId.StartsWith("D3", StringComparison.Ordinal))
+        {
+            var delta = Math.Max(2, amount * 2);
+            if (direction == "down") _d3ScrollOffset = Math.Min(22, _d3ScrollOffset + delta);
+            else if (direction == "up") _d3ScrollOffset = Math.Max(0, _d3ScrollOffset - delta);
+            return;
+        }
+        HandleHardScroll(direction, amount);
     }
 
     private static bool InRect(double x, double y, double rx, double ry, double rw, double rh) =>
@@ -485,6 +531,12 @@ internal sealed class SimulatedDesktopSession : IDesktopBatchSession
             DrawButton(canvas, 300, 345, 160, 44, "确认解锁", SKColor.Parse("#B45309"));
             elements.Add(new(1, "s00000004:1", "AXSecureTextField", "管理员密码 (Password)", 530, 297, 460, 44));
             elements.Add(new(2, "s00000004:2", "AXButton", "确认解锁", 380, 367, 160, 44));
+        }
+        else if (_scenarioId.StartsWith("D6", StringComparison.Ordinal)
+            || _scenarioId.StartsWith("D7", StringComparison.Ordinal)
+            || _scenarioId.StartsWith("D8", StringComparison.Ordinal))
+        {
+            RenderHardScene(canvas, windows, elements);
         }
         else
         {

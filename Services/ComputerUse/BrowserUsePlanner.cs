@@ -28,8 +28,8 @@ internal sealed class BrowserUsePlanner
 {
     internal const int MaxBatchSteps = 64;
     internal const int MaxDragPathPoints = 64;
-    private const int DefaultImageClearThreshold = 6;
-    private const int DefaultImageClearBatch = 4;
+    private const int DefaultImageClearThreshold = 8;
+    private const int DefaultImageClearBatch = 2;
 
     private static readonly BinaryData BrowserActToolParameters = BinaryData.FromString("""
         {
@@ -261,10 +261,10 @@ internal sealed class BrowserUsePlanner
         - If Chinese input does not trigger an autocomplete dropdown (e.g. 12306 station inputs), clear and type Pinyin (e.g. `jiaxing`, `jianyang`) and pick the matching station from the dropdown.
         - Use `extract` (`table`, `list`, `links`, or `text`) to read dense tables or long flight/train lists directly instead of scrolling screenshot by screenshot.
         - Use `wait` (with `selector`/`target_text` or `wait_ms`) whenever content is loading asynchronously.
-        - Use `tab` (`new`, `switch`, `close`, `back`, `forward`) to compare multiple sites in parallel without losing earlier results (up to 4 tabs).
+        - Use `tab` (`new`, `switch`, `close`, `back`, `forward`) to compare multiple sites or check a reference page without navigating away from an in-progress form (up to 4 tabs).
         - Use `navigate` with a complete HTTP/HTTPS URL whenever opening a known site or address-bar navigation is requested (including Ctrl+L instructions).
         - Keep `intention` concise (under 24 characters in the user's language) because it is shown live on the virtual cursor badge.
-        - Record key confirmed facts in `notes` immediately when you verify them (notes accumulate per page; older screenshots are archived after ~6 turns to save context).
+        - Record key confirmed facts (prices, stock, codes, totals, rules) in `notes` immediately when you verify them (notes accumulate per page, and compact visible text & extracted tables are retained even after older screenshots are archived — never revisit pages just to re-read facts you already observed).
 
         Call `browser_handoff` immediately if the site requires user login, CAPTCHA/human verification, payment, or sensitive confirmation. Never ask the user to paste credentials in chat, and never try to bypass CAPTCHAs.
         Call `browser_finish` with `success: true` once the observed page or extracted data confirms the goal (include verified facts and source URLs). Call `browser_finish` with `success: false` if blocked or impossible.
@@ -282,6 +282,15 @@ internal sealed class BrowserUsePlanner
         For address-bar / Ctrl+L navigation, use {"action":"navigate","url":"https://..."}.
         Batch consecutive same-page steps (e.g. type -> wait -> click autocomplete -> submit -> extract) into one steps array.
         Never ask for credentials in chat and never bypass CAPTCHAs. If a blocking login/CAPTCHA modal has no dismiss button or fails to close on 1 attempt, return kind "handoff" immediately (never reload or switch to workaround URLs). If the page has zero actionable controls or repeated clicks have no effect, return kind "finish" with success false.
+        """;
+
+    internal const string VisualReferencePrecisionRules = """
+
+        VISUAL REFERENCE PRECISION & GEOMETRY DISCIPLINE:
+        - CALIBRATED GRID = DIRECT VIEWPORT PIXELS: Once you calibrate via `inspect_region(..., ref_box: [0,0,100,100])`, the grid numbers printed on Reference 1 ARE ALREADY exact viewport/screen pixel coordinates (`x0..x1`, `y0..y1`). Read `(x, y)` directly off Reference 1 — NEVER add the canvas top/left margin a second time!
+        - CRISP SHAPES WITHOUT ROUND-CAP OVERSHOOT: Wide round-cap brushes/lines (`24-60px`) extend `size/2` semicircles BEYOND both endpoints, bloating stripes, triangles, trapezoids, and silhouettes. For crisp geometric forms (sky bands, buildings, sails, circles, collars, ties, icons), draw a thin closed outline (`2-6px`) with `Line` or `drag_path` returning cleanly to the start point and use `Bucket Fill` inside — or shorten thick stroke endpoints inward by `size/2`.
+        - HOTSPOT-DRIVEN REFINEMENT (NO WIPES): After your base layers are down, NEVER click Clear/Reset/New Canvas. Call `inspect_region` ONCE on your calibrated rectangle to inspect the 3-panel `[REFERENCE | LIVE | DIFF]` image AND read the exact `Top mismatch hotspots (exact screen px)` boxes and `ref #HEX vs live #HEX` colors, then locally overpaint only those mismatched regions.
+        - COMPLETION STATUS: Once the full scene/subject is drawn and visually audited (with all primary forms and details present), call `finish(success: true)` and note any minor remaining imperfections in `summary`; reserve `finish(success: false)` strictly for hard blockers where the canvas could not be drawn at all.
         """;
 
     private EffectiveOpenAiModel _model;
@@ -303,6 +312,8 @@ internal sealed class BrowserUsePlanner
     private (double X0, double Y0, double X1, double Y1)? _calibratedCanvasBox;
     private readonly List<string> _savedEyedropperSamples = [];
     private int _consecutiveInspectOnlyTurns;
+    private bool _visualAuditFreshAfterLastMutation;
+    private bool _enforcedPreFinishAudit;
     private readonly System.Diagnostics.Stopwatch _taskElapsed = System.Diagnostics.Stopwatch.StartNew();
     private TimeSpan? _taskTimeLimit;
     private readonly List<TurnRecord> _turns = [];
@@ -373,8 +384,9 @@ internal sealed class BrowserUsePlanner
     {
         PruneImagesIfNeeded();
 
-        var observationText = BuildObservationText(frame, previousResult, step);
-        var (obsImageBytes, obsMimeType) = _referenceMedia.Count > 0 && frame.Image.Length > 0
+        var overlayPixelRuler = (_referenceMedia.Count > 0 || frame.Elements.Count <= 3) && frame.Image.Length > 0;
+        var observationText = BuildObservationText(frame, previousResult, step, overlayPixelRuler);
+        var (obsImageBytes, obsMimeType) = overlayPixelRuler
             ? ComputerUseMediaLoader.RenderViewportPixelRuler(frame.Image, frame.MimeType)
             : (frame.Image, frame.MimeType);
         var transientCrops = _pendingRegionCrops;
@@ -393,13 +405,16 @@ internal sealed class BrowserUsePlanner
         {
             token.ThrowIfCancellationRequested();
             var retry = attempt != 0;
-            var model = retry && _deepSeekResponses
+            var model = retry && _deepSeekResponses && attempt >= 2
                 ? _model with { Effort = ReasoningEffort.None }
-                : retry && _model.Effort is ReasoningEffort.High or ReasoningEffort.XHigh or ReasoningEffort.Max or ReasoningEffort.Medium
-                    ? _model with { Effort = ReasoningEffort.Low }
-                    : _model;
+                : retry && _model.Effort is ReasoningEffort.High or ReasoningEffort.XHigh or ReasoningEffort.Max
+                    ? _model with { Effort = ReasoningEffort.Medium }
+                    : retry && _model.Effort == ReasoningEffort.Medium
+                        ? _model with { Effort = ReasoningEffort.Low }
+                        : _model;
             var maxOutput = ComputerUsePlanner.ResolveOutputTokens(model, retry);
-            var basePrompt = _wireMode == BrowserPlannerWireMode.FunctionCalling ? ToolModeInstructions : JsonModeInstructions;
+            var basePrompt = (_wireMode == BrowserPlannerWireMode.FunctionCalling ? ToolModeInstructions : JsonModeInstructions)
+                + (_referenceMedia.Count > 0 ? VisualReferencePrecisionRules : "");
             var retrySuffix = retry
                 ? $"\nPrevious response could not be executed: {problem} Return one valid decision for the latest observation."
                 : "";
@@ -459,12 +474,14 @@ internal sealed class BrowserUsePlanner
                         var call = reply.ToolCalls[0];
                         rawReply = $"{call.FunctionName}({call.FunctionArguments})";
                         var decision = ParseToolDecision(call.FunctionName, call.FunctionArguments.ToString());
+                        ValidateInspectChainingBudget(decision, attempt);
                         CommitTurn(currentTurn, call.Id, call.FunctionName, call.FunctionArguments.ToString(), null, decision, frame);
                         return decision;
                     }
 
                     rawReply = string.Concat(reply.Content.Select(part => part.Text));
                     var parsed = ParseDecisionFromText(rawReply);
+                    ValidateInspectChainingBudget(parsed, attempt);
                     CommitTurn(currentTurn, null, null, null, rawReply, parsed, frame);
                     return parsed;
                 }
@@ -541,12 +558,14 @@ internal sealed class BrowserUsePlanner
                         var callId = string.IsNullOrWhiteSpace(call.Id) ? $"browser_call_{Interlocked.Increment(ref _callSequence)}" : call.Id;
                         rawReply = $"{call.FunctionName}({call.Arguments})";
                         var decision = ParseToolDecision(call.FunctionName, call.Arguments);
+                        ValidateInspectChainingBudget(decision, attempt);
                         CommitTurn(currentTurn, callId, call.FunctionName, call.Arguments, null, decision, frame);
                         return decision;
                     }
 
                     rawReply = ReadResponseText(response);
                     var parsed = ParseDecisionFromText(rawReply);
+                    ValidateInspectChainingBudget(parsed, attempt);
                     CommitTurn(currentTurn, null, null, null, rawReply, parsed, frame);
                     return parsed;
                 }
@@ -591,6 +610,33 @@ internal sealed class BrowserUsePlanner
         throw new InvalidOperationException($"The Computer Use model ({_model.Model}) could not return a usable browser plan after {_actionRetryCount} retries. {problem}");
     }
 
+    private void ValidateInspectChainingBudget(BrowserPlanDecision decision, int attempt)
+    {
+        if (attempt >= _actionRetryCount)
+            return;
+        if (_consecutiveInspectOnlyTurns >= 2
+            && decision.Kind == BrowserDecisionKind.Act
+            && decision.Steps.Count > 0
+            && decision.Steps.All(s => s.Action == "inspect_region"))
+        {
+            throw new BrowserDecisionFormatException(
+                $"You already ran read-only inspect_region for {_consecutiveInspectOnlyTurns} consecutive turns without modifying the page. Do NOT call inspect_region again right now — execute your next drawing/interaction batch or call browser_finish.");
+        }
+        if (decision.Kind == BrowserDecisionKind.Finish
+            && decision.Success
+            && _referenceMedia.Count > 0
+            && _calibratedCanvasBox is { } cb
+            && !_visualAuditFreshAfterLastMutation
+            && !_enforcedPreFinishAudit
+            && (_taskTimeLimit is not { } limit || limit <= TimeSpan.Zero || (limit - _taskElapsed.Elapsed) >= TimeSpan.FromSeconds(30)))
+        {
+            _enforcedPreFinishAudit = true;
+            throw new BrowserDecisionFormatException(
+                FormattableString.Invariant(
+                    $"Before finishing with success=true on a visual reference task, run ONE full-canvas inspect_region(x:{cb.X0:0}, y:{cb.Y0:0}, to_x:{cb.X1:0}, to_y:{cb.Y1:0}) to verify the 3-panel visual diff and mismatch hotspots. Fix any major missing or shifted elements first, then call browser_finish."));
+        }
+    }
+
     private bool TryAdvanceEffort(string reason)
     {
         if (_effortIndex + 1 >= _effortChain.Count)
@@ -620,19 +666,33 @@ internal sealed class BrowserUsePlanner
         last.StepCount = decision.Steps.Count;
         last.Intention = decision.Intention;
         last.TransientRegionCrops = null;
+        var hasMutationStep = decision.Steps.Any(s => s.Action is not "inspect_region" and not "wait");
+        if (hasMutationStep)
+            _visualAuditFreshAfterLastMutation = false;
+
         if (result.InspectedRegions is { Count: > 0 })
         {
-            _pendingRegionCrops = result.InspectedRegions;
             var inspectOnly = decision.Steps.All(s => s.Action == "inspect_region");
             _consecutiveInspectOnlyTurns = inspectOnly ? _consecutiveInspectOnlyTurns + 1 : 0;
 
+            if (!hasMutationStep && _calibratedCanvasBox is { } existingCb)
+            {
+                var cbArea = Math.Max(1.0, (existingCb.X1 - existingCb.X0) * (existingCb.Y1 - existingCb.Y0));
+                if (result.InspectedRegions.Any(c => (c.X1 - c.X0) * (c.Y1 - c.Y0) >= cbArea * 0.65))
+                    _visualAuditFreshAfterLastMutation = true;
+            }
+
             // Calibrate Reference 1's persistent grid 1:1 to exact viewport pixels when inspect_region maps the full reference [0,0,100,100],
             // and permanently record any eyedropper hex samples so they never vanish when transient crops clear.
+            // Preserve pre-calibration coordinate space for Turn-1 sample_points passed alongside calibration.
+            var calibratedBeforeTurn = _calibratedCanvasBox;
+            var updatedCrops = new List<ComputerUseRegionCrop>(result.InspectedRegions.Count);
             if (_referenceMedia.Count > 0)
             {
                 var sampledThisTurn = new List<string>();
                 foreach (var crop in result.InspectedRegions)
                 {
+                    var isFirstCalibration = calibratedBeforeTurn is null;
                     if (crop.RefBox is { Count: 4 } rb
                         && Math.Min(rb[0], rb[2]) <= 2 && Math.Min(rb[1], rb[3]) <= 2
                         && Math.Max(rb[0], rb[2]) >= 98 && Math.Max(rb[1], rb[3]) >= 98
@@ -645,9 +705,15 @@ internal sealed class BrowserUsePlanner
                         _griddedReferenceMedia[0] = _referenceMedia[0] with { ImageBytes = mappedBytes, MimeType = mappedMime };
                     }
 
+                    var usePercentForSamples = isFirstCalibration
+                        && crop.SamplePoints is { Count: > 0 } spCheck
+                        && spCheck.All(p => p.X is >= 0 and <= 100 && p.Y is >= 0 and <= 100);
+                    updatedCrops.Add(usePercentForSamples ? crop with { SamplePointsArePercent = true } : crop);
+
                     if (crop.SamplePoints is { Count: > 0 } sp)
                     {
-                        var hexReport = ComputerUseMediaLoader.SampleReferenceColors(_referenceMedia[0].ImageBytes, sp, _calibratedCanvasBox);
+                        var hexReport = ComputerUseMediaLoader.SampleReferenceColors(
+                            _referenceMedia[0].ImageBytes, sp, usePercentForSamples ? null : _calibratedCanvasBox);
                         if (!string.IsNullOrWhiteSpace(hexReport))
                         {
                             sampledThisTurn.Add(hexReport);
@@ -667,6 +733,11 @@ internal sealed class BrowserUsePlanner
                 }
                 if (sampledThisTurn.Count > 0)
                     last.ToolOutputText = $"{last.ToolOutputText}\n[Eyedropper] {string.Join(" | ", sampledThisTurn)}";
+                _pendingRegionCrops = updatedCrops;
+            }
+            else
+            {
+                _pendingRegionCrops = result.InspectedRegions;
             }
         }
         else
@@ -741,8 +812,13 @@ internal sealed class BrowserUsePlanner
                     note = "Coordinate payload archived to save context; rely on latest screenshot and notes."
                 })
                 : past.AssistantArgsJson;
+            var toolOutLimit = past.ToolOutputText is not null
+                && (past.ToolOutputText.Contains("Extracted data:", StringComparison.Ordinal)
+                    || past.ToolOutputText.Contains("[Eyedropper]", StringComparison.Ordinal))
+                ? 2800
+                : 320;
             var compactedOut = past.ImageCleared && past.ToolOutputText is { Length: > 320 }
-                ? Clip(past.ToolOutputText, 300) + " [archived]"
+                ? (past.ToolOutputText.Length <= toolOutLimit ? past.ToolOutputText : Clip(past.ToolOutputText, toolOutLimit) + " [archived]")
                 : past.ToolOutputText;
 
             if (toolMode && past.AssistantCallId is not null && past.AssistantToolName is not null)
@@ -807,7 +883,8 @@ internal sealed class BrowserUsePlanner
             {
                 if (crop.SamplePoints is { Count: > 0 } sp && _referenceMedia.Count > 0)
                 {
-                    var hexReport = ComputerUseMediaLoader.SampleReferenceColors(_referenceMedia[0].ImageBytes, sp, _calibratedCanvasBox);
+                    var hexReport = ComputerUseMediaLoader.SampleReferenceColors(
+                        _referenceMedia[0].ImageBytes, sp, crop.SamplePointsArePercent ? null : _calibratedCanvasBox);
                     if (!string.IsNullOrWhiteSpace(hexReport))
                         parts.Add(ChatMessageContentPart.CreateTextPart($"[Eyedropper] {hexReport}"));
                 }
@@ -871,7 +948,7 @@ internal sealed class BrowserUsePlanner
         return new UserChatMessage(parts);
     }
 
-    private string BuildObservationText(ComputerUseFrame frame, string previousResult, int step)
+    private string BuildObservationText(ComputerUseFrame frame, string previousResult, int step, bool overlayPixelRuler = false)
     {
         var sb = new StringBuilder();
         if (step == 0)
@@ -881,6 +958,8 @@ internal sealed class BrowserUsePlanner
             ? $" | Elapsed: {(int)elapsed.TotalMinutes}m{elapsed.Seconds:00}s / {(int)limit.TotalMinutes}m{limit.Seconds:00}s (remaining: {Math.Max(0, (int)(limit - elapsed).TotalMinutes)}m{Math.Max(0, (limit - elapsed).Seconds):00}s)"
             : $" | Elapsed: {(int)elapsed.TotalMinutes}m{elapsed.Seconds:00}s";
         sb.AppendLine(CultureInfo.InvariantCulture, $"Observation {step + 1}, screenshot size {frame.Width} × {frame.Height} pixels{timeInfo}.");
+        if (overlayPixelRuler && _referenceMedia.Count == 0)
+            sb.AppendLine("A 100px red pixel coordinate ruler (with 50px edge ticks) is overlaid on this screenshot so you can read exact (x, y) pixel coordinates directly.");
         if (!string.IsNullOrWhiteSpace(previousResult))
             sb.AppendLine($"Latest status: {Clip(previousResult, 1800)}");
 
@@ -888,17 +967,16 @@ internal sealed class BrowserUsePlanner
         {
             var currentPage = frame.BrowserUri?.GetLeftPart(UriPartial.Query);
             if (!string.IsNullOrEmpty(currentPage)
-                && _turns.Count >= _imageClearThreshold
                 && _pageNotes.TryGetValue(currentPage, out var currentNotes)
                 && !string.IsNullOrWhiteSpace(currentNotes))
             {
-                sb.AppendLine($"Confirmed notes on this page:\n{Clip(currentNotes, 2400)}");
+                sb.AppendLine($"Confirmed notes on this page:\n{Clip(currentNotes, 3600)}");
             }
             var notes = string.Join('\n', _pageNotes
                 .Where(n => n.Key != currentPage)
                 .Select(n => $"- {n.Key}: {n.Value}"));
             if (notes.Length > 0)
-                sb.AppendLine($"Confirmed notes from other pages:\n{Clip(notes, 3200)}");
+                sb.AppendLine($"Confirmed notes from other pages:\n{Clip(notes, 4800)}");
         }
 
         if (_savedEyedropperSamples.Count > 0)
@@ -912,12 +990,43 @@ internal sealed class BrowserUsePlanner
         return sb.ToString();
     }
 
-    private static string CompactArchivedObservation(string observationText)
+    internal static string CompactArchivedObservation(string observationText)
     {
-        var idx = observationText.IndexOf("\nPage observation:", StringComparison.Ordinal);
+        const string marker = "\nPage observation:";
+        var idx = observationText.IndexOf(marker, StringComparison.Ordinal);
         if (idx < 0)
             return Clip(observationText, 600);
-        return observationText[..idx].TrimEnd();
+        var header = observationText[..idx].TrimEnd();
+        var body = observationText[(idx + marker.Length)..];
+        var kept = new StringBuilder(Math.Min(body.Length, 1600));
+        var keptChars = 0;
+        var lines = body.Split('\n');
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var line = lines[i].Trim();
+            if (line.Length == 0)
+                continue;
+            // Drop stale [eN] interactive coordinate listings and viewport chrome, but keep page title, URL, and visible text facts.
+            if (line.StartsWith("[e", StringComparison.Ordinal) && line.Contains(" at (", StringComparison.Ordinal))
+                continue;
+            if (line.StartsWith("Viewport:", StringComparison.Ordinal)
+                || line.StartsWith("Open task tabs:", StringComparison.Ordinal)
+                || line.StartsWith("Horizontal page scroll", StringComparison.Ordinal)
+                || line.StartsWith("Inner horizontal scroll", StringComparison.Ordinal))
+                continue;
+            if (keptChars + line.Length + 1 > 1600)
+            {
+                var rem = 1600 - keptChars;
+                if (rem > 40)
+                    kept.AppendLine(line[..(rem - 3)] + "...");
+                break;
+            }
+            kept.AppendLine(line);
+            keptChars += line.Length + 1;
+        }
+        return kept.Length > 0
+            ? $"{header}\nArchived page summary:\n{kept.ToString().TrimEnd()}"
+            : header;
     }
 
     private static string ReadResponseText(ResponseResult response)
@@ -1291,7 +1400,7 @@ internal sealed class BrowserUsePlanner
             && double.IsFinite(value);
     }
 
-    private static IReadOnlyList<double>? ReadOptionalRefBox(Dictionary<string, JsonElement> fields)
+    internal static IReadOnlyList<double>? ReadOptionalRefBox(Dictionary<string, JsonElement> fields)
     {
         if (!fields.TryGetValue("ref_box", out var el) && !fields.TryGetValue("refBox", out el))
             return null;
@@ -1311,7 +1420,7 @@ internal sealed class BrowserUsePlanner
         return nums;
     }
 
-    private static IReadOnlyList<ComputerUsePoint>? ReadOptionalSamplePoints(Dictionary<string, JsonElement> fields)
+    internal static IReadOnlyList<ComputerUsePoint>? ReadOptionalSamplePoints(Dictionary<string, JsonElement> fields)
     {
         if (!fields.TryGetValue("sample_points", out var el) && !fields.TryGetValue("samplePoints", out el))
             return null;

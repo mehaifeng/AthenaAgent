@@ -593,10 +593,22 @@ internal static class ComputerUseMediaLoader
                 Style = SKPaintStyle.Stroke,
                 PathEffect = dashLight
             };
-            using var minorTick = new SKPaint { Color = new SKColor(15, 23, 42, 130), StrokeWidth = 1f };
+            using var minorLine = new SKPaint
+            {
+                Color = new SKColor(15, 23, 42, 34),
+                StrokeWidth = 1f,
+                IsAntialias = false,
+                Style = SKPaintStyle.Stroke,
+                PathEffect = dashDark
+            };
+            using var minorTick = new SKPaint { Color = new SKColor(15, 23, 42, 145), StrokeWidth = 1f };
             using var pillBg = new SKPaint { Color = new SKColor(15, 23, 42, 200), IsAntialias = true };
+            using var minorPillBg = new SKPaint { Color = new SKColor(30, 41, 59, 165), IsAntialias = true };
+            using var originPillBg = new SKPaint { Color = new SKColor(153, 27, 27, 215), IsAntialias = true };
             using var textPaint = new SKPaint { Color = SKColors.White, IsAntialias = true };
             using var font = new SKFont(SKTypeface.Default, Math.Clamp(Math.Min(w, h) * 0.016f, 11f, 13f));
+            using var minorFont = new SKFont(SKTypeface.Default, Math.Clamp(Math.Min(w, h) * 0.0135f, 9.5f, 11f));
+            var label50Px = spanX <= 820 && spanY <= 820;
 
             var startX = ((int)Math.Ceiling(targetX0 / 50.0)) * 50;
             for (var vx = startX; vx <= targetX1; vx += 50)
@@ -613,8 +625,11 @@ internal static class ComputerUseMediaLoader
                 }
                 else
                 {
+                    canvas.DrawLine(px, 0, px, h, minorLine);
                     canvas.DrawLine(px, 0, px, 7, minorTick);
                     canvas.DrawLine(px, h - 7, px, h, minorTick);
+                    if (label50Px && px > 48 && px < w - 48)
+                        DrawGridPill(canvas, vx.ToString(CultureInfo.InvariantCulture), px - 12f, 2f, w, h, minorPillBg, textPaint, minorFont);
                 }
             }
 
@@ -633,10 +648,16 @@ internal static class ComputerUseMediaLoader
                 }
                 else
                 {
+                    canvas.DrawLine(0, py, w, py, minorLine);
                     canvas.DrawLine(0, py, 7, py, minorTick);
                     canvas.DrawLine(w - 7, py, w, py, minorTick);
+                    if (label50Px && py > 24 && py < h - 24)
+                        DrawGridPill(canvas, vy.ToString(CultureInfo.InvariantCulture), 2f, py - 7f, w, h, minorPillBg, textPaint, minorFont);
                 }
             }
+
+            // Explicit calibrated origin badge in top-left corner so viewport pixel origin is unmistakable.
+            DrawGridPill(canvas, FormattableString.Invariant($"({targetX0:0},{targetY0:0})"), 2f, 2f, w, h, originPillBg, textPaint, minorFont);
 
             return EncodeOverlaySnapshot(surface, imageBytes, fallbackMime);
         }
@@ -706,37 +727,129 @@ internal static class ComputerUseMediaLoader
             using (var cLive = new SKCanvas(livePanelBmp))
                 cLive.DrawImage(liveImg, liveSrcRect, panelRect, sampling);
 
-            // Compute fast read-only visual diff heatmap (faded live canvas + hot magenta/amber heat for mismatched pixels).
+            // Compute fast read-only visual diff heatmap + 8x8 spatial hotspot summary (exact viewport/screen px)
+            // so the vision model sees both the visual diff and the exact coordinates/colors of its top mismatches.
             var refPixels = refPanelBmp.Pixels;
             var livePixels = livePanelBmp.Pixels;
             var diffPixels = new SKColor[refPixels.Length];
             double totalDiff = 0;
-            for (var i = 0; i < refPixels.Length; i++)
+            var matchedPixels = 0;
+            const int hotGrid = 8;
+            const int hotCells = hotGrid * hotGrid;
+            var cellDiffSum = new double[hotCells];
+            var cellCount = new int[hotCells];
+            var cellRefR = new long[hotCells];
+            var cellRefG = new long[hotCells];
+            var cellRefB = new long[hotCells];
+            var cellLiveR = new long[hotCells];
+            var cellLiveG = new long[hotCells];
+            var cellLiveB = new long[hotCells];
+            var cellMismatchCount = new int[hotCells];
+
+            for (var py = 0; py < panelH; py++)
             {
-                var rp = refPixels[i];
-                var lp = livePixels[i];
-                var dr = Math.Abs(rp.Red - lp.Red);
-                var dg = Math.Abs(rp.Green - lp.Green);
-                var db = Math.Abs(rp.Blue - lp.Blue);
-                var d = (dr + dg + db) / 3.0;
-                totalDiff += d;
-                var luma = (byte)Math.Clamp((int)(lp.Red * 0.299 + lp.Green * 0.587 + lp.Blue * 0.114), 0, 255);
-                var bg = (byte)(215 + (luma - 128) * 28 / 128);
-                if (d < 22)
+                var gy = Math.Min(hotGrid - 1, py * hotGrid / panelH);
+                var rowOff = py * panelW;
+                for (var px = 0; px < panelW; px++)
                 {
-                    diffPixels[i] = new SKColor(bg, bg, bg, 255);
-                }
-                else
-                {
-                    var heat = Math.Clamp((d - 22.0) / 115.0, 0.0, 1.0);
-                    var r = (byte)Math.Clamp((int)(bg * (1.0 - heat) + 235 * heat), 0, 255);
-                    var g = (byte)Math.Clamp((int)(bg * (1.0 - heat) + (heat > 0.65 ? 165 : 28) * heat), 0, 255);
-                    var b = (byte)Math.Clamp((int)(bg * (1.0 - heat) + (heat > 0.65 ? 18 : 165) * heat), 0, 255);
-                    diffPixels[i] = new SKColor(r, g, b, 255);
+                    var i = rowOff + px;
+                    var rp = refPixels[i];
+                    var lp = livePixels[i];
+                    var dr = Math.Abs(rp.Red - lp.Red);
+                    var dg = Math.Abs(rp.Green - lp.Green);
+                    var db = Math.Abs(rp.Blue - lp.Blue);
+                    var d = (dr + dg + db) / 3.0;
+                    totalDiff += d;
+                    if (d < 26.0) matchedPixels++;
+
+                    var gx = Math.Min(hotGrid - 1, px * hotGrid / panelW);
+                    var cell = gy * hotGrid + gx;
+                    cellDiffSum[cell] += d;
+                    cellCount[cell]++;
+                    if (d >= 26.0)
+                    {
+                        cellMismatchCount[cell]++;
+                        cellRefR[cell] += rp.Red;
+                        cellRefG[cell] += rp.Green;
+                        cellRefB[cell] += rp.Blue;
+                        cellLiveR[cell] += lp.Red;
+                        cellLiveG[cell] += lp.Green;
+                        cellLiveB[cell] += lp.Blue;
+                    }
+
+                    var luma = (byte)Math.Clamp((int)(lp.Red * 0.299 + lp.Green * 0.587 + lp.Blue * 0.114), 0, 255);
+                    var bg = (byte)(215 + (luma - 128) * 28 / 128);
+                    if (d < 22)
+                    {
+                        diffPixels[i] = new SKColor(bg, bg, bg, 255);
+                    }
+                    else
+                    {
+                        var heat = Math.Clamp((d - 22.0) / 115.0, 0.0, 1.0);
+                        var r = (byte)Math.Clamp((int)(bg * (1.0 - heat) + 235 * heat), 0, 255);
+                        var g = (byte)Math.Clamp((int)(bg * (1.0 - heat) + (heat > 0.65 ? 165 : 28) * heat), 0, 255);
+                        var b = (byte)Math.Clamp((int)(bg * (1.0 - heat) + (heat > 0.65 ? 18 : 165) * heat), 0, 255);
+                        diffPixels[i] = new SKColor(r, g, b, 255);
+                    }
                 }
             }
             diffPanelBmp.Pixels = diffPixels;
             var meanDiff = refPixels.Length > 0 ? totalDiff / refPixels.Length : 0.0;
+            var matchPct = refPixels.Length > 0 ? matchedPixels * 100.0 / refPixels.Length : 0.0;
+
+            var hotspotList = new List<string>(4);
+            var rankedCells = Enumerable.Range(0, hotCells)
+                .Select(c => (Cell: c, Mean: cellCount[c] > 0 ? cellDiffSum[c] / cellCount[c] : 0.0))
+                .Where(c => c.Mean >= 24.0 && cellMismatchCount[c.Cell] > 0)
+                .OrderByDescending(c => c.Mean)
+                .ToList();
+            var used = new bool[hotCells];
+            foreach (var item in rankedCells)
+            {
+                if (hotspotList.Count >= 4) break;
+                if (used[item.Cell]) continue;
+                var gy = item.Cell / hotGrid;
+                var gx = item.Cell % hotGrid;
+                used[item.Cell] = true;
+                // Merge immediately adjacent high-mismatch cells into a single readable box when part of the same cluster
+                int minGx = gx, maxGx = gx, minGy = gy, maxGy = gy;
+                long rRef = cellRefR[item.Cell], gRef = cellRefG[item.Cell], bRef = cellRefB[item.Cell];
+                long rLive = cellLiveR[item.Cell], gLive = cellLiveG[item.Cell], bLive = cellLiveB[item.Cell];
+                long mCount = cellMismatchCount[item.Cell];
+                for (var dy = -1; dy <= 1; dy++)
+                {
+                    for (var dx = -1; dx <= 1; dx++)
+                    {
+                        var nx = gx + dx;
+                        var ny = gy + dy;
+                        if (nx < 0 || nx >= hotGrid || ny < 0 || ny >= hotGrid) continue;
+                        var nc = ny * hotGrid + nx;
+                        if (used[nc] || cellMismatchCount[nc] == 0) continue;
+                        var nMean = cellCount[nc] > 0 ? cellDiffSum[nc] / cellCount[nc] : 0.0;
+                        if (nMean < item.Mean * 0.65) continue;
+                        used[nc] = true;
+                        minGx = Math.Min(minGx, nx);
+                        maxGx = Math.Max(maxGx, nx);
+                        minGy = Math.Min(minGy, ny);
+                        maxGy = Math.Max(maxGy, ny);
+                        rRef += cellRefR[nc]; gRef += cellRefG[nc]; bRef += cellRefB[nc];
+                        rLive += cellLiveR[nc]; gLive += cellLiveG[nc]; bLive += cellLiveB[nc];
+                        mCount += cellMismatchCount[nc];
+                    }
+                }
+                var hx0 = left + (int)Math.Round(minGx * cropW / (double)hotGrid);
+                var hx1 = left + (int)Math.Round((maxGx + 1) * cropW / (double)hotGrid);
+                var hy0 = top + (int)Math.Round(minGy * cropH / (double)hotGrid);
+                var hy1 = top + (int)Math.Round((maxGy + 1) * cropH / (double)hotGrid);
+                var rr = (int)Math.Clamp(Math.Round(rRef / (double)mCount), 0, 255);
+                var rg = (int)Math.Clamp(Math.Round(gRef / (double)mCount), 0, 255);
+                var rb = (int)Math.Clamp(Math.Round(bRef / (double)mCount), 0, 255);
+                var lr = (int)Math.Clamp(Math.Round(rLive / (double)mCount), 0, 255);
+                var lg = (int)Math.Clamp(Math.Round(gLive / (double)mCount), 0, 255);
+                var lb = (int)Math.Clamp(Math.Round(bLive / (double)mCount), 0, 255);
+                hotspotList.Add(FormattableString.Invariant(
+                    $"x={hx0}..{hx1},y={hy0}..{hy1} (ref #{rr:X2}{rg:X2}{rb:X2} vs live #{lr:X2}{lg:X2}{lb:X2})"));
+            }
 
             using var surface = SKSurface.Create(new SKImageInfo(totalW, totalH, SKColorType.Rgba8888, SKAlphaType.Premul));
             var canvas = surface.Canvas;
@@ -801,8 +914,11 @@ internal static class ComputerUseMediaLoader
             }
 
             var (bytes, mime) = EncodeOverlaySnapshot(surface, liveScreenshotBytes, "image/png");
+            var hotspotText = hotspotList.Count > 0
+                ? $" | Top mismatch hotspots (exact screen px): {string.Join("; ", hotspotList)}"
+                : " | No major color/shape mismatch hotspots remaining!";
             var desc = FormattableString.Invariant(
-                $"3-panel visual QA comparison [REFERENCE | LIVE CANVAS | DIFF] x={left}..{right}, y={top}..{bottom} (ref {u0:0}%..{u1:0}%, {v0:0}%..{v1:0}%; mean color diff={meanDiff:F1}, bright magenta/orange in DIFF = biggest shape/color/shading mismatches)");
+                $"3-panel visual QA comparison [REFERENCE | LIVE CANVAS | DIFF] x={left}..{right}, y={top}..{bottom} (ref {u0:0}%..{u1:0}%, {v0:0}%..{v1:0}%; pixel match={matchPct:F1}%, mean color diff={meanDiff:F1}{hotspotText})");
             return (bytes, mime, desc);
         }
         catch
@@ -828,15 +944,30 @@ internal static class ComputerUseMediaLoader
             if (bmp is null || bmp.Width <= 0 || bmp.Height <= 0)
                 return null;
 
+            var effectiveBox = calibratedBox;
+            if (effectiveBox is { } calBox && calBox.X1 > calBox.X0 + 1 && calBox.Y1 > calBox.Y0 + 1)
+            {
+                // Safety net: if all requested points lie in 0..100 and at least one falls clearly outside the
+                // calibrated canvas pixel rectangle (e.g., percentage coordinates sent alongside calibration),
+                // interpret them in 0..100% reference space rather than clamping to the canvas border.
+                var allInPctRange = points.All(p => p.X is >= 0 and <= 100 && p.Y is >= 0 and <= 100);
+                var anyOutsideBox = points.Any(p => p.X < calBox.X0 - 1 || p.X > calBox.X1 + 1 || p.Y < calBox.Y0 - 1 || p.Y > calBox.Y1 + 1);
+                if (allInPctRange && anyOutsideBox)
+                    effectiveBox = null;
+            }
+
             var sb = new StringBuilder();
-            sb.Append("Sampled reference hex colors (5x5 average): ");
+            sb.Append("Sampled reference hex colors (3x3 median): ");
             var count = Math.Min(points.Count, 12);
+            var rs = new List<byte>(9);
+            var gs = new List<byte>(9);
+            var bs = new List<byte>(9);
             for (var i = 0; i < count; i++)
             {
                 var pt = points[i];
                 double u, v;
                 string coordLabel;
-                if (calibratedBox is { } box && box.X1 > box.X0 + 1 && box.Y1 > box.Y0 + 1)
+                if (effectiveBox is { } box && box.X1 > box.X0 + 1 && box.Y1 > box.Y0 + 1)
                 {
                     u = Math.Clamp((pt.X - box.X0) / (box.X1 - box.X0), 0.0, 1.0);
                     v = Math.Clamp((pt.Y - box.Y0) / (box.Y1 - box.Y0), 0.0, 1.0);
@@ -851,25 +982,30 @@ internal static class ComputerUseMediaLoader
 
                 var cx = Math.Clamp((int)Math.Round(u * (bmp.Width - 1)), 0, bmp.Width - 1);
                 var cy = Math.Clamp((int)Math.Round(v * (bmp.Height - 1)), 0, bmp.Height - 1);
-                long rSum = 0, gSum = 0, bSum = 0, n = 0;
-                for (var dy = -2; dy <= 2; dy++)
+                rs.Clear();
+                gs.Clear();
+                bs.Clear();
+                for (var dy = -1; dy <= 1; dy++)
                 {
                     var sy = cy + dy;
                     if (sy < 0 || sy >= bmp.Height) continue;
-                    for (var dx = -2; dx <= 2; dx++)
+                    for (var dx = -1; dx <= 1; dx++)
                     {
                         var sx = cx + dx;
                         if (sx < 0 || sx >= bmp.Width) continue;
                         var c = bmp.GetPixel(sx, sy);
-                        rSum += c.Red;
-                        gSum += c.Green;
-                        bSum += c.Blue;
-                        n++;
+                        rs.Add(c.Red);
+                        gs.Add(c.Green);
+                        bs.Add(c.Blue);
                     }
                 }
-                var r = (int)Math.Round(rSum / (double)Math.Max(1, n));
-                var g = (int)Math.Round(gSum / (double)Math.Max(1, n));
-                var b = (int)Math.Round(bSum / (double)Math.Max(1, n));
+                rs.Sort();
+                gs.Sort();
+                bs.Sort();
+                var mid = rs.Count / 2;
+                var r = rs.Count > 0 ? rs[mid] : 0;
+                var g = gs.Count > 0 ? gs[mid] : 0;
+                var b = bs.Count > 0 ? bs[mid] : 0;
                 if (i > 0) sb.Append(", ");
                 sb.Append(CultureInfo.InvariantCulture, $"{coordLabel}=#{r:X2}{g:X2}{b:X2}");
             }

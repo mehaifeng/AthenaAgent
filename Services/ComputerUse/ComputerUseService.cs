@@ -506,14 +506,29 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
         private const int WarnUnchangedFrames = 4;
         private const int AbortUnchangedFrames = 6;
         private const int MaxSecurityGateTurns = 2;
+        private const int WindowCycleHistorySize = 20;
+        private const int WarnWindowCycleRevisits = 3;
 
         private string? _lastNoOpTarget;
         private int _sameTargetNoOpCount;
         private DesktopFrameFingerprint? _anchorFingerprint;
         private int _unchangedFrames;
         private int _securityGateTurns;
+        private readonly Queue<string> _recentWindowStates = new();
+        private string? _lastRecordedWindowState;
 
         public void Reset()
+        {
+            _lastNoOpTarget = null;
+            _sameTargetNoOpCount = 0;
+            _anchorFingerprint = null;
+            _unchangedFrames = 0;
+            _securityGateTurns = 0;
+            _recentWindowStates.Clear();
+            _lastRecordedWindowState = null;
+        }
+
+        private void ResetSingleWindowState()
         {
             _lastNoOpTarget = null;
             _sameTargetNoOpCount = 0;
@@ -528,10 +543,35 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
             bool hasSecurityGate = false,
             string? securityGateSummary = null)
         {
-            if (result.StoppedForHuman || result.StoppedForWindowChange)
+            if (result.StoppedForHuman)
             {
                 Reset();
                 return new(false, false, null, "");
+            }
+
+            string? windowCycleWarning = null;
+            if (result.StoppedForWindowChange)
+            {
+                ResetSingleWindowState();
+                var winKey = result.FrontmostWindowKey ?? result.FinalFingerprint?.FrontmostWindowKey;
+                if (!string.IsNullOrWhiteSpace(winKey) && result.FinalFingerprint is { Sha256.Length: >= 8 } fp)
+                {
+                    var stateKey = $"{winKey}|{Convert.ToHexString(fp.Sha256.AsSpan(0, 8))}";
+                    if (!string.Equals(stateKey, _lastRecordedWindowState, StringComparison.Ordinal))
+                    {
+                        _lastRecordedWindowState = stateKey;
+                        _recentWindowStates.Enqueue(stateKey);
+                        while (_recentWindowStates.Count > WindowCycleHistorySize)
+                            _recentWindowStates.Dequeue();
+                        var visits = _recentWindowStates.Count(k => string.Equals(k, stateKey, StringComparison.Ordinal));
+                        if (visits >= WarnWindowCycleRevisits)
+                        {
+                            windowCycleWarning =
+                                $"[CYCLE WARNING] You have switched back to the exact same unchanged window state ({winKey}) {visits} times. Stop toggling back and forth — earlier window facts are retained in your archived history and notes. Consolidate your confirmed values in notes and finish the remaining actions.";
+                        }
+                    }
+                }
+                return new(false, false, windowCycleWarning, "");
             }
 
             if (hasSecurityGate)
@@ -549,7 +589,7 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
                 _securityGateTurns = 0;
             }
 
-            if (result.FinalFingerprint is { } after)
+            if (result.FinalFingerprint is { } after && result.InspectedRegions is not { Count: > 0 })
             {
                 var baseline = _anchorFingerprint ?? beforeFrame;
                 var diff = DesktopFrameAnalyzer.Compare(baseline, after);
@@ -950,6 +990,9 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
         private const int MaxConsecutiveNoOpTurns = 5;
         private const int MaxSameFingerprintTurns = 6;
         private const int MaxBlockingGateTurns = 3;
+        private const int CycleWindowSize = 24;
+        private const int WarnPageCycleRevisits = 3;
+        private const int AbortPageCycleRevisits = 7;
 
         private string? _lastNoOpTarget;
         private int _sameTargetNoOpCount;
@@ -959,6 +1002,8 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
         private DesktopFrameFingerprint? _lastVisualFingerprint;
         private int _sameFingerprintTurns;
         private int _blockingGateTurns;
+        private readonly Queue<string> _recentPageStates = new();
+        private string? _lastObservedUrl;
 
         public void Reset()
         {
@@ -970,6 +1015,46 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
             _lastVisualFingerprint = null;
             _sameFingerprintTurns = 0;
             _blockingGateTurns = 0;
+            _recentPageStates.Clear();
+            _lastObservedUrl = null;
+        }
+
+        private StagnationOutcome EvaluateCrossPageCycle(string? compactFingerprint)
+        {
+            var (cycleKey, pageUrl) = ExtractPageCycleKey(compactFingerprint);
+            if (string.IsNullOrEmpty(cycleKey) || string.IsNullOrEmpty(pageUrl))
+                return new(false, false, null, "");
+            if (string.Equals(pageUrl, _lastObservedUrl, StringComparison.Ordinal))
+                return new(false, false, null, "");
+
+            _lastObservedUrl = pageUrl;
+            _recentPageStates.Enqueue(cycleKey);
+            while (_recentPageStates.Count > CycleWindowSize)
+                _recentPageStates.Dequeue();
+
+            var revisits = _recentPageStates.Count(k => string.Equals(k, cycleKey, StringComparison.Ordinal));
+            if (revisits >= AbortPageCycleRevisits)
+            {
+                return new(true, false, null,
+                    $"Browser task stopped to prevent a cross-page revisit loop: returned to the exact same unchanged page ({pageUrl}) {revisits} times without making new progress.");
+            }
+            if (revisits >= WarnPageCycleRevisits)
+            {
+                return new(false, false,
+                    $"[CYCLE WARNING] You have revisited the exact same unchanged page ({pageUrl}) {revisits} times! STOP looping back to re-read pages you already inspected — compact page text and extracted data are preserved in your archived turns and notes. Consolidate all verified values into notes (or use tab(op=\"new\") to reference another page without losing unsaved form inputs) and complete the remaining steps now.",
+                    "");
+            }
+            return new(false, false, null, "");
+        }
+
+        private static (string? CycleKey, string? PageUrl) ExtractPageCycleKey(string? compactFingerprint)
+        {
+            if (string.IsNullOrWhiteSpace(compactFingerprint))
+                return (null, null);
+            var parts = compactFingerprint.Split('|');
+            if (parts.Length < 9 || string.IsNullOrWhiteSpace(parts[0]))
+                return (null, null);
+            return ($"{parts[0]}|{parts[7]}|{parts[8]}", parts[0]);
         }
 
         public StagnationOutcome Evaluate(BrowserBatchExecutionResult result, DesktopFrameFingerprint? currentVisualFingerprint = null)
@@ -1036,13 +1121,20 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
                 _sameFingerprintTurns = string.IsNullOrEmpty(result.FinalFingerprint) ? 0 : 1;
             }
 
+            var cycleOutcome = EvaluateCrossPageCycle(result.FinalFingerprint);
+            if (cycleOutcome.ShouldAbort)
+                return cycleOutcome;
+
             if (result.StoppedForNavigation)
             {
                 _lastNoOpTarget = null;
                 _sameTargetNoOpCount = 0;
                 _consecutiveNoOpTurns = 0;
                 _consecutiveNonInteractiveHits = 0;
-                return BuildGateWarningIfNeeded(result);
+                var gateAfterNav = BuildGateWarningIfNeeded(result);
+                if (!string.IsNullOrEmpty(gateAfterNav.Warning))
+                    return gateAfterNav;
+                return cycleOutcome;
             }
 
             // 3. Track ineffective actions & non-interactive clicks
@@ -1110,6 +1202,9 @@ public sealed class ComputerUseService(IConfigService config, ILogger logger, Em
                     $"[STAGNATION WARNING] The webpage state has not changed across {_sameFingerprintTurns} consecutive turns. Stop repeating passive extract/wait/clicks on an unchanging page — either interact with a different listed [eN] control, navigate to a better page, call browser_handoff if login/CAPTCHA blocks you, or call browser_finish now with what you have confirmed.",
                     "");
             }
+
+            if (!string.IsNullOrEmpty(cycleOutcome.Warning))
+                return cycleOutcome;
 
             return new(false, false, null, "");
         }

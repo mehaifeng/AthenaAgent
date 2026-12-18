@@ -279,6 +279,7 @@ internal sealed class NativeDesktopSession(
         string? lastClickTargetKey = null;
         var onlyPassiveActions = true;
         var intention = decision.Intention;
+        List<ComputerUseRegionCrop>? inspectedRegions = null;
 
         try
         {
@@ -670,6 +671,19 @@ internal sealed class NativeDesktopSession(
                         break;
                     }
 
+                    case "inspect_region":
+                    {
+                        if (!TryCreateRegionCrop(frame, step, out var crop, out var cropMsg))
+                            throw new InvalidOperationException(cropMsg);
+                        await onPhase(ComputerUsePhase.Extracting, step.Describe(), _cursor).ConfigureAwait(false);
+                        inspectedRegions ??= [];
+                        if (inspectedRegions.Count < 2)
+                            inspectedRegions.Add(crop!);
+                        executed++;
+                        logLines.Add($"Step {i + 1}: {cropMsg}");
+                        break;
+                    }
+
                     default:
                         throw new InvalidOperationException($"Unsupported desktop action '{step.Action}'.");
                 }
@@ -719,38 +733,45 @@ internal sealed class NativeDesktopSession(
         DesktopFrameFingerprint? finalFingerprint = null;
         string? finalWindowKey = frame.FrontmostWindowKey;
         ComputerUseFrame? nextFrame = null;
-        var hadVisualEffect = stoppedForWindowChange || !string.IsNullOrEmpty(clipboardData);
+        var hadVisualEffect = stoppedForWindowChange || !string.IsNullOrEmpty(clipboardData) || inspectedRegions is { Count: > 0 };
         string? noOpTargetKey = null;
 
         if (!stoppedForHuman && executed > 0)
         {
-            try
+            if (onlyPassiveActions && inspectedRegions is { Count: > 0 } && !stoppedForWindowChange)
             {
-                var afterFrame = await observeFresh(token).ConfigureAwait(false);
-                nextFrame = afterFrame;
-                finalFingerprint = afterFrame.VisualFingerprint;
-                finalWindowKey = afterFrame.FrontmostWindowKey;
-                var diff = DesktopFrameAnalyzer.Compare(frame.VisualFingerprint, finalFingerprint);
-                if (diff.VisuallyChanged)
-                {
-                    hadVisualEffect = true;
-                    if (diff.WindowChanged)
-                        logLines.Add($"Foreground window changed to: {finalWindowKey}");
-                }
-                else if (!onlyPassiveActions && !stoppedForWindowChange && string.IsNullOrEmpty(clipboardData))
-                {
-                    hadVisualEffect = false;
-                    noOpTargetKey = lastClickTargetKey;
-                    logLines.Add("NO VISUAL CHANGE detected after executing this batch.");
-                }
+                finalFingerprint = frame.VisualFingerprint;
             }
-            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            else
             {
-                logLines.Add($"Interrupted by user after executing {executed}/{steps.Count} step(s).");
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                Log.Debug(ex, "Post-batch desktop verification frame skipped");
+                try
+                {
+                    var afterFrame = await observeFresh(token).ConfigureAwait(false);
+                    nextFrame = afterFrame;
+                    finalFingerprint = afterFrame.VisualFingerprint;
+                    finalWindowKey = afterFrame.FrontmostWindowKey;
+                    var diff = DesktopFrameAnalyzer.Compare(frame.VisualFingerprint, finalFingerprint);
+                    if (diff.VisuallyChanged)
+                    {
+                        hadVisualEffect = true;
+                        if (diff.WindowChanged)
+                            logLines.Add($"Foreground window changed to: {finalWindowKey}");
+                    }
+                    else if (!onlyPassiveActions && !stoppedForWindowChange && string.IsNullOrEmpty(clipboardData))
+                    {
+                        hadVisualEffect = false;
+                        noOpTargetKey = lastClickTargetKey;
+                        logLines.Add("NO VISUAL CHANGE detected after executing this batch.");
+                    }
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    logLines.Add($"Interrupted by user after executing {executed}/{steps.Count} step(s).");
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Log.Debug(ex, "Post-batch desktop verification frame skipped");
+                }
             }
         }
 
@@ -766,7 +787,46 @@ internal sealed class NativeDesktopSession(
             NoOpTargetKey: noOpTargetKey,
             FinalFingerprint: finalFingerprint,
             FrontmostWindowKey: finalWindowKey,
-            NextFrame: nextFrame);
+            NextFrame: nextFrame,
+            InspectedRegions: inspectedRegions);
+    }
+
+    internal static bool TryCreateRegionCrop(
+        ComputerUseFrame frame,
+        DesktopStepAction step,
+        out ComputerUseRegionCrop? crop,
+        out string message)
+    {
+        crop = null;
+        if (step.X is not { } rx0 || step.Y is not { } ry0 || step.ToX is not { } rx1 || step.ToY is not { } ry1)
+        {
+            message = "inspect_region requires finite x, y, to_x, to_y screenshot coordinates.";
+            return false;
+        }
+        var minX = Math.Min(rx0, rx1);
+        var maxX = Math.Max(rx0, rx1);
+        var minY = Math.Min(ry0, ry1);
+        var maxY = Math.Max(ry0, ry1);
+        var rendered = ComputerUseMediaLoader.RenderMagnifiedRegion(
+            frame.Image, minX, minY, maxX, maxY, isPercentageBox: false, "desktop region");
+        if (rendered is null)
+        {
+            message = "inspect_region box was too small or outside screenshot bounds.";
+            return false;
+        }
+        crop = new ComputerUseRegionCrop(
+            rendered.Value.Description,
+            rendered.Value.Bytes,
+            rendered.Value.MimeType,
+            X0: minX,
+            Y0: minY,
+            X1: maxX,
+            Y1: maxY,
+            SourceFrameBytes: frame.Image,
+            RefBox: step.RefBox,
+            SamplePoints: step.SamplePoints);
+        message = $"Prepared magnified inspection: {rendered.Value.Description}.";
+        return true;
     }
 
     public Task EndAsync(CancellationToken token) => call("end_session", new { session = id }, token);

@@ -110,7 +110,8 @@ internal sealed record ComputerUseRegionCrop(
     double Y1 = 0,
     byte[]? SourceFrameBytes = null,
     IReadOnlyList<double>? RefBox = null,
-    IReadOnlyList<ComputerUsePoint>? SamplePoints = null);
+    IReadOnlyList<ComputerUsePoint>? SamplePoints = null,
+    bool SamplePointsArePercent = false);
 
 internal sealed record BrowserBatchExecutionResult(
     bool AllSucceeded,

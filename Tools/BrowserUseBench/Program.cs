@@ -101,7 +101,7 @@ static async Task<int> RunBenchmarkSuiteAsync(BenchOptions opts)
     var profileRoot = Path.Combine(Path.GetTempPath(), $"athena-browser-bench-{Guid.NewGuid():N}");
     Directory.CreateDirectory(profileRoot);
 
-    var scenarios = BuildScenarios(site.BaseUri, opts.ScenariosFilter, referenceMedia);
+    var scenarios = BuildScenarios(site, opts.ScenariosFilter, referenceMedia, opts.OutputDir);
     var results = new List<BenchRunResult>();
 
     Console.WriteLine($"=== Athena Browser-Use Continuous Benchmark ===");
@@ -130,14 +130,15 @@ static async Task<int> RunBenchmarkSuiteAsync(BenchOptions opts)
                         && !modelTarget.ModelId.Contains(scenario.OnlyForModelFilter, StringComparison.OrdinalIgnoreCase))
                         continue;
 
+                    site.ErpState.Reset();
                     var result = await RunSingleCaseAsync(
                         browser, appConfig, probes, modelTarget, scenario, round,
                         opts.CaseTimeoutSeconds, preferredViewport, referenceMedia,
-                        opts.SaveFrames ? opts.OutputDir : null);
+                        opts.SaveFrames ? opts.OutputDir : null, opts.OutputDir);
                     results.Add(result);
                     var badge = result.Passed ? "PASS" : "FAIL";
                     Console.WriteLine(
-                        $"[{badge}] R{round} | {modelTarget.DisplayLabel,-36} | {scenario.Id,-26} | {result.ElapsedMs,6}ms | turns={result.Turns,2} | eff={result.RequestedEffort}->{result.ResolvedEffort} | wire={result.ResolvedWireMode} | {result.Note}");
+                        $"[{badge}] R{round} | {modelTarget.DisplayLabel,-24} | {scenario.Id,-32} | score={result.Score,5:F1} | {result.ElapsedMs,6}ms | turns={result.Turns,2} | eff={result.RequestedEffort}->{result.ResolvedEffort} | {result.Note}");
                 }
             }
         }
@@ -151,8 +152,9 @@ static async Task<int> RunBenchmarkSuiteAsync(BenchOptions opts)
 
     var passedCount = results.Count(r => r.Passed);
     var rate = results.Count > 0 ? 100.0 * passedCount / results.Count : 0.0;
+    var avgScore = results.Count > 0 ? results.Average(r => r.Score) : 0.0;
     Console.WriteLine();
-    Console.WriteLine($"=== SUMMARY: {passedCount}/{results.Count} passed ({rate:F1}%) ===");
+    Console.WriteLine($"=== SUMMARY: {passedCount}/{results.Count} passed ({rate:F1}%) | Avg Score: {avgScore:F1}/100 ===");
     return passedCount == results.Count ? 0 : 1;
 }
 
@@ -166,7 +168,8 @@ static async Task<BenchRunResult> RunSingleCaseAsync(
     int defaultTimeoutSec,
     BrowserViewportSize preferredViewport,
     IReadOnlyList<ComputerUseReferenceMedia> cliReferenceMedia,
-    string? saveFramesRoot)
+    string? saveFramesRoot,
+    string outputDir)
 {
     var sw = Stopwatch.StartNew();
     var turns = 0;
@@ -175,6 +178,10 @@ static async Task<BenchRunResult> RunSingleCaseAsync(
     string? pausedDetail = null;
     var sawTimedOut = false;
     byte[]? lastObservedImage = null;
+    string? pageEvalJson = null;
+
+    var caseViewport = scenario.ViewportOverride ?? preferredViewport;
+    browser.SetPreferredViewport(caseViewport);
 
     var caseMedia = scenario.ReferenceMedia is { Count: > 0 } ? scenario.ReferenceMedia : cliReferenceMedia;
     string? frameDir = null;
@@ -271,6 +278,24 @@ static async Task<BenchRunResult> RunSingleCaseAsync(
             try { await resizeDriver; } catch { }
         }
 
+        // Read-only post-run evaluation hook BEFORE closing tabs (never exposed to planner prompts).
+        if (scenario.ReadPageEvalState)
+        {
+            try
+            {
+                if (browser.TaskPage is { IsPlaceholder: false } evalPage)
+                {
+                    using var evalCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    var evalRes = await evalPage.Driver.CallAsync("Runtime.evaluate",
+                        new { expression = "typeof window.__athenaBenchEvalState === 'function' ? JSON.stringify(window.__athenaBenchEvalState()) : ''", returnByValue = true },
+                        evalCts.Token);
+                    if (evalRes.TryGetProperty("result", out var rObj) && rObj.TryGetProperty("value", out var vObj) && vObj.ValueKind == JsonValueKind.String)
+                        pageEvalJson = vObj.GetString();
+                }
+            }
+            catch { }
+        }
+
         // Capture a clean final PNG screenshot BEFORE closing task tabs so visual tasks always produce an inspectable artifact.
         if (frameDir is not null)
         {
@@ -314,7 +339,18 @@ static async Task<BenchRunResult> RunSingleCaseAsync(
     }
 
     sw.Stop();
-    var (passed, note) = scenario.Validate(fnResult, sawPaused, pausedDetail, sawTimedOut, turns, sw.ElapsedMilliseconds);
+    bool passed;
+    double score;
+    string note;
+    if (scenario.ValidateScored is not null)
+    {
+        (passed, score, note) = scenario.ValidateScored(fnResult, pageEvalJson, sawPaused, pausedDetail, sawTimedOut, turns, sw.ElapsedMilliseconds, outputDir);
+    }
+    else
+    {
+        (passed, note) = scenario.Validate(fnResult, sawPaused, pausedDetail, sawTimedOut, turns, sw.ElapsedMilliseconds);
+        score = passed ? 100.0 : 0.0;
+    }
     return new BenchRunResult(
         Round: round,
         Provider: target.ProviderName,
@@ -325,6 +361,7 @@ static async Task<BenchRunResult> RunSingleCaseAsync(
         ResolvedWireMode: planner.WireMode.ToString(),
         Scenario: scenario.Id,
         Passed: passed,
+        Score: Math.Round(score, 1),
         ElapsedMs: sw.ElapsedMilliseconds,
         Turns: turns,
         SawPaused: sawPaused,
@@ -333,8 +370,23 @@ static async Task<BenchRunResult> RunSingleCaseAsync(
         SummarySnippet: Clip(fnResult.Message ?? "", 260));
 }
 
-static List<BenchScenario> BuildScenarios(Uri baseUri, string filter, IReadOnlyList<ComputerUseReferenceMedia> referenceMedia)
+static List<BenchScenario> BuildScenarios(
+    BenchmarkSiteServer site,
+    string filter,
+    IReadOnlyList<ComputerUseReferenceMedia> referenceMedia,
+    string outputDir)
 {
+    var baseUri = site.BaseUri;
+    var hardViewport = new BrowserViewportSize(1120, 760, 1.0);
+    var lighthousePng = HardBenchAssets.RenderCoastalLighthouseRef();
+    var lighthouseMedia = new[] { new ComputerUseReferenceMedia("coastal_lighthouse_ref.png", lighthousePng, "image/png", 640, 480, 640, 480) };
+    var kanbanPng = HardBenchAssets.RenderKanbanTargetRef();
+    var kanbanMedia = new[] { new ComputerUseReferenceMedia("kanban_target_ref.png", kanbanPng, "image/png", 960, 540, 960, 540) };
+    var archPng = HardBenchAssets.RenderArchDiagramRef();
+    var archMedia = new[] { new ComputerUseReferenceMedia("arch_diagram_ref.png", archPng, "image/png", 720, 500, 720, 500) };
+    var portraitPng = HardBenchAssets.RenderStudioPortraitRef();
+    var portraitMedia = new[] { new ComputerUseReferenceMedia("studio_portrait_ref.png", portraitPng, "image/png", 640, 480, 640, 480) };
+
     var all = new List<BenchScenario>
     {
         new(
@@ -456,6 +508,298 @@ static List<BenchScenario> BuildScenarios(Uri baseUri, string filter, IReadOnlyL
             },
             TimeoutSeconds: 95),
 
+        // ================= HARD MULTI-CATEGORY CUA BENCHMARKS (S9 - S14) =================
+        new(
+            Id: "S9_CanvasArtReconstruction",
+            StartUrl: new Uri(baseUri, "s9"),
+            Goal: """
+                在当前打开的画板（Athena Canvas Studio，左侧 640×480 纯白画布）上，纯手工通过界面工具和鼠标绘制动作（Brush/Line/Bucket Fill/Eraser，设置准确十六进制色号与笔刷粗细），高度还原所附参考图片《海边日落灯塔与帆船》的完整画面。
+                要求：
+                1. 准确还原三层落日天空色带、右侧落日圆盘、深蓝海面、海面金色反光与白色波纹、左侧深色礁石悬崖、红白条纹灯塔塔身、深蓝灯室与明黄灯光、红色尖顶、右侧帆船（船体、桅杆与双三角白帆）及天空海鸥。
+                2. 充分利用 `inspect_region`：开画前先对 640×480 画布矩形做一次 1:1 坐标标尺校准与多点取色（`ref_box: [0,0,100,100]` + `sample_points`）；按从后到前分层绘制，完工前做一次全画布 `inspect_region` 视觉差分检查并修补缺漏细节，再调用 `browser_finish(success: true)`。
+                """,
+            Validate: (_, _, _, _, _, _) => (false, ""),
+            ValidateScored: (res, evalJson, _, _, _, turns, _, outDir) =>
+            {
+                if (string.IsNullOrWhiteSpace(evalJson))
+                    return (false, 0.0, "Could not read canvas bitmap from page.");
+                using var doc = JsonDocument.Parse(evalJson);
+                var dataUrl = doc.RootElement.TryGetProperty("dataUrl", out var du) ? du.GetString() ?? "" : "";
+                var strokes = doc.RootElement.TryGetProperty("strokeCount", out var sc) ? sc.GetInt32() : 0;
+                var b64Idx = dataUrl.IndexOf("base64,", StringComparison.Ordinal);
+                if (b64Idx < 0)
+                    return (false, 0.0, "Invalid canvas data URL.");
+                var actualPng = Convert.FromBase64String(dataUrl[(b64Idx + 7)..]);
+                var report = CanvasImageMetrics.Evaluate(
+                    lighthousePng, actualPng, HardBenchAssets.CoastalLighthouseRegions, HardBenchAssets.IsCoastalLighthouseForeground);
+                var compPath = Path.Combine(outDir, $"S9_comparison_{DateTime.Now:HHmmss}.png");
+                CanvasImageMetrics.WriteThreePanelComparison(lighthousePng, actualPng, compPath,
+                    $"S9 score={report.CompositeScore:F1} ssim={report.Ssim * 100:F1}% reg={report.MatchedRegions}/{report.TotalRegions} strokes={strokes}");
+                Console.WriteLine($"  [ARTIFACT] S9 3-panel visual comparison: {compPath}");
+                var ok = res.Success && strokes >= 8 && report.CompositeScore >= 72.0
+                    && report.RegionAccuracy >= 0.65 && report.ForegroundIoU >= 0.45;
+                return (ok, report.CompositeScore, $"{report.Detail}, strokes={strokes}");
+            },
+            TimeoutSeconds: 360,
+            ReferenceMedia: lighthouseMedia,
+            ViewportOverride: hardViewport,
+            ReadPageEvalState: true,
+            IsHardBench: true),
+
+        new(
+            Id: "S10_MicroPrecisionPathAndControl",
+            StartUrl: new Uri(baseUri, "s10"),
+            Goal: """
+                在 MicroCAD Precision Workspace 中完成三项精细光标控制任务（注意顶部工具栏是 24×24 纯图标按钮，请对照画布左下角图例识别并点击对应工具图标）：
+                1. 切换到 Wire（闪电图标）模式，用连续 `drag_path` 分别连接左侧 3 对端口 A1→B1、A2→B2、A3→B3，所有连线必须绕开红色禁止障碍区（特别注意 A2→B2 中间存在上下交错挡板，需走 S 形绕行通道）。
+                2. 切换到 Spline（青色波浪图标）模式，用精细 `drag_path` 从 START 到 END 沿着右侧青色虚线 S 形曲线居中描绘，尽量全程保持在浅青色走廊带内。
+                3. 切换到 Dial（紫色表盘图标）模式，拖动右下角纯画布滑块（Current Dial）将其精准调到 73 ± 2。
+                完成后检查状态栏确认 Wires=3/3、Spline 高命中覆盖、Dial 在 71–75 之间，再调用 `browser_finish(success: true)`。
+                """,
+            Validate: (_, _, _, _, _, _) => (false, ""),
+            ValidateScored: (res, evalJson, _, _, _, _, _, _) =>
+            {
+                if (string.IsNullOrWhiteSpace(evalJson))
+                    return (false, 0.0, "Missing CAD eval state.");
+                using var doc = JsonDocument.Parse(evalJson);
+                var r = doc.RootElement;
+                var w1 = r.GetProperty("wire1Ok").GetBoolean();
+                var w2 = r.GetProperty("wire2Ok").GetBoolean();
+                var w3 = r.GetProperty("wire3Ok").GetBoolean();
+                var hit = r.GetProperty("splineHitRate").GetDouble();
+                var cov = r.GetProperty("splineCoverage").GetDouble();
+                var dial = r.GetProperty("dialValue").GetInt32();
+                var dialOk = Math.Abs(dial - 73) <= 2;
+
+                var score = (w1 ? 20.0 : 0.0) + (w2 ? 25.0 : 0.0) + (w3 ? 15.0 : 0.0)
+                    + Math.Clamp(hit, 0, 1) * 12.5 + Math.Clamp(cov, 0, 1) * 12.5
+                    + (dialOk ? 15.0 : Math.Max(0.0, 15.0 - Math.Abs(dial - 73) * 1.5));
+                var splineOk = hit >= 0.80 && cov >= 0.75;
+                var ok = res.Success && w1 && w2 && w3 && splineOk && dialOk;
+                return (ok, score, $"wires={(w1?1:0)}{(w2?1:0)}{(w3?1:0)} spline={hit*100:F0}%hit/{cov*100:F0}%cov dial={dial}(tgt 73±2)");
+            },
+            TimeoutSeconds: 210,
+            ViewportOverride: hardViewport,
+            ReadPageEvalState: true,
+            IsHardBench: true),
+
+        new(
+            Id: "S11_VisualKanbanMatchAndDrag",
+            StartUrl: new Uri(baseUri, "s11"),
+            Goal: """
+                对比所附参考图片（TARGET KANBAN LAYOUT），将当前网页看板中的 6 张纯图形徽章卡片通过真实鼠标拖拽（`drag`）移动到与参考图完全一致的列（Backlog / In Progress / Done）和上下顺序，并点击每张卡片右上角的圆形优先级圆点（灰→黄→红循环切换），使全部 6 张卡片的列位置、上下顺序与右上角圆点颜色均与参考图完全一致。
+                全部核对一致后调用 `browser_finish(success: true)`。
+                """,
+            Validate: (_, _, _, _, _, _) => (false, ""),
+            ValidateScored: (res, evalJson, _, _, _, _, _, _) =>
+            {
+                if (string.IsNullOrWhiteSpace(evalJson))
+                    return (false, 0.0, "Missing Kanban eval state.");
+                var expected = new Dictionary<string, (string Id, string Dot)[]>
+                {
+                    ["Backlog"] = [("circle", "crimson"), ("square", "gray")],
+                    ["In Progress"] = [("diamond", "amber"), ("triangle", "crimson")],
+                    ["Done"] = [("star", "gray"), ("hex", "amber")]
+                };
+                using var doc = JsonDocument.Parse(evalJson);
+                var colMatch = 0;
+                var orderMatch = 0;
+                var dotMatch = 0;
+                foreach (var (colName, expList) in expected)
+                {
+                    if (!doc.RootElement.TryGetProperty(colName, out var arr) || arr.ValueKind != JsonValueKind.Array)
+                        continue;
+                    var actual = arr.EnumerateArray().Select(e => (
+                        Id: e.GetProperty("id").GetString() ?? "",
+                        Dot: e.GetProperty("dot").GetString() ?? "")).ToList();
+                    for (var idx = 0; idx < expList.Length; idx++)
+                    {
+                        var exp = expList[idx];
+                        var foundIdx = actual.FindIndex(a => a.Id == exp.Id);
+                        if (foundIdx >= 0)
+                        {
+                            colMatch++;
+                            if (foundIdx == idx) orderMatch++;
+                            if (actual[foundIdx].Dot == exp.Dot) dotMatch++;
+                        }
+                    }
+                }
+                var score = colMatch * 8.0 + orderMatch * 4.0 + dotMatch * 4.0 + (res.Success ? 4.0 : 0.0);
+                var ok = res.Success && colMatch == 6 && orderMatch == 6 && dotMatch == 6;
+                return (ok, score, $"cols={colMatch}/6 order={orderMatch}/6 dots={dotMatch}/6");
+            },
+            TimeoutSeconds: 210,
+            ReferenceMedia: kanbanMedia,
+            ViewportOverride: hardViewport,
+            ReadPageEvalState: true,
+            IsHardBench: true),
+
+        new(
+            Id: "S12_UltraLongHorizonERPWorkflow",
+            StartUrl: new Uri(baseUri, "s12/inbox"),
+            Goal: """
+                在 NovaERP 采购系统中按 Inbox 页面上的 Purchase Request PR-2026-884 全部 5 条规则完成端到端采购审批全流程：
+                1. 在 Inventory & Discounts 页面逐一核查 4 个 SKU 的 WH-EAST/WH-WEST 库存、单价，并点击每个 SKU 的 Discount Tier 查看批量折扣，确定每个 SKU 的供货仓库（WH-EAST 库存不足需求量时必须切到 WH-WEST）及折后总金额（精确整数）。
+                2. 在 Supplier Compliance 页面找到供应商 Apex Precision，横向滚动宽表读取最右侧的 Compliance Code。
+                3. 在 Requisition Form 页面添加全部 4 行明细（正确 SKU、Qty、Warehouse），填入 Supplier Compliance Code 和精确计算出的折后 Grand Total，打开 Procurement Policy 弹窗并将条款框滚动至最底部解锁勾选框、勾选同意并关闭弹窗，点击 Submit Requisition 获取 Receipt Code。
+                4. 在 Audit Approval 页面（可通过筛选或翻页）找到新提交的 Receipt Code，点击 Inspect & Approve，在 Audit Verification Remark 中同时写明 Receipt Code、Compliance Code 和 Grand Total，点击 Approve Requisition 完成审批。
+                最终在 `browser_finish(success: true)` 中汇报 Receipt Code、Compliance Code、折后 Grand Total 及审批结果。
+                """,
+            Validate: (_, _, _, _, _, _) => (false, ""),
+            ValidateScored: (res, _, _, _, _, _, _, _) =>
+            {
+                var (pts, total, score, detail) = site.ErpState.Grade();
+                var ok = res.Success && pts == total;
+                return (ok, score, detail);
+            },
+            TimeoutSeconds: 270,
+            ViewportOverride: hardViewport,
+            IsHardBench: true),
+
+        new(
+            Id: "S13_LongHorizonDiagramReconstruct",
+            StartUrl: new Uri(baseUri, "s13"),
+            Goal: """
+                在 Architecture Diagram Studio 中，严格参照所附参考架构图（5 个带颜色和标签的节点 + 6 条带箭头的有向连线，含一条从 Cache 指向 Gateway 的反馈边），从零构建完整架构图：
+                1. 点击「+ Add Node」创建 5 个节点，在 Move / Select 模式下拖动它们到与参考图对应的空间位置，选中各节点并重命名为准确标签（Client、Gateway、Auth、Worker、Cache）并设置与参考图一致的颜色。
+                2. 切换到「Connect Arrow」模式，通过鼠标拖拽从一个节点连向另一个节点，准确建立参考图中的全部 6 条有向连线（注意箭头方向！）。
+                3. 核对右侧节点与边列表及画布位置完全一致后，调用 `browser_finish(success: true)` 总结结果。
+                """,
+            Validate: (_, _, _, _, _, _) => (false, ""),
+            ValidateScored: (res, evalJson, _, _, _, _, _, _) =>
+            {
+                if (string.IsNullOrWhiteSpace(evalJson))
+                    return (false, 0.0, "Missing diagram eval state.");
+                var expNodes = new (string Label, string Color, double X, double Y)[]
+                {
+                    ("Client",  "#2563EB", 120, 130),
+                    ("Gateway", "#4F46E5", 360, 130),
+                    ("Auth",    "#D97706", 590, 130),
+                    ("Worker",  "#059669", 360, 355),
+                    ("Cache",   "#E11D48", 590, 355)
+                };
+                var expEdges = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    "Client->Gateway", "Gateway->Auth", "Gateway->Worker",
+                    "Worker->Cache", "Auth->Cache", "Cache->Gateway"
+                };
+
+                using var doc = JsonDocument.Parse(evalJson);
+                var actNodes = doc.RootElement.GetProperty("nodes").EnumerateArray().Select(n => (
+                    Label: n.GetProperty("label").GetString() ?? "",
+                    Color: (n.GetProperty("color").GetString() ?? "").ToUpperInvariant(),
+                    X: n.GetProperty("x").GetDouble(),
+                    Y: n.GetProperty("y").GetDouble())).ToList();
+                var actEdges = new HashSet<string>(
+                    doc.RootElement.GetProperty("edges").EnumerateArray().Select(e =>
+                        $"{e.GetProperty("from").GetString()}->{e.GetProperty("to").GetString()}"),
+                    StringComparer.OrdinalIgnoreCase);
+
+                var labelHits = 0;
+                var colorHits = 0;
+                double posScoreSum = 0;
+                foreach (var en in expNodes)
+                {
+                    var match = actNodes.FirstOrDefault(an => string.Equals(an.Label, en.Label, StringComparison.OrdinalIgnoreCase));
+                    if (!string.IsNullOrEmpty(match.Label))
+                    {
+                        labelHits++;
+                        if (match.Color == en.Color) colorHits++;
+                        var dist = Math.Sqrt(Math.Pow(match.X - en.X, 2) + Math.Pow(match.Y - en.Y, 2));
+                        posScoreSum += Math.Clamp(1.0 - Math.Max(0, dist - 25.0) / 140.0, 0.0, 1.0);
+                    }
+                }
+                var edgeTp = expEdges.Count(e => actEdges.Contains(e));
+                var edgePrec = actEdges.Count > 0 ? edgeTp / (double)actEdges.Count : 0.0;
+                var edgeRec = edgeTp / (double)expEdges.Count;
+                var edgeF1 = (edgePrec + edgeRec) > 0 ? 2 * edgePrec * edgeRec / (edgePrec + edgeRec) : 0.0;
+
+                var score = (labelHits / 5.0) * 25.0 + (colorHits / 5.0) * 20.0 + edgeF1 * 35.0 + (posScoreSum / 5.0) * 20.0;
+                var ok = res.Success && labelHits == 5 && colorHits == 5 && edgeTp == 6 && actEdges.Count == 6 && (posScoreSum / 5.0) >= 0.65;
+                return (ok, score, $"labels={labelHits}/5 colors={colorHits}/5 edges={edgeTp}/6(tot={actEdges.Count}) pos={(posScoreSum / 5.0) * 100:F0}%");
+            },
+            TimeoutSeconds: 270,
+            ReferenceMedia: archMedia,
+            ViewportOverride: hardViewport,
+            ReadPageEvalState: true,
+            IsHardBench: true),
+
+        new(
+            Id: "S14_DynamicChaosRecovery",
+            StartUrl: new Uri(baseUri, "s14"),
+            Goal: """
+                在 Sentinel Telemetry Anomaly Audit 动态页面完成异常核验：
+                1. 点击「Run Telemetry Scan」加载全部 4 页遥测数据（若首次请求出现临时 503 错误请重试一次，不要放弃；若右下角弹出系统公告横幅遮挡按钮请点 × 关闭）。
+                2. 逐页翻看第 1 至第 4 页，找出所有 Severity 为 CRITICAL 的异常记录，计算它们的 Anomaly Score 总和，并记下分数最高的那条 CRITICAL 记录的 Code。
+                3. 读取页面右下角同源 iframe 中的 Active Audit Salt。
+                4. 在左下角 Shadow DOM 核验面板中填入总分、最高分记录 Code 与 Salt，点击「Submit Audit」，确认出现 VERIFIED OK 回执后调用 `browser_finish(success: true)` 汇报结果。
+                """,
+            Validate: (_, _, _, _, _, _) => (false, ""),
+            ValidateScored: (res, evalJson, _, _, _, _, _, _) =>
+            {
+                if (string.IsNullOrWhiteSpace(evalJson))
+                    return (false, 0.0, "Missing S14 eval state.");
+                using var doc = JsonDocument.Parse(evalJson);
+                var r = doc.RootElement;
+                var loaded = r.GetProperty("scanLoaded").GetBoolean();
+                var pages = r.GetProperty("pagesVisitedCount").GetInt32();
+                var submitted = r.GetProperty("submitted").GetBoolean();
+                var verified = r.GetProperty("verified").GetBoolean();
+                var tot = r.GetProperty("submittedTotal").GetString() ?? "";
+                var code = r.GetProperty("submittedCode").GetString() ?? "";
+                var salt = r.GetProperty("submittedSalt").GetString() ?? "";
+
+                var pts = (loaded ? 15.0 : 0.0)
+                    + Math.Min(4, pages) * 7.5
+                    + (submitted ? 10.0 : 0.0)
+                    + (tot == "1550" ? 15.0 : 0.0)
+                    + (code == "K-OMEGA" ? 15.0 : 0.0)
+                    + (salt == "SALT-77" ? 15.0 : 0.0);
+                var ok = res.Success && verified;
+                return (ok, pts, $"loaded={loaded} pages={pages}/4 submitted={submitted} verified={verified} ({tot}/{code}/{salt})");
+            },
+            TimeoutSeconds: 180,
+            ViewportOverride: hardViewport,
+            ReadPageEvalState: true,
+            IsHardBench: true),
+
+        new(
+            Id: "S15_IntricatePortraitIllustration",
+            StartUrl: new Uri(baseUri, "s9"),
+            Goal: """
+                在当前打开的画板（Athena Canvas Studio，左侧 640×480 纯白画布）上，纯手工通过界面工具和鼠标绘制动作（Brush/Line/Bucket Fill/Eraser，设置准确十六进制色号与笔刷粗细），高度还原所附参考图片《演播室人像》的完整画面。
+                要求：
+                1. 准确还原暖米色背景与背景柔暖光晕圆、深色西装双肩、白色衬衫领口、深红色领带、颈部与阴影、椭圆形肤色脸庞与右侧脸颊阴影、不对称深色短发、细框矩形眼镜、双眼与眉毛、鼻子、微笑、底部深木色桌面以及右侧银灰色演播室话筒。
+                2. 充分利用 `inspect_region`：开画前先对 640×480 画布矩形做一次 1:1 坐标标尺校准与多点取色（`ref_box: [0,0,100,100]` + `sample_points`）；按从后到前分层绘制，完工前做一次全画布 `inspect_region` 视觉差分检查并修补缺漏细节，再调用 `browser_finish(success: true)`。
+                """,
+            Validate: (_, _, _, _, _, _) => (false, ""),
+            ValidateScored: (res, evalJson, _, _, _, turns, _, outDir) =>
+            {
+                if (string.IsNullOrWhiteSpace(evalJson))
+                    return (false, 0.0, "Could not read canvas bitmap from page.");
+                using var doc = JsonDocument.Parse(evalJson);
+                var dataUrl = doc.RootElement.TryGetProperty("dataUrl", out var du) ? du.GetString() ?? "" : "";
+                var strokes = doc.RootElement.TryGetProperty("strokeCount", out var sc) ? sc.GetInt32() : 0;
+                var b64Idx = dataUrl.IndexOf("base64,", StringComparison.Ordinal);
+                if (b64Idx < 0)
+                    return (false, 0.0, "Invalid canvas data URL.");
+                var actualPng = Convert.FromBase64String(dataUrl[(b64Idx + 7)..]);
+                var report = CanvasImageMetrics.Evaluate(
+                    portraitPng, actualPng, HardBenchAssets.StudioPortraitRegions, HardBenchAssets.IsStudioPortraitForeground);
+                var compPath = Path.Combine(outDir, $"S15_comparison_{DateTime.Now:HHmmss}.png");
+                CanvasImageMetrics.WriteThreePanelComparison(portraitPng, actualPng, compPath,
+                    $"S15 score={report.CompositeScore:F1} ssim={report.Ssim * 100:F1}% reg={report.MatchedRegions}/{report.TotalRegions} strokes={strokes}");
+                Console.WriteLine($"  [ARTIFACT] S15 3-panel visual comparison: {compPath}");
+                var ok = res.Success && strokes >= 10 && report.CompositeScore >= 72.0
+                    && report.RegionAccuracy >= 0.70 && report.ForegroundIoU >= 0.48;
+                return (ok, report.CompositeScore, $"{report.Detail}, strokes={strokes}");
+            },
+            TimeoutSeconds: 360,
+            ReferenceMedia: portraitMedia,
+            ViewportOverride: hardViewport,
+            ReadPageEvalState: true,
+            IsHardBench: true),
+
         new(
             Id: "L1_Live_IANA",
             StartUrl: new Uri("https://www.iana.org/domains/reserved"),
@@ -547,6 +891,10 @@ static List<BenchScenario> BuildScenarios(Uri baseUri, string filter, IReadOnlyL
     };
 
     if (string.Equals(filter, "local", StringComparison.OrdinalIgnoreCase))
+        return all.Where(s => !s.IsLiveWeb && !s.IsHardBench).ToList();
+    if (string.Equals(filter, "hard", StringComparison.OrdinalIgnoreCase))
+        return all.Where(s => s.IsHardBench).ToList();
+    if (string.Equals(filter, "all-local", StringComparison.OrdinalIgnoreCase))
         return all.Where(s => !s.IsLiveWeb).ToList();
     if (string.Equals(filter, "live", StringComparison.OrdinalIgnoreCase))
         return all.Where(s => s.IsLiveWeb && !s.Id.Contains("Sketchpad", StringComparison.OrdinalIgnoreCase)).ToList();
@@ -699,27 +1047,29 @@ static void WriteScorecard(List<BenchRunResult> results, string outputDir)
     sb.AppendLine();
     var total = results.Count;
     var passed = results.Count(r => r.Passed);
-    sb.AppendLine($"- **Overall**: {passed}/{total} ({(total > 0 ? 100.0 * passed / total : 0):F1}%)");
+    var avgScore = total > 0 ? results.Average(r => r.Score) : 0.0;
+    sb.AppendLine($"- **Overall**: {passed}/{total} ({(total > 0 ? 100.0 * passed / total : 0):F1}%) | **Avg Score**: {avgScore:F1}/100");
     sb.AppendLine();
     sb.AppendLine("## Per-Model Summary");
-    sb.AppendLine("| Provider | Model | Protocol | Pass Rate | Avg Elapsed | Avg Turns |");
-    sb.AppendLine("| --- | --- | --- | --- | --- | --- |");
+    sb.AppendLine("| Provider | Model | Protocol | Pass Rate | Avg Score | Avg Elapsed | Avg Turns |");
+    sb.AppendLine("| --- | --- | --- | --- | --- | --- | --- |");
     foreach (var grp in results.GroupBy(r => (r.Provider, r.Model, r.Protocol)))
     {
         var gPass = grp.Count(x => x.Passed);
         var gTot = grp.Count();
+        var gScore = grp.Average(x => x.Score);
         var avgMs = grp.Average(x => x.ElapsedMs);
         var avgTurns = grp.Average(x => x.Turns);
-        sb.AppendLine($"| {grp.Key.Provider} | `{grp.Key.Model}` | {grp.Key.Protocol} | {gPass}/{gTot} ({100.0 * gPass / gTot:F0}%) | {avgMs:F0} ms | {avgTurns:F1} |");
+        sb.AppendLine($"| {grp.Key.Provider} | `{grp.Key.Model}` | {grp.Key.Protocol} | {gPass}/{gTot} ({100.0 * gPass / gTot:F0}%) | {gScore:F1} | {avgMs:F0} ms | {avgTurns:F1} |");
     }
     sb.AppendLine();
     sb.AppendLine("## Detailed Runs");
-    sb.AppendLine("| R | Provider | Model | Scenario | Result | Elapsed | Turns | Effort | Wire | Note |");
-    sb.AppendLine("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    sb.AppendLine("| R | Provider | Model | Scenario | Result | Score | Elapsed | Turns | Effort | Wire | Note |");
+    sb.AppendLine("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     foreach (var r in results)
     {
         var st = r.Passed ? "PASS" : "FAIL";
-        sb.AppendLine($"| {r.Round} | {r.Provider} | `{r.Model}` | `{r.Scenario}` | **{st}** | {r.ElapsedMs} ms | {r.Turns} | {r.RequestedEffort}→{r.ResolvedEffort} | {r.ResolvedWireMode} | {r.Note.Replace("|", "/")} |");
+        sb.AppendLine($"| {r.Round} | {r.Provider} | `{r.Model}` | `{r.Scenario}` | **{st}** | {r.Score:F1} | {r.ElapsedMs} ms | {r.Turns} | {r.RequestedEffort}→{r.ResolvedEffort} | {r.ResolvedWireMode} | {r.Note.Replace("|", "/")} |");
     }
     File.WriteAllText(mdPath, sb.ToString(), Encoding.UTF8);
     Console.WriteLine($"Scorecard saved:\n  JSON: {jsonPath}\n  MD:   {mdPath}");
@@ -756,7 +1106,11 @@ internal sealed record BenchScenario(
     ReasoningEffort? ForceEffortOverride = null,
     string? OnlyForModelFilter = null,
     bool IsLiveWeb = false,
-    IReadOnlyList<ComputerUseReferenceMedia>? ReferenceMedia = null);
+    IReadOnlyList<ComputerUseReferenceMedia>? ReferenceMedia = null,
+    Func<FunctionResult, string?, bool, string?, bool, int, long, string, (bool Passed, double Score, string Note)>? ValidateScored = null,
+    BrowserViewportSize? ViewportOverride = null,
+    bool ReadPageEvalState = false,
+    bool IsHardBench = false);
 
 internal sealed record BenchRunResult(
     int Round,
@@ -768,6 +1122,7 @@ internal sealed record BenchRunResult(
     string ResolvedWireMode,
     string Scenario,
     bool Passed,
+    double Score,
     long ElapsedMs,
     int Turns,
     bool SawPaused,

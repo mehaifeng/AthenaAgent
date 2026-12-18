@@ -290,6 +290,7 @@ internal sealed class PortalDesktopSession(string address) : IDesktopBatchSessio
         string? lastClickTargetKey = null;
         var onlyPassiveActions = true;
         var intention = decision.Intention;
+        List<ComputerUseRegionCrop>? inspectedRegions = null;
 
         try
         {
@@ -509,6 +510,19 @@ internal sealed class PortalDesktopSession(string address) : IDesktopBatchSessio
                         break;
                     }
 
+                    case "inspect_region":
+                    {
+                        if (!NativeDesktopSession.TryCreateRegionCrop(frame, step, out var crop, out var cropMsg))
+                            throw new InvalidOperationException(cropMsg);
+                        await onPhase(ComputerUsePhase.Extracting, step.Describe(), _cursor).ConfigureAwait(false);
+                        inspectedRegions ??= [];
+                        if (inspectedRegions.Count < 2)
+                            inspectedRegions.Add(crop!);
+                        executed++;
+                        logLines.Add($"Step {i + 1}: {cropMsg}");
+                        break;
+                    }
+
                     case "focus_window":
                     case "launch_app":
                     case "clipboard_read":
@@ -557,26 +571,33 @@ internal sealed class PortalDesktopSession(string address) : IDesktopBatchSessio
         string? noOpTargetKey = null;
         if (!stoppedForHuman && executed > 0)
         {
-            try
+            if (onlyPassiveActions && inspectedRegions is { Count: > 0 })
             {
-                var afterFrame = await observeFresh(token).ConfigureAwait(false);
-                nextFrame = afterFrame;
-                finalFingerprint = afterFrame.VisualFingerprint;
-                var diff = DesktopFrameAnalyzer.Compare(frame.VisualFingerprint, finalFingerprint);
-                if (!diff.VisuallyChanged && !onlyPassiveActions)
+                finalFingerprint = frame.VisualFingerprint;
+            }
+            else
+            {
+                try
                 {
-                    hadVisualEffect = false;
-                    noOpTargetKey = lastClickTargetKey;
-                    logLines.Add("NO VISUAL CHANGE detected after executing this batch.");
+                    var afterFrame = await observeFresh(token).ConfigureAwait(false);
+                    nextFrame = afterFrame;
+                    finalFingerprint = afterFrame.VisualFingerprint;
+                    var diff = DesktopFrameAnalyzer.Compare(frame.VisualFingerprint, finalFingerprint);
+                    if (!diff.VisuallyChanged && !onlyPassiveActions)
+                    {
+                        hadVisualEffect = false;
+                        noOpTargetKey = lastClickTargetKey;
+                        logLines.Add("NO VISUAL CHANGE detected after executing this batch.");
+                    }
                 }
-            }
-            catch (OperationCanceledException) when (token.IsCancellationRequested)
-            {
-                logLines.Add($"Interrupted by user after executing {executed}/{steps.Count} step(s).");
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                Log.Debug(ex, "Post-batch portal verification skipped");
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    logLines.Add($"Interrupted by user after executing {executed}/{steps.Count} step(s).");
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Log.Debug(ex, "Post-batch portal verification skipped");
+                }
             }
         }
 
@@ -591,7 +612,8 @@ internal sealed class PortalDesktopSession(string address) : IDesktopBatchSessio
             NoOpTargetKey: noOpTargetKey,
             FinalFingerprint: finalFingerprint,
             FrontmostWindowKey: "wayland-desktop",
-            NextFrame: nextFrame);
+            NextFrame: nextFrame,
+            InspectedRegions: inspectedRegions);
     }
 
     private static (double X, double Y) ValidatePoint(ComputerUseFrame frame, double? x, double? y)

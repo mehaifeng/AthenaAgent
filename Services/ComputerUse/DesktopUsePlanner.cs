@@ -27,8 +27,8 @@ internal enum DesktopPlannerWireMode
 internal sealed class DesktopUsePlanner
 {
     internal const int MaxBatchSteps = 32;
-    private const int DefaultImageClearThreshold = 6;
-    private const int DefaultImageClearBatch = 4;
+    private const int DefaultImageClearThreshold = 8;
+    private const int DefaultImageClearBatch = 2;
 
     private static readonly BinaryData DesktopActToolParameters = BinaryData.FromString("""
         {
@@ -52,14 +52,33 @@ internal sealed class DesktopUsePlanner
                 "properties": {
                   "action": {
                     "type": "string",
-                    "enum": ["click", "hover", "drag", "drag_path", "type_text", "press_key", "scroll", "focus_window", "launch_app", "wait", "clipboard_read"]
+                    "enum": ["click", "hover", "drag", "drag_path", "type_text", "press_key", "scroll", "focus_window", "launch_app", "wait", "clipboard_read", "inspect_region"]
                   },
                   "ref": { "type": "string", "description": "Optional accessibility control ref from latest observation, e.g. 'e4'." },
                   "element": { "type": "integer", "description": "Optional 1-based numeric accessibility element index." },
-                  "x": { "type": "number", "description": "Screenshot X pixel coordinate." },
-                  "y": { "type": "number", "description": "Screenshot Y pixel coordinate." },
-                  "to_x": { "type": "number", "description": "Target screenshot X pixel for drag." },
-                  "to_y": { "type": "number", "description": "Target screenshot Y pixel for drag." },
+                  "x": { "type": "number", "description": "Screenshot X pixel coordinate (or left edge for inspect_region)." },
+                  "y": { "type": "number", "description": "Screenshot Y pixel coordinate (or top edge for inspect_region)." },
+                  "to_x": { "type": "number", "description": "Target screenshot X pixel for drag (or right edge for inspect_region)." },
+                  "to_y": { "type": "number", "description": "Target screenshot Y pixel for drag (or bottom edge for inspect_region)." },
+                  "ref_box": {
+                    "type": "array",
+                    "minItems": 4,
+                    "maxItems": 4,
+                    "description": "Optional for inspect_region when a reference image is attached: [u0, v0, u1, v1] in 0-100% of Reference 1 to show a 3-panel [REFERENCE | LIVE | DIFF] comparison. Pass [0,0,100,100] once on your target canvas rectangle to calibrate Reference 1's grid 1:1 to exact screen pixels.",
+                    "items": { "type": "number" }
+                  },
+                  "sample_points": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 12,
+                    "description": "Optional read-only eyedropper for inspect_region: up to 12 [x, y] points (in calibrated screen pixels once calibrated, or 0-100% of Reference 1 before calibration) to return exact #RRGGBB hex colors from Reference 1.",
+                    "items": {
+                      "type": "array",
+                      "minItems": 2,
+                      "maxItems": 2,
+                      "items": { "type": "number" }
+                    }
+                  },
                   "points": {
                     "type": "array",
                     "minItems": 2,
@@ -126,7 +145,7 @@ internal sealed class DesktopUsePlanner
     [
         ChatTool.CreateFunctionTool(
             "desktop_act",
-            "Execute 1 to 32 sequential desktop or window actions (click, hover, drag, drag_path, type_text, press_key, scroll, focus_window, launch_app, wait, clipboard_read).",
+            "Execute 1 to 32 sequential desktop or window actions (click, hover, drag, drag_path, type_text, press_key, scroll, focus_window, launch_app, wait, clipboard_read, inspect_region).",
             DesktopActToolParameters,
             functionSchemaIsStrict: false),
         ChatTool.CreateFunctionTool(
@@ -157,7 +176,7 @@ internal sealed class DesktopUsePlanner
                   "items": {
                     "type": "object",
                     "properties": {
-                      "action": { "type": "string", "enum": ["click", "hover", "drag", "drag_path", "type_text", "press_key", "scroll", "focus_window", "launch_app", "wait", "clipboard_read"] },
+                      "action": { "type": "string", "enum": ["click", "hover", "drag", "drag_path", "type_text", "press_key", "scroll", "focus_window", "launch_app", "wait", "clipboard_read", "inspect_region"] },
                       "ref": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
                       "x": { "anyOf": [{ "type": "number" }, { "type": "null" }] },
                       "y": { "anyOf": [{ "type": "number" }, { "type": "null" }] },
@@ -219,7 +238,13 @@ internal sealed class DesktopUsePlanner
     private readonly int _imageClearThreshold;
     private readonly int _imageClearBatch;
     private readonly IReadOnlyList<ComputerUseReferenceMedia> _referenceMedia;
-    private readonly IReadOnlyList<ComputerUseReferenceMedia> _griddedReferenceMedia;
+    private readonly ComputerUseReferenceMedia[] _griddedReferenceMedia;
+    private (double X0, double Y0, double X1, double Y1)? _calibratedCanvasBox;
+    private readonly List<string> _savedEyedropperSamples = [];
+    private int _consecutiveInspectOnlyTurns;
+    private bool _visualAuditFreshAfterLastMutation;
+    private bool _enforcedPreFinishAudit;
+    private IReadOnlyList<ComputerUseRegionCrop>? _pendingRegionCrops;
     private readonly List<TurnRecord> _turns = [];
     private readonly Dictionary<string, string> _notes = new(StringComparer.Ordinal);
     private readonly System.Diagnostics.Stopwatch _taskElapsed = System.Diagnostics.Stopwatch.StartNew();
@@ -285,11 +310,14 @@ internal sealed class DesktopUsePlanner
     {
         PruneImagesIfNeeded();
 
-        var observationText = BuildObservationText(frame, previousResult, step);
-        var (obsImageBytes, obsMimeType) = _referenceMedia.Count > 0 && frame.Image.Length > 0
+        var overlayPixelRuler = (_referenceMedia.Count > 0 || frame.Elements.Count <= 3) && frame.Image.Length > 0;
+        var observationText = BuildObservationText(frame, previousResult, step, overlayPixelRuler);
+        var (obsImageBytes, obsMimeType) = overlayPixelRuler
             ? ComputerUseMediaLoader.RenderViewportPixelRuler(frame.Image, frame.MimeType)
             : (frame.Image, frame.MimeType);
-        var currentTurn = new TurnRecord(step, observationText, obsImageBytes, obsMimeType);
+        var transientCrops = _pendingRegionCrops;
+        _pendingRegionCrops = null;
+        var currentTurn = new TurnRecord(step, observationText, obsImageBytes, obsMimeType, transientCrops);
         var client = _chat is null ? ResponsesCallHelpers.CreateResponsesClient(_model, _timeout, _transport) : null;
         var maxCallTimeoutSeconds = _model.Effort is ReasoningEffort.High or ReasoningEffort.XHigh or ReasoningEffort.Max ? 180 : 120;
         var perCallTimeout = TimeSpan.FromSeconds(Math.Clamp(_timeout > 0 ? _timeout : 90, 45, maxCallTimeoutSeconds));
@@ -303,11 +331,13 @@ internal sealed class DesktopUsePlanner
         {
             token.ThrowIfCancellationRequested();
             var retry = attempt != 0;
-            var model = retry && _deepSeekResponses
+            var model = retry && _deepSeekResponses && attempt >= 2
                 ? _model with { Effort = ReasoningEffort.None }
-                : retry && _model.Effort is ReasoningEffort.High or ReasoningEffort.XHigh or ReasoningEffort.Max or ReasoningEffort.Medium
-                    ? _model with { Effort = ReasoningEffort.Low }
-                    : _model;
+                : retry && _model.Effort is ReasoningEffort.High or ReasoningEffort.XHigh or ReasoningEffort.Max
+                    ? _model with { Effort = ReasoningEffort.Medium }
+                    : retry && _model.Effort == ReasoningEffort.Medium
+                        ? _model with { Effort = ReasoningEffort.Low }
+                        : _model;
             var maxOutput = ComputerUsePlanner.ResolveOutputTokens(model, retry);
             var basePrompt = BuildSystemPrompt(_wireMode == DesktopPlannerWireMode.FunctionCalling);
             var retrySuffix = retry
@@ -369,12 +399,14 @@ internal sealed class DesktopUsePlanner
                         var call = reply.ToolCalls[0];
                         rawReply = $"{call.FunctionName}({call.FunctionArguments})";
                         var decision = ParseToolDecision(call.FunctionName, call.FunctionArguments.ToString());
+                        ValidateInspectAndAuditBudget(decision, attempt);
                         CommitTurn(currentTurn, call.Id, call.FunctionName, call.FunctionArguments.ToString(), null, decision, frame);
                         return decision;
                     }
 
                     rawReply = string.Concat(reply.Content.Select(part => part.Text));
                     var parsed = ParseDecisionFromText(rawReply);
+                    ValidateInspectAndAuditBudget(parsed, attempt);
                     CommitTurn(currentTurn, null, null, null, rawReply, parsed, frame);
                     return parsed;
                 }
@@ -449,12 +481,14 @@ internal sealed class DesktopUsePlanner
                         var callId = string.IsNullOrWhiteSpace(call.Id) ? $"desktop_call_{Interlocked.Increment(ref _callSequence)}" : call.Id;
                         rawReply = $"{call.FunctionName}({call.Arguments})";
                         var decision = ParseToolDecision(call.FunctionName, call.Arguments);
+                        ValidateInspectAndAuditBudget(decision, attempt);
                         CommitTurn(currentTurn, callId, call.FunctionName, call.Arguments, null, decision, frame);
                         return decision;
                     }
 
                     rawReply = ReadResponseText(response);
                     var parsed = ParseDecisionFromText(rawReply);
+                    ValidateInspectAndAuditBudget(parsed, attempt);
                     CommitTurn(currentTurn, null, null, null, rawReply, parsed, frame);
                     return parsed;
                 }
@@ -513,6 +547,110 @@ internal sealed class DesktopUsePlanner
         last.ToolOutputText = sb.ToString().TrimEnd();
         last.StepCount = decision.Steps.Count;
         last.Intention = decision.Intention;
+        last.TransientRegionCrops = null;
+
+        var hasMutationStep = decision.Steps.Any(s => s.Action is not "inspect_region" and not "wait" and not "clipboard_read");
+        if (hasMutationStep)
+            _visualAuditFreshAfterLastMutation = false;
+
+        if (result.InspectedRegions is { Count: > 0 })
+        {
+            var inspectOnly = decision.Steps.All(s => s.Action == "inspect_region");
+            _consecutiveInspectOnlyTurns = inspectOnly ? _consecutiveInspectOnlyTurns + 1 : 0;
+
+            if (!hasMutationStep && _calibratedCanvasBox is { } existingCb)
+            {
+                var cbArea = Math.Max(1.0, (existingCb.X1 - existingCb.X0) * (existingCb.Y1 - existingCb.Y0));
+                if (result.InspectedRegions.Any(c => (c.X1 - c.X0) * (c.Y1 - c.Y0) >= cbArea * 0.65))
+                    _visualAuditFreshAfterLastMutation = true;
+            }
+
+            var calibratedBeforeTurn = _calibratedCanvasBox;
+            var updatedCrops = new List<ComputerUseRegionCrop>(result.InspectedRegions.Count);
+            if (_referenceMedia.Count > 0)
+            {
+                var sampledThisTurn = new List<string>();
+                foreach (var crop in result.InspectedRegions)
+                {
+                    var isFirstCalibration = calibratedBeforeTurn is null;
+                    if (crop.RefBox is { Count: 4 } rb
+                        && Math.Min(rb[0], rb[2]) <= 2 && Math.Min(rb[1], rb[3]) <= 2
+                        && Math.Max(rb[0], rb[2]) >= 98 && Math.Max(rb[1], rb[3]) >= 98
+                        && crop.X1 - crop.X0 >= 160 && crop.Y1 - crop.Y0 >= 120)
+                    {
+                        _calibratedCanvasBox = (crop.X0, crop.Y0, crop.X1, crop.Y1);
+                        var (mappedBytes, mappedMime) = ComputerUseMediaLoader.RenderReferencePixelMappedGrid(
+                            _referenceMedia[0].ImageBytes, _referenceMedia[0].MimeType,
+                            crop.X0, crop.Y0, crop.X1, crop.Y1);
+                        _griddedReferenceMedia[0] = _referenceMedia[0] with { ImageBytes = mappedBytes, MimeType = mappedMime };
+                    }
+
+                    var usePercentForSamples = isFirstCalibration
+                        && crop.SamplePoints is { Count: > 0 } spCheck
+                        && spCheck.All(p => p.X is >= 0 and <= 100 && p.Y is >= 0 and <= 100);
+                    updatedCrops.Add(usePercentForSamples ? crop with { SamplePointsArePercent = true } : crop);
+
+                    if (crop.SamplePoints is { Count: > 0 } sp)
+                    {
+                        var hexReport = ComputerUseMediaLoader.SampleReferenceColors(
+                            _referenceMedia[0].ImageBytes, sp, usePercentForSamples ? null : _calibratedCanvasBox);
+                        if (!string.IsNullOrWhiteSpace(hexReport))
+                        {
+                            sampledThisTurn.Add(hexReport);
+                            var colonIdx = hexReport.IndexOf(": ", StringComparison.Ordinal);
+                            var pairsText = colonIdx >= 0 ? hexReport[(colonIdx + 2)..] : hexReport;
+                            foreach (var token in pairsText.Split(", ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                            {
+                                if (!_savedEyedropperSamples.Any(s => string.Equals(s, token, StringComparison.Ordinal)))
+                                {
+                                    _savedEyedropperSamples.Add(token);
+                                    if (_savedEyedropperSamples.Count > 36)
+                                        _savedEyedropperSamples.RemoveAt(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if (sampledThisTurn.Count > 0)
+                    last.ToolOutputText = $"{last.ToolOutputText}\n[Eyedropper] {string.Join(" | ", sampledThisTurn)}";
+                _pendingRegionCrops = updatedCrops;
+            }
+            else
+            {
+                _pendingRegionCrops = result.InspectedRegions;
+            }
+        }
+        else
+        {
+            _consecutiveInspectOnlyTurns = 0;
+        }
+    }
+
+    private void ValidateInspectAndAuditBudget(DesktopPlanDecision decision, int attempt)
+    {
+        if (attempt >= _actionRetryCount)
+            return;
+        if (_consecutiveInspectOnlyTurns >= 2
+            && decision.Kind == DesktopDecisionKind.Act
+            && decision.Steps.Count > 0
+            && decision.Steps.All(s => s.Action == "inspect_region"))
+        {
+            throw new DesktopDecisionFormatException(
+                $"You already ran read-only inspect_region for {_consecutiveInspectOnlyTurns} consecutive turns without modifying the desktop. Do NOT call inspect_region again right now — execute your next drawing/interaction batch or call desktop_finish.");
+        }
+        if (decision.Kind == DesktopDecisionKind.Finish
+            && decision.Success
+            && _referenceMedia.Count > 0
+            && _calibratedCanvasBox is { } cb
+            && !_visualAuditFreshAfterLastMutation
+            && !_enforcedPreFinishAudit
+            && (_taskTimeLimit is not { } limit || limit <= TimeSpan.Zero || (limit - _taskElapsed.Elapsed) >= TimeSpan.FromSeconds(30)))
+        {
+            _enforcedPreFinishAudit = true;
+            throw new DesktopDecisionFormatException(
+                FormattableString.Invariant(
+                    $"Before finishing with success=true on a visual reference task, run ONE full-canvas inspect_region(x:{cb.X0:0}, y:{cb.Y0:0}, to_x:{cb.X1:0}, to_y:{cb.Y1:0}) to verify the 3-panel visual diff and mismatch hotspots. Fix any major missing or shifted elements first, then call desktop_finish."));
+        }
     }
 
     private string BuildSystemPrompt(bool toolMode)
@@ -544,7 +682,7 @@ internal sealed class DesktopUsePlanner
                 - Batch 1 to 32 safe consecutive steps on the SAME window into one `desktop_act` call (for example: form fields, or multiple consecutive drawing strokes of the same tool/color/width).
                 - `type_text` supports Unicode/Chinese text directly (Athena safely uses clipboard paste + restore when needed) and supports `clear: true` (select-all + replace) and `press_enter: true`. Always include `ref` or `x, y` inside the field unless the caret is clearly already focused in it.
                 - Use `drag(x, y, to_x, to_y, duration_ms)` for sliders, drag-and-drop cards, straight strokes, or swipes: pass `duration_ms` around `120-180` for quick flicks/swipes, or `420-900` for slow sliders/drags. Use `drag_path(points: [[x0, y0], [x1, y1], ...])` for multi-point curves or freehand drawing paths. Avoid starting a drag on the outermost 4-6 pixels of a window border unless you intentionally want to resize that window (macOS treats outer window borders as resize handles).
-                - When reference image(s) are attached by the user, they remain permanently pinned in Turn 1 across the entire session: use them directly for visual comparison and fine-grained GUI work; never open a terminal or write scripts to bypass real GUI interaction when asked to draw or operate visually.
+                - When reference image(s) are attached by the user, they are placed RIGHT NEXT TO the latest observation screenshot: use `inspect_region(x, y, to_x, to_y, ref_box: [0,0,100,100], sample_points: [...])` ONCE right at the start on your unobstructed target canvas rectangle to calibrate Reference 1's grid 1:1 to exact screen pixels and sample exact `#RRGGBB` hex colors (permanently saved in your observation header), and call `inspect_region` ONCE before finishing to check the 3-panel `[REFERENCE | LIVE | DIFF]` comparison & mismatch hotspots. Never chain multiple `inspect_region` calls in a row without acting, and never open a terminal or write scripts to bypass real GUI interaction when asked to draw or operate visually.
                 - Use `scroll(x, y, direction, amount)` with `x, y` inside the scrollable list, pane, or mirrored mobile window (prefer `scroll` over mouse-drag for vertical/horizontal scrolling or flipping mirrored Home Screen pages). On macOS iPhone Mirroring, `Cmd+1` returns to Home Screen, `Cmd+2` opens App Switcher, and `Cmd+3` opens Spotlight (mouse bottom-edge swipe-up is not supported by Apple's iPhone Mirroring window).
                 - Use `clipboard_read` after copying (`Cmd+C`/`Ctrl+C`) to inspect exact copied text without misreading tiny screenshots.
                 - Keep `intention` concise (under 24 characters in the user's language) because it is shown live on the virtual cursor pill.
@@ -554,7 +692,7 @@ internal sealed class DesktopUsePlanner
                 - If a previous step reported `NO VISUAL CHANGE` or `[STAGNATION WARNING]`, NEVER click the exact same target/coordinates again — inspect focus, try a different control, use `focus_window`, or call `desktop_finish(success=false)` if blocked.
                 - Call `desktop_handoff` IMMEDIATELY whenever a password prompt, Keychain/Touch ID/UAC elevation, 2FA/login screen, payment, or sensitive confirmation appears. Never ask the user to paste passwords in chat, and never attempt to bypass OS security prompts.
                 - Call `desktop_finish(success: true, summary: "...")` ONLY after the latest screenshot visually confirms the requested result.
-                """;
+                """ + (_referenceMedia.Count > 0 ? BrowserUsePlanner.VisualReferencePrecisionRules : "");
         }
 
         return $"""
@@ -608,7 +746,7 @@ internal sealed class DesktopUsePlanner
         }
     }
 
-    internal static void AppendNote(Dictionary<string, string> store, string key, int observationNumber, string note, int maxCharsPerKey = 2400)
+    internal static void AppendNote(Dictionary<string, string> store, string key, int observationNumber, string note, int maxCharsPerKey = 3600)
     {
         var cleaned = note.Trim();
         if (cleaned.Length == 0) return;
@@ -679,8 +817,13 @@ internal sealed class DesktopUsePlanner
                     note = "Coordinate payload archived to save context; rely on latest screenshot and notes."
                 })
                 : past.AssistantArgsJson;
+            var toolOutLimit = past.ToolOutputText is not null
+                && (past.ToolOutputText.Contains("Clipboard content:", StringComparison.Ordinal)
+                    || past.ToolOutputText.Contains("[Eyedropper]", StringComparison.Ordinal))
+                ? 2800
+                : 320;
             var compactedOut = past.ImageCleared && past.ToolOutputText is { Length: > 320 }
-                ? Clip(past.ToolOutputText, 300) + " [archived]"
+                ? (past.ToolOutputText.Length <= toolOutLimit ? past.ToolOutputText : Clip(past.ToolOutputText, toolOutLimit) + " [archived]")
                 : past.ToolOutputText;
 
             if (toolMode && past.AssistantCallId is not null && past.AssistantToolName is not null)
@@ -710,8 +853,9 @@ internal sealed class DesktopUsePlanner
     private UserChatMessage BuildObservationUserMessage(TurnRecord turn, bool isCurrentTurn, string? extraNote = null)
     {
         var text = string.IsNullOrEmpty(extraNote) ? turn.ObservationText : $"{turn.ObservationText}\n{extraNote}";
-        var attachReferenceHere = isCurrentTurn && _griddedReferenceMedia.Count > 0;
-        if (!attachReferenceHere)
+        var attachReferenceHere = isCurrentTurn && _griddedReferenceMedia.Length > 0;
+        var crops = isCurrentTurn ? turn.TransientRegionCrops : null;
+        if (!attachReferenceHere && crops is not { Count: > 0 })
         {
             if (turn.ImageCleared)
             {
@@ -725,8 +869,70 @@ internal sealed class DesktopUsePlanner
                 ChatMessageContentPart.CreateImagePart(BinaryData.FromBytes(turn.ImageBytes), turn.MimeType, ChatImageDetailLevel.High));
         }
 
-        var parts = new List<ChatMessageContentPart>(_griddedReferenceMedia.Count + 3);
-        ComputerUseMediaLoader.AppendReferenceMediaParts(parts, _griddedReferenceMedia, includeCoordinateGrid: false);
+        var parts = new List<ChatMessageContentPart>(_griddedReferenceMedia.Length + 6);
+        if (attachReferenceHere)
+        {
+            var customCaption = _calibratedCanvasBox is { } cb
+                ? FormattableString.Invariant(
+                    $"CALIBRATED 1:1 COORDINATE GRID ACTIVE: Reference 1's grid lines show EXACT target screen pixels for rectangle x={cb.X0:0}..{cb.X1:0}, y={cb.Y0:0}..{cb.Y1:0} — identical to the red pixel ruler on the live screenshot! Read (x, y) coordinates straight off the reference image without mental math (and sample_points also take exact screen [x, y] pixels).")
+                : null;
+            ComputerUseMediaLoader.AppendReferenceMediaParts(
+                parts, _griddedReferenceMedia, includeCoordinateGrid: false, customGridCaption: customCaption);
+        }
+
+        if (crops is { Count: > 0 })
+        {
+            foreach (var crop in crops)
+            {
+                if (crop.SamplePoints is { Count: > 0 } sp && _referenceMedia.Count > 0)
+                {
+                    var hexReport = ComputerUseMediaLoader.SampleReferenceColors(
+                        _referenceMedia[0].ImageBytes, sp, crop.SamplePointsArePercent ? null : _calibratedCanvasBox);
+                    if (!string.IsNullOrWhiteSpace(hexReport))
+                        parts.Add(ChatMessageContentPart.CreateTextPart($"[Eyedropper] {hexReport}"));
+                }
+
+                IReadOnlyList<double>? effectiveRefBox = crop.RefBox;
+                if (effectiveRefBox is null && _calibratedCanvasBox is { } cb && cb.X1 > cb.X0 + 1 && cb.Y1 > cb.Y0 + 1)
+                {
+                    var u0 = Math.Clamp((crop.X0 - cb.X0) / (cb.X1 - cb.X0) * 100.0, 0.0, 99.0);
+                    var v0 = Math.Clamp((crop.Y0 - cb.Y0) / (cb.Y1 - cb.Y0) * 100.0, 0.0, 99.0);
+                    var u1 = Math.Clamp((crop.X1 - cb.X0) / (cb.X1 - cb.X0) * 100.0, u0 + 1.0, 100.0);
+                    var v1 = Math.Clamp((crop.Y1 - cb.Y0) / (cb.Y1 - cb.Y0) * 100.0, v0 + 1.0, 100.0);
+                    effectiveRefBox = [u0, v0, u1, v1];
+                }
+
+                if (effectiveRefBox is { Count: 4 } rb && _referenceMedia.Count > 0 && crop.SourceFrameBytes is { Length: > 0 })
+                {
+                    var sbs = ComputerUseMediaLoader.RenderSideBySideComparison(
+                        _referenceMedia[0].ImageBytes, crop.SourceFrameBytes,
+                        crop.X0, crop.Y0, crop.X1, crop.Y1, rb, _referenceMedia[0].Label);
+                    if (sbs is not null)
+                    {
+                        parts.Add(ChatMessageContentPart.CreateTextPart($"[Magnified Side-by-Side] {sbs.Value.Description}:"));
+                        parts.Add(ChatMessageContentPart.CreateImagePart(
+                            BinaryData.FromBytes(sbs.Value.Bytes), sbs.Value.MimeType, ChatImageDetailLevel.High));
+                        continue;
+                    }
+                }
+
+                parts.Add(ChatMessageContentPart.CreateTextPart($"[Magnified inspection] {crop.Description}:"));
+                parts.Add(ChatMessageContentPart.CreateImagePart(
+                    BinaryData.FromBytes(crop.ImageBytes), crop.MimeType, ChatImageDetailLevel.High));
+                if (effectiveRefBox is { Count: 4 } fallbackRb && _referenceMedia.Count > 0)
+                {
+                    var refCrop = ComputerUseMediaLoader.RenderMagnifiedRegion(
+                        _referenceMedia[0].ImageBytes, fallbackRb[0], fallbackRb[1], fallbackRb[2], fallbackRb[3], isPercentageBox: true, $"Reference 1 ({_referenceMedia[0].Label})");
+                    if (refCrop is not null)
+                    {
+                        parts.Add(ChatMessageContentPart.CreateTextPart($"[Magnified reference] {refCrop.Value.Description}:"));
+                        parts.Add(ChatMessageContentPart.CreateImagePart(
+                            BinaryData.FromBytes(refCrop.Value.Bytes), refCrop.Value.MimeType, ChatImageDetailLevel.High));
+                    }
+                }
+            }
+        }
+
         if (turn.ImageCleared)
         {
             parts.Add(ChatMessageContentPart.CreateTextPart(
@@ -745,7 +951,7 @@ internal sealed class DesktopUsePlanner
         return new UserChatMessage(parts);
     }
 
-    private string BuildObservationText(ComputerUseFrame frame, string previousResult, int step)
+    private string BuildObservationText(ComputerUseFrame frame, string previousResult, int step, bool overlayPixelRuler = false)
     {
         var sb = new StringBuilder();
         if (step == 0)
@@ -755,14 +961,22 @@ internal sealed class DesktopUsePlanner
             ? $" | Elapsed: {(int)elapsed.TotalMinutes}m{elapsed.Seconds:00}s / {(int)limit.TotalMinutes}m{limit.Seconds:00}s (remaining: {Math.Max(0, (int)(limit - elapsed).TotalMinutes)}m{Math.Max(0, (limit - elapsed).Seconds):00}s)"
             : $" | Elapsed: {(int)elapsed.TotalMinutes}m{elapsed.Seconds:00}s";
         sb.AppendLine(CultureInfo.InvariantCulture, $"Observation {step + 1}, screenshot size {frame.Width} × {frame.Height} pixels{timeInfo}.");
+        if (overlayPixelRuler && _referenceMedia.Count == 0)
+            sb.AppendLine("A 100px red pixel coordinate ruler (with 50px edge ticks) is overlaid on this screenshot so you can read exact (x, y) pixel coordinates directly.");
         if (!string.IsNullOrWhiteSpace(previousResult))
             sb.AppendLine($"Latest status: {Clip(previousResult, 1800)}");
 
         if (_notes.Count > 0)
         {
             var notesText = string.Join('\n', _notes.Select(n => $"- {n.Key}: {n.Value}"));
-            sb.AppendLine($"Confirmed notes:\n{Clip(notesText, 3200)}");
+            sb.AppendLine($"Confirmed notes:\n{Clip(notesText, 4800)}");
         }
+
+        if (_savedEyedropperSamples.Count > 0)
+            sb.AppendLine($"Saved reference eyedropper palette (do not re-sample): {string.Join(", ", _savedEyedropperSamples)}");
+
+        if (_consecutiveInspectOnlyTurns >= 2)
+            sb.AppendLine($"[ACTION REQUIRED] You have run read-only inspect_region for {_consecutiveInspectOnlyTurns} consecutive turns without modifying the desktop. STOP calling inspect_region and execute your next drawing or interaction batch NOW.");
 
         var (hasSecurityGate, gateSummary) = DesktopFrameAnalyzer.DetectSecurityGate(frame.VisibleWindows, frame.Elements, frame.Tree);
         if (hasSecurityGate)
@@ -775,12 +989,43 @@ internal sealed class DesktopUsePlanner
         return sb.ToString();
     }
 
-    private static string CompactArchivedObservation(string observationText)
+    internal static string CompactArchivedObservation(string observationText)
     {
-        var idx = observationText.IndexOf("\nDesktop observation:", StringComparison.Ordinal);
+        const string marker = "\nDesktop observation:";
+        var idx = observationText.IndexOf(marker, StringComparison.Ordinal);
         if (idx < 0)
             return Clip(observationText, 600);
-        return observationText[..idx].TrimEnd();
+        var header = observationText[..idx].TrimEnd();
+        var body = observationText[(idx + marker.Length)..];
+        var kept = new StringBuilder(Math.Min(body.Length, 1200));
+        var keptChars = 0;
+        foreach (var rawLine in body.Split('\n'))
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0)
+                continue;
+            if (line.StartsWith("Current desktop", StringComparison.Ordinal)
+                || line.StartsWith("Visible windows", StringComparison.Ordinal))
+                continue;
+            if (line.StartsWith("- ", StringComparison.Ordinal) && !line.Contains("[ACTIVE]", StringComparison.Ordinal))
+                continue;
+            // Strip stale screen pixel coordinates from archived AX control lines while retaining textual facts.
+            var atIdx = line.IndexOf(" @(", StringComparison.Ordinal);
+            if (atIdx > 0)
+                line = line[..atIdx].TrimEnd();
+            if (keptChars + line.Length + 1 > 1200)
+            {
+                var rem = 1200 - keptChars;
+                if (rem > 40)
+                    kept.AppendLine(line[..(rem - 3)] + "...");
+                break;
+            }
+            kept.AppendLine(line);
+            keptChars += line.Length + 1;
+        }
+        return kept.Length > 0
+            ? $"{header}\nArchived desktop summary:\n{kept.ToString().TrimEnd()}"
+            : header;
     }
 
     private static string ReadResponseText(ResponseResult response)
@@ -1008,6 +1253,26 @@ internal sealed class DesktopUsePlanner
             case "clipboard_read":
                 return new("clipboard_read");
 
+            case "inspect_region":
+            {
+                var hasStart = hasCoords || TryReadCoords(fields, "from_x", "from_y", out x, out y);
+                var hasEnd = TryReadCoords(fields, "to_x", "to_y", out var toX, out var toY);
+                if (!hasStart || !hasEnd)
+                    throw new DesktopDecisionFormatException("inspect_region requires finite box corners ('x','y','to_x','to_y') in screenshot pixels.");
+                IReadOnlyList<double>? refBox;
+                IReadOnlyList<ComputerUsePoint>? samplePoints;
+                try
+                {
+                    refBox = BrowserUsePlanner.ReadOptionalRefBox(fields);
+                    samplePoints = BrowserUsePlanner.ReadOptionalSamplePoints(fields);
+                }
+                catch (JsonException ex)
+                {
+                    throw new DesktopDecisionFormatException(ex.Message);
+                }
+                return new("inspect_region", X: x, Y: y, ToX: toX, ToY: toY, RefBox: refBox, SamplePoints: samplePoints);
+            }
+
             default:
                 throw new DesktopDecisionFormatException($"Unsupported desktop step action '{Clip(action, 40)}'.");
         }
@@ -1120,12 +1385,18 @@ internal sealed class DesktopUsePlanner
 
     private sealed class DesktopDecisionFormatException(string message) : JsonException(message);
 
-    internal sealed class TurnRecord(int step, string observationText, byte[] imageBytes, string mimeType)
+    internal sealed class TurnRecord(
+        int step,
+        string observationText,
+        byte[] imageBytes,
+        string mimeType,
+        IReadOnlyList<ComputerUseRegionCrop>? transientRegionCrops = null)
     {
         public int Step { get; } = step;
         public string ObservationText { get; } = observationText;
         public byte[] ImageBytes { get; } = imageBytes;
         public string MimeType { get; } = mimeType;
+        public IReadOnlyList<ComputerUseRegionCrop>? TransientRegionCrops { get; set; } = transientRegionCrops;
         public bool ImageCleared { get; set; }
         public string? AssistantCallId { get; set; }
         public string? AssistantToolName { get; set; }

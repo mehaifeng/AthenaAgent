@@ -696,7 +696,164 @@ internal static class DesktopComputerUseTests
         if (vm.IsPaused)
             throw new InvalidOperationException("ComputerUseViewModel did not clear IsPaused on Resumed phase.");
 
+        await VerifyDesktopCuaVisualAndCycleUpgradesAsync();
         Console.WriteLine("[PASS] Desktop refactor suite: Retina JPEG + perceptual diff, DesktopUsePlanner negotiation, rich AX/window observation, safe Unicode clipboard paste, stagnation guard, bounded handoff, partialProgress & ViewModel");
+    }
+
+    private static async Task VerifyDesktopCuaVisualAndCycleUpgradesAsync()
+    {
+        static byte[] MakePng(int w, int h, Action<SKCanvas> draw)
+        {
+            using var surface = SKSurface.Create(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Premul));
+            draw(surface.Canvas);
+            using var snap = surface.Snapshot();
+            using var data = snap.Encode(SKEncodedImageFormat.Png, 100);
+            return data.ToArray();
+        }
+
+        // 1. DesktopFrameAnalyzer RGB 32x32 perceptual diff detects isoluminant chrominance swaps.
+        // Green (0,148,0) lum=86 vs Orange-Red (220,35,0) lum=86 (exact same grayscale luminance!).
+        var isoGreen = MakePng(128, 128, c => c.Clear(new SKColor(0, 148, 0)));
+        var isoRed = MakePng(128, 128, c => c.Clear(new SKColor(220, 35, 0)));
+        var fpGreen = DesktopFrameAnalyzer.ComputeFingerprint(isoGreen, "CanvasApp", 128, 128);
+        var fpRed = DesktopFrameAnalyzer.ComputeFingerprint(isoRed, "CanvasApp", 128, 128);
+        var isoDiff = DesktopFrameAnalyzer.Compare(fpGreen, fpRed);
+        if (!isoDiff.VisuallyChanged)
+            throw new InvalidOperationException("DesktopFrameAnalyzer RGB perceptual diff failed to detect isoluminant color change.");
+
+        // 2. DesktopUsePlanner.CompactArchivedObservation strips @(x,y) while keeping active window and text facts.
+        var rawDesktopObs = """
+            Observation 1, screenshot size 1000 × 700 pixels | Elapsed: 0m04s.
+            Desktop observation:
+            Current desktop: 1000x700
+            Visible windows:
+            - [ACTIVE] Ledger — Invoice #8842 (pid=10, win=20)
+            - BackgroundApp — Ignored (pid=11, win=21)
+            [e1] TextField Amount=12500 @(320, 240)
+            """;
+        var compactDesktop = DesktopUsePlanner.CompactArchivedObservation(rawDesktopObs);
+        if (compactDesktop.Contains("@(320, 240)", StringComparison.Ordinal)
+            || compactDesktop.Contains("BackgroundApp", StringComparison.Ordinal)
+            || !compactDesktop.Contains("Invoice #8842", StringComparison.Ordinal)
+            || !compactDesktop.Contains("Amount=12500", StringComparison.Ordinal))
+            throw new InvalidOperationException($"DesktopUsePlanner.CompactArchivedObservation unexpected output: {compactDesktop}");
+
+        // 3. Desktop inspect_region Turn-1 calibration + Turn-1 percentage sample_points ordering + 3-panel diff.
+        var splitRefBytes = MakePng(200, 200, c =>
+        {
+            using var p1 = new SKPaint { Color = SKColor.Parse("#1D4ED8") };
+            using var p2 = new SKPaint { Color = SKColor.Parse("#F59E0B") };
+            c.DrawRect(0, 0, 100, 200, p1);
+            c.DrawRect(100, 0, 100, 200, p2);
+        });
+        var liveCanvasBytes = MakePng(900, 640, c => c.Clear(SKColors.White));
+        var reqBodies = new List<string>();
+        var turnNum = 0;
+        using var desktopHandler = new FakeHttpHandler(body =>
+        {
+            reqBodies.Add(body);
+            var n = Interlocked.Increment(ref turnNum);
+            if (n == 1)
+            {
+                return (HttpStatusCode.OK, """
+                    {
+                      "id":"chatcmpl-d1","object":"chat.completion","created":1700000000,"model":"test-vision",
+                      "choices":[{
+                        "index":0,
+                        "message":{
+                          "role":"assistant",
+                          "tool_calls":[{
+                            "id":"call_inspect_1",
+                            "type":"function",
+                            "function":{
+                              "name":"desktop_act",
+                              "arguments":"{\"intention\":\"校准画布并取色\",\"steps\":[{\"action\":\"inspect_region\",\"x\":200,\"y\":120,\"to_x\":760,\"to_y\":560,\"ref_box\":[0,0,100,100],\"sample_points\":[[25,50],[75,50]]}]}"
+                            }
+                          }]
+                        },
+                        "finish_reason":"tool_calls"
+                      }]
+                    }
+                    """);
+            }
+            return (HttpStatusCode.OK, """
+                {
+                  "id":"chatcmpl-d2","object":"chat.completion","created":1700000000,"model":"test-vision",
+                  "choices":[{
+                    "index":0,
+                    "message":{
+                      "role":"assistant",
+                      "tool_calls":[{
+                        "id":"call_click_2",
+                        "type":"function",
+                        "function":{
+                          "name":"desktop_act",
+                          "arguments":"{\"intention\":\"开始绘制\",\"steps\":[{\"action\":\"click\",\"x\":300,\"y\":250}]}"
+                        }
+                      }]
+                    },
+                    "finish_reason":"tool_calls"
+                  }]
+                }
+                """);
+        });
+        using var desktopHttp = new HttpClient(desktopHandler);
+        using var desktopTransport = new HttpClientPipelineTransport(desktopHttp);
+        var model = new EffectiveOpenAiModel("custom", "test", "https://api.example.invalid/v1", "k", "test-vision",
+            Temperature: null, MaxOutputTokens: 4096, Protocol: ProviderProtocol.ChatCompletions);
+        var req = new RoleModelRequest(AiModelRole.ComputerUse, "p1", model, 30, CapabilitySupport.Supported, true, false);
+        var refMedia = new[] { new ComputerUseReferenceMedia("ref.png", splitRefBytes, "image/png", 200, 200, 200, 200) };
+        var desktopPlanner = new DesktopUsePlanner(req, "Draw reference on canvas", isDesktop: true, transport: desktopTransport, referenceMedia: refMedia);
+
+        var desktopFrame = new ComputerUseFrame(liveCanvasBytes, "image/png", 900, 640, "PaintApp", "cap-1", [], IsDesktop: true)
+        {
+            FrontmostWindowKey = "PaintApp"
+        };
+        var dec1 = await desktopPlanner.DecideAsync(desktopFrame, "", 0, CancellationToken.None);
+        if (dec1.Steps.Count != 1
+            || dec1.Steps[0].Action != "inspect_region"
+            || dec1.Steps[0].RefBox is not { Count: 4 }
+            || dec1.Steps[0].SamplePoints is not { Count: 2 })
+            throw new InvalidOperationException("DesktopUsePlanner failed to parse inspect_region ref_box and sample_points.");
+
+        if (!NativeDesktopSession.TryCreateRegionCrop(desktopFrame, dec1.Steps[0], out var crop, out var cropErr) || crop is null)
+            throw new InvalidOperationException($"NativeDesktopSession.TryCreateRegionCrop failed: {cropErr}");
+        desktopPlanner.RecordExecution(desktopFrame, dec1,
+            new DesktopBatchExecutionResult(true, 1, 1, false, false, "Step 1: inspect_region ok", InspectedRegions: [crop]));
+
+        _ = await desktopPlanner.DecideAsync(desktopFrame, "Step 1: inspect_region ok", 1, CancellationToken.None);
+        var turn2Req = reqBodies[^1];
+        if (!turn2Req.Contains("CALIBRATED 1:1 COORDINATE GRID ACTIVE", StringComparison.Ordinal)
+            || !turn2Req.Contains("x=200..760, y=120..560", StringComparison.Ordinal)
+            || !turn2Req.Contains("#1D4ED8", StringComparison.OrdinalIgnoreCase)
+            || !turn2Req.Contains("#F59E0B", StringComparison.OrdinalIgnoreCase)
+            || !turn2Req.Contains("pixel match=", StringComparison.Ordinal))
+            throw new InvalidOperationException($"Desktop Turn-1 inspect_region calibration + eyedropper + 3-panel diff missing expected data: {turn2Req[..Math.Min(1200, turn2Req.Length)]}");
+
+        // 4. DesktopStagnationGuard exempts inspect_region from unchanged-frame abort and warns on 3rd unchanged window cycle.
+        var guard = new ComputerUseService.DesktopStagnationGuard();
+        for (var i = 0; i < 6; i++)
+        {
+            var inspectOut = guard.Evaluate(fpGreen,
+                new DesktopBatchExecutionResult(true, 1, 1, false, false, "inspect", FinalFingerprint: fpGreen, InspectedRegions: [crop]));
+            if (inspectOut.ShouldAbort || !string.IsNullOrEmpty(inspectOut.Warning))
+                throw new InvalidOperationException("DesktopStagnationGuard must not penalize read-only inspect_region turns as unchanged-frame stagnation.");
+        }
+
+        var fpWinA = DesktopFrameAnalyzer.ComputeFingerprint(isoGreen, "WinA", 128, 128);
+        var fpWinB = DesktopFrameAnalyzer.ComputeFingerprint(isoRed, "WinB", 128, 128);
+        var sawDesktopCycleWarn = false;
+        for (var i = 0; i < 6; i++)
+        {
+            var fp = (i % 2 == 0) ? fpWinA : fpWinB;
+            var res = guard.Evaluate(null, new DesktopBatchExecutionResult(
+                true, 1, 1, StoppedForWindowChange: true, StoppedForHuman: false, "switch",
+                FinalFingerprint: fp, FrontmostWindowKey: fp.FrontmostWindowKey));
+            if (!string.IsNullOrEmpty(res.Warning) && res.Warning.Contains("[CYCLE WARNING]", StringComparison.Ordinal))
+                sawDesktopCycleWarn = true;
+        }
+        if (!sawDesktopCycleWarn)
+            throw new InvalidOperationException("DesktopStagnationGuard must emit [CYCLE WARNING] on 3rd return to an unchanged window state.");
     }
 
     private sealed class SimpleTestLocalization : ILocalizationService

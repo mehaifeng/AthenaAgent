@@ -45,7 +45,8 @@ internal sealed record DesktopFrameFingerprint(
     byte[] Sha256,
     string FrontmostWindowKey,
     int Width,
-    int Height);
+    int Height,
+    byte[]? RgbGrid32x32 = null);
 
 internal sealed record DesktopVisualDiff(
     bool VisuallyChanged,
@@ -76,7 +77,9 @@ internal sealed record DesktopStepAction(
     string? AppName = null,
     string? BundleId = null,
     int? WaitMs = null,
-    int? DurationMs = null)
+    int? DurationMs = null,
+    IReadOnlyList<double>? RefBox = null,
+    IReadOnlyList<ComputerUsePoint>? SamplePoints = null)
 {
     public int? EffectiveElementIndex =>
         Element is { } idx and >= 1 ? idx
@@ -118,6 +121,9 @@ internal sealed record DesktopStepAction(
         "launch_app" => $"launch {AppName ?? BundleId}",
         "wait" => $"wait {WaitMs ?? 500}ms",
         "clipboard_read" => "read clipboard",
+        "inspect_region" => X is { } rx0 && Y is { } ry0 && ToX is { } rx1 && ToY is { } ry1
+            ? $"inspect ({rx0:0},{ry0:0})..({rx1:0},{ry1:0})"
+            : "inspect region",
         _ => Action
     };
 
@@ -147,4 +153,5 @@ internal sealed record DesktopBatchExecutionResult(
     string? NoOpTargetKey = null,
     DesktopFrameFingerprint? FinalFingerprint = null,
     string? FrontmostWindowKey = null,
-    ComputerUseFrame? NextFrame = null);
+    ComputerUseFrame? NextFrame = null,
+    IReadOnlyList<ComputerUseRegionCrop>? InspectedRegions = null);

@@ -18,6 +18,7 @@ internal sealed class BenchmarkSiteServer : IAsyncDisposable
     private readonly Task _loop;
 
     public Uri BaseUri { get; }
+    public ErpBenchState ErpState { get; } = new();
 
     public BenchmarkSiteServer()
     {
@@ -52,10 +53,13 @@ internal sealed class BenchmarkSiteServer : IAsyncDisposable
         }
     }
 
-    private static void Handle(HttpListenerContext ctx)
+    private void Handle(HttpListenerContext ctx)
     {
         try
         {
+            if (HardBenchSiteRoutes.TryHandle(ctx, ErpState))
+                return;
+
             var path = ctx.Request.Url?.AbsolutePath ?? "/";
             var (contentType, body) = path switch
             {
