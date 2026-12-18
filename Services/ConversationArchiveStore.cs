@@ -25,7 +25,7 @@ public sealed class ConversationArchiveStore : IConversationArchiveStore, IConve
 
     // SQLite stores these small fields in the index. Opening an existing installation builds
     // the index once on the directory reader's worker. Later listings do not touch message JSON.
-    private const string DirectoryMetadata = "json_extract(payload,'$.isPinned','$.runtimeStatus','$.forkedFromHistoryId','$.createdByCronTaskId','$.cronTaskRunId')";
+    private const string DirectoryMetadata = "json_extract(payload,'$.isPinned','$.runtimeStatus','$.forkedFromHistoryId','$.createdByCronTaskId','$.cronTaskRunId','$.mountedContexts')";
     private readonly string _connectionString;
     private readonly ILogger _logger;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
@@ -106,14 +106,15 @@ public sealed class ConversationArchiveStore : IConversationArchiveStore, IConve
         connection.Open();
         using var cmd = connection.CreateCommand();
         cmd.CommandText = $"""
-            CREATE INDEX IF NOT EXISTS ix_conversation_directory_v2
+            DROP INDEX IF EXISTS ix_conversation_directory_v2;
+            CREATE INDEX IF NOT EXISTS ix_conversation_directory_v3
             ON conversations(updated_at DESC,id,conversation_id,workspace_id,parent_conversation_id,title,session_mode,{DirectoryMetadata})
             WHERE json_valid(payload)
             """;
         cmd.ExecuteNonQuery();
         cmd.CommandText = $"""
             SELECT id,conversation_id,workspace_id,parent_conversation_id,title,updated_at,session_mode,{DirectoryMetadata}
-            FROM conversations INDEXED BY ix_conversation_directory_v2 WHERE json_valid(payload) ORDER BY updated_at DESC
+            FROM conversations INDEXED BY ix_conversation_directory_v3 WHERE json_valid(payload) ORDER BY updated_at DESC
             """;
         using var reader = cmd.ExecuteReader();
         var entries = new List<ArchivedConversation>();
@@ -131,11 +132,14 @@ public sealed class ConversationArchiveStore : IConversationArchiveStore, IConve
                 var fields = metadata.RootElement;
                 var pinned = fields[0].ValueKind == JsonValueKind.True ||
                     fields[0].ValueKind == JsonValueKind.Number && fields[0].GetInt32() != 0;
+                var mountedDirectories = fields.GetArrayLength() > 5
+                    ? ExtractMountedDirectoryPaths(fields[5])
+                    : null;
                 entries.Add(new ArchivedConversation(id, reader.GetString(1), workspaceId,
                     reader.GetString(4), reader.GetDateTime(5).ToLocalTime(), pinned, fields[1].GetString() ?? "idle",
                     reader.IsDBNull(3) ? null : reader.GetString(3), fields[2].GetString(), fields[3].GetString(), fields[4].GetString(),
                     () => ReadById(id) ?? throw new InvalidOperationException($"Conversation {id} is no longer available."))
-                    { SessionMode = sessionMode, OwnsReadMessages = true });
+                    { SessionMode = sessionMode, MountedDirectoryPaths = mountedDirectories, OwnsReadMessages = true });
             }
             catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException)
             {
@@ -143,6 +147,36 @@ public sealed class ConversationArchiveStore : IConversationArchiveStore, IConve
             }
         }
         return entries;
+    }
+
+    private static IReadOnlyList<string>? ExtractMountedDirectoryPaths(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Array) return null;
+        List<string>? directories = null;
+        foreach (var mount in element.EnumerateArray())
+        {
+            if (mount.ValueKind != JsonValueKind.Object) continue;
+            if (!mount.TryGetProperty("kind", out var kindProp)) continue;
+            var isDirectory = kindProp.ValueKind switch
+            {
+                JsonValueKind.Number => kindProp.TryGetInt32(out var kind) && kind == (int)SessionContextMountKind.Directory,
+                JsonValueKind.String => string.Equals(kindProp.GetString(), nameof(SessionContextMountKind.Directory), StringComparison.OrdinalIgnoreCase),
+                _ => false
+            };
+            if (!isDirectory) continue;
+
+            string? path = null;
+            if (mount.TryGetProperty("targetPathOrUri", out var pathProp) && pathProp.ValueKind == JsonValueKind.String)
+                path = pathProp.GetString()?.Trim();
+            if (string.IsNullOrEmpty(path) && mount.TryGetProperty("label", out var labelProp) && labelProp.ValueKind == JsonValueKind.String)
+                path = labelProp.GetString()?.Trim();
+            if (string.IsNullOrEmpty(path)) continue;
+
+            directories ??= new List<string>();
+            if (!directories.Contains(path, StringComparer.Ordinal))
+                directories.Add(path);
+        }
+        return directories;
     }
 
     HashSet<string> IConversationDirectory.FindByContent(IReadOnlySet<string> historyIds, Func<string, bool> matchesText, CancellationToken cancellation)

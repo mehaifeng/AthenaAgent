@@ -302,7 +302,8 @@ var tests = new (string Name, Func<Task> Run)[]
     ("compaction-fix: Responses response.incomplete rejects partial text and preserves Usage", TestCompactionIncompleteStreamRejectsPartialAndPreservesUsageAsync),
     ("compaction-fix: Map/Reduce singleton pass-through and zero-progress forced-condense guard", TestCompactionMapReduceSingletonPassThroughAndZeroProgressGuardAsync),
     ("compaction-fix: invoke_tool unwrap for recent_files appendix and Layer-1 clearing placeholders", TestCompactionInvokeToolUnwrapForRecentFilesAndClearingAsync),
-    ("compaction-fix: short manual first-time history returns HistoryTooShortReason at zero model cost", TestCompactionShortManualHistoryPreCheckAsync)
+    ("compaction-fix: short manual first-time history returns HistoryTooShortReason at zero model cost", TestCompactionShortManualHistoryPreCheckAsync),
+    ("sidebar-sessions: relative time bounds, yyyy-MM-dd HH:mm, bound directory/NULL, directory index mounts, and locale/icon parity", SidebarSessionEnhancementsTests.RunAsync)
 };
 
 var failures = new List<string>();

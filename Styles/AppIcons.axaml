@@ -73,6 +73,7 @@
     <StaticResource x:Key="AthenaIconArchive" ResourceKey="GnomeIconBox"/>
     <StaticResource x:Key="AthenaIconContextInspector" ResourceKey="GnomeIconRichText"/>
     <StaticResource x:Key="AthenaIconExecutionTimeline" ResourceKey="GnomeIconStopwatch"/>
+    <StaticResource x:Key="AthenaIconClock" ResourceKey="GnomeIconClock"/>
     <StaticResource x:Key="AthenaIconDocument" ResourceKey="GnomeIconRichText"/>
 
     <!-- Status -->

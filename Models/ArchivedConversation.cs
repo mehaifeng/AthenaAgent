@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace Athena.UI.Models;
 
@@ -9,6 +11,7 @@ public sealed record ArchivedConversation(string Id, string ConversationId, stri
     Func<ConversationHistoryItem> Read)
 {
     public AppMode SessionMode { get; init; } = AppModeExtensions.ResolveEffectiveSessionMode(null, WorkspaceId);
+    public IReadOnlyList<string>? MountedDirectoryPaths { get; init; }
     internal bool OwnsReadMessages { get; init; }
     internal ConversationHistoryItem? Prepared { get; init; }
     public static ArchivedConversation FromHistory(ConversationHistoryItem item) => new(
@@ -17,6 +20,20 @@ public sealed record ArchivedConversation(string Id, string ConversationId, stri
         item.CreatedByCronTaskId, item.CronTaskRunId, () => item)
     {
         SessionMode = item.EffectiveSessionMode,
+        MountedDirectoryPaths = ExtractDirectoryPaths(item.MountedContexts),
         Prepared = item
     };
+
+    private static IReadOnlyList<string>? ExtractDirectoryPaths(IReadOnlyList<SessionContextMount>? mounts)
+    {
+        if (mounts == null || mounts.Count == 0) return null;
+        var paths = mounts
+            .Where(m => m.Kind == SessionContextMountKind.Directory)
+            .Select(m => string.IsNullOrWhiteSpace(m.TargetPathOrUri) ? m.Label?.Trim() : m.TargetPathOrUri.Trim())
+            .Where(p => !string.IsNullOrEmpty(p))
+            .Cast<string>()
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        return paths.Count == 0 ? null : paths;
+    }
 }

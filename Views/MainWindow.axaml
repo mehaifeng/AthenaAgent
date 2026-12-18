@@ -55,9 +55,50 @@
                         IsHitTestVisible="False"/>
                 <Grid IsVisible="{Binding !IsRenaming}" ColumnDefinitions="*,Auto">
                     <Button Classes="session-row"
+                            ToolTip.Placement="Right"
+                            ToolTip.HorizontalOffset="8"
+                            ToolTip.ShowDelay="350"
                             Command="{Binding $parent[Window].DataContext.SelectConversationCommand}"
                             CommandParameter="{Binding}">
-                        <Grid ColumnDefinitions="12,Auto,*">
+                        <ToolTip.Tip>
+                            <StackPanel Classes="session-tooltip" Spacing="5" MaxWidth="280">
+                                <TextBlock Classes="session-tooltip-title"
+                                           Text="{Binding Title}"
+                                           FontSize="{DynamicResource App.FontSize.Body}"
+                                           FontWeight="SemiBold"
+                                           TextWrapping="Wrap"/>
+                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6">
+                                    <PathIcon Grid.Column="0"
+                                              Classes="session-tooltip-folder-icon"
+                                              Data="{StaticResource AthenaIconDirectory}"
+                                              Width="12" Height="12"
+                                              Margin="0,1,0,0"
+                                              Opacity="0.8"
+                                              VerticalAlignment="Top"/>
+                                    <TextBlock Grid.Column="1"
+                                               Classes="session-tooltip-directory"
+                                               Text="{Binding BoundDirectoryDisplayText}"
+                                               FontSize="{DynamicResource App.FontSize.Caption}"
+                                               Opacity="0.86"
+                                               TextWrapping="Wrap"/>
+                                </Grid>
+                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6">
+                                    <PathIcon Grid.Column="0"
+                                              Classes="session-tooltip-clock-icon"
+                                              Data="{StaticResource AthenaIconClock}"
+                                              Width="12" Height="12"
+                                              Opacity="0.8"
+                                              VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="1"
+                                               Classes="session-tooltip-updated"
+                                               Text="{Binding UpdatedAtDisplayText}"
+                                               FontSize="{DynamicResource App.FontSize.Caption}"
+                                               Opacity="0.86"
+                                               TextWrapping="NoWrap"/>
+                                </Grid>
+                            </StackPanel>
+                        </ToolTip.Tip>
+                        <Grid ColumnDefinitions="12,Auto,*,Auto">
                             <PathIcon Grid.Column="0" Data="{StaticResource AthenaIconConversation}"
                                       Width="11" Height="11"
                                       Foreground="{DynamicResource App.IconMutedForeground}"
@@ -103,6 +144,15 @@
                             <TextBlock Grid.Column="2" Text="{Binding Title}" FontSize="{DynamicResource App.FontSize.Body}"
                                        Margin="8,0,0,0"
                                        TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                            <TextBlock Grid.Column="3"
+                                       Classes="session-relative-time"
+                                       Text="{Binding RelativeTimeText}"
+                                       FontSize="{DynamicResource App.FontSize.Caption}"
+                                       Foreground="{DynamicResource App.TextMuted}"
+                                       Margin="6,0,0,0"
+                                       TextWrapping="NoWrap"
+                                       HorizontalAlignment="Right"
+                                       VerticalAlignment="Center"/>
                         </Grid>
                     </Button>
                     <Button Grid.Column="1" Classes="icon-plain conversation-menu" ContextFlyout="{StaticResource ConversationRowMenu}" ToolTip.Tip="{loc:Loc MainWindow.Menu.Conversation}"
@@ -257,7 +307,7 @@
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="HorizontalAlignment" Value="Stretch"/>
             <Setter Property="Height" Value="28"/>
-            <Setter Property="Padding" Value="12,2"/>
+            <Setter Property="Padding" Value="12,2,6,2"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Background" Value="{DynamicResource App.HoverOverlayFaded}"/>
             <Setter Property="Transitions">
@@ -330,6 +380,33 @@
         </Style>
         <Style Selector="StackPanel.nav-group">
             <Setter Property="Spacing" Value="0"/>
+        </Style>
+        <Style Selector="Button.group-overflow-toggle">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="12,3,8,3"/>
+            <Setter Property="MinHeight" Value="24"/>
+            <Setter Property="HorizontalAlignment" Value="Left"/>
+            <Setter Property="HorizontalContentAlignment" Value="Left"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Caption}"/>
+            <Setter Property="FontWeight" Value="Normal"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.TextMuted}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style Selector="Button.group-overflow-toggle:pointerover">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.EmphasisForeground}"/>
+        </Style>
+        <Style Selector="Button.group-overflow-toggle:pressed">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.EmphasisActiveForeground}"/>
+        </Style>
+        <Style Selector="Button.group-overflow-toggle:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent"/>
+        </Style>
+        <Style Selector="Button.group-overflow-toggle:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent"/>
         </Style>
         <Style Selector="Button.modal-close">
             <Setter Property="Background" Value="{DynamicResource App.HoverOverlayFaded}"/>
@@ -692,14 +769,18 @@
                                                         <PathIcon Data="{StaticResource AthenaIconConfirm}" Width="13" Height="13" Foreground="{DynamicResource App.IconAccentForeground}"/>
                                                     </Button>
                                                 </Grid>
-                                                <ItemsControl ItemsSource="{Binding Conversations}"
-                                                              ItemTemplate="{StaticResource ConversationSessionItemTemplate}"
-                                                              IsVisible="{Binding IsExpanded}"
-                                                              Margin="14,0,0,0">
-                                                    <ItemsControl.ItemsPanel>
-                                                        <ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate>
-                                                    </ItemsControl.ItemsPanel>
-                                                </ItemsControl>
+                                                <StackPanel IsVisible="{Binding IsExpanded}" Margin="14,0,0,0" Spacing="0">
+                                                    <ItemsControl ItemsSource="{Binding VisibleConversations}"
+                                                                  ItemTemplate="{StaticResource ConversationSessionItemTemplate}">
+                                                        <ItemsControl.ItemsPanel>
+                                                            <ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate>
+                                                        </ItemsControl.ItemsPanel>
+                                                    </ItemsControl>
+                                                    <Button Classes="group-overflow-toggle"
+                                                            IsVisible="{Binding HasOverflowConversations}"
+                                                            Command="{Binding ToggleShowAllConversationsCommand}"
+                                                            Content="{Binding OverflowToggleText}"/>
+                                                </StackPanel>
                                             </StackPanel>
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>

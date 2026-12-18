@@ -135,6 +135,7 @@
     <Compile Include="../Models/ConversationDraftSnapshot.cs" Link="Source/Models/ConversationDraftSnapshot.cs" />
     <Compile Include="../Models/ConversationHistoryItem.cs" Link="Source/Models/ConversationHistoryItem.cs" />
     <Compile Include="../Models/ArchivedConversation.cs" Link="Source/Models/ArchivedConversation.cs" />
+    <Compile Include="../Models/ConversationSessionTimeFormatter.cs" Link="Source/Models/ConversationSessionTimeFormatter.cs" />
     <Compile Include="../Models/ConversationUsageRecord.cs" Link="Source/Models/ConversationUsageRecord.cs" />
     <Compile Include="../Models/WorkspaceProfile.cs" Link="Source/Models/WorkspaceProfile.cs" />
     <Compile Include="../Models/ConversationPersistenceHelper.cs" Link="Source/Models/ConversationPersistenceHelper.cs" />

@@ -379,6 +379,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
 
         foreach (var group in ConversationGroups)
         {
+            using var _ = group.DeferVisibleSync();
             var groupMatches = string.IsNullOrEmpty(query)
                                || group.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
                                || group.DirectoryPath.Contains(query, StringComparison.OrdinalIgnoreCase);
@@ -547,6 +548,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
 
     /// <summary>会话行选中动效跑完之前不换绑，见 <see cref="ShellMaterial.RowSelectionSettle"/>。</summary>
     private DispatcherTimer? _surfaceSwapTimer;
+    private DispatcherTimer? _relativeTimeRefreshTimer;
 
     /// <summary>先更新会话行并让选中动画完成。连续选择会重置计时器。</summary>
     private void BeginConversationSurfaceSwap(ConversationSessionItemViewModel target)
@@ -873,6 +875,18 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         _ = RefreshCompactLogsAsync();
         if (_logService != null)
             _logService.LogsChanged += OnLogsChanged;
+        _relativeTimeRefreshTimer = new DispatcherTimer(
+            TimeSpan.FromSeconds(30),
+            DispatcherPriority.Background,
+            (_, _) => RefreshConversationRelativeTimes());
+        _relativeTimeRefreshTimer.Start();
+    }
+
+    internal void RefreshConversationRelativeTimes(DateTime? now = null)
+    {
+        var reference = now ?? DateTime.Now;
+        foreach (var session in AllConversations)
+            session.RefreshRelativeTime(reference);
     }
 
     private void OnApprovalQueueChanged(object? sender, NotifyCollectionChangedEventArgs e) => RefreshApprovalStates();
@@ -1257,6 +1271,12 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             _ = PersistAppModeSelectionAsync(ActiveAppMode);
         }
 
+        if (session.SessionMode == AppMode.Ergasterion)
+        {
+            var group = ConversationGroups.FirstOrDefault(candidate => candidate.Conversations.Contains(session));
+            group?.EnsureSessionVisible(session);
+        }
+
         SelectedConversation = session;
         ReturnToConversation();
         return true;
@@ -1508,21 +1528,29 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
                     (await _conversationArchiveService.LoadAllAsync()).Select(ArchivedConversation.FromHistory).ToList();
             if (_disposed) return;
             var forkDepths = BuildForkDepthMap(histories);
-            foreach (var history in histories.OrderByDescending(item => item.IsPinned).ThenByDescending(item => item.UpdatedAt))
+            var syncScopes = ConversationGroups.Select(group => group.DeferVisibleSync()).ToList();
+            try
             {
-                if (history.SessionMode == AppMode.Peripatos)
+                foreach (var history in histories.OrderByDescending(item => item.IsPinned).ThenByDescending(item => item.UpdatedAt))
                 {
-                    var peripatosSession = RestoreConversationSession(history, workspace: null, forkDepths.GetValueOrDefault(history.Id));
-                    WireSession(peripatosSession);
-                    PeripatosConversations.Add(peripatosSession);
+                    if (history.SessionMode == AppMode.Peripatos)
+                    {
+                        var peripatosSession = RestoreConversationSession(history, workspace: null, forkDepths.GetValueOrDefault(history.Id));
+                        WireSession(peripatosSession);
+                        PeripatosConversations.Add(peripatosSession);
+                    }
+                    else
+                    {
+                        var group = ConversationGroups.FirstOrDefault(candidate => candidate.Workspace?.Id == history.WorkspaceId) ?? globalGroup;
+                        var session = RestoreConversationSession(history, group.Workspace, forkDepths.GetValueOrDefault(history.Id));
+                        WireSession(session);
+                        group.Conversations.Add(session);
+                    }
                 }
-                else
-                {
-                    var group = ConversationGroups.FirstOrDefault(candidate => candidate.Workspace?.Id == history.WorkspaceId) ?? globalGroup;
-                    var session = RestoreConversationSession(history, group.Workspace, forkDepths.GetValueOrDefault(history.Id));
-                    WireSession(session);
-                    group.Conversations.Add(session);
-                }
+            }
+            finally
+            {
+                foreach (var scope in syncScopes) scope.Dispose();
             }
             RefreshPinnedConversations();
 
@@ -2003,7 +2031,10 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         session.DisableSilentTitleGeneration();
         WireSession(session);
         var sourceIndex = group.Conversations.IndexOf(source);
-        group.Conversations.Insert(sourceIndex < 0 ? 0 : sourceIndex + 1, session);
+        var insertIndex = sourceIndex < 0 ? 0 : sourceIndex + 1;
+        group.Conversations.Insert(insertIndex, session);
+        if (insertIndex >= WorkspaceConversationGroupViewModel.CollapsedVisibleLimit)
+            group.EnsureSessionVisible(session);
         SelectedConversation = session;
     }
 
@@ -2084,7 +2115,10 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         session.DisableSilentTitleGeneration();
         WireSession(session);
         var sourceIndex = group.Conversations.IndexOf(source);
-        group.Conversations.Insert(sourceIndex < 0 ? 0 : sourceIndex + 1, session);
+        var insertIndex = sourceIndex < 0 ? 0 : sourceIndex + 1;
+        group.Conversations.Insert(insertIndex, session);
+        if (insertIndex >= WorkspaceConversationGroupViewModel.CollapsedVisibleLimit)
+            group.EnsureSessionVisible(session);
         SelectedConversation = session;
     }
 
@@ -2454,6 +2488,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         }
         _surfaceSwapTimer?.Stop();
         _surfaceSwapTimer = null;
+        _relativeTimeRefreshTimer?.Stop();
+        _relativeTimeRefreshTimer = null;
         _cronSessionLauncher?.DetachHost(this);
         _conversationNavigator?.DetachTarget(this);
         if (_configurationSession != null)

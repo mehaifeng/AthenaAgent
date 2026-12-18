@@ -1086,6 +1086,8 @@
     <system:String x:Key="MainWindow.Tip.RenameConversation">点击编辑会话名称</system:String>
     <system:String x:Key="MainWindow.RenameConversation.Placeholder">输入会话名称</system:String>
     <system:String x:Key="MainWindow.Section.Pinned">置顶对话</system:String>
+    <system:String x:Key="MainWindow.Group.ShowMore">展开{0}个会话</system:String>
+    <system:String x:Key="MainWindow.Group.ShowLess">收起会话</system:String>
 
     <!-- 审批队列 -->
     <system:String x:Key="Approval.Heading">待审批工具</system:String>

@@ -1086,6 +1086,8 @@
     <system:String x:Key="MainWindow.Tip.RenameConversation">Click to rename conversation</system:String>
     <system:String x:Key="MainWindow.RenameConversation.Placeholder">Conversation name</system:String>
     <system:String x:Key="MainWindow.Section.Pinned">Pinned chats</system:String>
+    <system:String x:Key="MainWindow.Group.ShowMore">Show {0} More</system:String>
+    <system:String x:Key="MainWindow.Group.ShowLess">Show Less</system:String>
 
     <!-- Approval queue -->
     <system:String x:Key="Approval.Heading">Tools awaiting approval</system:String>

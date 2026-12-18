@@ -284,6 +284,11 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "dual-mode")
     DualModePortalHeadlessTests.Run();
     Environment.Exit(0);
 }
+if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "sidebar-sessions")
+{
+    SidebarConversationEnhancementsHeadlessTests.Run(args.Length == 0 ? null : outputPath);
+    Environment.Exit(0);
+}
 if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "compaction-ui")
 {
     Task.Run(TestContextInspectorBehaviorAsync).GetAwaiter().GetResult();
@@ -463,6 +468,7 @@ TestRightPanelAutoExpand();
 TestRightPaneArtifactsAndReviewInlineDiff();
 SideChatHeadlessTests.Run();
 DualModePortalHeadlessTests.Run();
+SidebarConversationEnhancementsHeadlessTests.Run();
 GtkWebViewFocusBridgeTests.Run();
 TestGameModeSwitchAndFailures();
 TestGameModeCityLifecycle();

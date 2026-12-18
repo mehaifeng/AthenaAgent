@@ -61,6 +61,7 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
     {
         _archive = history;
         _restore = restore;
+        UpdatedAt = history.UpdatedAt;
     }
 
     private ConversationSessionItemViewModel(WorkspaceProfile? workspace, IConversationArchiveStore? store,
@@ -113,11 +114,13 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
         chat.AssignSessionMode(SessionMode);
         chat.PropertyChanged += OnChatPropertyChanged;
         chat.Messages.CollectionChanged += OnMessagesChanged;
+        chat.MountedContexts.CollectionChanged += OnMountedContextsChanged;
         chat.PersistenceStateChanged += OnPersistenceStateChanged;
         chat.MessageForkRequested += OnChatMessageForkRequested;
         chat.NewConversationRequested += OnChatNewConversationRequested;
         chat.SessionForkRequested += OnChatSessionForkRequested;
         chat.AttachCompressionCommitter(this);
+        OnPropertyChanged(nameof(BoundDirectoryDisplayText));
     }
 
     public MainConversationViewModel Chat
@@ -322,7 +325,47 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
     private bool _isWaitingForClarification;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(UpdatedAtDisplayText))]
     private DateTime _updatedAt = DateTime.Now;
+
+    private string _relativeTimeText = "now";
+
+    /// <summary>左侧会话行右侧展示的相对时间间隔（now / 5m / 3h / 1d / 123d）。</summary>
+    public string RelativeTimeText => _relativeTimeText;
+
+    /// <summary>悬停卡片上展示的最近更新时间（年月日时分，yyyy-MM-dd HH:mm）。</summary>
+    public string UpdatedAtDisplayText => ConversationSessionTimeFormatter.FormatUpdatedAt(UpdatedAt);
+
+    /// <summary>悬停卡片上展示的绑定目录/工作区（无绑定工作区且无挂载目录时显示 NULL）。</summary>
+    public string BoundDirectoryDisplayText
+    {
+        get
+        {
+            IEnumerable<string>? mountedDirectories = _chat != null
+                ? _chat.MountedContexts
+                    .Where(m => m.Kind == SessionContextMountKind.Directory)
+                    .Select(m => string.IsNullOrWhiteSpace(m.TargetPathOrUri) ? m.Label : m.TargetPathOrUri)
+                : _archive?.MountedDirectoryPaths;
+            return ConversationSessionTimeFormatter.FormatBoundDirectory(Workspace, mountedDirectories);
+        }
+    }
+
+    partial void OnUpdatedAtChanged(DateTime value)
+    {
+        RefreshRelativeTime();
+    }
+
+    /// <summary>刷新相对时间间隔文本；仅在格式化结果变化时通知绑定。</summary>
+    public void RefreshRelativeTime(DateTime? now = null)
+    {
+        var formatted = ConversationSessionTimeFormatter.FormatRelativeTime(UpdatedAt, now);
+        if (string.Equals(_relativeTimeText, formatted, StringComparison.Ordinal)) return;
+        _relativeTimeText = formatted;
+        OnPropertyChanged(nameof(RelativeTimeText));
+    }
+
+    /// <summary>工作区名称或目录变更后刷新悬停卡片展示。</summary>
+    public void NotifyWorkspaceMetadataChanged() => OnPropertyChanged(nameof(BoundDirectoryDisplayText));
 
     [ObservableProperty]
     private bool _isRenaming;
@@ -539,6 +582,9 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
         _titleGenerationEpoch++;
         ScheduleSave();
     }
+
+    private void OnMountedContextsChanged(object? sender, NotifyCollectionChangedEventArgs e)
+        => OnPropertyChanged(nameof(BoundDirectoryDisplayText));
 
     private void OnPersistenceStateChanged(object? sender, EventArgs e)
     {
@@ -820,6 +866,7 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
         {
             _chat.PropertyChanged -= OnChatPropertyChanged;
             _chat.Messages.CollectionChanged -= OnMessagesChanged;
+            _chat.MountedContexts.CollectionChanged -= OnMountedContextsChanged;
             _chat.PersistenceStateChanged -= OnPersistenceStateChanged;
             _chat.MessageForkRequested -= OnChatMessageForkRequested;
             _chat.NewConversationRequested -= OnChatNewConversationRequested;
@@ -836,9 +883,15 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
 
 public partial class WorkspaceConversationGroupViewModel : ViewModelBase
 {
+    /// <summary>分组默认收起时最多展示的会话条数；超出时显示底部“展开n个会话”/“Show N More”文字按钮。</summary>
+    public const int CollapsedVisibleLimit = 6;
+
     /// <summary>注入全局对话的"历史目录"回退路径，菜单"在文件夹中显示"/"复制路径"会用到它。</summary>
     private readonly string _globalDirectoryPath;
     private readonly ILocalizationService? _localizationService;
+    private readonly HashSet<ConversationSessionItemViewModel> _trackedSessions = new();
+    private int _deferVisibleSyncDepth;
+    private bool _visibleSyncDirty;
     private bool _disposed;
 
     public WorkspaceConversationGroupViewModel(
@@ -851,6 +904,7 @@ public partial class WorkspaceConversationGroupViewModel : ViewModelBase
         _localizationService = localizationService;
         Name = workspace?.Name ?? L("MainWindow.Launcher.GlobalChat", "Global chat");
         IsExpanded = true;
+        Conversations.CollectionChanged += OnConversationsCollectionChanged;
         if (_localizationService != null)
         {
             _localizationService.LanguageChanged += OnLanguageChanged;
@@ -863,12 +917,15 @@ public partial class WorkspaceConversationGroupViewModel : ViewModelBase
         {
             Name = L("MainWindow.Launcher.GlobalChat", "Global chat");
         }
+        OnPropertyChanged(nameof(OverflowToggleText));
     }
 
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
+        Conversations.CollectionChanged -= OnConversationsCollectionChanged;
+        DetachAllTrackedSessions();
         if (_localizationService != null)
         {
             _localizationService.LanguageChanged -= OnLanguageChanged;
@@ -901,9 +958,190 @@ public partial class WorkspaceConversationGroupViewModel : ViewModelBase
     {
         OnPropertyChanged(nameof(DirectoryPath));
         OnPropertyChanged(nameof(IsDirectoryMissing));
+        foreach (var session in Conversations)
+            session.NotifyWorkspaceMetadataChanged();
     }
 
     public System.Collections.ObjectModel.ObservableCollection<ConversationSessionItemViewModel> Conversations { get; } = new();
+
+    /// <summary>当前在左侧分组中实际展示的会话条目（遵循搜索匹配与 6 条收起上限）。</summary>
+    public System.Collections.ObjectModel.ObservableCollection<ConversationSessionItemViewModel> VisibleConversations { get; } = new();
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(OverflowToggleText))]
+    private bool _isShowingAllConversations;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(OverflowToggleText))]
+    private int _hiddenConversationCount;
+
+    [ObservableProperty]
+    private bool _hasOverflowConversations;
+
+    public string OverflowToggleText => IsShowingAllConversations
+        ? L("MainWindow.Group.ShowLess", "Show Less")
+        : string.Format(L("MainWindow.Group.ShowMore", "Show {0} More"), HiddenConversationCount);
+
+    partial void OnIsShowingAllConversationsChanged(bool value) => SyncVisibleConversations();
+
+    [RelayCommand]
+    private void ToggleShowAllConversations()
+    {
+        if (!HasOverflowConversations) return;
+        IsShowingAllConversations = !IsShowingAllConversations;
+    }
+
+    /// <summary>在批量填充或过滤期间暂停逐条重建可见列表，离开作用域后统一刷新一次。</summary>
+    public IDisposable DeferVisibleSync()
+    {
+        _deferVisibleSyncDepth++;
+        return new VisibleSyncScope(this);
+    }
+
+    /// <summary>确保指定会话在当前分组内可见（需要时展开分组与超出 6 条的折叠列表）。</summary>
+    public void EnsureSessionVisible(ConversationSessionItemViewModel session)
+    {
+        if (!IsExpanded) IsExpanded = true;
+        if (VisibleConversations.Contains(session)) return;
+        if (Conversations.Contains(session) && HasOverflowConversations && !IsShowingAllConversations)
+            IsShowingAllConversations = true;
+    }
+
+    private void OnConversationsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (e.Action == NotifyCollectionChangedAction.Reset)
+        {
+            DetachAllTrackedSessions();
+            foreach (var session in Conversations)
+                AttachTrackedSession(session);
+        }
+        else
+        {
+            if (e.OldItems != null)
+            {
+                foreach (ConversationSessionItemViewModel oldSession in e.OldItems)
+                {
+                    if (!Conversations.Contains(oldSession))
+                        DetachTrackedSession(oldSession);
+                }
+            }
+            if (e.NewItems != null)
+            {
+                foreach (ConversationSessionItemViewModel newSession in e.NewItems)
+                    AttachTrackedSession(newSession);
+            }
+        }
+
+        SyncVisibleConversations();
+    }
+
+    private void AttachTrackedSession(ConversationSessionItemViewModel session)
+    {
+        if (_trackedSessions.Add(session))
+            session.PropertyChanged += OnSessionPropertyChanged;
+    }
+
+    private void DetachTrackedSession(ConversationSessionItemViewModel session)
+    {
+        if (_trackedSessions.Remove(session))
+            session.PropertyChanged -= OnSessionPropertyChanged;
+    }
+
+    private void DetachAllTrackedSessions()
+    {
+        foreach (var session in _trackedSessions)
+            session.PropertyChanged -= OnSessionPropertyChanged;
+        _trackedSessions.Clear();
+    }
+
+    private void OnSessionPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(ConversationSessionItemViewModel.IsSearchMatch))
+            SyncVisibleConversations();
+    }
+
+    private bool _isSyncingVisibleConversations;
+
+    private void SyncVisibleConversations()
+    {
+        if (_deferVisibleSyncDepth > 0)
+        {
+            _visibleSyncDirty = true;
+            return;
+        }
+        if (_isSyncingVisibleConversations) return;
+
+        _isSyncingVisibleConversations = true;
+        try
+        {
+            _visibleSyncDirty = false;
+
+            if (Conversations.Count <= CollapsedVisibleLimit && IsShowingAllConversations)
+            {
+                IsShowingAllConversations = false;
+            }
+
+            var matching = new List<ConversationSessionItemViewModel>(Conversations.Count);
+            foreach (var session in Conversations)
+            {
+                if (session.IsSearchMatch)
+                    matching.Add(session);
+            }
+
+            var totalMatching = matching.Count;
+            var hasOverflow = totalMatching > CollapsedVisibleLimit;
+            var targetCount = !hasOverflow || IsShowingAllConversations
+                ? totalMatching
+                : CollapsedVisibleLimit;
+
+            var target = new List<ConversationSessionItemViewModel>(targetCount);
+            for (var i = 0; i < targetCount; i++)
+                target.Add(matching[i]);
+
+            var targetSet = new HashSet<ConversationSessionItemViewModel>(target);
+            for (var i = VisibleConversations.Count - 1; i >= 0; i--)
+            {
+                if (!targetSet.Contains(VisibleConversations[i]))
+                    VisibleConversations.RemoveAt(i);
+            }
+
+            for (var i = 0; i < target.Count; i++)
+            {
+                var desired = target[i];
+                if (i < VisibleConversations.Count && ReferenceEquals(VisibleConversations[i], desired))
+                    continue;
+
+                var existingIndex = VisibleConversations.IndexOf(desired);
+                if (existingIndex >= 0)
+                    VisibleConversations.Move(existingIndex, i);
+                else
+                    VisibleConversations.Insert(i, desired);
+            }
+
+            HasOverflowConversations = hasOverflow;
+            HiddenConversationCount = hasOverflow && !IsShowingAllConversations
+                ? totalMatching - CollapsedVisibleLimit
+                : 0;
+        }
+        finally
+        {
+            _isSyncingVisibleConversations = false;
+        }
+    }
+
+    private sealed class VisibleSyncScope(WorkspaceConversationGroupViewModel owner) : IDisposable
+    {
+        private WorkspaceConversationGroupViewModel? _owner = owner;
+
+        public void Dispose()
+        {
+            var target = Interlocked.Exchange(ref _owner, null);
+            if (target == null) return;
+            target._deferVisibleSyncDepth = Math.Max(0, target._deferVisibleSyncDepth - 1);
+            if (target._deferVisibleSyncDepth == 0 && target._visibleSyncDirty)
+                target.SyncVisibleConversations();
+        }
+    }
 
     [ObservableProperty]
     private bool _isExpanded;
@@ -948,6 +1186,8 @@ public partial class WorkspaceConversationGroupViewModel : ViewModelBase
         Name = RenameText.Trim();
         Workspace!.Name = Name;
         IsRenaming = false;
+        foreach (var session in Conversations)
+            session.NotifyWorkspaceMetadataChanged();
         RenameCommitted?.Invoke(this, EventArgs.Empty);
     }
 
