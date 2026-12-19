@@ -27,13 +27,9 @@
 
     <ScrollViewer>
         <StackPanel Margin="24,20" MaxWidth="960" HorizontalAlignment="Stretch" Spacing="16">
-            <StackPanel Spacing="4">
-                <TextBlock Text="{loc:Loc Settings.Approval.Title}"
-                           FontSize="{DynamicResource App.FontSize.PageTitle}"
-                           FontWeight="SemiBold"/>
-                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Settings.Approval.Description}"
-                           TextWrapping="Wrap"/>
-            </StackPanel>
+            <TextBlock Text="{loc:Loc Settings.Approval.Title}"
+                       FontSize="{DynamicResource App.FontSize.PageTitle}"
+                       FontWeight="SemiBold"/>
 
             <StackPanel Spacing="8">
                 <TextBlock Text="{loc:Loc Config.ToolApproval.Mode}"
@@ -63,8 +59,11 @@
                 <CheckBox Content="{loc:Loc Config.ToolApproval.SubAgentsInherit}"
                           IsChecked="{Binding State.Config.SubAgentsInheritApproval}"/>
                 <CheckBox Content="{loc:Loc Config.Ptc.Enabled}"
+                          ToolTip.Tip="{loc:Loc Config.Ptc.Hint}"
                           IsChecked="{Binding State.Config.PtcEnabled}"/>
-                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Config.Ptc.Hint}"
+                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Config.Ptc.ShortRiskNote}"
+                           FontSize="{DynamicResource App.FontSize.Caption}"
+                           Margin="26,0,0,0"
                            TextWrapping="Wrap"/>
             </StackPanel>
 
@@ -73,14 +72,11 @@
                     BorderThickness="1"
                     BorderBrush="{DynamicResource SemiGreyLowBrush}"
                     CornerRadius="10">
-                <StackPanel Spacing="16">
-                    <StackPanel Spacing="3">
-                        <TextBlock Text="{loc:Loc Config.ToolApproval.AutoAllowed}"
-                                   FontSize="{DynamicResource App.FontSize.Title}"
-                                   FontWeight="SemiBold"/>
-                        <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Settings.Approval.AutoAllowedHint}"
-                                   TextWrapping="Wrap"/>
-                    </StackPanel>
+                <StackPanel Spacing="14">
+                    <TextBlock Text="{loc:Loc Config.ToolApproval.AutoAllowed}"
+                               FontSize="{DynamicResource App.FontSize.Title}"
+                               FontWeight="SemiBold"
+                               ToolTip.Tip="{loc:Loc Settings.Approval.AutoAllowedHint}"/>
                     <ItemsControl ItemsSource="{Binding State.Config.AutoAllowedTools}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
@@ -89,10 +85,10 @@
                                                VerticalAlignment="Center"
                                                FontFamily="Consolas, Menlo, monospace"/>
                                     <Button Grid.Column="1"
+                                            Classes="btn-danger compact"
                                             Content="{loc:Loc Config.ToolApproval.Revoke}"
                                             Command="{Binding #ApprovalRoot.((vm:ToolApprovalSettingsViewModel)DataContext).RevokeAutoAllowedToolCommand}"
-                                            CommandParameter="{Binding}"
-                                            Padding="8,2"/>
+                                            CommandParameter="{Binding}"/>
                                 </Grid>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
@@ -105,15 +101,13 @@
                     BorderThickness="1"
                     BorderBrush="{DynamicResource SemiGreyLowBrush}"
                     CornerRadius="10">
-                <StackPanel Spacing="16">
-                    <StackPanel Spacing="3">
-                        <TextBlock Text="{loc:Loc Config.ToolApproval.TerminalAllowlist}"
-                                   FontSize="{DynamicResource App.FontSize.Title}"
-                                   FontWeight="SemiBold"/>
-                        <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Settings.Approval.TerminalHint}"
-                                   TextWrapping="Wrap"/>
-                    </StackPanel>
-                    <Grid ColumnDefinitions="300,220,*">
+                <StackPanel Spacing="14">
+                    <TextBlock Text="{loc:Loc Config.ToolApproval.TerminalAllowlist}"
+                               FontSize="{DynamicResource App.FontSize.Title}"
+                               FontWeight="SemiBold"
+                               ToolTip.Tip="{loc:Loc Settings.Approval.TerminalHint}"/>
+                    <Grid ColumnDefinitions="300,220,*"
+                          ToolTip.Tip="{loc:Loc Settings.Approval.MaxOutputHint}">
                         <TextBlock Text="{loc:Loc Config.ToolApproval.MaxTerminalOutputChars}"
                                    VerticalAlignment="Center"
                                    TextWrapping="Wrap"/>
@@ -123,8 +117,6 @@
                                        Increment="5000"
                                        Value="{Binding State.Config.MaxTerminalOutputChars}"/>
                     </Grid>
-                    <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Settings.Approval.MaxOutputHint}"
-                               TextWrapping="Wrap"/>
                     <ItemsControl ItemsSource="{Binding State.Config.TerminalAllowlist}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
@@ -133,10 +125,10 @@
                                                VerticalAlignment="Center"
                                                FontFamily="Consolas, Menlo, monospace"/>
                                     <Button Grid.Column="1"
+                                            Classes="btn-danger compact"
                                             Content="{loc:Loc Config.ToolApproval.Revoke}"
                                             Command="{Binding #ApprovalRoot.((vm:ToolApprovalSettingsViewModel)DataContext).RevokeTerminalAllowlistCommand}"
-                                            CommandParameter="{Binding}"
-                                            Padding="8,2"/>
+                                            CommandParameter="{Binding}"/>
                                 </Grid>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>

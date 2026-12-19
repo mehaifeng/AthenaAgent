@@ -16,13 +16,9 @@
 
     <ScrollViewer>
         <StackPanel Margin="24,20" Spacing="16" HorizontalAlignment="Stretch" MaxWidth="960">
-            <StackPanel Spacing="4">
-                <TextBlock Text="{loc:Loc About.Header}"
-                           FontWeight="SemiBold"
-                           FontSize="{DynamicResource App.FontSize.PageTitle}"/>
-                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc About.Subtitle}"
-                           TextWrapping="Wrap"/>
-            </StackPanel>
+            <TextBlock Text="{loc:Loc About.Header}"
+                       FontWeight="SemiBold"
+                       FontSize="{DynamicResource App.FontSize.PageTitle}"/>
 
             <Border Background="{DynamicResource App.SectionBg}"
                     BorderBrush="{DynamicResource SemiGreyLowBrush}"
@@ -79,27 +75,29 @@
             <WrapPanel HorizontalAlignment="Center">
                 <Button Command="{Binding CheckForUpdatesCommand}"
                         IsEnabled="{Binding CanCheckForUpdates}"
-                        Theme="{StaticResource AccentButtonTheme}"
+                        Classes="btn-primary"
                         Margin="0,0,8,8">
                     <StackPanel Orientation="Horizontal" Spacing="7">
                         <PathIcon Data="{StaticResource AthenaIconUpdate}"
-                                  Width="16"
-                                  Height="16"
+                                  Width="15"
+                                  Height="15"
                                   Classes.SlowSpin="{Binding IsCheckingUpdates}"/>
                         <TextBlock Text="{loc:Loc About.BtnChkUpdates}"/>
                     </StackPanel>
                 </Button>
                 <Button Command="{Binding OpenDocumentationCommand}"
+                        Classes="btn-secondary"
                         Margin="0,0,8,8">
                     <StackPanel Orientation="Horizontal" Spacing="7">
-                        <PathIcon Data="{StaticResource AthenaIconDocument}" Width="16" Height="16"/>
+                        <PathIcon Data="{StaticResource AthenaIconDocument}" Width="15" Height="15"/>
                         <TextBlock Text="{loc:Loc About.BtnViewDocs}"/>
                     </StackPanel>
                 </Button>
                 <Button Command="{Binding OpenGitHubCommand}"
+                        Classes="btn-secondary"
                         Margin="0,0,0,8">
                     <StackPanel Orientation="Horizontal" Spacing="7">
-                        <PathIcon Data="{StaticResource AthenaIconGithub}" Width="16" Height="16"/>
+                        <PathIcon Data="{StaticResource AthenaIconGithub}" Width="15" Height="15"/>
                         <TextBlock Text="{loc:Loc About.BtnSourceRepo}"/>
                     </StackPanel>
                 </Button>

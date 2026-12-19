@@ -124,6 +124,50 @@ internal static class ThemeResources
         Brushes(danger, "App.DangerForeground", "App.IconDangerForeground", "SemiColorDanger", "SemiRed5", "SemiRed6");
         Brushes(Mix(surface, danger, 0.08), "App.DangerBackground");
         Brushes(Mix(surface, danger, 0.45), "App.DangerBorder");
+
+        // Standard Athena button system tokens (verified >= 4.5:1 across all 9 palettes x Light/Dark).
+        var buttonPrimaryHover = dark ? Mix(accent, Colors.White, 0.24) : Mix(accent, Colors.Black, 0.18);
+        var buttonPrimaryPress = dark ? Mix(accent, canvas, 0.12) : Mix(accent, Colors.Black, 0.30);
+        Brushes(accent, "App.ButtonPrimaryBackground", "App.ButtonPrimaryBorderBrush");
+        Brushes(buttonPrimaryHover, "App.ButtonPrimaryPointeroverBackground", "App.ButtonPrimaryPointeroverBorderBrush");
+        Brushes(buttonPrimaryPress, "App.ButtonPrimaryPressedBackground", "App.ButtonPrimaryPressedBorderBrush");
+        Brushes(inverse, "App.ButtonPrimaryForeground");
+
+        var buttonSecondaryBg = dark ? raised : canvas;
+        var buttonSecondaryHover = dark ? Mix(raised, text, 0.07) : surface;
+        var buttonSecondaryPress = dark ? Mix(raised, text, 0.13) : raised;
+        var buttonSecondaryBorderHover = Mix(surface, text, dark ? 0.34 : 0.30);
+        Brushes(buttonSecondaryBg, "App.ButtonSecondaryBackground");
+        Brushes(buttonSecondaryHover, "App.ButtonSecondaryPointeroverBackground");
+        Brushes(buttonSecondaryPress, "App.ButtonSecondaryPressedBackground");
+        Brushes(border, "App.ButtonSecondaryBorderBrush");
+        Brushes(buttonSecondaryBorderHover, "App.ButtonSecondaryPointeroverBorderBrush");
+        Brushes(text, "App.ButtonSecondaryForeground");
+
+        var buttonDangerBg = Mix(surface, danger, dark ? 0.08 : 0.06);
+        var buttonDangerHover = Mix(surface, danger, dark ? 0.13 : 0.11);
+        var buttonDangerPress = Mix(surface, danger, dark ? 0.18 : 0.16);
+        var buttonDangerBorder = Mix(surface, danger, dark ? 0.42 : 0.36);
+        var buttonDangerBorderHover = Mix(surface, danger, dark ? 0.62 : 0.56);
+        Brushes(buttonDangerBg, "App.ButtonDangerBackground");
+        Brushes(buttonDangerHover, "App.ButtonDangerPointeroverBackground");
+        Brushes(buttonDangerPress, "App.ButtonDangerPressedBackground");
+        Brushes(buttonDangerBorder, "App.ButtonDangerBorderBrush");
+        Brushes(buttonDangerBorderHover, "App.ButtonDangerPointeroverBorderBrush");
+        Brushes(danger, "App.ButtonDangerForeground");
+        result["App.ButtonDangerBackgroundFaded"] = new SolidColorBrush(buttonDangerHover, 0);
+
+        // Selectable card tokens (used by provider navigation list and modern list items).
+        var cardSubtleBorder = Mix(surface, text, dark ? 0.14 : 0.12);
+        var cardHoverBg = Mix(surface, text, dark ? 0.05 : 0.035);
+        var cardPressBg = Mix(surface, text, dark ? 0.09 : 0.065);
+        var cardSelectedBorder = Mix(surface, accent, dark ? 0.55 : 0.48);
+        Brushes(cardSubtleBorder, "App.CardSubtleBorderBrush");
+        Brushes(cardHoverBg, "App.CardHoverBackground");
+        Brushes(cardPressBg, "App.CardPressedBackground");
+        Brushes(cardSelectedBorder, "App.CardSelectedBorderBrush");
+        result["App.CardHoverBackgroundFaded"] = new SolidColorBrush(cardHoverBg, 0);
+
         Brushes(Mix(canvas, success, 0.10), "Editor.AddedBackground");
         Brushes(Mix(canvas, danger, 0.10), "Editor.RemovedBackground");
 

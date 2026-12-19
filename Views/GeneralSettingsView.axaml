@@ -54,13 +54,9 @@
     </UserControl.Styles>
     <ScrollViewer>
         <StackPanel Margin="24,20" MaxWidth="960" HorizontalAlignment="Stretch" Spacing="16">
-            <StackPanel Spacing="4">
-                <TextBlock Text="{loc:Loc Settings.General.Title}"
-                           FontSize="{DynamicResource App.FontSize.PageTitle}"
-                           FontWeight="SemiBold"/>
-                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Settings.General.Description}"
-                           TextWrapping="Wrap"/>
-            </StackPanel>
+            <TextBlock Text="{loc:Loc Settings.General.Title}"
+                       FontSize="{DynamicResource App.FontSize.PageTitle}"
+                       FontWeight="SemiBold"/>
 
             <Border Padding="18"
                     Background="{DynamicResource App.SectionBg}"
@@ -115,11 +111,10 @@
                     </Grid>
                     <CheckBox x:Name="StreamingReplyAnimationCheckBox"
                               Content="{loc:Loc Settings.General.StreamingReplyEffect}"
+                              ToolTip.Tip="{loc:Loc Settings.General.StreamingReplyEffect.Description}"
                               IsChecked="{Binding State.Config.StreamingReplyAnimationEnabled}"/>
-                    <TextBlock Foreground="{DynamicResource App.TextMuted}"
-                               Text="{loc:Loc Settings.General.StreamingReplyEffect.Description}"
-                               TextWrapping="Wrap"/>
-                    <Grid ColumnDefinitions="180,260,*">
+                    <Grid ColumnDefinitions="180,260,*"
+                          ToolTip.Tip="{loc:Loc Settings.General.PanelOpacity.Description}">
                         <TextBlock Text="{loc:Loc Settings.General.PanelOpacity}" VerticalAlignment="Center"/>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                             <Slider Minimum="0" Maximum="0.8"
@@ -131,13 +126,10 @@
                                        Text="{Binding State.Config.MainLayout.PanelTransparency, StringFormat={}{0:P0}}"/>
                         </StackPanel>
                     </Grid>
-                    <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Settings.General.PanelOpacity.Description}"
-                               TextWrapping="Wrap"/>
                     <CheckBox x:Name="PanelGlassCheckBox"
                               Content="{loc:Loc Settings.General.PanelGlass}"
+                              ToolTip.Tip="{loc:Loc Settings.General.PanelGlass.Description}"
                               IsChecked="{Binding State.Config.MainLayout.PanelGlassEnabled}"/>
-                    <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Settings.General.PanelGlass.Description}"
-                               TextWrapping="Wrap"/>
                 </StackPanel>
             </Border>
 
@@ -151,28 +143,20 @@
                                FontSize="{DynamicResource App.FontSize.Title}"
                                FontWeight="SemiBold"/>
                     <CheckBox Content="{loc:Loc Config.SkipRewindConfirm}"
+                              ToolTip.Tip="{loc:Loc Settings.General.RewindHint}"
                               IsChecked="{Binding State.Config.SkipRewindConfirm}"/>
-                    <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Settings.General.RewindHint}"
-                               Margin="26,0,0,0"
-                               TextWrapping="Wrap"/>
                     <CheckBox x:Name="AutoExpandReasoningCheckBox"
                               Content="{loc:Loc Settings.General.AutoExpandReasoning}"
+                              ToolTip.Tip="{loc:Loc Settings.General.AutoExpandReasoningHint}"
                               IsChecked="{Binding State.Config.AutoExpandReasoning}"/>
-                    <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Settings.General.AutoExpandReasoningHint}"
-                               Margin="26,0,0,0"
-                               TextWrapping="Wrap"/>
                     <CheckBox x:Name="SystemNotificationsCheckBox"
                               Content="{loc:Loc Settings.General.SystemNotifications}"
+                              ToolTip.Tip="{loc:Loc Settings.General.SystemNotificationsHint}"
                               IsChecked="{Binding State.Config.SystemNotificationsEnabled}"/>
-                    <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Settings.General.SystemNotificationsHint}"
-                               Margin="26,0,0,0"
-                               TextWrapping="Wrap"/>
                     <CheckBox x:Name="VirtualPetEnabledCheckBox"
                               Content="{loc:Loc Settings.General.VirtualPet}"
+                              ToolTip.Tip="{loc:Loc Settings.General.VirtualPetHint}"
                               IsChecked="{Binding State.Config.VirtualPetEnabled}"/>
-                    <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Settings.General.VirtualPetHint}"
-                               Margin="26,0,0,0"
-                               TextWrapping="Wrap"/>
                     <StackPanel Margin="26,0,0,0" Spacing="8">
                         <TextBlock Text="{loc:Loc Settings.General.VirtualPetChoice}"/>
                         <TextBox x:Name="VirtualPetSearchBox"
@@ -265,11 +249,9 @@
                     </Grid>
                     <CheckBox x:Name="VirtualPetRoamingEnabledCheckBox"
                               Content="{loc:Loc Settings.General.VirtualPetRoaming}"
+                              ToolTip.Tip="{loc:Loc Settings.General.VirtualPetRoamingHint}"
                               IsEnabled="{Binding State.Config.VirtualPetEnabled}"
                               IsChecked="{Binding State.Config.VirtualPetRoamingEnabled}"/>
-                    <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Settings.General.VirtualPetRoamingHint}"
-                               Margin="26,0,0,0"
-                               TextWrapping="Wrap"/>
                     <Grid Margin="26,0,0,0" ColumnDefinitions="154,260,*"
                           IsEnabled="{Binding State.Config.VirtualPetEnabled}">
                         <TextBlock Text="{loc:Loc Settings.General.VirtualPetRoamArea}"
@@ -284,29 +266,23 @@
                     </Grid>
                     <CheckBox x:Name="VirtualPetGravityEnabledCheckBox"
                               Content="{loc:Loc Settings.General.VirtualPetGravity}"
+                              ToolTip.Tip="{loc:Loc Settings.General.VirtualPetGravityHint}"
                               IsEnabled="{Binding State.Config.VirtualPetEnabled}"
                               IsChecked="{Binding State.Config.VirtualPetGravityEnabled}"/>
-                    <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Settings.General.VirtualPetGravityHint}"
-                               Margin="26,0,0,0"
-                               TextWrapping="Wrap"/>
                     <CheckBox x:Name="VirtualPetReducedMotionCheckBox"
                               Content="{loc:Loc Settings.General.VirtualPetReducedMotion}"
                               IsEnabled="{Binding State.Config.VirtualPetEnabled}"
                               IsChecked="{Binding State.Config.VirtualPetReducedMotion}"/>
                     <CheckBox x:Name="VirtualPetInteractionEnabledCheckBox"
                               Content="{loc:Loc Settings.General.VirtualPetInteraction}"
+                              ToolTip.Tip="{loc:Loc Settings.General.VirtualPetInteractionHint}"
                               IsEnabled="{Binding State.Config.VirtualPetEnabled}"
                               IsChecked="{Binding State.Config.VirtualPetInteractionEnabled}"/>
-                    <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Settings.General.VirtualPetInteractionHint}"
-                               Margin="26,0,0,0"
-                               TextWrapping="Wrap"/>
                     <CheckBox x:Name="VirtualPetChatterEnabledCheckBox"
                               Content="{loc:Loc Settings.General.VirtualPetChatter}"
+                              ToolTip.Tip="{loc:Loc Settings.General.VirtualPetChatterHint}"
                               IsEnabled="{Binding State.Config.VirtualPetInteractionEnabled}"
                               IsChecked="{Binding State.Config.VirtualPetChatterEnabled}"/>
-                    <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Settings.General.VirtualPetChatterHint}"
-                               Margin="26,0,0,0"
-                               TextWrapping="Wrap"/>
                 </StackPanel>
             </Border>
         </StackPanel>

@@ -72,18 +72,18 @@
                         Padding="12">
                     <StackPanel Spacing="8">
                         <Button Command="{Binding SaveTaskCommand}"
-                                Theme="{StaticResource AccentButtonTheme}"
+                                Classes="btn-primary"
                                 HorizontalAlignment="Stretch"
                                 HorizontalContentAlignment="Center"
                                 IsEnabled="{Binding Editor.CanSave}">
                             <StackPanel Orientation="Horizontal" Spacing="6">
-                                <PathIcon Data="{StaticResource AthenaIconTaskCreate}" Width="13" Height="13"
-                                          Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                <PathIcon Data="{StaticResource AthenaIconTaskCreate}" Width="13" Height="13"/>
                                 <TextBlock Text="{Binding Editor.SaveButtonText}" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
 
                         <Button Command="{Binding CancelEditCommand}"
+                                Classes="btn-secondary"
                                 HorizontalAlignment="Stretch"
                                 HorizontalContentAlignment="Center"
                                 IsVisible="{Binding Editor.IsEditing}"
@@ -175,30 +175,25 @@
                                                     Spacing="2"
                                                     VerticalAlignment="Top">
                                             <Button Command="{Binding RunNowCommand}"
-                                                    Theme="{StaticResource BorderlessButtonTheme}"
-                                                    Padding="5"
+                                                    Classes="btn-icon compact"
                                                     ToolTip.Tip="{loc:Loc Cron.Action.RunNow}">
-                                                <PathIcon Data="{StaticResource AthenaIconTaskRunNow}" Width="14" Height="14" Opacity="0.7"/>
+                                                <PathIcon Data="{StaticResource AthenaIconTaskRunNow}" Width="14" Height="14"/>
                                             </Button>
                                             <Button Command="{Binding ToggleEnabledCommand}"
-                                                    Theme="{StaticResource BorderlessButtonTheme}"
-                                                    Padding="5"
+                                                    Classes="btn-icon compact"
                                                     ToolTip.Tip="{Binding ToggleEnabledText}">
                                                 <PathIcon Data="{Binding ToggleEnabledIconKey, Converter={StaticResource IconKeyToGeometry}}"
-                                                          Width="14" Height="14" Opacity="0.7"/>
+                                                          Width="14" Height="14"/>
                                             </Button>
                                             <Button Command="{Binding EditCommand}"
-                                                    Theme="{StaticResource BorderlessButtonTheme}"
-                                                    Padding="5"
+                                                    Classes="btn-icon compact"
                                                     ToolTip.Tip="{loc:Loc Cron.Action.Edit}">
-                                                <PathIcon Data="{StaticResource AthenaIconEdit}" Width="14" Height="14" Opacity="0.7"/>
+                                                <PathIcon Data="{StaticResource AthenaIconEdit}" Width="14" Height="14"/>
                                             </Button>
                                             <Button Command="{Binding DeleteCommand}"
-                                                    Classes="danger"
-                                                    Theme="{StaticResource BorderlessButtonTheme}"
-                                                    Padding="5"
+                                                    Classes="btn-icon compact btn-danger"
                                                     ToolTip.Tip="{loc:Loc Cron.Action.Delete}">
-                                                <PathIcon Data="{StaticResource AthenaIconDelete}" Width="14" Height="14" Opacity="0.65"/>
+                                                <PathIcon Data="{StaticResource AthenaIconDelete}" Width="14" Height="14"/>
                                             </Button>
                                         </StackPanel>
                                     </Grid>
@@ -269,11 +264,10 @@
                                                         <Button Grid.Column="5"
                                                                 Command="{Binding OpenConversationCommand}"
                                                                 IsVisible="{Binding CanOpenConversation}"
-                                                                Theme="{StaticResource BorderlessButtonTheme}"
-                                                                Padding="4"
+                                                                Classes="btn-icon compact"
                                                                 ToolTip.Tip="{loc:Loc Cron.Action.OpenSession}">
                                                             <PathIcon Data="{StaticResource AthenaIconChevronRight}"
-                                                                      Width="11" Height="11" Opacity="0.6"/>
+                                                                      Width="11" Height="11"/>
                                                         </Button>
                                                     </Grid>
                                                 </DataTemplate>

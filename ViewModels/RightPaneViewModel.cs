@@ -821,6 +821,14 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
         var wasActive = ReferenceEquals(ActiveTab, tab);
         tab.Dispose();
 
+        // 启动页处于打开态时，关闭任意非激活标签都不应把用户切离启动页。
+        if (IsLauncherActive)
+        {
+            if (wasActive)
+                ActiveTab = null;
+            return;
+        }
+
         if (!wasActive) return;
 
         if (Tabs.Count == 0)

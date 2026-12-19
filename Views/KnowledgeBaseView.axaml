@@ -67,8 +67,10 @@
                             <TextBox Text="{Binding NewFolderName}"
                                      PlaceholderText="{loc:Loc Files.MkdirPlaceholder}"/>
                             <Button Grid.Column="1"
-                                    Command="{Binding NewFolderCommand}"
-                                    Padding="11,4">
+                                    Classes="btn-secondary"
+                                    Width="32"
+                                    Padding="0"
+                                    Command="{Binding NewFolderCommand}">
                                 <PathIcon Data="{StaticResource AthenaIconAdd}"
                                           Width="14"
                                           Height="14"/>
@@ -78,8 +80,10 @@
                             <TextBox Text="{Binding NewFileName}"
                                      PlaceholderText="{loc:Loc Files.TouchPlaceholder}"/>
                             <Button Grid.Column="1"
-                                    Command="{Binding NewFileCommand}"
-                                    Padding="11,4">
+                                    Classes="btn-secondary"
+                                    Width="32"
+                                    Padding="0"
+                                    Command="{Binding NewFileCommand}">
                                 <PathIcon Data="{StaticResource AthenaIconAdd}"
                                           Width="14"
                                           Height="14"/>
@@ -104,55 +108,56 @@
                                    FontSize="{DynamicResource App.FontSize.Body}"/>
                         <StackPanel Grid.Column="1"
                                     Orientation="Horizontal"
-                                    Spacing="7">
-                            <Button Command="{Binding RefreshFilesCommand}"
-                                    Padding="8,4"
+                                    Spacing="4">
+                            <Button Classes="btn-icon"
+                                    Command="{Binding RefreshFilesCommand}"
                                     ToolTip.Tip="{loc:Loc Files.BtnRefresh}">
                                 <PathIcon Data="{StaticResource AthenaIconRefresh}"
                                           Width="15"
                                           Height="15"/>
                             </Button>
-                            <Button Command="{Binding ImportCommand}"
-                                    Padding="8,4"
+                            <Button Classes="btn-icon"
+                                    Command="{Binding ImportCommand}"
                                     ToolTip.Tip="{loc:Loc Files.BtnImport}">
                                 <PathIcon Data="{StaticResource AthenaIconImport}"
                                           Width="15"
                                           Height="15"/>
                             </Button>
-                            <Button Command="{Binding ExportCommand}"
-                                    Padding="8,4"
+                            <Button Classes="btn-icon"
+                                    Command="{Binding ExportCommand}"
                                     ToolTip.Tip="{loc:Loc Files.BtnExport}">
                                 <PathIcon Data="{StaticResource AthenaIconDownload}"
                                           Width="15"
                                           Height="15"/>
                             </Button>
-                            <Button Command="{Binding DeleteFileCommand}"
-                                    Padding="8,4"
+                            <Button Classes="btn-icon btn-danger"
+                                    Command="{Binding DeleteFileCommand}"
                                     ToolTip.Tip="{loc:Loc Files.BtnDelete}">
                                 <PathIcon Data="{StaticResource AthenaIconDelete}"
                                           Width="15"
                                           Height="15"/>
                             </Button>
                             <Separator Width="1"
-                                       Height="20"
+                                       Height="18"
                                        Margin="3,0"
                                        VerticalAlignment="Center"/>
-                            <Button Command="{Binding CancelEditCommand}"
+                            <Button Classes="btn-icon"
+                                    Command="{Binding CancelEditCommand}"
                                     IsVisible="{Binding IsEditingFile}"
-                                    Padding="8,4"
                                     ToolTip.Tip="{loc:Loc Chat.BtnAbort}">
                                 <PathIcon Data="{StaticResource AthenaIconClose}"
                                           Width="15"
                                           Height="15"/>
                             </Button>
-                            <Button Command="{Binding SaveFileCommand}"
+                            <Button Classes="btn-primary compact"
+                                    Command="{Binding SaveFileCommand}"
                                     IsVisible="{Binding IsEditingFile}"
-                                    Theme="{StaticResource AccentButtonTheme}"
-                                    Padding="10,4"
+                                    Padding="10,0"
+                                    Height="28"
                                     ToolTip.Tip="{loc:Loc Files.BtnCommitWrite}">
                                 <PathIcon Data="{StaticResource AthenaIconSave}"
-                                          Width="15"
-                                          Height="15"/>
+                                          Width="14"
+                                          Height="14"/>
                             </Button>
                         </StackPanel>
                     </Grid>
@@ -183,19 +188,19 @@
                             </Grid>
                             <WrapPanel>
                                 <Button x:Name="RunKnowledgeMaintenanceButton"
+                                        Classes="btn-secondary"
                                         Command="{Binding RunKnowledgeMaintenanceCommand}"
                                         Margin="0,0,8,0">
                                     <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <PathIcon Data="{StaticResource AthenaIconGenerate}" Width="12" Height="12"
-                                                  Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                        <PathIcon Data="{StaticResource AthenaIconGenerate}" Width="12" Height="12"/>
                                         <TextBlock Text="{loc:Loc Config.KbMaintenanceRunNow}" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </Button>
                                 <Button x:Name="RebuildVectorIndexButton"
+                                        Classes="btn-secondary"
                                         Command="{Binding RebuildVectorIndexCommand}">
                                     <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <PathIcon Data="{StaticResource AthenaIconRefresh}" Width="12" Height="12"
-                                                  Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                        <PathIcon Data="{StaticResource AthenaIconRefresh}" Width="12" Height="12"/>
                                         <TextBlock Text="{loc:Loc Config.RebuildVectorIndex}" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </Button>
@@ -241,9 +246,9 @@
                                    IsVisible="{Binding !IsEditingFile}"
                                    FontSize="{DynamicResource App.FontSize.Body}"
                                    VerticalAlignment="Center"/>
-                        <Button Command="{Binding ToggleEditModeCommand}"
+                        <Button Classes="btn-icon compact"
+                                Command="{Binding ToggleEditModeCommand}"
                                 IsVisible="{Binding SelectedFile, Converter={x:Static ObjectConverters.IsNotNull}}"
-                                Padding="8,2"
                                 ToolTip.Tip="{loc:Loc Files.ModeEdit}">
                             <Panel>
                                 <PathIcon Data="{StaticResource AthenaIconPreview}"

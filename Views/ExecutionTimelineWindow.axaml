@@ -19,16 +19,18 @@
             ClipToBounds="True">
     <Grid RowDefinitions="Auto,*">
         <controls:AppTitleBar Grid.Row="0"/>
-        <Grid Grid.Row="1" RowDefinitions="Auto,Auto,*,Auto,Auto" Margin="20" RowSpacing="10">
+        <Grid Grid.Row="1" RowDefinitions="Auto,Auto,*,Auto" Margin="20" RowSpacing="10">
         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
             <StackPanel Spacing="4">
-                <TextBlock Text="{loc:Loc Timeline.Title}" FontSize="20" FontWeight="SemiBold"/>
-                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding Summary}" TextWrapping="Wrap"/>
+                <TextBlock Text="{loc:Loc Timeline.Title}" FontSize="20" FontWeight="SemiBold"
+                           ToolTip.Tip="{loc:Loc Timeline.MeasurementHint}"/>
+                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding Summary}" TextWrapping="Wrap"
+                           ToolTip.Tip="{loc:Loc Timeline.MeasurementHint}"/>
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Top">
-                <Button Name="TimelineZoomOut" Content="{loc:Loc Timeline.ZoomOut}" Click="OnZoomOut"/>
-                <Button Name="TimelineFit" Content="{loc:Loc Timeline.Fit}" Click="OnFit"/>
-                <Button Name="TimelineZoomIn" Content="{loc:Loc Timeline.ZoomIn}" Click="OnZoomIn"/>
+                <Button Name="TimelineZoomOut" Classes="btn-secondary compact" Content="{loc:Loc Timeline.ZoomOut}" Click="OnZoomOut"/>
+                <Button Name="TimelineFit" Classes="btn-secondary compact" Content="{loc:Loc Timeline.Fit}" Click="OnFit"/>
+                <Button Name="TimelineZoomIn" Classes="btn-secondary compact" Content="{loc:Loc Timeline.ZoomIn}" Click="OnZoomIn"/>
             </StackPanel>
         </Grid>
         <TextBlock Foreground="{DynamicResource App.TextMuted}" Grid.Row="1" Text="{Binding Notice}" TextWrapping="Wrap"/>
@@ -40,7 +42,6 @@
             </ScrollViewer>
         </Border>
         <TextBlock Grid.Row="3" Text="{Binding Detail}" TextWrapping="Wrap" MinHeight="42"/>
-        <TextBlock Foreground="{DynamicResource App.TextMuted}" Grid.Row="4" Text="{loc:Loc Timeline.MeasurementHint}" TextWrapping="Wrap" FontSize="11"/>
         </Grid>
     </Grid>
     </Border>

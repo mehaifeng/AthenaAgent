@@ -300,23 +300,26 @@
                             <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
                                 <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6">
                                     <Button x:Name="ClarificationPreviousButton"
+                                            Classes="btn-secondary compact"
                                             IsVisible="{Binding IsMultiQuestion}"
                                             Command="{Binding PreviousCommand}"
                                             Content="{loc:Loc Clarification.Button.Previous}"/>
                                     <Button x:Name="ClarificationSkipButton"
+                                            Classes="btn-ghost compact"
                                             Command="{Binding SkipCommand}"
                                             Content="{loc:Loc Clarification.Button.Skip}"/>
                                 </StackPanel>
 
                                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
                                     <Button x:Name="ClarificationNextButton"
+                                            Classes="btn-secondary compact"
                                             IsVisible="{Binding ShowNextButton}"
                                             Command="{Binding NextCommand}"
                                             Content="{loc:Loc Clarification.Button.Next}"/>
                                     <Button x:Name="ClarificationSubmitButton"
+                                            Classes="btn-primary compact"
                                             Command="{Binding SubmitCommand}"
-                                            Content="{Binding SubmitButtonText}"
-                                            Theme="{StaticResource AccentButtonTheme}"/>
+                                            Content="{Binding SubmitButtonText}"/>
                                 </StackPanel>
                             </Grid>
                         </Border>

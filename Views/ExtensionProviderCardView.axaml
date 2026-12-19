@@ -16,11 +16,8 @@
         <StackPanel>
             <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8" Margin="6,4">
                 <Button Grid.Column="0"
-                        Command="{Binding ToggleExpandedCommand}"
-                        Padding="4,0"
-                        MinWidth="0"
-                        Background="Transparent"
-                        BorderThickness="0">
+                        Classes="btn-icon compact"
+                        Command="{Binding ToggleExpandedCommand}">
                     <PathIcon Data="{Binding IsExpanded, Converter={StaticResource BoolToExpandIcon}}"
                               Width="10" Height="10"
                               Foreground="{DynamicResource App.IconMutedForeground}"/>
@@ -30,13 +27,13 @@
                              IsChecked="{Binding IsSelected, Mode=TwoWay}"
                              VerticalAlignment="Center"/>
                 <Button Grid.Column="2"
+                        Classes="btn-ghost"
                         Command="{Binding ToggleExpandedCommand}"
-                        Background="Transparent"
-                        BorderThickness="0"
-                        Padding="0"
+                        Padding="4,2"
                         HorizontalAlignment="Stretch"
-                        HorizontalContentAlignment="Left">
-                    <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        HorizontalContentAlignment="Left"
+                        ToolTip.Tip="{Binding Description}">
+                    <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" Foreground="{DynamicResource App.TextPrimary}" VerticalAlignment="Center"/>
                 </Button>
                 <TextBlock Foreground="{DynamicResource App.TextMuted}" Grid.Column="3"
                            Text="{loc:Loc Connectors.Provider.Current}"
@@ -45,7 +42,6 @@
             </Grid>
 
             <StackPanel Margin="34,4,12,12" Spacing="7" IsVisible="{Binding IsExpanded}">
-                <TextBlock Foreground="{DynamicResource App.TextMuted}" FontSize="12" TextWrapping="Wrap" Text="{Binding Description}"/>
                 <TextBlock Text="{Binding ApiKeyLabel}" IsVisible="{Binding UsesApiKey}"/>
                 <TextBox Text="{Binding Settings.ApiKey}" PasswordChar="●" IsVisible="{Binding UsesApiKey}"/>
                 <TextBlock Text="{Binding BaseUrlLabel}" IsVisible="{Binding UsesBaseUrl}"/>

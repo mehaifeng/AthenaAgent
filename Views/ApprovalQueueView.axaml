@@ -82,15 +82,14 @@
                                         <Run Text="{loc:Loc Dialog.ToolApproval.ScopeLabel}"/> <Run Text="{Binding Request.ApprovalScope}"/>
                                     </TextBlock>
                                     <WrapPanel HorizontalAlignment="Right">
-                                        <Button x:Name="DenyApprovalButton" Command="{Binding DenyCommand}"
+                                        <Button x:Name="DenyApprovalButton" Classes="btn-danger compact" Command="{Binding DenyCommand}"
                                                 Margin="0,0,6,0" Content="{loc:Loc Approval.Button.Deny}"/>
-                                        <Button IsVisible="{Binding Request.AllowsPersistentApproval}" Command="{Binding AllowSessionCommand}"
+                                        <Button Classes="btn-secondary compact" IsVisible="{Binding Request.AllowsPersistentApproval}" Command="{Binding AllowSessionCommand}"
                                                 Margin="0,0,6,0" Content="{loc:Loc Approval.Button.AllowSession}"/>
-                                        <Button IsVisible="{Binding Request.AllowsPersistentApproval}" Command="{Binding AllowAlwaysCommand}"
+                                        <Button Classes="btn-secondary compact" IsVisible="{Binding Request.AllowsPersistentApproval}" Command="{Binding AllowAlwaysCommand}"
                                                 Margin="0,0,6,0" Content="{loc:Loc Approval.Button.AllowAlways}"/>
-                                        <Button x:Name="AllowOnceApprovalButton" Command="{Binding AllowOnceCommand}"
-                                                Content="{loc:Loc Approval.Button.AllowOnce}"
-                                                Theme="{StaticResource AccentButtonTheme}"/>
+                                        <Button x:Name="AllowOnceApprovalButton" Classes="btn-primary compact" Command="{Binding AllowOnceCommand}"
+                                                Content="{loc:Loc Approval.Button.AllowOnce}"/>
                                     </WrapPanel>
                                 </StackPanel>
                             </Border>

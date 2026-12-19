@@ -286,21 +286,46 @@
             <Setter Property="HorizontalContentAlignment" Value="Left"/>
             <Setter Property="HorizontalAlignment" Value="Stretch"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Background" Value="{DynamicResource App.ButtonSecondaryBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.CardSubtleBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="7"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.TextPrimary}"/>
             <Setter Property="Padding" Value="11,9"/>
             <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Body}"/>
             <Setter Property="Height" Value="40"/>
+            <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="RenderTransformOrigin" Value="50%,50%"/>
             <Setter Property="RenderTransform" Value="none"/>
             <Setter Property="Transitions">
                 <Transitions>
                     <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.12" Easing="CubicEaseOut"/>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" Easing="CubicEaseOut"/>
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.14" Easing="CubicEaseOut"/>
                 </Transitions>
+            </Setter>
+            <Setter Property="Template">
+                <ControlTemplate TargetType="Button">
+                    <Border Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="{TemplateBinding CornerRadius}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}"
+                                          HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                    </Border>
+                </ControlTemplate>
             </Setter>
         </Style>
         <Style Selector="Button.launcher:pointerover">
+            <Setter Property="Background" Value="{DynamicResource App.ButtonSecondaryPointeroverBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonSecondaryPointeroverBorderBrush}"/>
             <Setter Property="RenderTransform" Value="scale(1.025)"/>
         </Style>
         <Style Selector="Button.launcher:pressed">
+            <Setter Property="Background" Value="{DynamicResource App.ButtonSecondaryPressedBackground}"/>
             <Setter Property="RenderTransform" Value="scale(0.97)"/>
         </Style>
         <Style Selector="Button.session-row">
@@ -792,19 +817,21 @@
                             <Border Grid.Row="5" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource App.PanelBorderBrush}">
                                 <Grid Margin="10,7" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="4">
                                     <Button x:Name="GlobalConversationButton" Grid.Column="0" HorizontalAlignment="Stretch"
+                                            Classes="btn-secondary"
                                             IsVisible="{Binding IsErgasterionMode}"
                                             Command="{Binding CreateConversationCommand}" CommandParameter="{Binding GlobalConversationGroup}">
                                         <StackPanel Orientation="Horizontal" Spacing="7">
-                                            <PathIcon Data="{StaticResource AthenaIconConversationAdd}" Width="16" Height="16"
+                                            <PathIcon Data="{StaticResource AthenaIconConversationAdd}" Width="15" Height="15"
                                                       Foreground="{DynamicResource App.IconAccentForeground}"/>
                                             <TextBlock Text="{loc:Loc MainWindow.Launcher.GlobalChat}"/>
                                         </StackPanel>
                                     </Button>
                                     <Button x:Name="NewPeripatosConversationButton" Grid.Column="0" HorizontalAlignment="Stretch"
+                                            Classes="btn-secondary"
                                             IsVisible="{Binding IsPeripatosMode}"
                                             Command="{Binding CreatePeripatosConversationCommand}">
                                         <StackPanel Orientation="Horizontal" Spacing="7">
-                                            <PathIcon Data="{StaticResource AthenaIconConversationAdd}" Width="16" Height="16"
+                                            <PathIcon Data="{StaticResource AthenaIconConversationAdd}" Width="15" Height="15"
                                                       Foreground="{DynamicResource App.IconAccentForeground}"/>
                                             <TextBlock Text="{loc:Loc AppMode.Peripatos.NewChat}"/>
                                         </StackPanel>
@@ -998,11 +1025,10 @@
                                                        VerticalAlignment="Center"/>
                                         </StackPanel>
                                         <Button Grid.Column="1"
-                                                Padding="8,3"
+                                                Classes="btn-secondary compact"
                                                 Command="{Binding OpenDetailedLogsCommand}">
                                             <StackPanel Orientation="Horizontal" Spacing="5">
-                                                <PathIcon Data="{StaticResource AthenaIconDetails}" Width="13" Height="13"
-                                                          Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                                <PathIcon Data="{StaticResource AthenaIconDetails}" Width="12" Height="12"/>
                                                 <TextBlock Text="{loc:Loc MainWindow.Launcher.Detailed}"/>
                                             </StackPanel>
                                         </Button>
@@ -1199,7 +1225,7 @@
                    Grid.Row="0"
                    Grid.RowSpan="2"
                    ZIndex="208"
-                   IsVisible="{Binding IsModePortalVisible}">
+                   IsVisible="{Binding IsModePortalVisible, FallbackValue=False}">
                 <views:ModePortalOverlayView x:Name="ModePortalOverlay"
                                              DataContext="{Binding ModePortal}"
                                              IsVisible="{Binding #ModePortalHost.IsVisible}"/>

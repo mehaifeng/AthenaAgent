@@ -8,15 +8,94 @@
              x:Class="Athena.UI.Views.ProviderModelsView"
              x:DataType="vm:ProviderModelsViewModel">
     <UserControl.Styles>
-        <!-- OrcaRouter 入口在左栏是主动作之一，默认底色和面板几乎同色，等于没有入口。
-             叠一层 overlay 而不是写死颜色：这两把刷子是主题变体数据，十套配色都跟得上。
-             写成 Style 而不是内联 Background —— 内联是局部值，会盖掉主题自己的
-             :pointerover，按钮就彻底没有悬停反馈了（见 CLAUDE.md 的 icon-plain 教训）。 -->
-        <Style Selector="u|IconButton.orcarouter-connect">
-            <Setter Property="Background" Value="{DynamicResource App.HoverOverlay}"/>
+        <!-- 左侧供应商导航列表：剥离 Semi 默认 ListBoxItem 方框高亮，由卡片自身承载现代极简的悬停/选中态与左侧强调条。 -->
+        <Style Selector="ListBox.provider-list">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
         </Style>
-        <Style Selector="u|IconButton.orcarouter-connect:pointerover">
-            <Setter Property="Background" Value="{DynamicResource App.PressOverlay}"/>
+        <Style Selector="ListBox.provider-list > ListBoxItem">
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Margin" Value="0,0,0,6"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style Selector="ListBox.provider-list > ListBoxItem:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="Transparent"/>
+        </Style>
+        <Style Selector="ListBox.provider-list > ListBoxItem:selected /template/ ContentPresenter">
+            <Setter Property="Background" Value="Transparent"/>
+        </Style>
+        <Style Selector="ListBox.provider-list > ListBoxItem:selected:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="Transparent"/>
+        </Style>
+        <Style Selector="Border.provider-item-card">
+            <Setter Property="Background" Value="{DynamicResource App.CardHoverBackgroundFaded}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.CardSubtleBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="ClipToBounds" Value="True"/>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" Easing="CubicEaseOut"/>
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.14" Easing="CubicEaseOut"/>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="ListBox.provider-list > ListBoxItem:pointerover Border.provider-item-card">
+            <Setter Property="Background" Value="{DynamicResource App.CardHoverBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonSecondaryPointeroverBorderBrush}"/>
+        </Style>
+        <Style Selector="ListBox.provider-list > ListBoxItem:pressed Border.provider-item-card">
+            <Setter Property="Background" Value="{DynamicResource App.CardPressedBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonSecondaryPointeroverBorderBrush}"/>
+        </Style>
+        <Style Selector="ListBox.provider-list > ListBoxItem:selected Border.provider-item-card">
+            <Setter Property="Background" Value="{DynamicResource App.SelectedBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.CardSelectedBorderBrush}"/>
+        </Style>
+        <Style Selector="ListBox.provider-list > ListBoxItem:selected:pointerover Border.provider-item-card">
+            <Setter Property="Background" Value="{DynamicResource App.SelectedBackgroundPointerover}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.EmphasisForeground}"/>
+        </Style>
+        <Style Selector="Border.provider-item-accent">
+            <Setter Property="Width" Value="3"/>
+            <Setter Property="CornerRadius" Value="2"/>
+            <Setter Property="Background" Value="{DynamicResource App.EmphasisForeground}"/>
+            <Setter Property="RenderTransformOrigin" Value="0%,50%"/>
+            <Setter Property="RenderTransform" Value="scaleY(0)"/>
+            <Setter Property="Opacity" Value="0"/>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.18" Easing="CubicEaseOut"/>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.14" Easing="CubicEaseOut"/>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="ListBox.provider-list > ListBoxItem:selected Border.provider-item-accent">
+            <Setter Property="RenderTransform" Value="scaleY(1)"/>
+            <Setter Property="Opacity" Value="1"/>
+        </Style>
+        <!-- 删除按钮：常驻占位以防悬停/选中时文本跳动，通过透明度与命中测试平滑显现。 -->
+        <Style Selector="ListBox.provider-list > ListBoxItem Button.provider-item-delete">
+            <Setter Property="Opacity" Value="0"/>
+            <Setter Property="IsHitTestVisible" Value="False"/>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.12" Easing="CubicEaseOut"/>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" Easing="CubicEaseOut"/>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="ListBox.provider-list > ListBoxItem:pointerover Button.provider-item-delete">
+            <Setter Property="Opacity" Value="1"/>
+            <Setter Property="IsHitTestVisible" Value="True"/>
+        </Style>
+        <Style Selector="ListBox.provider-list > ListBoxItem:selected Button.provider-item-delete">
+            <Setter Property="Opacity" Value="1"/>
+            <Setter Property="IsHitTestVisible" Value="True"/>
         </Style>
     </UserControl.Styles>
     <Grid ColumnDefinitions="248,*">
@@ -28,14 +107,13 @@
                 <Border Padding="10"
                         BorderBrush="{DynamicResource SemiGreyLowBrush}"
                         BorderThickness="0,0,0,1">
-                    <StackPanel Spacing="10">
+                    <StackPanel Spacing="8">
                         <Button Command="{Binding AddProviderCommand}"
                                 HorizontalAlignment="Stretch"
                                 HorizontalContentAlignment="Center"
-                                Theme="{StaticResource AccentButtonTheme}">
+                                Classes="btn-primary">
                             <StackPanel Orientation="Horizontal" Spacing="6">
-                                <PathIcon Data="{StaticResource AthenaIconAdd}" Width="13" Height="13"
-                                          Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                <PathIcon Data="{StaticResource AthenaIconAdd}" Width="13" Height="13"/>
                                 <TextBlock Text="{loc:Loc ProviderModels.AddProvider}" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
@@ -48,7 +126,7 @@
                                           IsLoading="{Binding OrcaRouter.IsConnecting}"
                                           HorizontalAlignment="Stretch"
                                           HorizontalContentAlignment="Center"
-                                          Classes="orcarouter-connect"
+                                          Classes="btn-secondary"
                                           Content="{loc:Loc OrcaRouter.Connect}"/>
                             <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding OrcaRouter.Status}"
                                        IsVisible="{Binding OrcaRouter.Status, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
@@ -64,11 +142,13 @@
                                                      TextWrapping="Wrap"
                                                      VerticalAlignment="Center"/>
                                 <Button Grid.Column="1"
+                                        Classes="btn-secondary compact"
                                         Command="{Binding OrcaRouter.CopyManualUrlCommand}"
                                         VerticalAlignment="Center"
                                         Content="{loc:Loc OrcaRouter.CopyLink}"/>
                             </Grid>
-                            <Button Command="{Binding OrcaRouter.CancelCommand}"
+                            <Button Classes="btn-ghost"
+                                    Command="{Binding OrcaRouter.CancelCommand}"
                                     IsVisible="{Binding OrcaRouter.IsConnecting}"
                                     HorizontalAlignment="Stretch"
                                     HorizontalContentAlignment="Center"
@@ -77,62 +157,55 @@
                     </StackPanel>
                 </Border>
 
-                <ListBox Grid.Row="1"
+                <ListBox x:Name="ProviderListBox"
+                         Grid.Row="1"
+                         Classes="provider-list"
                          Margin="8"
                          ItemsSource="{Binding Providers}"
                          SelectedItem="{Binding SelectedProvider}"
-                         Background="Transparent"
-                         BorderThickness="0"
                          ScrollViewer.VerticalScrollBarVisibility="Auto"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-                    <ListBox.Styles>
-                        <!-- 仅在 ListBoxItem 悬停时显示删除按钮；选中态也保留可见。 -->
-                        <Style Selector="ListBoxItem Button.provider-item-delete">
-                            <Setter Property="IsVisible" Value="False"/>
-                        </Style>
-                        <Style Selector="ListBoxItem:pointerover Button.provider-item-delete">
-                            <Setter Property="IsVisible" Value="True"/>
-                        </Style>
-                        <Style Selector="ListBoxItem:selected Button.provider-item-delete">
-                            <Setter Property="IsVisible" Value="True"/>
-                        </Style>
-                    </ListBox.Styles>
                     <ListBox.ItemTemplate>
                         <DataTemplate x:DataType="models:OpenAiProviderConfiguration">
-                            <Border Padding="11"
-                                    Margin="0,0,0,7"
-                                    BorderThickness="1"
-                                    BorderBrush="{DynamicResource SemiGreyLowBrush}"
-                                    CornerRadius="7">
-                                <Grid ColumnDefinitions="*,Auto">
-                                    <StackPanel Grid.Column="0" Spacing="4">
+                            <Border Classes="provider-item-card">
+                                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="0">
+                                    <Border Grid.Column="0"
+                                            Classes="provider-item-accent"
+                                            Margin="4,7,0,7"
+                                            IsHitTestVisible="False"/>
+                                    <StackPanel Grid.Column="1"
+                                                Spacing="3"
+                                                Margin="10,9,6,9"
+                                                MinWidth="0">
                                         <TextBlock Text="{Binding DisplayName}"
                                                    FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource App.TextPrimary}"
                                                    TextTrimming="CharacterEllipsis"/>
-                                        <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding BaseUrl}"
-                                                   FontSize="{DynamicResource App.FontSize.Body}"
+                                        <TextBlock Foreground="{DynamicResource App.TextMuted}"
+                                                   Text="{Binding BaseUrl}"
+                                                   FontSize="{DynamicResource App.FontSize.Caption}"
                                                    TextTrimming="CharacterEllipsis"/>
                                         <StackPanel Orientation="Horizontal" Spacing="4">
-                                            <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding Models.Count}" FontSize="{DynamicResource App.FontSize.Body}"/>
-                                            <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc ProviderModels.ModelCount}" FontSize="{DynamicResource App.FontSize.Body}"/>
+                                            <TextBlock Foreground="{DynamicResource App.TextMuted}"
+                                                       Text="{Binding Models.Count}"
+                                                       FontSize="{DynamicResource App.FontSize.Caption}"/>
+                                            <TextBlock Foreground="{DynamicResource App.TextMuted}"
+                                                       Text="{loc:Loc ProviderModels.ModelCount}"
+                                                       FontSize="{DynamicResource App.FontSize.Caption}"/>
                                         </StackPanel>
                                     </StackPanel>
-                                    <Button Grid.Column="1"
-                                            Classes="provider-item-delete"
+                                    <Button Grid.Column="2"
+                                            Classes="btn-icon compact btn-danger provider-item-delete"
                                             VerticalAlignment="Center"
                                             HorizontalAlignment="Right"
-                                            Margin="8,0,0,0"
+                                            Margin="0,0,7,0"
                                             Command="{Binding $parent[views:ProviderModelsView].((vm:ProviderModelsViewModel)DataContext).DeleteProviderCommand}"
                                             CommandParameter="{Binding}"
-                                            Background="Transparent"
-                                            BorderThickness="0"
-                                            Padding="4,4"
                                             ToolTip.Tip="{loc:Loc ProviderModels.DeleteProvider}"
                                             AutomationProperties.Name="{loc:Loc ProviderModels.DeleteProvider}">
                                         <PathIcon Data="{StaticResource AthenaIconDelete}"
-                                                  Width="14"
-                                                  Height="14"
-                                                  Foreground="{DynamicResource App.IconDangerForeground}"/>
+                                                  Width="13"
+                                                  Height="13"/>
                                     </Button>
                                 </Grid>
                             </Border>
@@ -211,7 +284,8 @@
                                         </ComboBox>
                                     </Grid>
                                     <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="148,2,0,0">
-                                        <u:IconButton Content="{loc:Loc ProviderModels.RefreshInventory}"
+                                        <u:IconButton Classes="btn-secondary"
+                                                      Content="{loc:Loc ProviderModels.RefreshInventory}"
                                                       Command="{Binding RefreshModelsCommand}"
                                                       CommandParameter="{Binding SelectedProvider}"
                                                       IsLoading="{Binding IsSelectedProviderRefreshing}"/>
@@ -224,6 +298,7 @@
                                         <TextBox PlaceholderText="{loc:Loc ProviderModels.ManualModelId}"
                                                  Text="{Binding ManualModelId}"/>
                                         <Button Grid.Column="1"
+                                                Classes="btn-secondary"
                                                 Content="{loc:Loc Common.Add}"
                                                 Command="{Binding AddManualModelCommand}"/>
                                     </Grid>
@@ -279,11 +354,13 @@
                                         <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding MetadataCatalogText}" TextWrapping="Wrap"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                        <u:IconButton Content="{loc:Loc ProviderModels.Metadata.Refresh}"
+                                        <u:IconButton Classes="btn-secondary"
+                                                      Content="{loc:Loc ProviderModels.Metadata.Refresh}"
                                                       Command="{Binding RefreshMetadataCatalogCommand}"
                                                       IsLoading="{Binding IsMetadataRefreshing}"
                                                       AutomationProperties.Name="{loc:Loc ProviderModels.Metadata.Refresh}"/>
-                                        <u:IconButton Content="{loc:Loc ProviderModels.Metadata.ExportCsv}"
+                                        <u:IconButton Classes="btn-secondary"
+                                                      Content="{loc:Loc ProviderModels.Metadata.ExportCsv}"
                                                       Command="{Binding ExportMetadataCsvCommand}"
                                                       AutomationProperties.Name="{loc:Loc ProviderModels.Metadata.ExportCsv}"/>
                                     </StackPanel>
@@ -345,6 +422,7 @@
                                             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
                                                 <SelectableTextBlock Text="{Binding ExternalModelId}" TextWrapping="Wrap"/>
                                                 <Button Grid.Column="1"
+                                                        Classes="btn-icon compact"
                                                         ToolTip.Tip="{loc:Loc Common.Copy}"
                                                         AutomationProperties.Name="{loc:Loc Common.Copy}"
                                                         Command="{Binding $parent[views:ProviderModelsView].((vm:ProviderModelsViewModel)DataContext).CopyMetadataTextCommand}"
@@ -376,8 +454,8 @@
                                         <StackPanel Spacing="7" IsVisible="{Binding $parent[views:ProviderModelsView].((vm:ProviderModelsViewModel)DataContext).HasSelectedMetadataModel}">
                                             <TextBlock Text="{loc:Loc ProviderModels.Metadata.Binding}" FontWeight="SemiBold"/>
                                             <StackPanel Orientation="Horizontal" Spacing="8">
-                                                <Button Content="{loc:Loc ProviderModels.Metadata.Automatic}" Command="{Binding UseAutomaticMatchCommand}"/>
-                                                <Button Content="{loc:Loc ProviderModels.Metadata.CustomOnly}" Command="{Binding UseCustomOnlyCommand}"/>
+                                                <Button Classes="btn-secondary compact" Content="{loc:Loc ProviderModels.Metadata.Automatic}" Command="{Binding UseAutomaticMatchCommand}"/>
+                                                <Button Classes="btn-secondary compact" Content="{loc:Loc ProviderModels.Metadata.CustomOnly}" Command="{Binding UseCustomOnlyCommand}"/>
                                             </StackPanel>
                                             <ComboBox ItemsSource="{Binding OpenRouterModels}" SelectedItem="{Binding SelectedPinnedModel}"
                                                       PlaceholderText="{loc:Loc ProviderModels.Metadata.PinPlaceholder}">
@@ -403,7 +481,7 @@
                                         <StackPanel Spacing="7" IsVisible="{Binding $parent[views:ProviderModelsView].((vm:ProviderModelsViewModel)DataContext).HasSelectedMetadataModel}">
                                             <Grid ColumnDefinitions="*,Auto">
                                                 <TextBlock Text="{loc:Loc ProviderModels.Metadata.Overrides}" FontWeight="SemiBold"/>
-                                                <Button Grid.Column="1" Content="{loc:Loc ProviderModels.Metadata.ResetOverrides}"
+                                                <Button Grid.Column="1" Classes="btn-secondary compact" Content="{loc:Loc ProviderModels.Metadata.ResetOverrides}"
                                                         Command="{Binding ResetOverridesCommand}"/>
                                             </Grid>
                                             <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
@@ -432,12 +510,12 @@
 
                                         <Expander Header="{loc:Loc ProviderModels.Metadata.RawJson}" IsVisible="{Binding HasRawOpenRouterJson}">
                                             <StackPanel Spacing="6">
-                                                <Button HorizontalAlignment="Left"
+                                                <Button Classes="btn-secondary compact"
+                                                        HorizontalAlignment="Left"
                                                         Command="{Binding $parent[views:ProviderModelsView].((vm:ProviderModelsViewModel)DataContext).CopyMetadataTextCommand}"
                                                         CommandParameter="{Binding RawOpenRouterJson}">
                                                     <StackPanel Orientation="Horizontal" Spacing="6">
-                                                        <PathIcon Data="{StaticResource AthenaIconCopy}" Width="12" Height="12"
-                                                                  Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                                        <PathIcon Data="{StaticResource AthenaIconCopy}" Width="12" Height="12"/>
                                                         <TextBlock Text="{loc:Loc Common.Copy}" VerticalAlignment="Center"/>
                                                     </StackPanel>
                                                 </Button>

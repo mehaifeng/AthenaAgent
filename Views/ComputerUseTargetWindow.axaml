@@ -11,7 +11,7 @@
             <TextBox Name="DemoField" AutomationProperties.Name="AthenaDemoField"
                      PlaceholderText="{loc:Loc ComputerUse.DemoInputHint}"/>
         </StackPanel>
-        <Button Name="DemoConfirm" Content="{loc:Loc ComputerUse.DemoConfirm}"
+        <Button Name="DemoConfirm" Classes="btn-primary" Content="{loc:Loc ComputerUse.DemoConfirm}"
                 AutomationProperties.Name="AthenaDemoConfirm" Click="OnConfirm"/>
         <TextBlock Name="ResultText" Text="{loc:Loc ComputerUse.DemoWaiting}"
                    TextWrapping="Wrap" Foreground="{DynamicResource App.TextMuted}"/>

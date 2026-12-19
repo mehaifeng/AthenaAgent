@@ -193,18 +193,21 @@
                     <Grid ColumnDefinitions="*,*,*" ColumnSpacing="6">
                         <Button Grid.Column="0"
                                 x:Name="PetProfilePatButton"
+                                Classes="btn-secondary compact"
                                 Content="{loc:Loc Pet.Menu.Pat}"
                                 Command="{Binding PatCommand}"
                                 HorizontalAlignment="Stretch"
                                 HorizontalContentAlignment="Center"/>
                         <Button Grid.Column="1"
                                 x:Name="PetProfileFeedButton"
+                                Classes="btn-secondary compact"
                                 Content="{loc:Loc Pet.Menu.Feed}"
                                 Command="{Binding FeedCommand}"
                                 HorizontalAlignment="Stretch"
                                 HorizontalContentAlignment="Center"/>
                         <Button Grid.Column="2"
                                 x:Name="PetProfilePlayButton"
+                                Classes="btn-secondary compact"
                                 Content="{loc:Loc Pet.Menu.Play}"
                                 Command="{Binding PlayCommand}"
                                 HorizontalAlignment="Stretch"

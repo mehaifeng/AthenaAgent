@@ -15,31 +15,6 @@
         <Style Selector="Border.queue-card.paused">
             <Setter Property="BorderBrush" Value="{DynamicResource SemiOrange5}"/>
         </Style>
-        <Style Selector="Button.queue-header-btn">
-            <Setter Property="Background" Value="{DynamicResource App.SectionBg}"/>
-            <Setter Property="BorderBrush" Value="{DynamicResource App.SurfaceBorder}"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="5"/>
-            <Setter Property="Padding" Value="8,2"/>
-            <Setter Property="MinHeight" Value="24"/>
-            <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Caption}"/>
-            <Setter Property="VerticalAlignment" Value="Center"/>
-        </Style>
-        <Style Selector="Button.queue-row-icon-btn">
-            <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Padding" Value="4"/>
-            <Setter Property="MinWidth" Value="24"/>
-            <Setter Property="MinHeight" Value="24"/>
-            <Setter Property="CornerRadius" Value="4"/>
-            <Setter Property="VerticalAlignment" Value="Center"/>
-        </Style>
-        <Style Selector="Button.queue-row-icon-btn:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource SemiGrey0}"/>
-        </Style>
-        <Style Selector="Button.queue-row-icon-btn:disabled">
-            <Setter Property="Opacity" Value="0.32"/>
-        </Style>
         <Style Selector="Button.queue-steer-badge">
             <Setter Property="Background" Value="{DynamicResource App.SelectedBackground}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource App.EmphasisForeground}"/>
@@ -96,29 +71,27 @@
                                VerticalAlignment="Center"/>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                         <Button x:Name="ResumeQueueButton"
-                                Classes="queue-header-btn"
+                                Classes="btn-primary compact"
                                 IsVisible="{Binding ShowResumeButton}"
                                 Command="{Binding ResumeCommand}">
                             <StackPanel Orientation="Horizontal" Spacing="4">
                                 <PathIcon Data="{StaticResource AthenaIconPlay}" Width="10" Height="10"
-                                          VerticalAlignment="Center"
-                                          Foreground="{DynamicResource App.EmphasisForeground}"/>
+                                          VerticalAlignment="Center"/>
                                 <TextBlock Text="{loc:Loc Chat.Queue.Resume}" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
                         <Button x:Name="PauseQueueButton"
-                                Classes="queue-header-btn"
+                                Classes="btn-secondary compact"
                                 IsVisible="{Binding ShowPauseButton}"
                                 Command="{Binding PauseManuallyCommand}">
                             <StackPanel Orientation="Horizontal" Spacing="4">
                                 <PathIcon Data="{StaticResource AthenaIconTaskPause}" Width="10" Height="10"
-                                          VerticalAlignment="Center"
-                                          Foreground="{DynamicResource App.TextMuted}"/>
+                                          VerticalAlignment="Center"/>
                                 <TextBlock Text="{loc:Loc Chat.Queue.Pause}" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
                         <Button x:Name="ClearQueueButton"
-                                Classes="queue-header-btn"
+                                Classes="btn-danger compact"
                                 Command="{Binding ClearCommand}"
                                 Content="{loc:Loc Chat.Queue.Clear}"/>
                     </StackPanel>
@@ -182,7 +155,7 @@
 
                                     <!-- 行级操作：立即引导 / 撤回编辑 / 移除 -->
                                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
-                                        <Button Classes="queue-row-icon-btn"
+                                        <Button Classes="btn-icon compact"
                                                 IsVisible="{Binding ShowSteerButton}"
                                                 IsEnabled="{Binding CanSteer}"
                                                 Command="{Binding PromoteToSteerCommand}"
@@ -193,7 +166,7 @@
                                                       Width="12" Height="12"
                                                       Foreground="{DynamicResource App.EmphasisForeground}"/>
                                         </Button>
-                                        <Button Classes="queue-row-icon-btn"
+                                        <Button Classes="btn-icon compact"
                                                 Command="{Binding EditCommand}"
                                                 ToolTip.Tip="{loc:Loc Chat.Queue.Action.Edit}"
                                                 AutomationProperties.Name="{loc:Loc Chat.Queue.Action.Edit}">
@@ -201,13 +174,12 @@
                                                       Width="12" Height="12"
                                                       Foreground="{DynamicResource App.TextMuted}"/>
                                         </Button>
-                                        <Button Classes="queue-row-icon-btn"
+                                        <Button Classes="btn-icon compact btn-danger"
                                                 Command="{Binding RemoveCommand}"
                                                 ToolTip.Tip="{loc:Loc Chat.Queue.Action.Remove}"
                                                 AutomationProperties.Name="{loc:Loc Chat.Queue.Action.Remove}">
                                             <PathIcon Data="{StaticResource AthenaIconClose}"
-                                                      Width="11" Height="11"
-                                                      Foreground="{DynamicResource App.TextMuted}"/>
+                                                      Width="11" Height="11"/>
                                         </Button>
                                     </StackPanel>
                                 </Grid>

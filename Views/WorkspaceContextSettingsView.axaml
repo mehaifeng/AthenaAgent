@@ -7,10 +7,8 @@
     <Border Background="{DynamicResource App.WorkspaceRightBackground}">
     <Grid RowDefinitions="Auto,*,Auto" MaxWidth="1120">
         <Border Padding="22,14" BorderBrush="{DynamicResource App.SurfaceBorder}" BorderThickness="0,0,0,1">
-            <StackPanel Spacing="3">
-                <TextBlock Text="{Binding WorkspaceName}" FontSize="{DynamicResource App.FontSize.Heading}" FontWeight="SemiBold"/>
-                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc WorkspaceContext.Description}" TextWrapping="Wrap"/>
-            </StackPanel>
+            <TextBlock Text="{Binding WorkspaceName}" FontSize="{DynamicResource App.FontSize.Heading}" FontWeight="SemiBold"
+                       ToolTip.Tip="{loc:Loc WorkspaceContext.Description}"/>
         </Border>
 
         <ScrollViewer Grid.Row="1">
@@ -97,8 +95,8 @@
 
         <Border Grid.Row="2" Padding="22,12" BorderBrush="{DynamicResource App.SurfaceBorder}" BorderThickness="0,1,0,0">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-                <Button Content="{loc:Loc Common.Cancel}" Command="{Binding CancelCommand}"/>
-                <Button Content="{loc:Loc Common.Save}" Command="{Binding SaveCommand}" Theme="{StaticResource AccentButtonTheme}" IsEnabled="{Binding CanSave}"/>
+                <Button Classes="btn-secondary" Content="{loc:Loc Common.Cancel}" Command="{Binding CancelCommand}"/>
+                <Button Classes="btn-primary" Content="{loc:Loc Common.Save}" Command="{Binding SaveCommand}" IsEnabled="{Binding CanSave}"/>
             </StackPanel>
         </Border>
     </Grid>

@@ -6,13 +6,9 @@
              x:DataType="vm:ConversationContextSettingsViewModel">
     <ScrollViewer>
         <StackPanel Margin="24,20" MaxWidth="960" HorizontalAlignment="Stretch" Spacing="16">
-            <StackPanel Spacing="4">
-                <TextBlock Text="{loc:Loc Settings.Context.Title}"
-                           FontSize="{DynamicResource App.FontSize.PageTitle}"
-                           FontWeight="SemiBold"/>
-                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Settings.Context.Description}"
-                           TextWrapping="Wrap"/>
-            </StackPanel>
+            <TextBlock Text="{loc:Loc Settings.Context.Title}"
+                       FontSize="{DynamicResource App.FontSize.PageTitle}"
+                       FontWeight="SemiBold"/>
 
             <Border Padding="18"
                     Background="{DynamicResource App.SectionBg}"
@@ -78,34 +74,29 @@
                     </Grid>
                     <CheckBox Content="{loc:Loc Settings.Context.ToolResultClearing}"
                               IsChecked="{Binding State.Config.ContextPolicy.ToolResultClearingEnabled}"/>
-                    <Grid ColumnDefinitions="300,220" RowDefinitions="Auto,Auto" RowSpacing="4">
+                    <Grid ColumnDefinitions="300,220"
+                          ToolTip.Tip="{loc:Loc Settings.Context.KeepRecentToolResultsHint}">
                         <TextBlock Text="{loc:Loc Settings.Context.KeepRecentToolResults}" VerticalAlignment="Center"/>
                         <NumericUpDown Grid.Column="1" Width="220"
                                        Minimum="20000"
                                        Maximum="800000"
                                        Increment="10000"
                                        Value="{Binding State.Config.ContextPolicy.KeepRecentToolResultChars}"/>
-                        <TextBlock Foreground="{DynamicResource App.TextMuted}" Grid.Row="1" Grid.ColumnSpan="2"
-                                   Text="{loc:Loc Settings.Context.KeepRecentToolResultsHint}"
-                                   TextWrapping="Wrap"/>
                     </Grid>
-                    <Grid ColumnDefinitions="300,220" RowDefinitions="Auto,Auto" RowSpacing="4">
+                    <Grid ColumnDefinitions="300,220"
+                          ToolTip.Tip="{loc:Loc Settings.Context.MaxSummaryTokensHint}">
                         <TextBlock Text="{loc:Loc Settings.Context.MaxSummaryTokens}" VerticalAlignment="Center"/>
                         <NumericUpDown Grid.Column="1" Width="220"
                                        Minimum="1024"
                                        Maximum="32768"
                                        Increment="1024"
                                        Value="{Binding State.Config.ContextPolicy.SummaryMaxTokens}"/>
-                        <TextBlock Foreground="{DynamicResource App.TextMuted}" Grid.Row="1" Grid.ColumnSpan="2"
-                                   Text="{loc:Loc Settings.Context.MaxSummaryTokensHint}"
-                                   TextWrapping="Wrap"/>
                     </Grid>
                     <TextBlock Text="{Binding CompressionEffectText}"
                                TextWrapping="Wrap"/>
                     <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding EffectivePolicyText}"
+                               ToolTip.Tip="{loc:Loc Settings.Context.UnknownAssumption}"
                                FontFamily="Menlo,Consolas,monospace"
-                               TextWrapping="Wrap"/>
-                    <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Settings.Context.UnknownAssumption}"
                                TextWrapping="Wrap"/>
                 </StackPanel>
             </Border>
@@ -115,11 +106,12 @@
                     BorderThickness="1"
                     BorderBrush="{DynamicResource SemiGreyLowBrush}"
                     CornerRadius="10">
-                <StackPanel Spacing="16">
+                <StackPanel Spacing="14">
                     <TextBlock Text="{loc:Loc Settings.Context.WorkspaceKnowledge}"
                                FontSize="{DynamicResource App.FontSize.Title}"
                                FontWeight="SemiBold"/>
-                    <Grid ColumnDefinitions="300,220,*">
+                    <Grid ColumnDefinitions="300,220,*"
+                          ToolTip.Tip="{loc:Loc Settings.Context.BudgetHint}">
                         <TextBlock Text="{loc:Loc Settings.Context.WorkspaceKnowledgeBudget}" VerticalAlignment="Center"/>
                         <NumericUpDown Grid.Column="1"
                                        Minimum="0"
@@ -127,8 +119,6 @@
                                        Increment="1000"
                                        Value="{Binding State.Config.WorkspaceKnowledgeCharBudget}"/>
                     </Grid>
-                    <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Settings.Context.BudgetHint}"
-                               TextWrapping="Wrap"/>
                 </StackPanel>
             </Border>
         </StackPanel>

@@ -34,7 +34,7 @@
         <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="10" IsVisible="{Binding IsBrowseMode}">
             <TextBox Text="{Binding SearchText}" PlaceholderText="{loc:Loc Git.Branches.Search}" IsEnabled="{Binding !IsBusy}"
                      AutomationProperties.Name="{loc:Loc Git.Branches.Search}"/>
-            <Button Grid.Column="1" Content="{loc:Loc Git.Branches.Refresh}" Command="{Binding RefreshCommand}" IsEnabled="{Binding !IsBusy}"/>
+            <Button Grid.Column="1" Classes="btn-secondary" Content="{loc:Loc Git.Branches.Refresh}" Command="{Binding RefreshCommand}" IsEnabled="{Binding !IsBusy}"/>
         </Grid>
         <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="18" IsVisible="{Binding IsBrowseMode}" IsEnabled="{Binding !IsBusy}">
             <RadioButton Content="{Binding LocalTitle}" IsChecked="{Binding !ShowRemote}"/>
@@ -66,7 +66,7 @@
                     <ComboBox.ItemTemplate><DataTemplate x:DataType="vm:GitBranchStartPoint"><TextBlock Text="{Binding Name}"/></DataTemplate></ComboBox.ItemTemplate>
                 </ComboBox>
                 <CheckBox IsChecked="{Binding SwitchAfterCreate}" Content="{loc:Loc Git.Branches.SwitchAfterCreate}"/>
-                <Button Content="{loc:Loc Git.Branches.Create}" Command="{Binding CreateCommand}" Theme="{StaticResource AccentButtonTheme}" HorizontalAlignment="Left"/>
+                <Button Classes="btn-primary" Content="{loc:Loc Git.Branches.Create}" Command="{Binding CreateCommand}" HorizontalAlignment="Left"/>
             </StackPanel>
             <StackPanel Grid.Row="1" IsVisible="{Binding IsBrowseMode}" Spacing="10">
                 <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding SelectionDetails}" TextWrapping="Wrap"/>
@@ -75,24 +75,23 @@
                     <TextBox Text="{Binding TrackingBranchName}" IsEnabled="{Binding !IsBusy}" AutomationProperties.Name="{loc:Loc Git.Branches.TrackingName}"/>
                 </StackPanel>
                 <WrapPanel Orientation="Horizontal">
-                    <Button Content="{Binding SwitchLabel}" Command="{Binding SwitchCommand}" Theme="{StaticResource AccentButtonTheme}" Margin="0,0,8,6"/>
-                    <Button Content="{loc:Loc Git.Branches.Compare}" Command="{Binding CompareCommand}" Margin="0,0,8,6" IsVisible="{Binding IsManageMode}"/>
-                    <Button Content="{loc:Loc Git.Branches.Rename}" Command="{Binding RenameCommand}" Margin="0,0,8,6" IsVisible="{Binding IsManageMode}"/>
-                    <Button Content="{loc:Loc Git.Branches.Delete}" Command="{Binding DeleteCommand}" ToolTip.Tip="{loc:Loc Git.Branches.DeleteRule}" Margin="0,0,0,6" IsVisible="{Binding IsManageMode}"/>
+                    <Button Classes="btn-primary" Content="{Binding SwitchLabel}" Command="{Binding SwitchCommand}" Margin="0,0,8,6"/>
+                    <Button Classes="btn-secondary" Content="{loc:Loc Git.Branches.Compare}" Command="{Binding CompareCommand}" Margin="0,0,8,6" IsVisible="{Binding IsManageMode}"/>
+                    <Button Classes="btn-secondary" Content="{loc:Loc Git.Branches.Rename}" Command="{Binding RenameCommand}" Margin="0,0,8,6" IsVisible="{Binding IsManageMode}"/>
+                    <Button Classes="btn-danger" Content="{loc:Loc Git.Branches.Delete}" Command="{Binding DeleteCommand}" ToolTip.Tip="{loc:Loc Git.Branches.DeleteRule}" Margin="0,0,0,6" IsVisible="{Binding IsManageMode}"/>
                 </WrapPanel>
                 <StackPanel IsVisible="{Binding IsRenaming}" Spacing="8" IsEnabled="{Binding !IsBusy}">
-                    <TextBlock Text="{loc:Loc Git.Branches.RenameHint}" TextWrapping="Wrap"/>
-                    <TextBox Text="{Binding RenameText}" AutomationProperties.Name="{loc:Loc Git.Branches.NewName}"/>
+                    <TextBox Text="{Binding RenameText}" ToolTip.Tip="{loc:Loc Git.Branches.RenameHint}" AutomationProperties.Name="{loc:Loc Git.Branches.NewName}"/>
                     <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button Content="{loc:Loc Common.Save}" Command="{Binding SaveRenameCommand}"/>
-                        <Button Content="{loc:Loc Common.Cancel}" Command="{Binding CancelEditCommand}"/>
+                        <Button Classes="btn-primary" Content="{loc:Loc Common.Save}" Command="{Binding SaveRenameCommand}"/>
+                        <Button Classes="btn-secondary" Content="{loc:Loc Common.Cancel}" Command="{Binding CancelEditCommand}"/>
                     </StackPanel>
                 </StackPanel>
                 <StackPanel IsVisible="{Binding IsDeleteConfirmVisible}" Spacing="8" IsEnabled="{Binding !IsBusy}">
                     <TextBlock Text="{Binding DeleteMessage}" TextWrapping="Wrap"/>
                     <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button Content="{loc:Loc Git.Branches.ConfirmDelete}" Command="{Binding ConfirmDeleteCommand}"/>
-                        <Button Content="{loc:Loc Common.Cancel}" Command="{Binding CancelEditCommand}"/>
+                        <Button Classes="btn-danger" Content="{loc:Loc Git.Branches.ConfirmDelete}" Command="{Binding ConfirmDeleteCommand}"/>
+                        <Button Classes="btn-secondary" Content="{loc:Loc Common.Cancel}" Command="{Binding CancelEditCommand}"/>
                     </StackPanel>
                 </StackPanel>
             </StackPanel>
@@ -120,7 +119,7 @@
             <TextBlock Text="{Binding ErrorText}" IsVisible="{Binding HasError}" Foreground="{DynamicResource SemiRed6}" TextWrapping="Wrap"/>
             <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding StatusText}" TextWrapping="Wrap"/>
         </StackPanel>
-        <Button Grid.Row="5" Content="{loc:Loc Git.Branches.Close}" HorizontalAlignment="Right" Click="OnCloseClicked" IsEnabled="{Binding !IsBusy}"/>
+        <Button Grid.Row="5" Classes="btn-secondary" Content="{loc:Loc Git.Branches.Close}" HorizontalAlignment="Right" Click="OnCloseClicked" IsEnabled="{Binding !IsBusy}"/>
         </Grid>
     </Grid>
     </Border>

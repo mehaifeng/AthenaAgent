@@ -28,16 +28,15 @@
 
             <!-- 指令 -->
             <StackPanel Spacing="6">
-                <TextBlock Text="{loc:Loc Cron.Editor.Instruction}" FontWeight="SemiBold"/>
+                <TextBlock Text="{loc:Loc Cron.Editor.Instruction}" FontWeight="SemiBold"
+                           ToolTip.Tip="{loc:Loc Cron.Editor.InstructionHint}"/>
                 <TextBox Text="{Binding Instruction}"
                          AcceptsReturn="True"
                          TextWrapping="Wrap"
                          MinHeight="86"
                          MaxHeight="140"
+                         ToolTip.Tip="{loc:Loc Cron.Editor.InstructionHint}"
                          PlaceholderText="{loc:Loc Cron.Editor.InstructionPlaceholder}"/>
-                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Cron.Editor.InstructionHint}"
-                           TextWrapping="Wrap"
-                           FontSize="{DynamicResource App.FontSize.Body}"/>
             </StackPanel>
 
             <Separator/>
@@ -58,10 +57,8 @@
                 <TextBox Text="{Binding CronExpression}"
                          FontFamily="{DynamicResource MonospaceFontFamily}"
                          MaxLength="200"
+                         ToolTip.Tip="{loc:Loc Cron.Editor.ExpressionHint}"
                          PlaceholderText="{loc:Loc Cron.Editor.ExpressionPlaceholder}"/>
-                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Cron.Editor.ExpressionHint}"
-                           TextWrapping="Wrap"
-                           FontSize="{DynamicResource App.FontSize.Body}"/>
 
                 <TextBlock Text="{Binding ScheduleDescription}"
                            TextWrapping="Wrap"
@@ -110,18 +107,12 @@
                 <TextBlock Text="{loc:Loc Cron.Editor.Options}" FontWeight="SemiBold"/>
 
                 <CheckBox IsChecked="{Binding RunOnce}"
+                          ToolTip.Tip="{loc:Loc Cron.Editor.RunOnceHint}"
                           Content="{loc:Loc Cron.Editor.RunOnce}"/>
-                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Cron.Editor.RunOnceHint}"
-                           TextWrapping="Wrap"
-                           Margin="26,0,0,0"
-                           FontSize="{DynamicResource App.FontSize.Body}"/>
 
                 <CheckBox IsChecked="{Binding NotifyOnCompletion}"
+                          ToolTip.Tip="{loc:Loc Cron.Editor.NotifyOnCompletionHint}"
                           Content="{loc:Loc Cron.Editor.NotifyOnCompletion}"/>
-                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Cron.Editor.NotifyOnCompletionHint}"
-                           TextWrapping="Wrap"
-                           Margin="26,0,0,0"
-                           FontSize="{DynamicResource App.FontSize.Body}"/>
 
                 <CheckBox IsChecked="{Binding IsEnabled}"
                           Content="{loc:Loc Cron.Editor.Enabled}"/>
@@ -129,10 +120,12 @@
 
             <!-- 工作区 -->
             <StackPanel Spacing="6">
-                <TextBlock Text="{loc:Loc Cron.Editor.Workspace}" FontWeight="SemiBold"/>
+                <TextBlock Text="{loc:Loc Cron.Editor.Workspace}" FontWeight="SemiBold"
+                           ToolTip.Tip="{loc:Loc Cron.Editor.WorkspaceHint}"/>
                 <ComboBox ItemsSource="{Binding AvailableWorkspaces}"
                           SelectedItem="{Binding SelectedWorkspace}"
                           PlaceholderText="{loc:Loc Cron.Editor.WorkspaceGlobal}"
+                          ToolTip.Tip="{loc:Loc Cron.Editor.WorkspaceHint}"
                           HorizontalAlignment="Stretch">
                     <ComboBox.ItemTemplate>
                         <DataTemplate x:DataType="models:WorkspaceProfile">
@@ -140,9 +133,6 @@
                         </DataTemplate>
                     </ComboBox.ItemTemplate>
                 </ComboBox>
-                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Cron.Editor.WorkspaceHint}"
-                           TextWrapping="Wrap"
-                           FontSize="{DynamicResource App.FontSize.Body}"/>
             </StackPanel>
 
             <!-- 高级：时区 -->
@@ -151,13 +141,12 @@
                       HorizontalAlignment="Stretch">
                 <StackPanel Spacing="6" Margin="0,8,0,0">
                     <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Cron.Editor.TimeZone}"
-                               FontSize="{DynamicResource App.FontSize.Body}"/>
+                               FontSize="{DynamicResource App.FontSize.Body}"
+                               ToolTip.Tip="{loc:Loc Cron.Editor.TimeZoneHint}"/>
                     <ComboBox ItemsSource="{Binding AvailableTimeZoneIds}"
                               SelectedItem="{Binding TimeZoneId}"
+                              ToolTip.Tip="{loc:Loc Cron.Editor.TimeZoneHint}"
                               HorizontalAlignment="Stretch"/>
-                    <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Cron.Editor.TimeZoneHint}"
-                               TextWrapping="Wrap"
-                               FontSize="{DynamicResource App.FontSize.Body}"/>
                 </StackPanel>
             </Expander>
         </StackPanel>

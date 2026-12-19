@@ -62,9 +62,13 @@ internal static class ToolRoundTests
                     Dispatcher.UIThread.RunJobs();
                     Check(state.Config.SubAgentTimeoutSeconds == 420, "sub-agent timeout still binds to the live config");
                     var labels = view.GetVisualDescendants().OfType<TextBlock>().Select(label => label.Text).ToArray();
+                    var tips = view.GetVisualDescendants().OfType<Control>()
+                        .Select(control => ToolTip.GetTip(control)?.ToString())
+                        .ToArray();
                     Check(!labels.Any(label => label is "单次回复最大工具轮数" or "单代理最大工具轮数"
                         or "Maximum tool rounds per reply" or "Maximum tool rounds per agent"), "neither removed setting is rendered");
-                    Check(labels.Any(label => label?.Contains(language == "zh-CN" ? "工具调用轮数不设上限" : "Tool rounds are unlimited", StringComparison.Ordinal) == true),
+                    var expectedNote = language == "zh-CN" ? "工具调用轮数不设上限" : "Tool rounds are unlimited";
+                    Check(labels.Concat(tips).Any(text => text?.Contains(expectedNote, StringComparison.Ordinal) == true),
                         "settings explain unlimited rounds in both languages");
                 }
                 finally { window.Close(); }

@@ -9,34 +9,29 @@
                 Background="{DynamicResource App.WorkspaceLeftBackground}"
                 BorderThickness="0,0,1,0"
                 BorderBrush="{DynamicResource App.SurfaceBorder}">
-            <Grid RowDefinitions="Auto,*">
-                <TextBlock Margin="8,4,8,12" Foreground="{DynamicResource App.TextMuted}"
-                           Text="{loc:Loc Settings.Window.Subtitle}" TextWrapping="Wrap"/>
-                <ListBox x:Name="SettingsNavigation"
-                         Grid.Row="1"
-                         ItemsSource="{Binding Sections}"
-                         SelectedItem="{Binding SelectedSection}"
-                         ScrollViewer.VerticalScrollBarVisibility="Auto"
-                         ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-                    <ListBox.ItemTemplate>
-                        <DataTemplate x:DataType="vm:AppSettingsSection">
-                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8" Margin="2,4">
-                                <PathIcon Grid.Column="0"
-                                          Width="16"
-                                          Height="16"
-                                          VerticalAlignment="Center"
-                                          Foreground="{DynamicResource App.IconAccentForeground}"
-                                          IsVisible="{Binding IconKey, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                                          Data="{Binding IconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"/>
-                                <TextBlock Grid.Column="1"
-                                           Text="{Binding Title}"
-                                           VerticalAlignment="Center"
-                                           TextTrimming="CharacterEllipsis"/>
-                            </Grid>
-                        </DataTemplate>
-                    </ListBox.ItemTemplate>
-                </ListBox>
-            </Grid>
+            <ListBox x:Name="SettingsNavigation"
+                     ItemsSource="{Binding Sections}"
+                     SelectedItem="{Binding SelectedSection}"
+                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:AppSettingsSection">
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8" Margin="2,4">
+                            <PathIcon Grid.Column="0"
+                                      Width="16"
+                                      Height="16"
+                                      VerticalAlignment="Center"
+                                      Foreground="{DynamicResource App.IconAccentForeground}"
+                                      IsVisible="{Binding IconKey, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                      Data="{Binding IconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"/>
+                            <TextBlock Grid.Column="1"
+                                       Text="{Binding Title}"
+                                       VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis"/>
+                        </Grid>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
         </Border>
 
         <Border Grid.Column="1"

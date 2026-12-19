@@ -663,7 +663,7 @@
     <system:String x:Key="ContextInspector.Preview.TooShort">This conversation is still short and does not need compression yet.</system:String>
     <system:String x:Key="ContextInspector.Overview.ClearedToolResults">{0} old tool results cleared (≈{1:N0} characters saved)</system:String>
     <system:String x:Key="ContextInspector.CompactNow.Title">Compact now</system:String>
-    <system:String x:Key="ContextInspector.CompactNow.Hint">Ignores the threshold and compresses all uncompressed history, the latest turn included, into one summary; undoable. Calls the compression model and may incur provider charges.</system:String>
+    <system:String x:Key="ContextInspector.CompactNow.Hint">Calls the compression model and may incur charges; undoable anytime.</system:String>
     <system:String x:Key="ContextInspector.CompactNow.FocusWatermark">Focus for this compression (optional), e.g. keep every error message and file path</system:String>
     <system:String x:Key="ContextInspector.CompactNow.Button">Compact now</system:String>
     <system:String x:Key="ContextInspector.Preview.Unavailable">Transactional compression is unavailable.</system:String>
@@ -2230,4 +2230,5 @@
     <system:String x:Key="Composer.Error.MountDirMissing">Folder does not exist: {0}</system:String>
     <system:String x:Key="Composer.Error.MountSensitiveBlocked">Mounting a protected directory is blocked by security policy: {0}</system:String>
     <system:String x:Key="Composer.Error.UnmountNotFound">No matching mounted context was found in this session.</system:String>
+    <x:String x:Key="Config.Ptc.ShortRiskNote">Runs bounded in-process JS (not a strong sandbox); run logs stay local without auto-cleanup.</x:String>
 </ResourceDictionary>

@@ -81,7 +81,7 @@
 
                 <Button x:Name="AddTerminalButton"
                         Grid.Row="1"
-                        Classes="terminal-add"
+                        Classes="btn-icon terminal-add"
                         Command="{Binding NewTerminalCommand}"
                         ToolTip.Tip="{loc:Loc Terminal.New}">
                     <PathIcon Data="{StaticResource AthenaIconAdd}"

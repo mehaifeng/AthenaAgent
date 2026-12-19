@@ -1,0 +1,507 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:u="https://irihi.tech/ursa">
+    <!--
+        AthenaAgent 标准按钮样式体系（现代高对比极简风，全套 9 种配色 × 明暗自适应）
+
+        五类功能型标准样式：
+        - btn-primary   主操作（实心强调底 + 反色前景）：保存、确认、发送、新建、提交、立即执行
+        - btn-secondary 次级操作（微抬中性表面 + 1px 细描边）：取消、刷新、导入、导出、测试、复制、重置
+        - btn-ghost     幽灵轻量操作（无边框透明底 + 悬停柔和覆盖层）：工具栏文字命令、次要行内动作、跳过/返回
+        - btn-icon      纯图标操作（无边框正方形热区 + 悬停柔和覆盖层）：关闭、编辑、刷新、导航、行级图标
+        - btn-danger    危险/破坏性操作（柔和红底 + 细红描边 + 警示前景；与 btn-icon/btn-ghost 组合时呈无边框警示图标/文字）：删除、清空、停止、拒绝、撤销
+
+        尺寸修饰类：
+        - compact       紧凑型（用于卡片底栏、工具栏、行内提示条与列表行内操作）
+
+        实现约束：
+        - 标准 Button 使用独立单层 Border ControlTemplate，彻底隔离 Semi ControlTheme 的 :pointerover/:pressed
+          对 PART_ContentPresenter 的覆盖，保证 BrushTransition 顺滑且无跨主题闪白（Avalonia#15419）。
+        - u:IconButton 保留 Ursa 原模板以维持 IsLoading 加载态，显式同步 Background / BorderBrush / Foreground 及内部模板状态。
+    -->
+
+    <!-- 标准 Button 共用轻量化模板与基础契约 -->
+    <Style Selector="Button.btn-primary, Button.btn-secondary, Button.btn-ghost, Button.btn-icon, Button.btn-danger">
+        <Setter Property="FontFamily" Value="{DynamicResource MainFontFamily}"/>
+        <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Body}"/>
+        <Setter Property="CornerRadius" Value="6"/>
+        <Setter Property="MinWidth" Value="0"/>
+        <Setter Property="MinHeight" Value="30"/>
+        <Setter Property="HorizontalContentAlignment" Value="Center"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Transitions">
+            <Transitions>
+                <BrushTransition Property="Background" Duration="0:0:0.14" Easing="CubicEaseOut"/>
+                <BrushTransition Property="BorderBrush" Duration="0:0:0.14" Easing="CubicEaseOut"/>
+                <BrushTransition Property="Foreground" Duration="0:0:0.14" Easing="CubicEaseOut"/>
+            </Transitions>
+        </Setter>
+        <Setter Property="Template">
+            <ControlTemplate TargetType="Button">
+                <Border x:Name="PART_ButtonBorder"
+                        Background="{TemplateBinding Background}"
+                        BorderBrush="{TemplateBinding BorderBrush}"
+                        BorderThickness="{TemplateBinding BorderThickness}"
+                        CornerRadius="{TemplateBinding CornerRadius}"
+                        Padding="{TemplateBinding Padding}">
+                    <ContentPresenter x:Name="PART_AthenaButtonContent"
+                                      Content="{TemplateBinding Content}"
+                                      ContentTemplate="{TemplateBinding ContentTemplate}"
+                                      HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                      VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                      RecognizesAccessKey="True"/>
+                </Border>
+            </ControlTemplate>
+        </Setter>
+    </Style>
+
+    <Style Selector="Button.btn-primary:focus-visible, Button.btn-secondary:focus-visible, Button.btn-ghost:focus-visible, Button.btn-icon:focus-visible, Button.btn-danger:focus-visible">
+        <Setter Property="BorderBrush" Value="{DynamicResource App.FocusBorderBrush}"/>
+    </Style>
+
+    <Style Selector="Button.btn-primary:disabled, Button.btn-secondary:disabled, Button.btn-ghost:disabled, Button.btn-icon:disabled, Button.btn-danger:disabled">
+        <Setter Property="Opacity" Value="0.44"/>
+        <Setter Property="Cursor" Value="Arrow"/>
+    </Style>
+
+    <!-- 1. 主操作按钮（Primary CTA：实心强调色 + 高对比反色文字/图标） -->
+    <Style Selector="Button.btn-primary">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonPrimaryBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonPrimaryBorderBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonPrimaryForeground}"/>
+        <Setter Property="FontWeight" Value="Medium"/>
+        <Setter Property="Padding" Value="13,5"/>
+    </Style>
+    <Style Selector="Button.btn-primary:pointerover">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonPrimaryPointeroverBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonPrimaryPointeroverBorderBrush}"/>
+    </Style>
+    <Style Selector="Button.btn-primary:pressed">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonPrimaryPressedBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonPrimaryPressedBorderBrush}"/>
+    </Style>
+    <Style Selector="Button.btn-primary PathIcon">
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonPrimaryForeground}"/>
+    </Style>
+    <Style Selector="Button.btn-primary TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonPrimaryForeground}"/>
+    </Style>
+
+    <!-- 2. 次级操作按钮（Secondary：简洁微抬中性表面 + 1px 细描边） -->
+    <Style Selector="Button.btn-secondary">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonSecondaryBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonSecondaryBorderBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonSecondaryForeground}"/>
+        <Setter Property="FontWeight" Value="Normal"/>
+        <Setter Property="Padding" Value="12,5"/>
+    </Style>
+    <Style Selector="Button.btn-secondary:pointerover">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonSecondaryPointeroverBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonSecondaryPointeroverBorderBrush}"/>
+    </Style>
+    <Style Selector="Button.btn-secondary:pressed">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonSecondaryPressedBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonSecondaryPointeroverBorderBrush}"/>
+    </Style>
+    <Style Selector="Button.btn-secondary PathIcon">
+        <Setter Property="Foreground" Value="{DynamicResource App.TextSecondary}"/>
+    </Style>
+    <Style Selector="Button.btn-secondary:pointerover PathIcon">
+        <Setter Property="Foreground" Value="{DynamicResource App.TextPrimary}"/>
+    </Style>
+
+    <!-- 3. 幽灵按钮（Ghost：无边框，同色零透明起笔，悬停柔显覆盖层） -->
+    <Style Selector="Button.btn-ghost">
+        <Setter Property="Background" Value="{DynamicResource App.HoverOverlayFaded}"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.TextSecondary}"/>
+        <Setter Property="FontWeight" Value="Normal"/>
+        <Setter Property="MinHeight" Value="28"/>
+        <Setter Property="Padding" Value="8,4"/>
+    </Style>
+    <Style Selector="Button.btn-ghost:pointerover">
+        <Setter Property="Background" Value="{DynamicResource App.HoverOverlay}"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.TextPrimary}"/>
+    </Style>
+    <Style Selector="Button.btn-ghost:pressed">
+        <Setter Property="Background" Value="{DynamicResource App.PressOverlay}"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.TextPrimary}"/>
+    </Style>
+    <Style Selector="Button.btn-ghost PathIcon">
+        <Setter Property="Foreground" Value="{DynamicResource App.IconMutedForeground}"/>
+    </Style>
+    <Style Selector="Button.btn-ghost:pointerover PathIcon">
+        <Setter Property="Foreground" Value="{DynamicResource App.IconForeground}"/>
+    </Style>
+
+    <!-- 4. 纯图标按钮（Icon：无边框标准方块热区） -->
+    <Style Selector="Button.btn-icon">
+        <Setter Property="Background" Value="{DynamicResource App.HoverOverlayFaded}"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.IconForeground}"/>
+        <Setter Property="Width" Value="28"/>
+        <Setter Property="Height" Value="28"/>
+        <Setter Property="MinWidth" Value="28"/>
+        <Setter Property="MinHeight" Value="28"/>
+        <Setter Property="Padding" Value="0"/>
+    </Style>
+    <Style Selector="Button.btn-icon:pointerover">
+        <Setter Property="Background" Value="{DynamicResource App.HoverOverlay}"/>
+    </Style>
+    <Style Selector="Button.btn-icon:pressed">
+        <Setter Property="Background" Value="{DynamicResource App.PressOverlay}"/>
+    </Style>
+
+    <!-- 5. 危险操作按钮（Danger：克制的红底细框警示态） -->
+    <Style Selector="Button.btn-danger">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonDangerBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonDangerBorderBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonDangerForeground}"/>
+        <Setter Property="FontWeight" Value="Medium"/>
+        <Setter Property="Padding" Value="12,5"/>
+    </Style>
+    <Style Selector="Button.btn-danger:pointerover">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonDangerPointeroverBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonDangerPointeroverBorderBrush}"/>
+    </Style>
+    <Style Selector="Button.btn-danger:pressed">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonDangerPressedBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonDangerPointeroverBorderBrush}"/>
+    </Style>
+    <Style Selector="Button.btn-danger PathIcon">
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonDangerForeground}"/>
+    </Style>
+    <Style Selector="Button.btn-danger TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonDangerForeground}"/>
+    </Style>
+
+    <!-- 无边框危险变体：用于列表项/工具栏删除与停止图标或文字按钮 -->
+    <Style Selector="Button.btn-icon.btn-danger">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonDangerBackgroundFaded}"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonDangerForeground}"/>
+        <Setter Property="Padding" Value="0"/>
+    </Style>
+    <Style Selector="Button.btn-icon.btn-danger:pointerover">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonDangerBackground}"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+    </Style>
+    <Style Selector="Button.btn-icon.btn-danger:pressed">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonDangerPointeroverBackground}"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+    </Style>
+
+    <Style Selector="Button.btn-ghost.btn-danger">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonDangerBackgroundFaded}"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonDangerForeground}"/>
+        <Setter Property="FontWeight" Value="Normal"/>
+        <Setter Property="MinHeight" Value="28"/>
+        <Setter Property="Padding" Value="8,4"/>
+    </Style>
+    <Style Selector="Button.btn-ghost.btn-danger:pointerover">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonDangerBackground}"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonDangerForeground}"/>
+    </Style>
+    <Style Selector="Button.btn-ghost.btn-danger:pressed">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonDangerPointeroverBackground}"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonDangerForeground}"/>
+    </Style>
+
+    <!-- 紧凑尺寸修饰类（.compact） -->
+    <Style Selector="Button.btn-primary.compact, Button.btn-secondary.compact, Button.btn-danger.compact">
+        <Setter Property="MinHeight" Value="24"/>
+        <Setter Property="Padding" Value="9,3"/>
+        <Setter Property="CornerRadius" Value="5"/>
+        <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Caption}"/>
+    </Style>
+    <Style Selector="Button.btn-ghost.compact">
+        <Setter Property="MinHeight" Value="22"/>
+        <Setter Property="Padding" Value="6,2"/>
+        <Setter Property="CornerRadius" Value="5"/>
+        <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Caption}"/>
+    </Style>
+    <Style Selector="Button.btn-icon.compact">
+        <Setter Property="Width" Value="24"/>
+        <Setter Property="Height" Value="24"/>
+        <Setter Property="MinWidth" Value="24"/>
+        <Setter Property="MinHeight" Value="24"/>
+        <Setter Property="CornerRadius" Value="5"/>
+        <Setter Property="Padding" Value="0"/>
+    </Style>
+    <Style Selector="Button.btn-icon.btn-danger.compact">
+        <Setter Property="Width" Value="24"/>
+        <Setter Property="Height" Value="24"/>
+        <Setter Property="MinWidth" Value="24"/>
+        <Setter Property="MinHeight" Value="24"/>
+        <Setter Property="CornerRadius" Value="5"/>
+        <Setter Property="Padding" Value="0"/>
+    </Style>
+
+    <!-- 全局化 icon-plain：使所有视窗/控件中的 icon-plain 都能拿到标准无边框悬停反馈，保持与外壳断言一致 -->
+    <Style Selector="Button.icon-plain">
+        <Setter Property="Background" Value="{DynamicResource App.HoverOverlayFaded}"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="CornerRadius" Value="6"/>
+        <Setter Property="Padding" Value="4"/>
+        <Setter Property="MinWidth" Value="24"/>
+        <Setter Property="MinHeight" Value="24"/>
+        <Setter Property="HorizontalContentAlignment" Value="Center"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Transitions">
+            <Transitions>
+                <BrushTransition Property="Background" Duration="0:0:0.16" Easing="CubicEaseOut"/>
+            </Transitions>
+        </Setter>
+        <Setter Property="Template">
+            <ControlTemplate TargetType="Button">
+                <Border x:Name="PART_ButtonBorder"
+                        Background="{TemplateBinding Background}"
+                        BorderBrush="{TemplateBinding BorderBrush}"
+                        BorderThickness="{TemplateBinding BorderThickness}"
+                        CornerRadius="{TemplateBinding CornerRadius}"
+                        Padding="{TemplateBinding Padding}">
+                    <ContentPresenter x:Name="PART_AthenaButtonContent"
+                                      Content="{TemplateBinding Content}"
+                                      ContentTemplate="{TemplateBinding ContentTemplate}"
+                                      HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                      VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                      RecognizesAccessKey="True"/>
+                </Border>
+            </ControlTemplate>
+        </Setter>
+    </Style>
+    <Style Selector="Button.icon-plain:pointerover">
+        <Setter Property="Background" Value="{DynamicResource App.HoverOverlay}"/>
+    </Style>
+    <Style Selector="Button.icon-plain:pressed">
+        <Setter Property="Background" Value="{DynamicResource App.PressOverlay}"/>
+    </Style>
+    <Style Selector="Button.icon-plain:disabled">
+        <Setter Property="Opacity" Value="0.44"/>
+        <Setter Property="Cursor" Value="Arrow"/>
+    </Style>
+
+    <!-- Ursa IconButton 对齐标准按钮视觉体系（保留 Ursa 模板以支持 IsLoading 旋转图标） -->
+    <Style Selector="u|IconButton.btn-primary, u|IconButton.btn-secondary, u|IconButton.btn-danger">
+        <Setter Property="FontFamily" Value="{DynamicResource MainFontFamily}"/>
+        <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Body}"/>
+        <Setter Property="CornerRadius" Value="6"/>
+        <Setter Property="MinHeight" Value="30"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Transitions">
+            <Transitions>
+                <BrushTransition Property="Background" Duration="0:0:0.14" Easing="CubicEaseOut"/>
+                <BrushTransition Property="BorderBrush" Duration="0:0:0.14" Easing="CubicEaseOut"/>
+            </Transitions>
+        </Setter>
+    </Style>
+    <Style Selector="u|IconButton.btn-primary">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonPrimaryBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonPrimaryBorderBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonPrimaryForeground}"/>
+        <Setter Property="FontWeight" Value="Medium"/>
+        <Setter Property="Padding" Value="13,5"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-primary:pointerover">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonPrimaryPointeroverBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonPrimaryPointeroverBorderBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonPrimaryForeground}"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-primary:pressed">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonPrimaryPressedBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonPrimaryPressedBorderBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonPrimaryForeground}"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-primary /template/ Border">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonPrimaryBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonPrimaryBorderBrush}"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-primary:pointerover /template/ Border">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonPrimaryPointeroverBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonPrimaryPointeroverBorderBrush}"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-primary:pressed /template/ Border">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonPrimaryPressedBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonPrimaryPressedBorderBrush}"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-primary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-primary:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent"/>
+    </Style>
+
+    <Style Selector="u|IconButton.btn-secondary">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonSecondaryBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonSecondaryBorderBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonSecondaryForeground}"/>
+        <Setter Property="FontWeight" Value="Normal"/>
+        <Setter Property="Padding" Value="12,5"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-secondary:pointerover">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonSecondaryPointeroverBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonSecondaryPointeroverBorderBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonSecondaryForeground}"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-secondary:pressed">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonSecondaryPressedBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonSecondaryPointeroverBorderBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonSecondaryForeground}"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-secondary /template/ Border">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonSecondaryBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonSecondaryBorderBrush}"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-secondary:pointerover /template/ Border">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonSecondaryPointeroverBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonSecondaryPointeroverBorderBrush}"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-secondary:pressed /template/ Border">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonSecondaryPressedBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonSecondaryPointeroverBorderBrush}"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-secondary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-secondary:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent"/>
+    </Style>
+
+    <Style Selector="u|IconButton.btn-danger">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonDangerBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonDangerBorderBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonDangerForeground}"/>
+        <Setter Property="FontWeight" Value="Medium"/>
+        <Setter Property="Padding" Value="12,5"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-danger:pointerover">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonDangerPointeroverBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonDangerPointeroverBorderBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonDangerForeground}"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-danger:pressed">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonDangerPressedBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonDangerPointeroverBorderBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonDangerForeground}"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-danger /template/ Border">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonDangerBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonDangerBorderBrush}"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-danger:pointerover /template/ Border">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonDangerPointeroverBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonDangerPointeroverBorderBrush}"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-danger:pressed /template/ Border">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonDangerPressedBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonDangerPointeroverBorderBrush}"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-danger:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-danger:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent"/>
+    </Style>
+
+    <Style Selector="u|IconButton.btn-primary:disabled, u|IconButton.btn-secondary:disabled, u|IconButton.btn-danger:disabled">
+        <Setter Property="Opacity" Value="0.48"/>
+        <Setter Property="Cursor" Value="Arrow"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-primary:disabled">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonPrimaryBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonPrimaryBorderBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonPrimaryForeground}"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-primary:disabled /template/ Border">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonPrimaryBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonPrimaryBorderBrush}"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-primary:disabled /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonPrimaryForeground}"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-secondary:disabled">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonSecondaryBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonSecondaryBorderBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonSecondaryForeground}"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-secondary:disabled /template/ Border">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonSecondaryBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonSecondaryBorderBrush}"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-secondary:disabled /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonSecondaryForeground}"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-danger:disabled">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonDangerBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonDangerBorderBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonDangerForeground}"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-danger:disabled /template/ Border">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonDangerBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonDangerBorderBrush}"/>
+    </Style>
+    <Style Selector="u|IconButton.btn-danger:disabled /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonDangerForeground}"/>
+    </Style>
+
+    <!-- 现代简洁风格 SplitButton（如 Git 提交分体按钮） -->
+    <Style Selector="SplitButton.btn-primary">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonPrimaryBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonPrimaryBorderBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonPrimaryForeground}"/>
+        <Setter Property="CornerRadius" Value="6"/>
+        <Setter Property="MinHeight" Value="30"/>
+        <Setter Property="FontWeight" Value="Medium"/>
+        <Setter Property="Cursor" Value="Hand"/>
+    </Style>
+    <Style Selector="SplitButton.btn-primary PathIcon">
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonPrimaryForeground}"/>
+    </Style>
+    <Style Selector="SplitButton.btn-primary TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonPrimaryForeground}"/>
+    </Style>
+    <Style Selector="SplitButton.btn-primary /template/ Button#PART_PrimaryButton">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonPrimaryBackground}"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonPrimaryForeground}"/>
+        <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+    <Style Selector="SplitButton.btn-primary /template/ Button#PART_PrimaryButton:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonPrimaryPointeroverBackground}"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonPrimaryForeground}"/>
+    </Style>
+    <Style Selector="SplitButton.btn-primary /template/ Button#PART_PrimaryButton:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonPrimaryPressedBackground}"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonPrimaryForeground}"/>
+    </Style>
+    <Style Selector="SplitButton.btn-primary /template/ Button#PART_SecondaryButton">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonPrimaryBackground}"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonPrimaryForeground}"/>
+        <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+    <Style Selector="SplitButton.btn-primary /template/ Button#PART_SecondaryButton:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonPrimaryPointeroverBackground}"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonPrimaryForeground}"/>
+    </Style>
+    <Style Selector="SplitButton.btn-primary /template/ Button#PART_SecondaryButton:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource App.ButtonPrimaryPressedBackground}"/>
+        <Setter Property="Foreground" Value="{DynamicResource App.ButtonPrimaryForeground}"/>
+    </Style>
+</Styles>

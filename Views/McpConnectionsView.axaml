@@ -50,29 +50,26 @@
                             <TextBlock Foreground="{DynamicResource App.TextMuted}" Grid.Column="0" Text="{loc:Loc Config.Mcp.Enable}" VerticalAlignment="Center"/>
                             <ToggleSwitch Grid.Column="1" IsChecked="{Binding Config.EnableMcp}" HorizontalAlignment="Left"/>
                         </Grid>
-                        <StackPanel Spacing="4">
-                            <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Config.Mcp.DiscoveryHint}" FontSize="{DynamicResource App.FontSize.Body}" TextWrapping="Wrap"/>
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Config.Mcp.ExampleHint}"
-                                           TextWrapping="Wrap"
-                                           FontSize="{DynamicResource App.FontSize.Body}"
-                                           VerticalAlignment="Center"/>
-                                <HyperlinkButton Margin="5,0,0,0"
-                                                 Content="{loc:Loc Config.Mcp.ExampleLink}"
-                                                 NavigateUri="https://mcpservers.org"
-                                                 FontSize="{DynamicResource App.FontSize.Body}"
-                                                 Padding="0"
-                                                 MinHeight="0"
-                                                 VerticalAlignment="Center"/>
-                            </StackPanel>
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Config.Mcp.ExampleHint}"
+                                       TextWrapping="Wrap"
+                                       FontSize="{DynamicResource App.FontSize.Body}"
+                                       VerticalAlignment="Center"/>
+                            <HyperlinkButton Margin="5,0,0,0"
+                                             Content="{loc:Loc Config.Mcp.ExampleLink}"
+                                             NavigateUri="https://mcpservers.org"
+                                             FontSize="{DynamicResource App.FontSize.Body}"
+                                             Padding="0"
+                                             MinHeight="0"
+                                             VerticalAlignment="Center"/>
                         </StackPanel>
 
-                        <Button Command="{Binding AddMcpServerCommand}"
+                        <Button Classes="btn-primary"
+                                Command="{Binding AddMcpServerCommand}"
                                 HorizontalAlignment="Left"
                                 IsEnabled="{Binding Config.EnableMcp}">
                             <StackPanel Orientation="Horizontal" Spacing="6">
-                                <PathIcon Data="{StaticResource AthenaIconAdd}" Width="13" Height="13"
-                                          Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                <PathIcon Data="{StaticResource AthenaIconAdd}" Width="13" Height="13"/>
                                 <TextBlock Text="{loc:Loc Config.Mcp.AddServer}" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
@@ -85,27 +82,23 @@
                                             <!-- 折叠标题栏（始终可见）：展开箭头 · 名称 · 状态 · 重连(仅失败) · 开关 · 删除 -->
                                             <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" ColumnSpacing="8">
                                                 <Button Grid.Column="0"
+                                                        Classes="btn-icon compact"
                                                         Command="{Binding #McpRoot.DataContext.ToggleMcpExpandedCommand}"
                                                         CommandParameter="{Binding}"
-                                                        Padding="4,0"
-                                                        MinWidth="0"
-                                                        VerticalAlignment="Center"
-                                                        Background="Transparent"
-                                                        BorderThickness="0">
+                                                        VerticalAlignment="Center">
                                                     <PathIcon Data="{Binding IsExpanded, Converter={StaticResource BoolToExpandIcon}}"
                                                               Width="10" Height="10"
                                                               Foreground="{DynamicResource App.IconMutedForeground}"/>
                                                 </Button>
                                                 <!-- 名称：点击也可展开/折叠 -->
                                                 <Button Grid.Column="1"
+                                                        Classes="btn-ghost"
                                                         Command="{Binding #McpRoot.DataContext.ToggleMcpExpandedCommand}"
                                                         CommandParameter="{Binding}"
-                                                        Background="Transparent"
-                                                        BorderThickness="0"
-                                                        Padding="0"
+                                                        Padding="4,2"
                                                         HorizontalAlignment="Stretch"
                                                         HorizontalContentAlignment="Left">
-                                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" Foreground="{DynamicResource App.TextPrimary}" TextTrimming="CharacterEllipsis"/>
                                                 </Button>
                                                 <!-- 连接状态灯 + 提示 -->
                                                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
@@ -116,14 +109,16 @@
                                                 </StackPanel>
                                                 <!-- 重连：仅在连接失败时出现（改动配置会自动重连，此处用于配置未变时的失败重试） -->
                                                 <Button Grid.Column="3"
+                                                        Classes="btn-secondary compact"
                                                         Content="{loc:Loc Config.Mcp.Reconnect}"
                                                         IsVisible="{Binding Status, Converter={StaticResource McpStatusIsFailed}}"
                                                         Command="{Binding #McpRoot.DataContext.ReconnectMcpCommand}"/>
                                                 <ToggleSwitch Grid.Column="4" IsChecked="{Binding Enabled}" VerticalAlignment="Center"/>
                                                 <Button Grid.Column="5"
+                                                        Classes="btn-icon compact btn-danger"
                                                         Command="{Binding #McpRoot.DataContext.RemoveMcpServerCommand}"
                                                         CommandParameter="{Binding}">
-                                                    <PathIcon Data="{DynamicResource AthenaIconDelete}" Height="15" Width="15"/>
+                                                    <PathIcon Data="{DynamicResource AthenaIconDelete}" Height="14" Width="14"/>
                                                 </Button>
                                             </Grid>
 
@@ -151,7 +146,7 @@
                                                 <!-- 启动参数列表 -->
                                                 <Grid ColumnDefinitions="*,Auto">
                                                     <TextBlock Foreground="{DynamicResource App.TextMuted}" Grid.Column="0" Text="{loc:Loc Config.Mcp.Args}" VerticalAlignment="Center"/>
-                                                    <Button Grid.Column="1" Content="+"
+                                                    <Button Grid.Column="1" Classes="btn-icon compact" Content="+"
                                                             Command="{Binding #McpRoot.DataContext.AddMcpArgCommand}"
                                                             CommandParameter="{Binding}"/>
                                                 </Grid>
@@ -160,7 +155,7 @@
                                                         <DataTemplate>
                                                             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6" Margin="0,0,0,2">
                                                                 <TextBox Grid.Column="0" Text="{Binding Value}"/>
-                                                                <Button Grid.Column="1" Content="✕"
+                                                                <Button Grid.Column="1" Classes="btn-icon compact btn-danger" Content="✕"
                                                                         Command="{Binding #McpRoot.DataContext.RemoveMcpArgCommand}"
                                                                         CommandParameter="{Binding}"/>
                                                             </Grid>
@@ -171,7 +166,7 @@
                                                 <!-- 环境变量列表 -->
                                                 <Grid ColumnDefinitions="*,Auto">
                                                     <TextBlock Foreground="{DynamicResource App.TextMuted}" Grid.Column="0" Text="{loc:Loc Config.Mcp.Env}" VerticalAlignment="Center"/>
-                                                    <Button Grid.Column="1" Content="+"
+                                                    <Button Grid.Column="1" Classes="btn-icon compact" Content="+"
                                                             Command="{Binding #McpRoot.DataContext.AddMcpEnvCommand}"
                                                             CommandParameter="{Binding}"/>
                                                 </Grid>
@@ -181,7 +176,7 @@
                                                             <Grid ColumnDefinitions="*,*,Auto" ColumnSpacing="6" Margin="0,0,0,2">
                                                                 <TextBox Grid.Column="0" Text="{Binding Key}" PlaceholderText="{loc:Loc Mcp.Placeholder.EnvKey}"/>
                                                                 <TextBox Grid.Column="1" Text="{Binding Value}" PlaceholderText="{loc:Loc Mcp.Placeholder.EnvValue}"/>
-                                                                <Button Grid.Column="2" Content="✕"
+                                                                <Button Grid.Column="2" Classes="btn-icon compact btn-danger" Content="✕"
                                                                         Command="{Binding #McpRoot.DataContext.RemoveMcpEnvCommand}"
                                                                         CommandParameter="{Binding}"/>
                                                             </Grid>
@@ -200,7 +195,7 @@
                                                 <!-- 请求头列表 -->
                                                 <Grid ColumnDefinitions="*,Auto">
                                                     <TextBlock Foreground="{DynamicResource App.TextMuted}" Grid.Column="0" Text="{loc:Loc Config.Mcp.Headers}" VerticalAlignment="Center"/>
-                                                    <Button Grid.Column="1" Content="+"
+                                                    <Button Grid.Column="1" Classes="btn-icon compact" Content="+"
                                                             Command="{Binding #McpRoot.DataContext.AddMcpHeaderCommand}"
                                                             CommandParameter="{Binding}"/>
                                                 </Grid>
@@ -210,7 +205,7 @@
                                                             <Grid ColumnDefinitions="*,*,Auto" ColumnSpacing="6" Margin="0,0,0,2">
                                                                 <TextBox Grid.Column="0" Text="{Binding Key}" PlaceholderText="{loc:Loc Mcp.Placeholder.HeaderKey}"/>
                                                                 <TextBox Grid.Column="1" Text="{Binding Value}" PlaceholderText="{loc:Loc Mcp.Placeholder.HeaderValue}"/>
-                                                                <Button Grid.Column="2" Content="✕"
+                                                                <Button Grid.Column="2" Classes="btn-icon compact btn-danger" Content="✕"
                                                                         Command="{Binding #McpRoot.DataContext.RemoveMcpHeaderCommand}"
                                                                         CommandParameter="{Binding}"/>
                                                             </Grid>
@@ -245,11 +240,11 @@
                                         LostFocus="OnCodeEditorLostFocus"/>
                         <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
                             <Button Grid.Column="0"
+                                    Classes="btn-secondary"
                                     Command="{Binding ImportMcpJsonCommand}"
                                     IsEnabled="{Binding Config.EnableMcp}">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <PathIcon Data="{StaticResource AthenaIconImport}" Width="13" Height="13"
-                                              Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                    <PathIcon Data="{StaticResource AthenaIconImport}" Width="13" Height="13"/>
                                     <TextBlock Text="{loc:Loc Config.Mcp.Import}" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Button>

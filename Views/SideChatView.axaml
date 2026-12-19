@@ -25,41 +25,6 @@
             <Setter Property="TextElement.Foreground" Value="{DynamicResource Chat.AssistantForeground}"/>
             <Setter Property="HorizontalAlignment" Value="Stretch"/>
         </Style>
-        <Style Selector="Button.side-action-btn">
-            <Setter Property="Background" Value="{DynamicResource App.HoverOverlayFaded}"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="CornerRadius" Value="5"/>
-            <Setter Property="Padding" Value="6,3"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Foreground" Value="{DynamicResource App.TextMuted}"/>
-            <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Caption}"/>
-        </Style>
-        <Style Selector="Button.side-action-btn:pointerover">
-            <Setter Property="Background" Value="{DynamicResource App.HoverOverlay}"/>
-            <Setter Property="Foreground" Value="{DynamicResource App.TextPrimary}"/>
-        </Style>
-        <Style Selector="Button.side-action-btn:pressed">
-            <Setter Property="Background" Value="{DynamicResource App.PressOverlay}"/>
-        </Style>
-        <Style Selector="Button.side-composer-btn">
-            <Setter Property="Width" Value="30"/>
-            <Setter Property="Height" Value="30"/>
-            <Setter Property="MinWidth" Value="30"/>
-            <Setter Property="MinHeight" Value="30"/>
-            <Setter Property="Padding" Value="0"/>
-            <Setter Property="CornerRadius" Value="6"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Background" Value="{DynamicResource App.HoverOverlayFaded}"/>
-            <Setter Property="HorizontalContentAlignment" Value="Center"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
-            <Setter Property="Cursor" Value="Hand"/>
-        </Style>
-        <Style Selector="Button.side-composer-btn:pointerover">
-            <Setter Property="Background" Value="{DynamicResource App.HoverOverlay}"/>
-        </Style>
-        <Style Selector="Button.side-composer-btn:pressed">
-            <Setter Property="Background" Value="{DynamicResource App.PressOverlay}"/>
-        </Style>
         <Style Selector="PathIcon.side-spin">
             <Setter Property="RenderTransformOrigin" Value="50%,50%"/>
             <Style.Animations>
@@ -96,14 +61,13 @@
 
                 <Button x:Name="SideChatResetButton"
                         Grid.Column="1"
-                        Classes="side-action-btn"
+                        Classes="btn-ghost compact"
                         Command="{Binding ResetAndSyncCommand}"
                         ToolTip.Tip="{loc:Loc RightPane.SideChat.ResetTip}"
                         AutomationProperties.Name="{loc:Loc RightPane.SideChat.Reset}">
                     <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                         <PathIcon Width="12" Height="12"
-                                  Data="{StaticResource AthenaIconRefresh}"
-                                  Foreground="{DynamicResource App.IconMutedForeground}"/>
+                                  Data="{StaticResource AthenaIconRefresh}"/>
                         <TextBlock Text="{loc:Loc RightPane.SideChat.Reset}"
                                    FontSize="{DynamicResource App.FontSize.Caption}"
                                    VerticalAlignment="Center"/>
@@ -134,7 +98,7 @@
                            VerticalAlignment="Center"/>
                 <Button x:Name="SideChatSyncBannerButton"
                         Grid.Column="2"
-                        Classes="side-action-btn"
+                        Classes="btn-secondary compact"
                         Command="{Binding ResetAndSyncCommand}"
                         Content="{loc:Loc RightPane.SideChat.ResetAndSync}"
                         VerticalAlignment="Center"/>
@@ -242,28 +206,26 @@
                                     <StackPanel Orientation="Horizontal"
                                                 Spacing="4"
                                                 IsVisible="{Binding !IsStreaming}">
-                                        <Button Classes="side-action-btn"
+                                        <Button Classes="btn-ghost compact"
                                                 Command="{Binding $parent[UserControl].((vm:SideChatViewModel)DataContext).CopyMessageCommand}"
                                                 CommandParameter="{Binding}"
                                                 ToolTip.Tip="{loc:Loc RightPane.SideChat.CopyTip}"
                                                 AutomationProperties.Name="{loc:Loc RightPane.SideChat.Copy}">
                                             <StackPanel Orientation="Horizontal" Spacing="4">
                                                 <PathIcon Width="11" Height="11"
-                                                          Data="{StaticResource AthenaIconCopy}"
-                                                          Foreground="{DynamicResource App.IconMutedForeground}"/>
+                                                          Data="{StaticResource AthenaIconCopy}"/>
                                                 <TextBlock Text="{loc:Loc RightPane.SideChat.Copy}"
                                                            FontSize="{DynamicResource App.FontSize.Micro}"/>
                                             </StackPanel>
                                         </Button>
-                                        <Button Classes="side-action-btn"
+                                        <Button Classes="btn-ghost compact"
                                                 Command="{Binding $parent[UserControl].((vm:SideChatViewModel)DataContext).InsertToMainInputCommand}"
                                                 CommandParameter="{Binding}"
                                                 ToolTip.Tip="{loc:Loc RightPane.SideChat.InsertToMainTip}"
                                                 AutomationProperties.Name="{loc:Loc RightPane.SideChat.InsertToMain}">
                                             <StackPanel Orientation="Horizontal" Spacing="4">
                                                 <PathIcon Width="11" Height="11"
-                                                          Data="{StaticResource AthenaIconExport}"
-                                                          Foreground="{DynamicResource App.IconMutedForeground}"/>
+                                                          Data="{StaticResource AthenaIconExport}"/>
                                                 <TextBlock Text="{loc:Loc RightPane.SideChat.InsertToMain}"
                                                            FontSize="{DynamicResource App.FontSize.Micro}"/>
                                             </StackPanel>
@@ -328,24 +290,24 @@
 
                 <Panel Grid.Column="1" VerticalAlignment="Bottom">
                     <Button x:Name="SideChatSendButton"
-                            Classes="side-composer-btn"
+                            Classes="btn-primary compact"
+                            Width="30" Height="30" Padding="0"
                             IsVisible="{Binding !IsSending}"
                             Command="{Binding SendCommand}"
                             ToolTip.Tip="{loc:Loc RightPane.SideChat.SendTip}"
                             AutomationProperties.Name="{loc:Loc RightPane.SideChat.SendTip}">
                         <PathIcon Width="14" Height="14"
-                                  Data="{StaticResource AthenaIconSend}"
-                                  Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                  Data="{StaticResource AthenaIconSend}"/>
                     </Button>
                     <Button x:Name="SideChatStopButton"
-                            Classes="side-composer-btn"
+                            Classes="btn-danger compact"
+                            Width="30" Height="30" Padding="0"
                             IsVisible="{Binding IsSending}"
                             Command="{Binding StopCommand}"
                             ToolTip.Tip="{loc:Loc RightPane.SideChat.StopTip}"
                             AutomationProperties.Name="{loc:Loc RightPane.SideChat.StopTip}">
                         <PathIcon Width="14" Height="14"
-                                  Data="{StaticResource AthenaIconStop}"
-                                  Foreground="{DynamicResource App.IconForeground}"/>
+                                  Data="{StaticResource AthenaIconStop}"/>
                     </Button>
                 </Panel>
             </Grid>

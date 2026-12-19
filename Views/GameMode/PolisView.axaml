@@ -58,10 +58,11 @@
                          FontSize="{DynamicResource App.FontSize.Caption}"/>
                 <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
                     <Button x:Name="PolisRetryButton"
+                            Classes="btn-secondary"
                             Content="{loc:Loc GameMode.Failure.Retry}"
                             Command="{Binding RetryCommand}"/>
                     <Button x:Name="PolisReturnButton"
-                            Theme="{StaticResource AccentButtonTheme}"
+                            Classes="btn-primary"
                             Content="{loc:Loc GameMode.Failure.Return}"
                             Command="{Binding ReturnToConversationCommand}"/>
                 </StackPanel>

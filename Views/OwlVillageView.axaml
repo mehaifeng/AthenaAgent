@@ -174,7 +174,7 @@
                                     <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="{DynamicResource App.FontSize.Subheading}"/>
                                     <TextBlock Text="{Binding CurrentAction}" FontSize="{DynamicResource App.FontSize.Body}" Opacity="0.7" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
-                                <Button Grid.Column="2" Content="{loc:Loc SubAgent.Cancel}" FontSize="{DynamicResource App.FontSize.Body}" Padding="8,3" VerticalAlignment="Center"
+                                <Button Grid.Column="2" Classes="btn-danger compact" Content="{loc:Loc SubAgent.Cancel}" VerticalAlignment="Center"
                                         Command="{Binding CancelCommand}" IsVisible="{Binding IsRunning}"/>
                             </Grid>
                         </Border>

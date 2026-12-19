@@ -23,17 +23,14 @@
         <controls:AppTitleBar Grid.Row="0"/>
         <Grid Grid.Row="1" Margin="22" RowDefinitions="Auto,Auto,Auto,Auto,*,Auto" RowSpacing="12">
         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
-            <StackPanel Spacing="4">
-                <TextBlock Text="{loc:Loc ComputerUse.DesktopTitle}" FontSize="24" FontWeight="SemiBold"/>
-                <TextBlock Text="{loc:Loc ComputerUse.PreviewHint}" Foreground="{DynamicResource App.TextMuted}"/>
-            </StackPanel>
+            <TextBlock Text="{loc:Loc ComputerUse.DesktopTitle}" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center"/>
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                <Button Name="DemoButton" Content="{loc:Loc ComputerUse.PlayDemo}" Click="OnDemo"/>
-                <Button Name="TakeoverButton" Content="{loc:Loc ComputerUse.Takeover}" Click="OnTakeover"
+                <Button Name="DemoButton" Classes="btn-secondary" Content="{loc:Loc ComputerUse.PlayDemo}" Click="OnDemo"/>
+                <Button Name="TakeoverButton" Classes="btn-secondary" Content="{loc:Loc ComputerUse.Takeover}" Click="OnTakeover"
                         IsVisible="{Binding CanTakeover}"/>
-                <Button Name="ResumeHeaderButton" Content="{loc:Loc ComputerUse.Resume}" Click="OnResume"
-                        IsVisible="{Binding CanResume}" Classes="Primary"/>
-                <Button Name="StopButton" Content="{loc:Loc ComputerUse.Stop}" Click="OnStop" IsEnabled="{Binding Busy}"/>
+                <Button Name="ResumeHeaderButton" Classes="btn-primary" Content="{loc:Loc ComputerUse.Resume}" Click="OnResume"
+                        IsVisible="{Binding CanResume}"/>
+                <Button Name="StopButton" Classes="btn-danger" Content="{loc:Loc ComputerUse.Stop}" Click="OnStop" IsEnabled="{Binding Busy}"/>
             </StackPanel>
         </Grid>
 
@@ -43,12 +40,11 @@
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
                 <TextBlock Text="{Binding MacPermissionSummary}" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="12.5"/>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                    <Button Content="{loc:Loc ComputerUse.OpenScreenRecording}" Click="OnOpenScreenRecording"
-                            IsVisible="{Binding MissingScreenRecording}" FontSize="12" Padding="10,5"/>
-                    <Button Content="{loc:Loc ComputerUse.OpenAccessibility}" Click="OnOpenAccessibility"
-                            IsVisible="{Binding MissingAccessibility}" FontSize="12" Padding="10,5"/>
-                    <Button Content="{loc:Loc ComputerUse.RecheckPermissions}" Click="OnRecheckPermissions"
-                            FontSize="12" Padding="10,5"/>
+                    <Button Classes="btn-secondary compact" Content="{loc:Loc ComputerUse.OpenScreenRecording}" Click="OnOpenScreenRecording"
+                            IsVisible="{Binding MissingScreenRecording}"/>
+                    <Button Classes="btn-secondary compact" Content="{loc:Loc ComputerUse.OpenAccessibility}" Click="OnOpenAccessibility"
+                            IsVisible="{Binding MissingAccessibility}"/>
+                    <Button Classes="btn-secondary compact" Content="{loc:Loc ComputerUse.RecheckPermissions}" Click="OnRecheckPermissions"/>
                 </StackPanel>
             </Grid>
         </Border>
@@ -61,8 +57,8 @@
                     <TextBlock Text="{loc:Loc ComputerUse.Paused}" FontWeight="SemiBold" FontSize="13"/>
                     <TextBlock Text="{Binding PauseReason}" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource App.TextMuted}"/>
                 </StackPanel>
-                <Button Grid.Column="1" Content="{loc:Loc ComputerUse.Resume}" Click="OnResume"
-                        VerticalAlignment="Center" Classes="Primary" Padding="14,6"/>
+                <Button Grid.Column="1" Classes="btn-primary" Content="{loc:Loc ComputerUse.Resume}" Click="OnResume"
+                        VerticalAlignment="Center"/>
             </Grid>
         </Border>
 
@@ -76,7 +72,7 @@
                     </DataTemplate>
                 </ComboBox.ItemTemplate>
             </ComboBox>
-            <Button Grid.Column="2" Content="{loc:Loc ComputerUse.Refresh}" Click="OnRefresh"/>
+            <Button Grid.Column="2" Classes="btn-secondary" Content="{loc:Loc ComputerUse.Refresh}" Click="OnRefresh"/>
         </Grid>
 
         <Border Grid.Row="4" CornerRadius="12" ClipToBounds="True" Background="{DynamicResource App.PanelBackgroundBrush}"

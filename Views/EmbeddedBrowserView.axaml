@@ -106,8 +106,8 @@
                                        Foreground="{DynamicResource App.TextMuted}"/>
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                            <Button Content="{loc:Loc Browser.Resume}" Command="{Binding ResumeCommand}" IsVisible="{Binding CanResume}"/>
-                            <Button Content="{loc:Loc Browser.StopTask}" Command="{Binding StopTaskCommand}" IsVisible="{Binding CanStopTask}"/>
+                            <Button Classes="btn-primary compact" Content="{loc:Loc Browser.Resume}" Command="{Binding ResumeCommand}" IsVisible="{Binding CanResume}"/>
+                            <Button Classes="btn-danger compact" Content="{loc:Loc Browser.StopTask}" Command="{Binding StopTaskCommand}" IsVisible="{Binding CanStopTask}"/>
                         </StackPanel>
                     </Grid>
                 </Border>
@@ -132,8 +132,8 @@
                                     <TextBox IsVisible="{Binding Authentication}" Text="{Binding Password}" PasswordChar="●"
                                              PlaceholderText="{loc:Loc Browser.Password}"/>
                                     <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
-                                        <Button Content="{loc:Loc Common.Cancel}" Command="{Binding CancelCommand}"/>
-                                        <Button Content="{loc:Loc Common.Confirm}" Command="{Binding AcceptCommand}"/>
+                                        <Button Classes="btn-secondary compact" Content="{loc:Loc Common.Cancel}" Command="{Binding CancelCommand}"/>
+                                        <Button Classes="btn-primary compact" Content="{loc:Loc Common.Confirm}" Command="{Binding AcceptCommand}"/>
                                     </StackPanel>
                                 </StackPanel>
                             </DataTemplate>
@@ -177,9 +177,9 @@
                                    TextTrimming="CharacterEllipsis" Foreground="{DynamicResource App.TextMuted}"/>
                     </Panel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                        <Button Content="{loc:Loc Browser.TakeOver}" Command="{Binding TakeOverCommand}" IsVisible="{Binding CanTakeOver}"/>
-                        <Button Content="{loc:Loc Browser.Resume}" Command="{Binding ResumeCommand}" IsVisible="{Binding CanResume}"/>
-                        <Button Content="{loc:Loc Browser.StopTask}" Command="{Binding StopTaskCommand}" IsVisible="{Binding CanStopTask}"/>
+                        <Button Classes="btn-secondary compact" Content="{loc:Loc Browser.TakeOver}" Command="{Binding TakeOverCommand}" IsVisible="{Binding CanTakeOver}"/>
+                        <Button Classes="btn-primary compact" Content="{loc:Loc Browser.Resume}" Command="{Binding ResumeCommand}" IsVisible="{Binding CanResume}"/>
+                        <Button Classes="btn-danger compact" Content="{loc:Loc Browser.StopTask}" Command="{Binding StopTaskCommand}" IsVisible="{Binding CanStopTask}"/>
                     </StackPanel>
                 </Grid>
             </Border>

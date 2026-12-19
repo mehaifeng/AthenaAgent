@@ -663,7 +663,7 @@
     <system:String x:Key="ContextInspector.Preview.TooShort">当前对话内容还比较短，暂时不需要压缩。</system:String>
     <system:String x:Key="ContextInspector.Overview.ClearedToolResults">已清理 {0} 条旧工具结果（请求里约少 {1:N0} 字符）</system:String>
     <system:String x:Key="ContextInspector.CompactNow.Title">立即压缩</system:String>
-    <system:String x:Key="ContextInspector.CompactNow.Hint">不看阈值，把全部未压缩的历史（含最近一轮）压成一份摘要；可随时撤销。会调用压缩模型并可能产生费用。</system:String>
+    <system:String x:Key="ContextInspector.CompactNow.Hint">会调用压缩模型并可能产生费用，压缩后可随时撤销。</system:String>
     <system:String x:Key="ContextInspector.CompactNow.FocusWatermark">本次侧重（可选），例如：保留所有报错信息和文件路径</system:String>
     <system:String x:Key="ContextInspector.CompactNow.Button">立即压缩</system:String>
     <system:String x:Key="ContextInspector.Preview.Unavailable">事务式压缩当前不可用。</system:String>
@@ -1838,6 +1838,7 @@
     <system:String x:Key="Polis.Public.Sanctuary">雅典娜的神殿</system:String>
     <x:String x:Key="Config.Ptc.Enabled">启用程序化工具调用（PTC 原型）</x:String>
     <x:String x:Key="Config.Ptc.Hint">默认关闭。在进程内执行有预算限制的 JavaScript（非强沙箱），仅开放五个只读文件工具；逐项审批、文件保护和配额仍生效。完整记录保存在 AthenaData/PtcRuns，总额 256 MiB，不自动删除；存储满时请先备份历史记录再处理容量。模型不能修改此开关。</x:String>
+    <x:String x:Key="Config.Ptc.ShortRiskNote">进程内执行受限 JS（非强沙箱），运行记录保存在本地且不自动清理。</x:String>
     <x:String x:Key="Timeline.Open">执行时间线</x:String>
     <x:String x:Key="Timeline.Title">执行时间线</x:String>
     <x:String x:Key="Timeline.SettingsTitle">执行分析</x:String>

@@ -11,21 +11,6 @@
              x:Name="WorkbenchRoot"
              x:DataType="vm:WorkspaceWorkbenchViewModel">
     <UserControl.Styles>
-        <Style Selector="Button.editor-command">
-            <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Padding" Value="6,3"/>
-            <Setter Property="MinHeight" Value="24"/>
-            <Setter Property="CornerRadius" Value="4"/>
-            <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Caption}"/>
-            <Setter Property="HorizontalContentAlignment" Value="Left"/>
-        </Style>
-        <Style Selector="Button.editor-command:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource App.HoverOverlay}"/>
-        </Style>
-        <Style Selector="Button.editor-command:pressed /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource App.PressOverlay}"/>
-        </Style>
         <Style Selector="ListBox.editor-tabs">
             <Setter Property="Background" Value="Transparent"/>
         </Style>
@@ -55,27 +40,58 @@
                 </ControlTemplate>
             </Setter>
         </Style>
-        <Style Selector="Button.review-command">
-            <Setter Property="Background" Value="Transparent"/>
+        <Style Selector="Button.editor-command">
+            <Setter Property="FontSize" Value="10"/>
+            <Setter Property="MinHeight" Value="20"/>
+            <Setter Property="Padding" Value="5,2"/>
             <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Padding" Value="5"/>
-            <Setter Property="Width" Value="26"/>
-            <Setter Property="Height" Value="26"/>
-            <Setter Property="CornerRadius" Value="4"/>
-            <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Caption}"/>
-            <Setter Property="HorizontalContentAlignment" Value="Center"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
         </Style>
-        <Style Selector="Button.review-command:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource App.HoverOverlay}"/>
+        <Style Selector="Button.editor-command.editor-command-primary">
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.IconAccentForeground}"/>
+        </Style>
+        <Style Selector="Button.editor-command.editor-command-primary PathIcon">
+            <Setter Property="Foreground" Value="{DynamicResource App.IconAccentForeground}"/>
         </Style>
         <Style Selector="ListBox.git-changes">
             <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
         </Style>
-        <Style Selector="ListBox.git-changes ListBoxItem">
+        <Style Selector="ListBox.git-changes > ListBoxItem">
             <Setter Property="Padding" Value="0"/>
-            <Setter Property="Margin" Value="0,0,0,3"/>
+            <Setter Property="Margin" Value="0,0,0,4"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        </Style>
+        <Style Selector="ListBox.git-changes > ListBoxItem:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="Transparent"/>
+        </Style>
+        <Style Selector="ListBox.git-changes > ListBoxItem:selected /template/ ContentPresenter">
+            <Setter Property="Background" Value="Transparent"/>
+        </Style>
+        <Style Selector="Border.git-change-card">
+            <Setter Property="Padding" Value="7,6"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.CardSubtleBorderBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource App.SectionBg}"/>
+            <Setter Property="ClipToBounds" Value="True"/>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" Easing="CubicEaseOut"/>
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.14" Easing="CubicEaseOut"/>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="ListBox.git-changes > ListBoxItem:pointerover Border.git-change-card">
+            <Setter Property="Background" Value="{DynamicResource App.CardHoverBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonSecondaryPointeroverBorderBrush}"/>
+        </Style>
+        <Style Selector="ListBox.git-changes > ListBoxItem:selected Border.git-change-card">
+            <Setter Property="Background" Value="{DynamicResource App.SelectedBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.CardSelectedBorderBrush}"/>
         </Style>
         <Style Selector="GridSplitter.layout-splitter">
             <Setter Property="Background" Value="{DynamicResource SemiColorBorder}"/>
@@ -132,27 +148,27 @@
                         </StackPanel>
                         <StackPanel Grid.Column="1"
                                     Orientation="Horizontal"
-                                    Spacing="1"
+                                    Spacing="2"
                                     HorizontalAlignment="Right">
-                            <Button Classes="review-command"
+                            <Button Classes="btn-icon compact"
                                     Command="{Binding StageAllCommand}"
                                     IsEnabled="{Binding !IsGitBusy}"
                                     ToolTip.Tip="{loc:Loc Git.Review.StageAll}">
                                 <PathIcon Data="{StaticResource AthenaIconAdd}" Width="11" Height="11"/>
                             </Button>
-                            <Button Classes="review-command"
+                            <Button Classes="btn-icon compact"
                                     Command="{Binding UnstageAllCommand}"
                                     IsEnabled="{Binding !IsGitBusy}"
                                     ToolTip.Tip="{loc:Loc Git.Review.UnstageAll}">
                                 <PathIcon Data="{StaticResource AthenaIconRemove}" Width="11" Height="11"/>
                             </Button>
-                            <Button Classes="review-command"
+                            <Button Classes="btn-icon compact btn-danger"
                                     Command="{Binding RestoreAllCommand}"
                                     IsEnabled="{Binding !IsGitBusy}"
                                     ToolTip.Tip="{loc:Loc Git.Review.RestoreAll}">
                                 <PathIcon Data="{StaticResource AthenaIconCancel}" Width="11" Height="11"/>
                             </Button>
-                            <Button Classes="review-command"
+                            <Button Classes="btn-icon compact"
                                     Command="{Binding RefreshWorkbenchCommand}"
                                     IsEnabled="{Binding !IsGitBusy}"
                                     ToolTip.Tip="{loc:Loc Git.Review.RefreshTree}">
@@ -172,73 +188,87 @@
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                         <ListBox.ItemTemplate>
                             <DataTemplate x:DataType="vm:GitChangeFileViewModel">
-                                <Border Padding="7,6"
-                                        CornerRadius="5"
-                                        BorderThickness="1"
-                                        BorderBrush="{DynamicResource SemiGreyLowBrush}"
-                                        Background="{DynamicResource SemiGrey0}">
-                                    <Grid ColumnDefinitions="3,*">
+                                <Border Classes="git-change-card"
+                                        ToolTip.Tip="{Binding RelativePath}">
+                                    <Grid ColumnDefinitions="3,Auto,*,Auto" ColumnSpacing="6">
                                         <Border Grid.Column="0"
                                                 CornerRadius="2"
                                                 IsVisible="{Binding HasStagedChange}"
                                                 Background="{DynamicResource App.IconAccentForeground}"/>
-                                        <Grid Grid.Column="1"
+                                        <Border Grid.Column="1"
+                                                Width="24"
+                                                Height="24"
+                                                CornerRadius="5"
+                                                Background="{DynamicResource SemiGrey1}"
+                                                VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding StatusGlyph}"
+                                                       FontFamily="Menlo, Consolas, monospace"
+                                                       FontSize="{DynamicResource App.FontSize.Caption}"
+                                                       FontWeight="Bold"
+                                                       Width="24"
+                                                       TextAlignment="Center"
+                                                       HorizontalAlignment="Center"
+                                                       VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                        </Border>
+                                        <Grid Grid.Column="2"
                                               RowDefinitions="Auto,Auto"
-                                              ColumnDefinitions="Auto,*,Auto,Auto,Auto"
-                                              ColumnSpacing="5">
-                                            <Border Grid.RowSpan="2"
-                                                    Width="24"
-                                                    Height="24"
-                                                    CornerRadius="5"
-                                                    Background="{DynamicResource SemiGrey1}"
-                                                    VerticalAlignment="Center">
-                                                <TextBlock Text="{Binding StatusGlyph}"
-                                                           FontFamily="Menlo, Consolas, monospace"
-                                                           FontSize="{DynamicResource App.FontSize.Caption}"
-                                                           FontWeight="Bold"
-                                                           Width="24"
-                                                           TextAlignment="Center"
-                                                           HorizontalAlignment="Center"
-                                                           VerticalAlignment="Center"
-                                                           Foreground="{DynamicResource App.IconAccentForeground}"/>
-                                            </Border>
-                                            <TextBlock Grid.Column="1"
+                                              RowSpacing="1"
+                                              VerticalAlignment="Center"
+                                              MinWidth="0"
+                                              ClipToBounds="True">
+                                            <TextBlock x:Name="GitChangeFileNameText"
+                                                       Grid.Row="0"
                                                        Text="{Binding FileName}"
                                                        FontSize="{DynamicResource App.FontSize.Body}"
                                                        FontWeight="SemiBold"
+                                                       TextWrapping="NoWrap"
                                                        TextTrimming="CharacterEllipsis"/>
-                                            <Button Grid.Column="2" Grid.RowSpan="2"
-                                                    Classes="review-command"
+                                            <Grid Grid.Row="1"
+                                                  ColumnDefinitions="Auto,*"
+                                                  ColumnSpacing="5"
+                                                  MinWidth="0"
+                                                  ClipToBounds="True">
+                                                <TextBlock Grid.Column="0"
+                                                           Text="{Binding StatusLabel}"
+                                                           FontSize="{DynamicResource App.FontSize.Caption}"
+                                                           Foreground="{DynamicResource Chat.TimestampFg}"
+                                                           TextWrapping="NoWrap"/>
+                                                <TextBlock x:Name="GitChangeDirectoryText"
+                                                           Grid.Column="1"
+                                                           Foreground="{DynamicResource App.TextMuted}"
+                                                           Text="{Binding DirectoryName}"
+                                                           FontSize="{DynamicResource App.FontSize.Caption}"
+                                                           TextWrapping="NoWrap"
+                                                           TextTrimming="CharacterEllipsis"/>
+                                            </Grid>
+                                        </Grid>
+                                        <StackPanel x:Name="GitChangeActionsPanel"
+                                                    Grid.Column="3"
+                                                    Orientation="Horizontal"
+                                                    Spacing="2"
+                                                    VerticalAlignment="Center">
+                                            <Button Classes="btn-icon compact"
                                                     Command="{Binding $parent[UserControl].DataContext.StageFileCommand}"
                                                     CommandParameter="{Binding}"
                                                     IsEnabled="{Binding CanStage}"
                                                     ToolTip.Tip="{loc:Loc Git.Review.Stage}">
                                                 <PathIcon Data="{StaticResource AthenaIconAdd}" Width="11" Height="11"/>
                                             </Button>
-                                            <Button Grid.Column="3" Grid.RowSpan="2"
-                                                    Classes="review-command"
+                                            <Button Classes="btn-icon compact"
                                                     Command="{Binding $parent[UserControl].DataContext.UnstageFileCommand}"
                                                     CommandParameter="{Binding}"
                                                     IsEnabled="{Binding CanUnstage}"
                                                     ToolTip.Tip="{loc:Loc Git.Review.Unstage}">
                                                 <PathIcon Data="{StaticResource AthenaIconRemove}" Width="11" Height="11"/>
                                             </Button>
-                                            <Button Grid.Column="4" Grid.RowSpan="2"
-                                                    Classes="review-command"
+                                            <Button Classes="btn-icon compact btn-danger"
                                                     Command="{Binding $parent[UserControl].DataContext.RestoreFileCommand}"
                                                     CommandParameter="{Binding}"
                                                     ToolTip.Tip="{loc:Loc Git.Review.Restore}">
                                                 <PathIcon Data="{StaticResource AthenaIconCancel}" Width="11" Height="11"/>
                                             </Button>
-                                            <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="5">
-                                                <TextBlock Text="{Binding StatusLabel}"
-                                                           FontSize="{DynamicResource App.FontSize.Caption}"
-                                                           Foreground="{DynamicResource Chat.TimestampFg}"/>
-                                                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding DirectoryName}"
-                                                           FontSize="{DynamicResource App.FontSize.Caption}"
-                                                           TextTrimming="CharacterEllipsis"/>
-                                            </StackPanel>
-                                        </Grid>
+                                        </StackPanel>
                                     </Grid>
                                 </Border>
                             </DataTemplate>
@@ -273,8 +303,7 @@
                                                    TextWrapping="Wrap"
                                                    VerticalAlignment="Center"/>
                                         <Button Grid.Column="1"
-                                                Padding="6,2"
-                                                FontSize="{DynamicResource App.FontSize.Caption}"
+                                                Classes="btn-secondary compact"
                                                 Command="{Binding ConfigureIdentityCommand}"
                                                 Content="{loc:Loc Git.Review.IdentityConfigure}"/>
                                     </Grid>
@@ -283,8 +312,7 @@
                                                  PlaceholderText="{loc:Loc Git.Review.IdentityName}"/>
                                         <TextBox Text="{Binding GitUserEmail}"
                                                  PlaceholderText="{loc:Loc Git.Review.IdentityEmail}"/>
-                                        <Button Padding="6,3"
-                                                FontSize="{DynamicResource App.FontSize.Caption}"
+                                        <Button Classes="btn-primary compact"
                                                 HorizontalAlignment="Stretch"
                                                 HorizontalContentAlignment="Center"
                                                 Command="{Binding SaveGitIdentityCommand}"
@@ -293,7 +321,7 @@
                                 </StackPanel>
                             </Border>
 
-                            <Grid ColumnDefinitions="*,Auto">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
                                 <TextBlock Text="{Binding CommitTargetTitle}"
                                            FontSize="{DynamicResource App.FontSize.Caption}"
                                            Foreground="{DynamicResource Chat.TimestampFg}"
@@ -316,10 +344,10 @@
                                          KeyDown="OnCommitMessageKeyDown"/>
                                 <Button x:Name="GenerateCommitMessageButton"
                                         Grid.Column="1"
-                                        Classes="review-command"
+                                        Classes="btn-icon compact"
                                         HorizontalAlignment="Right"
                                         VerticalAlignment="Center"
-                                        Margin="0,0,3,0"
+                                        Margin="4,0,2,0"
                                         Command="{Binding GenerateCommitMessageCommand}"
                                         IsEnabled="{Binding IsGenerateEnabled}"
                                         ToolTip.Tip="{loc:Loc Git.Review.Generate}">
@@ -329,14 +357,14 @@
                             </Grid>
 
                             <SplitButton x:Name="CommitSplitButton"
+                                         Classes="btn-primary"
                                          HorizontalAlignment="Stretch"
                                          HorizontalContentAlignment="Center"
                                          Command="{Binding CommitCommand}"
                                          IsEnabled="{Binding IsCommitEnabled}">
                                 <SplitButton.Content>
                                     <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <PathIcon Data="{StaticResource AthenaIconBranch}" Width="12" Height="12"
-                                                  Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                        <PathIcon Data="{StaticResource AthenaIconBranch}" Width="12" Height="12"/>
                                         <TextBlock Text="{loc:Loc Git.Review.Commit}" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </SplitButton.Content>
@@ -370,7 +398,7 @@
                         <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="8">
                             <Button x:Name="ReviewBackToListButton"
                                     Grid.Column="0"
-                                    Classes="editor-command"
+                                    Classes="btn-ghost compact"
                                     Command="{Binding ClearReviewDiffCommand}"
                                     IsVisible="{Binding !#WorkbenchRoot.IsReviewWideLayout}">
                                 <StackPanel Orientation="Horizontal" Spacing="4">
@@ -398,12 +426,11 @@
                                        IsVisible="{Binding HasReviewDiffTab}"/>
                             <Button x:Name="ReviewOpenInTabButton"
                                     Grid.Column="4"
-                                    Classes="editor-command"
+                                    Classes="btn-ghost compact"
                                     Command="{Binding OpenReviewDiffInTabCommand}"
                                     IsVisible="{Binding HasReviewDiffTab}">
                                 <StackPanel Orientation="Horizontal" Spacing="4">
-                                    <PathIcon Data="{StaticResource AthenaIconOpenExternal}" Width="11" Height="11"
-                                              Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                    <PathIcon Data="{StaticResource AthenaIconOpenExternal}" Width="11" Height="11"/>
                                     <TextBlock Text="{loc:Loc RightPane.Review.OpenInTab}" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Button>
@@ -486,49 +513,49 @@
                         Padding="8,4">
                     <Grid ColumnDefinitions="*,Auto">
                         <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Left">
-                            <Button Classes="editor-command" Command="{Binding SetEditorModeCommand}" CommandParameter="Edit"
+                            <Button Classes="btn-ghost compact editor-command" Command="{Binding SetEditorModeCommand}" CommandParameter="Edit"
                                     IsVisible="{Binding SelectedEditorTab.CanEdit}">
                                 <StackPanel Orientation="Horizontal" Spacing="4">
-                                    <PathIcon Data="{StaticResource AthenaIconEdit}" Width="11" Height="11" Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                    <PathIcon Data="{StaticResource AthenaIconEdit}" Width="11" Height="11"/>
                                     <TextBlock Text="{loc:Loc Workspace.Editor.ModeEdit}"/>
                                 </StackPanel>
                             </Button>
-                            <Button Classes="editor-command" Command="{Binding SetEditorModeCommand}" CommandParameter="Preview"
+                            <Button Classes="btn-ghost compact editor-command" Command="{Binding SetEditorModeCommand}" CommandParameter="Preview"
                                     IsVisible="{Binding SelectedEditorTab.CanPreview}">
                                 <StackPanel Orientation="Horizontal" Spacing="4">
-                                    <PathIcon Data="{StaticResource AthenaIconPreview}" Width="11" Height="11" Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                    <PathIcon Data="{StaticResource AthenaIconPreview}" Width="11" Height="11"/>
                                     <TextBlock Text="{loc:Loc Workspace.Editor.ModePreview}"/>
                                 </StackPanel>
                             </Button>
-                            <Button Classes="editor-command" Command="{Binding SetEditorModeCommand}" CommandParameter="Diff"
+                            <Button Classes="btn-ghost compact editor-command" Command="{Binding SetEditorModeCommand}" CommandParameter="Diff"
                                     IsVisible="{Binding SelectedEditorTab.CanDiff}">
                                 <StackPanel Orientation="Horizontal" Spacing="4">
-                                    <PathIcon Data="{StaticResource AthenaIconBranch}" Width="11" Height="11" Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                    <PathIcon Data="{StaticResource AthenaIconBranch}" Width="11" Height="11"/>
                                     <TextBlock Text="{loc:Loc Workspace.Editor.ModeDiff}"/>
                                 </StackPanel>
                             </Button>
-                            <Button x:Name="SaveEditorButton" Classes="editor-command"
+                            <Button x:Name="SaveEditorButton" Classes="btn-ghost compact editor-command editor-command-primary"
                                     Command="{Binding SaveFileCommand}" CommandParameter="{Binding SelectedEditorTab}"
                                     IsVisible="{Binding SelectedEditorTab.CanModify}">
                                 <StackPanel Orientation="Horizontal" Spacing="4">
-                                    <PathIcon Data="{StaticResource AthenaIconSave}" Width="11" Height="11" Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                    <PathIcon Data="{StaticResource AthenaIconSave}" Width="11" Height="11"/>
                                     <TextBlock Text="{loc:Loc Workspace.Editor.Save}"/>
                                 </StackPanel>
                             </Button>
-                            <Button x:Name="CancelEditorButton" Classes="editor-command"
+                            <Button x:Name="CancelEditorButton" Classes="btn-ghost compact editor-command"
                                     Command="{Binding CancelFileEditsCommand}" CommandParameter="{Binding SelectedEditorTab}"
                                     IsVisible="{Binding SelectedEditorTab.CanModify}">
                                 <StackPanel Orientation="Horizontal" Spacing="4">
-                                    <PathIcon Data="{StaticResource AthenaIconCancel}" Width="11" Height="11" Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                    <PathIcon Data="{StaticResource AthenaIconCancel}" Width="11" Height="11"/>
                                     <TextBlock Text="{loc:Loc Workspace.Editor.Cancel}"/>
                                 </StackPanel>
                             </Button>
                         </StackPanel>
-                        <Button Grid.Column="1" Classes="editor-command"
+                        <Button Grid.Column="1" Classes="btn-icon compact"
                                 IsVisible="{Binding #WorkbenchRoot.ShowStandaloneEditorChrome}"
                                 ToolTip.Tip="{loc:Loc Workspace.Editor.Tip.CloseEditor}"
                                 Command="{Binding CloseEditorPaneCommand}">
-                            <PathIcon Data="{StaticResource AthenaIconClose}" Width="10" Height="10" Foreground="{DynamicResource App.IconAccentForeground}"/>
+                            <PathIcon Data="{StaticResource AthenaIconClose}" Width="10" Height="10"/>
                         </Button>
                     </Grid>
                 </Border>

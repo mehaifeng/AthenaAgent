@@ -1690,11 +1690,15 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
         {
             SelectedGitChange = null;
         }
+        var wasSelected = ReferenceEquals(SelectedEditorTab, tab);
         var index = EditorTabs.IndexOf(tab);
         EditorTabs.Remove(tab);
         if (tab.PreviewSessionId != null) _previewHost?.ReleaseSession(tab.PreviewSessionId);
         tab.Dispose();
-        SelectedEditorTab = EditorTabs.Count == 0 ? null : EditorTabs[Math.Clamp(index, 0, EditorTabs.Count - 1)];
+        if (wasSelected)
+            SelectedEditorTab = EditorTabs.Count == 0 ? null : EditorTabs[Math.Clamp(index, 0, EditorTabs.Count - 1)];
+        else if (EditorTabs.Count == 0)
+            SelectedEditorTab = null;
         if (EditorTabs.Count == 0) IsEditorVisible = false;
         OnPropertyChanged(nameof(HasEditorTabs));
         await PersistStateAsync();

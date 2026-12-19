@@ -72,20 +72,22 @@
                         <ComboBoxItem Content="{loc:Loc History.TimeCustom}"/>
                     </ComboBox>
 
-                    <StackPanel Grid.Column="6" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                        <Button Command="{Binding SearchLogsCommand}"
-                                Padding="8,4"
-                                Theme="{StaticResource AccentButtonTheme}"
+                    <StackPanel Grid.Column="6" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <Button Classes="btn-primary compact"
+                                Width="32" Height="28" Padding="0"
+                                Command="{Binding SearchLogsCommand}"
                                 ToolTip.Tip="{loc:Loc Logs.BtnQuery}">
                             <PathIcon Data="{StaticResource AthenaIconSearch}" Width="14" Height="14"/>
                         </Button>
-                        <Button Command="{Binding RefreshLogsCommand}"
-                                Padding="8,4"
+                        <Button Classes="btn-secondary compact"
+                                Width="32" Height="28" Padding="0"
+                                Command="{Binding RefreshLogsCommand}"
                                 ToolTip.Tip="{loc:Loc Logs.BtnRefresh}">
                             <PathIcon Data="{StaticResource AthenaIconRefresh}" Width="14" Height="14"/>
                         </Button>
-                        <Button Command="{Binding ExportLogsCommand}"
-                                Padding="8,4"
+                        <Button Classes="btn-secondary compact"
+                                Width="32" Height="28" Padding="0"
+                                Command="{Binding ExportLogsCommand}"
                                 ToolTip.Tip="{loc:Loc Logs.BtnExport}">
                             <PathIcon Data="{StaticResource AthenaIconDownload}" Width="14" Height="14"/>
                         </Button>
@@ -108,8 +110,8 @@
                                         PlaceholderText="{loc:Loc History.TimeEndDate}"
                                         HorizontalAlignment="Stretch"/>
                     <Button Grid.Column="4"
+                            Classes="btn-icon compact"
                             Command="{Binding ClearCustomRangeCommand}"
-                            Padding="6,4"
                             VerticalAlignment="Center"
                             ToolTip.Tip="{loc:Loc History.TimeClear}">
                         <PathIcon Data="{StaticResource AthenaIconClose}" Width="12" Height="12"/>
@@ -200,10 +202,10 @@
                 </StackPanel>
 
                 <!-- Pagination Controls -->
-                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                    <Button Content="&lt;" Command="{Binding PrevPageCommand}" IsEnabled="{Binding HasPrevPage}" Padding="12,4"/>
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                    <Button Classes="btn-secondary compact" Content="&lt;" Command="{Binding PrevPageCommand}" IsEnabled="{Binding HasPrevPage}" MinWidth="32"/>
                     <TextBlock Text="{Binding CurrentPageInfo}" FontWeight="Bold" FontSize="{DynamicResource App.FontSize.Body}" VerticalAlignment="Center" TextAlignment="Center" MinWidth="80"/>
-                    <Button Content="&gt;" Command="{Binding NextPageCommand}" IsEnabled="{Binding HasNextPage}" Padding="12,4"/>
+                    <Button Classes="btn-secondary compact" Content="&gt;" Command="{Binding NextPageCommand}" IsEnabled="{Binding HasNextPage}" MinWidth="32"/>
                 </StackPanel>
 
             </Grid>

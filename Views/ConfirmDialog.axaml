@@ -47,11 +47,12 @@
                    HorizontalAlignment="Right"
                    Spacing="12"
                    Margin="0,16,0,0">
-            <Button Command="{Binding CancelCommand}"
+            <Button Classes="btn-secondary"
+                    Command="{Binding CancelCommand}"
                     MinWidth="80"
                     Content="{Binding CancelTextDisplay}"/>
-            <Button Command="{Binding ConfirmCommand}"
-                    Theme="{StaticResource AccentButtonTheme}"
+            <Button Classes="btn-primary"
+                    Command="{Binding ConfirmCommand}"
                     MinWidth="80"
                     Content="{Binding ConfirmTextDisplay}"/>
         </StackPanel>

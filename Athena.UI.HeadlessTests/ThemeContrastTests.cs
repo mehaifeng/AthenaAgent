@@ -72,6 +72,15 @@ internal static class ThemeContrastTests
             foreach (var status in new[] { "App.SuccessForeground", "App.WarningForeground", "App.DangerForeground" })
                 Contrast(status, "App.RaisedBackground");
             Contrast("App.DangerForeground", "App.DangerBackground");
+            foreach (var bg in new[] { "App.ButtonPrimaryBackground", "App.ButtonPrimaryPointeroverBackground", "App.ButtonPrimaryPressedBackground" })
+                Contrast("App.ButtonPrimaryForeground", bg);
+            foreach (var bg in new[] { "App.ButtonSecondaryBackground", "App.ButtonSecondaryPointeroverBackground", "App.ButtonSecondaryPressedBackground" })
+                Contrast("App.ButtonSecondaryForeground", bg);
+            foreach (var bg in new[] { "App.ButtonDangerBackground", "App.ButtonDangerPointeroverBackground", "App.ButtonDangerPressedBackground" })
+                Contrast("App.ButtonDangerForeground", bg);
+            foreach (var bg in new[] { "App.CardHoverBackground", "App.CardPressedBackground" })
+            foreach (var fg in new[] { "App.TextPrimary", "App.TextMuted" })
+                Contrast(fg, bg);
             Contrast("Chat.UserForeground", "Chat.UserBubbleBg");
             Contrast("Chat.AssistantForeground", "Chat.AssistantBubbleBg");
             Contrast("CodeBlock.ToolButtonForeground", "SecondaryCardBackgroundColor");
@@ -95,9 +104,12 @@ internal static class ThemeContrastTests
         var input = new TextBox { Text = "输入 Input", PlaceholderText = "Placeholder" };
         var select = new ListBox { ItemsSource = new[] { "Selected item", "Other item" }, SelectedIndex = 0 };
         var button = new Button { Content = "Action" };
+        var primaryBtn = new Button { Content = "Primary", Classes = { "btn-primary" } };
+        var secondaryBtn = new Button { Content = "Secondary", Classes = { "btn-secondary" } };
+        var dangerBtn = new Button { Content = "Danger", Classes = { "btn-danger" } };
         var tabs = new TabControl { Height = 60, Items = { new TabItem { Header = "Live tab", Content = "Tab content" } }, SelectedIndex = 0 };
         var terminal = new TerminalPanelView { Height = 100 };
-        var panel = new StackPanel { Spacing = 8, Children = { body, secondary, input, select, button, tabs, terminal } };
+        var panel = new StackPanel { Spacing = 8, Children = { body, secondary, input, select, button, primaryBtn, secondaryBtn, dangerBtn, tabs, terminal } };
         var window = new Window { Content = panel, Width = 500, Height = 400 };
         window.Show();
         try
@@ -115,6 +127,17 @@ internal static class ThemeContrastTests
                 Check(Colour(window.Background) == Colour(dict["App.CanvasBackground"]), $"{scheme}: window background stale");
                 Check(Colour(body.Foreground) == Colour(dict["App.TextPrimary"]), $"{scheme}: inherited body text stale");
                 Check(Colour(secondary.Foreground) == Colour(dict["App.TextMuted"]), $"{scheme}: muted text stale");
+                static IBrush? BaseBrush(TemplatedControl c, StyledProperty<IBrush?> prop)
+                {
+                    var raw = c.GetBaseValue(prop);
+                    return raw.HasValue ? raw.Value : c.GetValue(prop);
+                }
+                Check(Colour(BaseBrush(primaryBtn, TemplatedControl.BackgroundProperty)) == Colour(dict["App.ButtonPrimaryBackground"])
+                    && Colour(BaseBrush(primaryBtn, TemplatedControl.ForegroundProperty)) == Colour(dict["App.ButtonPrimaryForeground"]), $"{scheme}: btn-primary palette stale");
+                Check(Colour(BaseBrush(secondaryBtn, TemplatedControl.BackgroundProperty)) == Colour(dict["App.ButtonSecondaryBackground"])
+                    && Colour(BaseBrush(secondaryBtn, TemplatedControl.BorderBrushProperty)) == Colour(dict["App.ButtonSecondaryBorderBrush"]), $"{scheme}: btn-secondary palette stale");
+                Check(Colour(BaseBrush(dangerBtn, TemplatedControl.BackgroundProperty)) == Colour(dict["App.ButtonDangerBackground"])
+                    && Colour(BaseBrush(dangerBtn, TemplatedControl.ForegroundProperty)) == Colour(dict["App.ButtonDangerForeground"]), $"{scheme}: btn-danger palette stale");
                 Check(Ratio(Colour(input.Foreground), Colour(input.Background)) >= 4.5, $"{scheme}: input text contrast");
                 var selected = select.GetVisualDescendants().OfType<TextBlock>().First(t => t.Text == "Selected item");
                 Check(Ratio(Colour(selected.Foreground), Colour(dict["App.SelectedBackground"])) >= 4.5, $"{scheme}: selected item contrast");

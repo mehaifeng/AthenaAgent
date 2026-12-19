@@ -42,7 +42,7 @@
 
                 <Button Grid.Column="1"
                         Name="CloseButton"
-                        Padding="12,4"
+                        Classes="btn-icon"
                         HorizontalAlignment="Right">
                     <PathIcon Data="{StaticResource AthenaIconClose}"
                               Width="14"

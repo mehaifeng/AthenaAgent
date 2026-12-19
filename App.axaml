@@ -120,20 +120,54 @@
             <FontWeight x:Key="ButtonDefaultFontWeight">Normal</FontWeight>
 
             <ControlTheme x:Key="AccentButtonTheme"
-                          BasedOn="{StaticResource SolidButton}"
                           TargetType="Button">
+                <Setter Property="FontFamily" Value="{DynamicResource MainFontFamily}" />
+                <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Body}" />
                 <Setter Property="FontWeight" Value="Medium" />
-                <Setter Property="Foreground" Value="{DynamicResource App.EmphasisForeground}" />
-                <Setter Property="Background" Value="{DynamicResource App.AccentButtonBackground}" />
-                <Setter Property="BorderBrush" Value="{DynamicResource App.AccentButtonBorderBrush}" />
-                <Style Selector="^:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-                    <Setter Property="Background" Value="{DynamicResource App.AccentButtonPointeroverBackground}" />
-                    <Setter Property="BorderBrush" Value="{DynamicResource App.AccentButtonBorderBrush}" />
+                <Setter Property="CornerRadius" Value="6" />
+                <Setter Property="MinHeight" Value="30" />
+                <Setter Property="Padding" Value="13,5" />
+                <Setter Property="HorizontalContentAlignment" Value="Center" />
+                <Setter Property="VerticalContentAlignment" Value="Center" />
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="Foreground" Value="{DynamicResource App.ButtonPrimaryForeground}" />
+                <Setter Property="Background" Value="{DynamicResource App.ButtonPrimaryBackground}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonPrimaryBorderBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Transitions">
+                    <Transitions>
+                        <BrushTransition Property="Background" Duration="0:0:0.14" Easing="CubicEaseOut"/>
+                        <BrushTransition Property="BorderBrush" Duration="0:0:0.14" Easing="CubicEaseOut"/>
+                    </Transitions>
+                </Setter>
+                <Setter Property="Template">
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="PART_ButtonBorder"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="{TemplateBinding CornerRadius}"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter x:Name="PART_AthenaButtonContent"
+                                              Content="{TemplateBinding Content}"
+                                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                                              HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                              RecognizesAccessKey="True"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter>
+                <Style Selector="^:pointerover">
+                    <Setter Property="Background" Value="{DynamicResource App.ButtonPrimaryPointeroverBackground}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonPrimaryPointeroverBorderBrush}" />
                 </Style>
-                <Style Selector="^:pressed /template/ ContentPresenter#PART_ContentPresenter">
-                    <Setter Property="Foreground" Value="{DynamicResource App.EmphasisForeground}" />
-                    <Setter Property="Background" Value="{DynamicResource App.AccentButtonPressedBackground}" />
-                    <Setter Property="BorderBrush" Value="{DynamicResource App.AccentButtonBorderBrush}" />
+                <Style Selector="^:pressed">
+                    <Setter Property="Background" Value="{DynamicResource App.ButtonPrimaryPressedBackground}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource App.ButtonPrimaryPressedBorderBrush}" />
+                </Style>
+                <Style Selector="^:disabled">
+                    <Setter Property="Opacity" Value="0.44" />
+                    <Setter Property="Cursor" Value="Arrow" />
                 </Style>
             </ControlTheme>
         </ResourceDictionary>
@@ -142,6 +176,7 @@
     <Application.Styles>
         <semi:SemiTheme Locale="zh-CN" />
         <semi:UrsaSemiTheme Locale="zh-CN"/>
+        <StyleInclude Source="avares://Athena.UI/Styles/ButtonStyles.axaml"/>
         <StyleInclude Source="avares://LiveMarkdown.Avalonia/Styles.axaml"/>
         <StyleInclude Source="avares://LiveMarkdown.Avalonia.Mermaid/Styles.axaml"/>
         <StyleInclude Source="avares://AvaloniaTerminal/Styles/Colors.axaml"/>

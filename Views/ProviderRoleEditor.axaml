@@ -54,7 +54,7 @@
                 </ComboBox.ItemTemplate>
             </ComboBox>
         </Grid>
-        <Button x:Name="TestModelButton" Grid.Column="1" Classes="icon-plain" Width="62"
+        <Button x:Name="TestModelButton" Grid.Column="1" Classes="btn-ghost compact" Width="62" Height="28"
                 HorizontalContentAlignment="Center" VerticalAlignment="Center" Padding="0"
                 Command="{Binding TestCommand}" ToolTip.Tip="{Binding TestTooltip}"
                 AutomationProperties.Name="{Binding TestAccessibleName}">

@@ -37,10 +37,8 @@
                                    TextWrapping="Wrap"/>
                     </StackPanel>
                     <Button Grid.Column="2"
+                            Classes="btn-icon compact"
                             Command="{Binding CancelPromptFormCommand}"
-                            Padding="4"
-                            Background="Transparent"
-                            BorderThickness="0"
                             ToolTip.Tip="{loc:Loc Common.Cancel}"
                             AutomationProperties.Name="{loc:Loc Common.Cancel}">
                         <PathIcon Data="{StaticResource AthenaIconClose}" Width="12" Height="12"
@@ -98,11 +96,12 @@
                     Padding="12,8">
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
                     <Button x:Name="McpPromptCancelButton"
+                            Classes="btn-secondary compact"
                             Content="{loc:Loc Common.Cancel}"
                             Command="{Binding CancelPromptFormCommand}"/>
                     <Button x:Name="McpPromptConfirmButton"
+                            Classes="btn-primary compact"
                             Content="{loc:Loc Composer.McpForm.Confirm}"
-                            Theme="{StaticResource AccentButtonTheme}"
                             Command="{Binding ConfirmPromptFormCommand}"/>
                 </StackPanel>
             </Border>

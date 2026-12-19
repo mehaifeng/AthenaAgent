@@ -91,13 +91,12 @@
 
         <DataTemplate x:Key="MessageCanGenerateAudioTemplate" x:DataType="models:ChatMessage">
             <Button HorizontalAlignment="Left"
-                    Padding="8,4"
-                    FontSize="{DynamicResource App.FontSize.Body}"
+                    Classes="btn-secondary compact"
                     Command="{Binding $parent[UserControl].((vm:MainConversationViewModel)DataContext).GenerateMessageAudioCommand}"
                     CommandParameter="{Binding}"
                     ToolTip.Tip="{loc:Loc Chat.Audio.Generate}">
                 <StackPanel Orientation="Horizontal" Spacing="6">
-                    <PathIcon Data="{StaticResource AthenaIconSpeech}" Width="13" Height="13" Opacity="0.75"/>
+                    <PathIcon Data="{StaticResource AthenaIconSpeech}" Width="12" Height="12"/>
                     <TextBlock Text="{loc:Loc Chat.Audio.Generate}" VerticalAlignment="Center"/>
                 </StackPanel>
             </Button>
@@ -114,7 +113,7 @@
             <StackPanel Orientation="Horizontal" Spacing="6">
                 <PathIcon Data="{StaticResource AthenaIconArchive}" Width="14" Height="14" Opacity="0.6" VerticalAlignment="Center"/>
                 <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding ContextMaintenanceStatus}" FontStyle="Italic" FontSize="{DynamicResource App.FontSize.Subheading}" VerticalAlignment="Center"/>
-                <Button Classes="compact-inline-btn"
+                <Button Classes="btn-secondary compact compact-inline-btn"
                         Content="{loc:Loc Chat.Context.SkipCompression}"
                         Command="{Binding $parent[UserControl].((vm:MainConversationViewModel)DataContext).SkipCompressionCommand}"
                         ToolTip.Tip="{loc:Loc Chat.Context.SkipCompressionHint}"
@@ -805,11 +804,11 @@
                                                                     <Border Classes="audio-attachment-card">
                                                                         <Grid ColumnDefinitions="Auto,*,Auto">
                                                                             <Panel Grid.Column="0" VerticalAlignment="Center">
-                                                                                <Button Width="32" Height="32" Padding="0" IsVisible="{Binding !IsPlaying}" Command="{Binding $parent[UserControl].((vm:MainConversationViewModel)DataContext).ToggleAudioPlaybackCommand}" CommandParameter="{Binding}" ToolTip.Tip="{loc:Loc Chat.Audio.Play}" AutomationProperties.Name="{loc:Loc Chat.Audio.Play}">
-                                                                                    <PathIcon Data="{StaticResource AthenaIconPlay}" Width="14" Height="14"/>
+                                                                                <Button Classes="btn-secondary compact" Width="30" Height="30" Padding="0" IsVisible="{Binding !IsPlaying}" Command="{Binding $parent[UserControl].((vm:MainConversationViewModel)DataContext).ToggleAudioPlaybackCommand}" CommandParameter="{Binding}" ToolTip.Tip="{loc:Loc Chat.Audio.Play}" AutomationProperties.Name="{loc:Loc Chat.Audio.Play}">
+                                                                                    <PathIcon Data="{StaticResource AthenaIconPlay}" Width="13" Height="13"/>
                                                                                 </Button>
-                                                                                <Button Width="32" Height="32" Padding="0" IsVisible="{Binding IsPlaying}" Command="{Binding $parent[UserControl].((vm:MainConversationViewModel)DataContext).ToggleAudioPlaybackCommand}" CommandParameter="{Binding}" ToolTip.Tip="{loc:Loc Chat.Audio.Stop}" AutomationProperties.Name="{loc:Loc Chat.Audio.Stop}">
-                                                                                    <PathIcon Data="{StaticResource AthenaIconStop}" Width="14" Height="14"/>
+                                                                                <Button Classes="btn-danger compact" Width="30" Height="30" Padding="0" IsVisible="{Binding IsPlaying}" Command="{Binding $parent[UserControl].((vm:MainConversationViewModel)DataContext).ToggleAudioPlaybackCommand}" CommandParameter="{Binding}" ToolTip.Tip="{loc:Loc Chat.Audio.Stop}" AutomationProperties.Name="{loc:Loc Chat.Audio.Stop}">
+                                                                                    <PathIcon Data="{StaticResource AthenaIconStop}" Width="13" Height="13"/>
                                                                                 </Button>
                                                                             </Panel>
                                                                             <TextBlock Grid.Column="1" Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="8,0,8,0"/>
@@ -849,47 +848,47 @@
                                 </Border>
 
                                 <!-- 操作按钮：默认隐藏，悬停气泡区域时显示；user 靠右、assistant 靠左 -->
-                                <StackPanel Classes="bubble-actions" Orientation="Horizontal" Spacing="8"
+                                <StackPanel Classes="bubble-actions" Orientation="Horizontal" Spacing="4"
                                             Classes.hovered="{Binding $parent[Grid].IsPointerOver}"
                                             HorizontalAlignment="{Binding IsUser, Converter={StaticResource BoolToAlignmentConverter}}"
                                             IsVisible="{Binding ShowBubbleActions}">
-                                    <Button Command="{Binding $parent[ItemsControl].((vm:MainConversationViewModel)DataContext).CopyMessageCommand}"
+                                    <Button Classes="btn-icon compact"
+                                            Command="{Binding $parent[ItemsControl].((vm:MainConversationViewModel)DataContext).CopyMessageCommand}"
                                             CommandParameter="{Binding}"
                                             IsVisible="{Binding !IsLoading}"
-                                            FontSize="{DynamicResource App.FontSize.Body}"
                                             ToolTip.Tip="{loc:Loc Chat.BtnCopy}"
                                             AutomationProperties.Name="{loc:Loc Chat.BtnCopy}">
-                                        <PathIcon Data="{StaticResource AthenaIconCopy}" Width="14" Height="14"/>
+                                        <PathIcon Data="{StaticResource AthenaIconCopy}" Width="13" Height="13"/>
                                     </Button>
 
-                                    <Button Command="{Binding $parent[ItemsControl].((vm:MainConversationViewModel)DataContext).RewindToMessageCommand}"
+                                    <Button Classes="btn-icon compact"
+                                            Command="{Binding $parent[ItemsControl].((vm:MainConversationViewModel)DataContext).RewindToMessageCommand}"
                                             CommandParameter="{Binding}"
                                             IsVisible="{Binding CanShowRewind}"
-                                            FontSize="{DynamicResource App.FontSize.Body}"
                                             ToolTip.Tip="{loc:Loc Chat.BtnRewind}"
                                             AutomationProperties.Name="{loc:Loc Chat.BtnRewind}">
-                                        <PathIcon Data="{StaticResource AthenaIconRewind}" Width="14" Height="14"/>
+                                        <PathIcon Data="{StaticResource AthenaIconRewind}" Width="13" Height="13"/>
                                     </Button>
 
-                                    <Button Command="{Binding $parent[ItemsControl].((vm:MainConversationViewModel)DataContext).ForkFromMessageCommand}"
+                                    <Button Classes="btn-icon compact"
+                                            Command="{Binding $parent[ItemsControl].((vm:MainConversationViewModel)DataContext).ForkFromMessageCommand}"
                                             CommandParameter="{Binding}"
                                             IsVisible="{Binding CanShowRewind}"
-                                            FontSize="{DynamicResource App.FontSize.Body}"
                                             ToolTip.Tip="{loc:Loc Chat.BtnFork}"
                                             AutomationProperties.Name="{loc:Loc Chat.BtnFork}">
-                                        <PathIcon Data="{StaticResource AthenaIconBranch}" Width="14" Height="14"/>
+                                        <PathIcon Data="{StaticResource AthenaIconBranch}" Width="13" Height="13"/>
                                     </Button>
 
                                     <!-- 一键展开/收起本气泡的全部过程段。同样住在这块统一翻转透明度的子树里，
                                          只在确实有可折叠的过程段时出现；图标一个 PathIcon 按 key 换几何。 -->
                                     <Button Name="ToggleProcessRunsButton"
+                                            Classes="btn-icon compact"
                                             Command="{Binding ToggleProcessRunsCommand}"
                                             IsVisible="{Binding CanShowProcessRunsToggle}"
-                                            FontSize="{DynamicResource App.FontSize.Body}"
                                             ToolTip.Tip="{loc:Loc Chat.BtnToggleProcess}"
                                             AutomationProperties.Name="{loc:Loc Chat.BtnToggleProcess}">
                                         <PathIcon Data="{Binding ProcessRunsToggleIconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"
-                                                  Width="14" Height="14"/>
+                                                  Width="13" Height="13"/>
                                     </Button>
 
                                     <!-- Build the timeline button only when the message exposes the action. -->
@@ -897,10 +896,11 @@
                                         <ContentControl.ContentTemplate>
                                             <DataTemplate x:DataType="models:ChatMessage">
                                                 <Button Name="ExecutionTimelineButton"
+                                                        Classes="btn-icon compact"
                                                         Click="OnExecutionTimelineClicked"
                                                         ToolTip.Tip="{loc:Loc Timeline.Open}"
                                                         AutomationProperties.Name="{loc:Loc Timeline.Open}">
-                                                    <PathIcon Data="{StaticResource AthenaIconExecutionTimeline}" Width="14" Height="14"/>
+                                                    <PathIcon Data="{StaticResource AthenaIconExecutionTimeline}" Width="13" Height="13"/>
                                                 </Button>
                                             </DataTemplate>
                                         </ContentControl.ContentTemplate>
@@ -1078,23 +1078,25 @@
                                       Foreground="{DynamicResource App.IconAccentForeground}"/>
                         </Border>
                         <Button Grid.Column="1"
+                                Classes="btn-ghost compact"
+                                CornerRadius="0"
                                 MinWidth="88"
                                 MaxWidth="220"
                                 Padding="8,3"
-                                Background="Transparent"
-                                BorderThickness="0"
                                 HorizontalContentAlignment="Left"
                                 Command="{Binding #ConversationRoot.Workbench.ToggleReviewCommand}"
                                 ToolTip.Tip="{loc:Loc Git.Branch.OpenReview}">
                             <TextBlock Text="{Binding #ConversationRoot.Workbench.CurrentBranchName}"
                                        FontSize="{DynamicResource App.FontSize.Body}"
                                        FontWeight="SemiBold"
+                                       Foreground="{DynamicResource App.TextPrimary}"
                                        TextTrimming="CharacterEllipsis"/>
                         </Button>
                         <Button Grid.Column="2"
                                 Name="GitBranchMenuButton"
+                                Classes="btn-ghost compact"
+                                CornerRadius="0,4,4,0"
                                 Padding="6,3"
-                                Background="Transparent"
                                 BorderThickness="1,0,0,0"
                                 BorderBrush="{DynamicResource SemiGreyLowBrush}"
                                 ToolTip.Tip="{loc:Loc Git.Branch.Menu}"
@@ -1195,7 +1197,7 @@
                                        FontSize="{DynamicResource App.FontSize.Caption}"/>
                             <Button x:Name="ComposerCancelCompactionButton"
                                     Grid.Column="2"
-                                    Classes="compact-inline-btn"
+                                    Classes="btn-secondary compact compact-inline-btn"
                                     Content="{loc:Loc Common.Cancel}"
                                     Command="{Binding CancelCompactionCommand}"/>
                         </Grid>
@@ -1221,7 +1223,7 @@
                                        VerticalAlignment="Center"
                                        FontSize="{DynamicResource App.FontSize.Caption}"/>
                             <Button Grid.Column="2"
-                                    Classes="compact-inline-btn"
+                                    Classes="btn-secondary compact compact-inline-btn"
                                     Content="{loc:Loc Chat.Context.CompressManually}"
                                     Command="{Binding ToggleContextInspectorCommand}"/>
                         </Grid>
@@ -1264,21 +1266,19 @@
                                 Orientation="Horizontal"
                                 Spacing="2"
                                 VerticalAlignment="Center">
-                        <Button Command="{Binding AttachFileCommand}"
-                                BorderThickness="0"
-                                Padding="6"
+                        <Button Classes="btn-icon"
+                                Command="{Binding AttachFileCommand}"
                                 IsEnabled="{Binding CanAcceptAttachments}"
                                 ToolTip.Tip="{loc:Loc Chat.Attach.Add}"
                                 AutomationProperties.Name="{loc:Loc Chat.Attach.Add}">
-                            <PathIcon Data="{StaticResource AthenaIconAdd}" Width="18" Height="18"/>
+                            <PathIcon Data="{StaticResource AthenaIconAdd}" Width="16" Height="16"/>
                         </Button>
                         <Button x:Name="SlashCommandButton"
+                                Classes="btn-icon"
                                 Command="{Binding ComposerCommands.OpenSlashMenuCommand}"
-                                BorderThickness="0"
-                                Padding="6"
                                 ToolTip.Tip="{loc:Loc Composer.Button.SlashMenu}"
                                 AutomationProperties.Name="{loc:Loc Composer.Button.SlashMenu}">
-                            <PathIcon Data="{StaticResource AthenaIconCommandSlash}" Width="16" Height="16"/>
+                            <PathIcon Data="{StaticResource AthenaIconCommandSlash}" Width="15" Height="15"/>
                         </Button>
                         <u:IconSplitButton x:Name="ScreenshotButton" IsEnabled="{Binding !IsSending}"
                                            Command="{Binding CaptureScreenshotCommand}"
@@ -1300,8 +1300,8 @@
                                 x:DataType="vm:ToolApprovalModePickerViewModel"
                                 DataContext="{Binding #ConversationRoot.ApprovalModePicker}"
                                 IsVisible="{Binding #ConversationRoot.ApprovalModePicker, Converter={x:Static ObjectConverters.IsNotNull}}"
-                                Classes="approval-mode-picker" Classes.allow-all="{Binding SelectedMode.IsAllowAll}"
-                                CornerRadius="5" Padding="7,4" VerticalAlignment="Center"
+                                Classes="btn-ghost compact approval-mode-picker" Classes.allow-all="{Binding SelectedMode.IsAllowAll}"
+                                Padding="7,4" MinHeight="28" VerticalAlignment="Center"
                                 ToolTip.Tip="{Binding SelectedMode.Description}"
                                 AutomationProperties.Name="{Binding AccessibleName}">
                             <StackPanel Orientation="Horizontal" Spacing="5">
@@ -1424,13 +1424,15 @@
 
                     <Button Grid.Column="3"
                             x:Name="SendMessageButton"
-                            Width="50"
+                            Width="46"
+                            Height="30"
+                            Padding="0"
+                            Classes="btn-primary"
                             Command="{Binding SendMessageCommand}"
-                            Theme="{StaticResource AccentButtonTheme}"
                             IsVisible="{Binding !IsSending}"
                             ToolTip.Tip="{loc:Loc Chat.BtnExecute}"
                             AutomationProperties.Name="{loc:Loc Chat.BtnExecute}">
-                        <PathIcon Data="{StaticResource AthenaIconSend}" Width="16" Height="16"/>
+                        <PathIcon Data="{StaticResource AthenaIconSend}" Width="15" Height="15"/>
                     </Button>
 
                     <StackPanel Grid.Column="3"
@@ -1439,9 +1441,10 @@
                                 IsVisible="{Binding IsSending}">
                         <Button x:Name="QueuePromptButton"
                                 MinWidth="34"
+                                Height="30"
                                 Padding="8,0"
+                                Classes="btn-primary"
                                 Command="{Binding QueueCurrentInputCommand}"
-                                Theme="{StaticResource AccentButtonTheme}"
                                 IsVisible="{Binding ShowBusySendButtons}"
                                 ToolTip.Tip="{loc:Loc Chat.Queue.AddTooltip}"
                                 AutomationProperties.Name="{loc:Loc Chat.Queue.AddTooltip}">
@@ -1449,11 +1452,10 @@
                         </Button>
                         <Button x:Name="SteerPromptButton"
                                 MinWidth="34"
+                                Height="30"
                                 Padding="8,0"
+                                Classes="btn-secondary"
                                 Command="{Binding SteerCurrentInputCommand}"
-                                Background="{DynamicResource App.SectionBg}"
-                                BorderBrush="{DynamicResource App.SurfaceBorder}"
-                                BorderThickness="1"
                                 IsVisible="{Binding ShowBusySendButtons}"
                                 ToolTip.Tip="{Binding SteerButtonTooltip}"
                                 AutomationProperties.Name="{Binding SteerButtonTooltip}">
@@ -1463,15 +1465,15 @@
                         </Button>
                         <Button x:Name="StopResponseButton"
                                 MinWidth="38"
+                                Height="30"
                                 Padding="10,0"
+                                Classes="btn-danger"
                                 Command="{Binding StopResponseCommand}"
-                                Theme="{StaticResource AccentButtonTheme}"
                                 ToolTip.Tip="{Binding StopButtonTooltip}"
                                 AutomationProperties.Name="{Binding StopButtonTooltip}">
                             <PathIcon Data="{StaticResource AthenaIconStop}"
-                                      Width="16"
-                                      Height="16"
-                                      Foreground="{DynamicResource SemiRed6}"/>
+                                      Width="15"
+                                      Height="15"/>
                         </Button>
                     </StackPanel>
                 </Grid>
@@ -1512,11 +1514,11 @@
                                                ToolTip.Tip="{Binding ConversationId}"/>
                                 </StackPanel>
                                 <Button Grid.Column="1"
+                                        Classes="btn-icon compact"
                                         Command="{Binding CloseContextInspectorCommand}"
-                                        Padding="6"
                                         AutomationProperties.Name="{loc:Loc ContextInspector.Close}"
                                         ToolTip.Tip="{loc:Loc ContextInspector.Close}">
-                                    <PathIcon Data="{StaticResource AthenaIconClose}" Width="14" Height="14"/>
+                                    <PathIcon Data="{StaticResource AthenaIconClose}" Width="12" Height="12"/>
                                 </Button>
                             </Grid>
                         </Border>
@@ -1535,18 +1537,19 @@
                                         </Border>
                                         <Border Padding="14" BorderThickness="1" BorderBrush="{DynamicResource SemiGreyLowBrush}" CornerRadius="8">
                                             <StackPanel Spacing="7">
-                                                <TextBlock Text="{loc:Loc ContextInspector.Overview.Policy}" FontWeight="SemiBold"/>
+                                                <TextBlock Text="{loc:Loc ContextInspector.Overview.Policy}" FontWeight="SemiBold"
+                                                           ToolTip.Tip="{loc:Loc ContextInspector.Overview.PolicyHint}"/>
                                                 <SelectableTextBlock Text="{Binding ContextInspectorPolicyText}"
+                                                                     ToolTip.Tip="{loc:Loc ContextInspector.Overview.PolicyHint}"
                                                                      FontFamily="Menlo,Consolas,monospace" TextWrapping="Wrap"/>
-                                                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc ContextInspector.Overview.PolicyHint}" TextWrapping="Wrap"/>
                                             </StackPanel>
                                         </Border>
                                         <Border Padding="14" BorderThickness="1" BorderBrush="{DynamicResource SemiGreyLowBrush}" CornerRadius="8">
                                             <StackPanel Spacing="7">
                                                 <TextBlock Text="{loc:Loc ContextInspector.Overview.Usage}" FontWeight="SemiBold"/>
                                                 <TextBlock Text="{Binding ContextInspectorUsageText}" TextWrapping="Wrap"/>
-                                                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding ContextInspectorUsageDetails}" TextWrapping="Wrap"/>
-                                                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc ContextInspector.Overview.CachedHint}" TextWrapping="Wrap"/>
+                                                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding ContextInspectorUsageDetails}"
+                                                           ToolTip.Tip="{loc:Loc ContextInspector.Overview.CachedHint}" TextWrapping="Wrap"/>
                                                 <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding ClearedToolResultsText}"
                                                            IsVisible="{Binding HasClearedToolResults}" TextWrapping="Wrap"/>
                                             </StackPanel>
@@ -1586,12 +1589,12 @@
                                                        VerticalAlignment="Center"/>
                                             <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                                 <Button x:Name="InspectorSummaryCopyButton"
-                                                        Classes="compact-inline-btn"
+                                                        Classes="btn-secondary compact compact-inline-btn"
                                                         Content="{loc:Loc Common.Copy}"
                                                         Command="{Binding CopyContextTextCommand}"
                                                         CommandParameter="{Binding ActiveContextSummary}"/>
                                                 <Button x:Name="InspectorSummaryUndoButton"
-                                                        Classes="compact-inline-btn"
+                                                        Classes="btn-secondary compact compact-inline-btn"
                                                         Content="{loc:Loc ContextInspector.Summary.Undo}"
                                                         Command="{Binding UndoCompressionCommand}"/>
                                             </StackPanel>
@@ -1689,7 +1692,7 @@
                                                     <TextBlock Text="{loc:Loc ContextInspector.Summary.Orphaned}" FontWeight="SemiBold"/>
                                                     <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc ContextInspector.Summary.OrphanedHint}" TextWrapping="Wrap"/>
                                                     <SelectableTextBlock Text="{Binding OrphanedLegacySummary}" TextWrapping="Wrap"/>
-                                                    <Button Content="{loc:Loc Common.Copy}" HorizontalAlignment="Left"
+                                                    <Button Classes="btn-secondary compact" Content="{loc:Loc Common.Copy}" HorizontalAlignment="Left"
                                                             Command="{Binding CopyContextTextCommand}"
                                                             CommandParameter="{Binding OrphanedLegacySummary}"/>
                                                 </StackPanel>
@@ -1710,10 +1713,11 @@
                                                          PlaceholderText="{loc:Loc ContextInspector.CompactNow.FocusWatermark}"
                                                          AcceptsReturn="True" MaxLines="4" TextWrapping="Wrap"/>
                                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                                    <Button Content="{loc:Loc ContextInspector.CompactNow.Button}"
-                                                            Theme="{StaticResource AccentButtonTheme}"
+                                                    <Button Classes="btn-primary"
+                                                            Content="{loc:Loc ContextInspector.CompactNow.Button}"
                                                             Command="{Binding CompactNowCommand}"/>
-                                                    <Button Content="{loc:Loc Common.Cancel}"
+                                                    <Button Classes="btn-secondary"
+                                                            Content="{loc:Loc Common.Cancel}"
                                                             Command="{Binding CancelCompactionCommand}"
                                                             IsVisible="{Binding IsCompactionRunning}"/>
                                                 </StackPanel>
@@ -1726,8 +1730,8 @@
                                                            TextWrapping="Wrap"/>
                                             </StackPanel>
                                         </Border>
-                                        <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc ContextInspector.Preview.Explanation}" TextWrapping="Wrap"/>
                                         <Border Padding="12" BorderThickness="1" BorderBrush="{DynamicResource SemiGreyLowBrush}" CornerRadius="8"
+                                                ToolTip.Tip="{loc:Loc ContextInspector.Preview.Explanation}"
                                                 IsVisible="{Binding HasCompressionImpactPreview}">
                                             <SelectableTextBlock Text="{Binding CompressionImpactPreview}" TextWrapping="Wrap"/>
                                         </Border>
@@ -1745,8 +1749,8 @@
                                         <TextBlock Text="{Binding RawContextSnapshotInfo}" FontSize="{DynamicResource App.FontSize.Caption}"
                                                    FontFamily="Menlo,Consolas,monospace" TextWrapping="Wrap"/>
                                         <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <Button Content="{loc:Loc ContextInspector.Raw.Refresh}" Command="{Binding RefreshRawContextCommand}"/>
-                                            <Button Content="{loc:Loc Common.Cancel}" Command="{Binding CancelRawContextBuildCommand}"
+                                            <Button Classes="btn-secondary compact" Content="{loc:Loc ContextInspector.Raw.Refresh}" Command="{Binding RefreshRawContextCommand}"/>
+                                            <Button Classes="btn-ghost compact" Content="{loc:Loc Common.Cancel}" Command="{Binding CancelRawContextBuildCommand}"
                                                     IsVisible="{Binding IsRawContextLoading}"/>
                                         </StackPanel>
                                     </StackPanel>

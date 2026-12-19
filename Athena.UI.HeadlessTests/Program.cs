@@ -139,6 +139,7 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "themes")
     TestColorSchemeShellPanelRepaint();
     TestColorSchemeThumbnail();
     ThemeContrastTests.Run(Path.GetDirectoryName(outputPath)!);
+UiPolishHeadlessTests.Run(Path.GetDirectoryName(outputPath)!);
     Console.WriteLine("[ALL THEME TESTS PASSED]");
     Environment.Exit(0);
 }
@@ -187,6 +188,11 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "code-editor")
 {
     CodeEditorHeadlessTests.Run();
     TestWorkspaceWorkbenchDiffAndEdit(outputPath);
+    Environment.Exit(0);
+}
+if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "ui-polish")
+{
+    UiPolishHeadlessTests.Run(Path.GetDirectoryName(outputPath)!);
     Environment.Exit(0);
 }
 if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "process-runs")
@@ -487,6 +493,7 @@ TestColorSchemeApplyCounting();
 TestColorSchemeShellPanelRepaint();
 TestColorSchemeThumbnail();
 ThemeContrastTests.Run(Path.GetDirectoryName(outputPath)!);
+UiPolishHeadlessTests.Run(Path.GetDirectoryName(outputPath)!);
 TestMenuItemsWait();
 TestConfigurationSession(Path.GetDirectoryName(outputPath)!);
 TestSelfConfigurationSurface();
@@ -9715,11 +9722,10 @@ partial class Program
             if (!button.IsVisible || !button.IsEffectivelyEnabled)
                 throw new InvalidOperationException("端点配置可用时 OrcaRouter 接入按钮必须可用。");
 
-            // 底色来自页面里的 orcarouter-connect 规则。选择器写歪时它会静默回落到主题默认值
-            // ——与左栏面板几乎同色，也就是当初那个「看不见的入口」。
-            if (!button.TryFindResource("App.HoverOverlay", window.ActualThemeVariant, out var entryBackground)
+            // 底色来自全局标准 btn-secondary 体系，确保入口在左栏画布上轮廓分明、不与面板同色隐身。
+            if (!button.TryFindResource("App.ButtonSecondaryBackground", window.ActualThemeVariant, out var entryBackground)
                 || !ReferenceEquals(((Avalonia.Controls.Primitives.TemplatedControl)button).Background, entryBackground))
-                throw new InvalidOperationException("OrcaRouter 接入按钮没有拿到加深过的底色。");
+                throw new InvalidOperationException("OrcaRouter 接入按钮没有拿到标准次级按钮底色。");
 
             viewModel.OrcaRouter.ConnectCommand.Execute(null);
             PumpUntil(() => !viewModel.OrcaRouter.IsConnecting, 10000, "OrcaRouter 接入流程没有收尾。");

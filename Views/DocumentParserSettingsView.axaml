@@ -12,11 +12,12 @@
             <ComboBox ItemsSource="{Binding Modes}"
                       SelectedItem="{Binding Config.DocumentParserMode}"
                       IsEnabled="{Binding Config.DocumentParserEnabled}"/>
-            <TextBlock Text="{loc:Loc Config.DocumentParserToken}"/>
+            <TextBlock Text="{loc:Loc Config.DocumentParserToken}"
+                       ToolTip.Tip="{loc:Loc Config.DocumentParserTokenHint}"/>
             <TextBox Text="{Binding Config.DocumentParserToken}"
                      PasswordChar="●"
+                     ToolTip.Tip="{loc:Loc Config.DocumentParserTokenHint}"
                      IsEnabled="{Binding CanEditToken}"/>
-            <TextBlock Foreground="{DynamicResource App.TextMuted}" FontSize="12" TextWrapping="Wrap" Text="{loc:Loc Config.DocumentParserTokenHint}"/>
         </StackPanel>
     </ScrollViewer>
 </UserControl>
