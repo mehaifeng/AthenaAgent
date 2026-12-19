@@ -1,0 +1,73 @@
+{
+  "schemaVersion": "athena-agent-bench/v1",
+  "label": "athena-v1.13.3 (deepseek-flash, Responses)",
+  "sourceType": "harbor",
+  "sourcePath": "/Users/haifengai/sources/AthenaAgent/Tools/AgentBench/jobs/tb2-sample3-athena-vs-codex-deepseek-flash/athena__deepseek-flash",
+  "suite": "terminal-bench-sample@2.0",
+  "agent": "athena",
+  "model": "openai/deepseek-flash",
+  "variant": "protocol=Responses",
+  "generatedAtUtc": "2026-12-19T05:50:49Z",
+  "summary": {
+    "passed": 2,
+    "total": 3,
+    "errors": 0,
+    "passRatePct": 66.67,
+    "avgScore": 66.67,
+    "avgElapsedMs": 183092.9,
+    "avgAgentElapsedMs": 125590.1,
+    "avgInputTokens": 709880,
+    "avgCacheTokens": 680746.7,
+    "avgOutputTokens": 13330,
+    "cacheHitRatePct": 95.9,
+    "avgTurns": 21.33,
+    "avgToolCalls": 26
+  },
+  "trials": [
+    {
+      "task_id": "build-cython-ext",
+      "passed": true,
+      "score": 100.0,
+      "status": "PASS",
+      "elapsed_ms": 241210.5,
+      "agent_elapsed_ms": 182997.3,
+      "input_tokens": 1220333,
+      "cache_tokens": 1168000,
+      "output_tokens": 10285,
+      "turns": 24,
+      "tool_calls": 35,
+      "tool_failures": 5,
+      "note": "reward=1"
+    },
+    {
+      "task_id": "chess-best-move",
+      "passed": true,
+      "score": 100.0,
+      "status": "PASS",
+      "elapsed_ms": 166537.7,
+      "agent_elapsed_ms": 114155.2,
+      "input_tokens": 684962,
+      "cache_tokens": 667008,
+      "output_tokens": 24289,
+      "turns": 30,
+      "tool_calls": 29,
+      "tool_failures": 4,
+      "note": "reward=1"
+    },
+    {
+      "task_id": "configure-git-webserver",
+      "passed": false,
+      "score": 0.0,
+      "status": "FAIL",
+      "elapsed_ms": 141530.4,
+      "agent_elapsed_ms": 79617.9,
+      "input_tokens": 224345,
+      "cache_tokens": 207232,
+      "output_tokens": 5416,
+      "turns": 10,
+      "tool_calls": 14,
+      "tool_failures": 2,
+      "note": "reward=0"
+    }
+  ]
+}

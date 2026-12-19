@@ -1,0 +1,10 @@
+# Clean, secret-free Codex CLI configuration for Harbor container benchmarks.
+# API key is injected strictly at runtime via DEEPSEEK_API_KEY env var.
+model = "deepseek-flash"
+model_provider = "deepseek"
+
+[model_providers.deepseek]
+name = "DeepSeek"
+base_url = "https://api.deepseek.com/v1"
+env_key = "DEEPSEEK_API_KEY"
+wire_api = "responses"

@@ -1,0 +1,9 @@
+# Generated build artifacts, raw benchmark runs, and temporary files
+.artifacts/
+.runs/
+jobs/
+reports/
+__pycache__/
+*.pyc
+*.secret
+*.key
