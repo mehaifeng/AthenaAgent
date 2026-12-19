@@ -289,6 +289,12 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "sidebar-sessi
     SidebarConversationEnhancementsHeadlessTests.Run(args.Length == 0 ? null : outputPath);
     Environment.Exit(0);
 }
+if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "workspace-restore")
+{
+    Task.Run(TestWorkspaceGitDiffAsync).GetAwaiter().GetResult();
+    Task.Run(TestWorkspaceRestoreEdgeCasesAsync).GetAwaiter().GetResult();
+    Environment.Exit(0);
+}
 if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "compaction-ui")
 {
     Task.Run(TestContextInspectorBehaviorAsync).GetAwaiter().GetResult();
@@ -415,6 +421,7 @@ Task.Run(TestWorkspaceEditorRestoreAsync).GetAwaiter().GetResult();
 Task.Run(TestWorkspaceDiffRestoreAsync).GetAwaiter().GetResult();
 TestWorkspaceSplitterMinimumBoundary();
 Task.Run(TestWorkspaceGitDiffAsync).GetAwaiter().GetResult();
+Task.Run(TestWorkspaceRestoreEdgeCasesAsync).GetAwaiter().GetResult();
 Task.Run(TestWorkspaceCommitAsync).GetAwaiter().GetResult();
 Task.Run(TestWorkspaceCommitUnstagedAsync).GetAwaiter().GetResult();
 Task.Run(TestWorkspaceUnstageAsync).GetAwaiter().GetResult();
@@ -14841,6 +14848,203 @@ partial class Program
             foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
                 File.SetAttributes(file, FileAttributes.Normal);
             Directory.Delete(root, recursive: true);
+        }
+    }
+
+    static async Task TestWorkspaceRestoreEdgeCasesAsync()
+    {
+        var baseDir = Path.Combine(Path.GetTempPath(), "athena-workspace-restore-edge-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(baseDir, "repo");
+        var outsideDir = Path.Combine(baseDir, "outside");
+        Directory.CreateDirectory(root);
+        Directory.CreateDirectory(outsideDir);
+        WorkspaceWorkbenchViewModel? workbench = null;
+        try
+        {
+            // 1. 构造含 gitlink（160000 commit）的仓库，覆盖 crash 2026-12-19 10:34:58.381：
+            //    已暂存删除的 gitlink（D  Website）与已修改暂存的 gitlink（M  ModSub）。
+            InitGitFixtureRepository(root);
+            var keepDir = Path.Combine(root, "keep_dir");
+            Directory.CreateDirectory(keepDir);
+            File.WriteAllText(Path.Combine(keepDir, "keep.txt"), "keep\n");
+
+            var websiteDir = Path.Combine(root, "Website");
+            Directory.CreateDirectory(websiteDir);
+            InitGitFixtureRepository(websiteDir);
+            File.WriteAllText(Path.Combine(websiteDir, "index.html"), "<h1>site</h1>\n");
+            RunGitForWorkspaceTest(websiteDir, "add", ".");
+            RunGitForWorkspaceTest(websiteDir, "-c", "user.name=Athena Test", "-c", "user.email=athena@example.invalid",
+                "commit", "--quiet", "-m", "website init");
+
+            var modSubDir = Path.Combine(root, "ModSub");
+            Directory.CreateDirectory(modSubDir);
+            InitGitFixtureRepository(modSubDir);
+            File.WriteAllText(Path.Combine(modSubDir, "sub.txt"), "v1\n");
+            RunGitForWorkspaceTest(modSubDir, "add", ".");
+            RunGitForWorkspaceTest(modSubDir, "-c", "user.name=Athena Test", "-c", "user.email=athena@example.invalid",
+                "commit", "--quiet", "-m", "modsub v1");
+
+            RunGitForWorkspaceTest(root, "add", "keep_dir", "Website", "ModSub");
+            RunGitForWorkspaceTest(root, "-c", "user.name=Athena Test", "-c", "user.email=athena@example.invalid",
+                "commit", "--quiet", "-m", "baseline with gitlinks");
+
+            // 场景 A：D  Website（与线上闪退完全一致：gitlink 在 HEAD 中存在，但磁盘目录已删除且已暂存删除）
+            foreach (var file in Directory.EnumerateFiles(websiteDir, "*", SearchOption.AllDirectories))
+                File.SetAttributes(file, FileAttributes.Normal);
+            Directory.Delete(websiteDir, recursive: true);
+            RunGitForWorkspaceTest(root, "add", "-A", "Website");
+
+            // 场景 B：M  ModSub（已暂存修改的 gitlink：必须走 git restore，绝不能误删磁盘子仓库）
+            File.WriteAllText(Path.Combine(modSubDir, "sub.txt"), "v2\n");
+            RunGitForWorkspaceTest(modSubDir, "add", ".");
+            RunGitForWorkspaceTest(modSubDir, "-c", "user.name=Athena Test", "-c", "user.email=athena@example.invalid",
+                "commit", "--quiet", "-m", "modsub v2");
+            RunGitForWorkspaceTest(root, "add", "ModSub");
+
+            // 场景 C：AD gone.txt（已暂存新增、随后磁盘上已被删掉：HEAD 与磁盘都无此文件）
+            var gonePath = Path.Combine(root, "gone.txt");
+            File.WriteAllText(gonePath, "transient\n");
+            RunGitForWorkspaceTest(root, "add", "gone.txt");
+            File.Delete(gonePath);
+
+            // 场景 D：?? vanished.txt（刷新后、点还原前在外部已被删除的未跟踪文件）
+            var vanishedPath = Path.Combine(root, "vanished.txt");
+            File.WriteAllText(vanishedPath, "vanish\n");
+
+            workbench = new WorkspaceWorkbenchViewModel(
+                new WorkspaceOperationCoordinator(),
+                new HeadlessPathService(),
+                new HeadlessInteractionService(confirmResult: true),
+                new WorkspaceWatcherService(),
+                new GitBranchService(new RepositoryActivityGate()));
+            await workbench.SetWorkspaceAsync(new WorkspaceProfile
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                Name = "Restore edge fixture",
+                DirectoryPath = root
+            });
+
+            // A: 还原 D  Website 不得闪退，且必须把 gitlink 还原回 HEAD
+            var websiteChange = workbench.GitChanges.Single(c => c.RelativePath == "Website");
+            await workbench.RestoreFileCommand.ExecuteAsync(websiteChange);
+            if (!Directory.Exists(websiteDir)
+                || workbench.GitChanges.Any(c => c.RelativePath == "Website")
+                || !RunGitForWorkspaceTestOutput(root, "ls-files", "--stage", "Website").StartsWith("160000 ", StringComparison.Ordinal))
+                throw new InvalidOperationException("Restoring a staged-deleted HEAD gitlink (D Website) must restore the gitlink entry without crashing.");
+
+            // B: 还原 M  ModSub 不得删除子仓库目录内容
+            var modSubChange = workbench.GitChanges.Single(c => c.RelativePath == "ModSub");
+            await workbench.RestoreFileCommand.ExecuteAsync(modSubChange);
+            if (!File.Exists(Path.Combine(modSubDir, "sub.txt")))
+                throw new InvalidOperationException("Restoring a modified HEAD gitlink must not delete the nested repository from disk.");
+            var modSubAfter = workbench.GitChanges.FirstOrDefault(c => c.RelativePath == "ModSub");
+            if (modSubAfter is { HasStagedChange: true })
+                throw new InvalidOperationException("Restoring a staged modified gitlink must unstage the gitlink change.");
+
+            // C: 还原 AD gone.txt 不得抛 FileNotFoundException，且应从暂存区清理干净
+            var goneChange = workbench.GitChanges.Single(c => c.RelativePath == "gone.txt");
+            await workbench.RestoreFileCommand.ExecuteAsync(goneChange);
+            if (workbench.GitChanges.Any(c => c.RelativePath == "gone.txt"))
+                throw new InvalidOperationException("Restoring a staged-added-then-deleted file (AD) must unstage it without throwing FileNotFoundException.");
+
+            // D: 未跟踪文件在点还原前被外部删掉，不得抛 FileNotFoundException
+            var vanishedChange = workbench.GitChanges.Single(c => c.RelativePath == "vanished.txt");
+            File.Delete(vanishedPath);
+            await workbench.RestoreFileCommand.ExecuteAsync(vanishedChange);
+            if (workbench.GitChanges.Any(c => c.RelativePath == "vanished.txt"))
+                throw new InvalidOperationException("Restoring an untracked file already deleted on disk must complete cleanly.");
+
+            // E/F/G: 软链越界拦截（不崩溃且展示错误）、工作区内悬空软链与目录软链安全清理、文件树删除已消失节点不崩溃
+            var outsideSecret = Path.Combine(outsideDir, "secret.txt");
+            File.WriteAllText(outsideSecret, "do-not-touch");
+            var escapeLink = Path.Combine(root, "escape.link");
+            var brokenInsideLink = Path.Combine(root, "broken.link");
+            var dirInsideLink = Path.Combine(root, "dir.link");
+            var symlinksAvailable = true;
+            try
+            {
+                File.CreateSymbolicLink(escapeLink, outsideSecret);
+                File.CreateSymbolicLink(brokenInsideLink, "missing_inside.txt");
+                Directory.CreateSymbolicLink(dirInsideLink, "keep_dir");
+            }
+            catch
+            {
+                symlinksAvailable = false;
+            }
+
+            if (symlinksAvailable)
+            {
+                await workbench.RefreshWorkbenchCommand.ExecuteAsync(null);
+
+                var escapeChange = workbench.GitChanges.Single(c => c.RelativePath == "escape.link");
+                await workbench.RestoreFileCommand.ExecuteAsync(escapeChange);
+                if (!File.Exists(outsideSecret) || new FileInfo(escapeLink).LinkTarget == null)
+                    throw new InvalidOperationException("Restoring an out-of-workspace symlink must be rejected without touching the link or external target.");
+                if (!workbench.GitStatusText.Contains("Restore failed", StringComparison.Ordinal)
+                    && !workbench.GitStatusText.Contains("还原失败", StringComparison.Ordinal))
+                    throw new InvalidOperationException($"Rejecting an out-of-workspace symlink must report restore failure in GitStatusText, got '{workbench.GitStatusText}'.");
+
+                var brokenChange = workbench.GitChanges.Single(c => c.RelativePath == "broken.link");
+                await workbench.RestoreFileCommand.ExecuteAsync(brokenChange);
+                if (new FileInfo(brokenInsideLink).LinkTarget != null
+                    || workbench.GitChanges.Any(c => c.RelativePath == "broken.link"))
+                    throw new InvalidOperationException("Restoring an untracked internal broken symlink must remove the symlink cleanly.");
+
+                var dirLinkChange = workbench.GitChanges.Single(c => c.RelativePath == "dir.link");
+                await workbench.RestoreFileCommand.ExecuteAsync(dirLinkChange);
+                if (new FileInfo(dirInsideLink).LinkTarget != null
+                    || !File.Exists(Path.Combine(keepDir, "keep.txt")))
+                    throw new InvalidOperationException("Restoring an untracked internal directory symlink must unlink only the symlink and preserve target directory contents.");
+
+                // RestoreAllCommand 遇到越界软链同样不得崩溃，且必须释放忙碌状态并保留失败提示
+                await workbench.RestoreAllCommand.ExecuteAsync(null);
+                if (workbench.IsGitBusy
+                    || !File.Exists(outsideSecret)
+                    || new FileInfo(escapeLink).LinkTarget == null
+                    || (!workbench.GitStatusText.Contains("Restore failed", StringComparison.Ordinal)
+                        && !workbench.GitStatusText.Contains("还原失败", StringComparison.Ordinal)))
+                    throw new InvalidOperationException($"RestoreAllCommand must handle out-of-workspace symlink failure without crashing, got busy={workbench.IsGitBusy}, status='{workbench.GitStatusText}'.");
+
+                // DeleteFileCommand 遇到越界软链与已被外部删除的节点时同样不得崩溃
+                var escapeNode = new WorkspaceFileNodeViewModel
+                {
+                    Name = "escape.link",
+                    FullPath = escapeLink,
+                    RelativePath = "escape.link"
+                };
+                await workbench.DeleteFileCommand.ExecuteAsync(escapeNode);
+                if (!File.Exists(outsideSecret) || new FileInfo(escapeLink).LinkTarget == null)
+                    throw new InvalidOperationException("DeleteFileCommand must reject out-of-workspace symlinks without crashing or modifying targets.");
+            }
+
+            var missingNode = new WorkspaceFileNodeViewModel
+            {
+                Name = "already_gone.txt",
+                FullPath = Path.Combine(root, "already_gone.txt"),
+                RelativePath = "already_gone.txt"
+            };
+            await workbench.DeleteFileCommand.ExecuteAsync(missingNode);
+
+            Console.WriteLine("[PASS] workspace restore handles gitlinks, missing paths, and symlink boundaries without crashing");
+        }
+        finally
+        {
+            workbench?.Dispose();
+            if (Directory.Exists(baseDir))
+            {
+                foreach (var file in Directory.EnumerateFiles(baseDir, "*", SearchOption.AllDirectories))
+                {
+                    try
+                    {
+                        if (new FileInfo(file).LinkTarget == null)
+                            File.SetAttributes(file, FileAttributes.Normal);
+                    }
+                    catch
+                    {
+                    }
+                }
+                Directory.Delete(baseDir, recursive: true);
+            }
         }
     }
 

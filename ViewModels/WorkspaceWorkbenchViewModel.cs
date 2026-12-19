@@ -926,12 +926,22 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
             }
             else if (!await RestoreTrackedChangeAsync(change))
             {
+                var failureText = GitStatusText;
+                await RefreshAfterRestoreFailureAsync();
+                GitStatusText = failureText;
                 return;
             }
             GitStatusText = string.Format(L("Workspace.Status.RestoredFile", "Restored {0}"), change.RelativePath);
             await RefreshFilesAsync();
             await RefreshRepositoryStateAsync();
             await RefreshOpenTabGitStateAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(ex, "Failed to restore workspace change: {Path}", change.RelativePath);
+            var failureText = FormatFailureMessage(L("Workspace.Git.Error.Restore", "Restore failed"), ex.Message);
+            await RefreshAfterRestoreFailureAsync();
+            GitStatusText = failureText;
         }
         finally
         {
@@ -961,6 +971,9 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
                 }
                 else if (!await RestoreTrackedChangeAsync(change))
                 {
+                    var failureText = GitStatusText;
+                    await RefreshAfterRestoreFailureAsync();
+                    GitStatusText = failureText;
                     return;
                 }
             }
@@ -969,9 +982,30 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
             await RefreshRepositoryStateAsync();
             await RefreshOpenTabGitStateAsync();
         }
+        catch (Exception ex)
+        {
+            _logger.Warning(ex, "Failed to restore all workspace changes");
+            var failureText = FormatFailureMessage(L("Workspace.Git.Error.Restore", "Restore failed"), ex.Message);
+            await RefreshAfterRestoreFailureAsync();
+            GitStatusText = failureText;
+        }
         finally
         {
             IsGitBusy = false;
+        }
+    }
+
+    private async Task RefreshAfterRestoreFailureAsync()
+    {
+        try
+        {
+            await RefreshFilesAsync();
+            await RefreshRepositoryStateAsync();
+            await RefreshOpenTabGitStateAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger.Debug(ex, "Failed to refresh workspace state after restore failure");
         }
     }
 
@@ -1164,10 +1198,10 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
 
         foreach (var path in paths)
         {
-            var existsInHead = await RunGitAsync("cat-file", "-e", $"HEAD:{path}");
-            if (existsInHead.ExitCode == 0)
+            if (await PathExistsInHeadAsync(path))
             {
                 var restore = await RunGitAsync(
+                    "--literal-pathspecs",
                     "restore",
                     "--source=HEAD",
                     "--staged",
@@ -1184,7 +1218,7 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
 
             // A path absent from HEAD is a staged addition or the destination
             // side of a rename/copy. Remove it from the index and working tree.
-            var unstage = await RunGitAsync("rm", "--cached", "-r", "--ignore-unmatch", "--", path);
+            var unstage = await RunGitAsync("--literal-pathspecs", "rm", "--cached", "-r", "--ignore-unmatch", "--", path);
             if (unstage.ExitCode != 0)
             {
                 GitStatusText = BuildGitFailure(L("Workspace.Git.Error.Restore", "Restore failed"), unstage);
@@ -1198,6 +1232,15 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
         return true;
     }
 
+    private async Task<bool> PathExistsInHeadAsync(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        // 用 ls-tree 而非 cat-file -e HEAD:<path>：gitlink/子模块条目（160000 commit）在父仓库对象库里
+        // 没有对应 commit 对象，cat-file -e 会返回非零并误判为“不在 HEAD 中”，导致误走删除分支。
+        var result = await RunGitAsync("--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", path);
+        return result.ExitCode == 0 && !string.IsNullOrEmpty(result.Output);
+    }
+
     private async Task OpenGitChangeTrackedAsync(
         GitChangeFileViewModel change,
         int selectionVersion,
@@ -1209,6 +1252,10 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(ex, "Failed to open git change diff for {Path}", change.RelativePath);
         }
         finally
         {
@@ -1674,8 +1721,23 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
                 L("Workspace.Confirm.Trash.Yes", "Delete"),
                 L("Common.Cancel", "Cancel"))) return;
         var root = Path.GetFullPath(_workspace.DirectoryPath);
-        EnsureInsideWorkspace(root, node.FullPath);
-        EnsureLinkTargetInsideWorkspace(root, node.FullPath);
+        try
+        {
+            EnsureInsideWorkspace(root, node.FullPath);
+            EnsureLinkTargetInsideWorkspace(root, node.FullPath);
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(ex, "Workspace delete rejected: {Path}", node.FullPath);
+            StatusText = string.Format(L("Workspace.Status.TrashFailed", "Moving to system trash failed: {0}"), ex.Message);
+            await RefreshFilesAsync();
+            return;
+        }
+        if (TryGetExistingEntry(node.FullPath) == null)
+        {
+            await RefreshFilesAsync();
+            return;
+        }
         try
         {
             await _operations.RunAsync(_workspace.Id, _ =>
@@ -1697,13 +1759,20 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
                 L("Workspace.Confirm.Permanent.Message", "System trash unavailable. Permanent delete cannot be undone, continue?"),
                 L("Workspace.Confirm.Permanent.Yes", "Permanently delete"),
                 L("Common.Cancel", "Cancel"))) return;
-            await _operations.RunAsync(_workspace.Id, _ =>
+            try
             {
-                if (node.IsDirectory) Directory.Delete(node.FullPath, recursive: true);
-                else File.Delete(node.FullPath);
-                return Task.CompletedTask;
-            });
-            StatusText = L("Workspace.Status.PermanentlyDeleted", "Permanently deleted");
+                await _operations.RunAsync(_workspace.Id, _ =>
+                {
+                    DeleteExistingPath(node.FullPath);
+                    return Task.CompletedTask;
+                });
+                StatusText = L("Workspace.Status.PermanentlyDeleted", "Permanently deleted");
+            }
+            catch (Exception deleteEx)
+            {
+                _logger.Warning(deleteEx, "Failed to permanently delete workspace path: {Path}", node.FullPath);
+                StatusText = string.Format(L("Workspace.Status.TrashFailed", "Moving to system trash failed: {0}"), deleteEx.Message);
+            }
         }
         await RefreshFilesAsync();
     }
@@ -2308,8 +2377,40 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
         var root = Path.GetFullPath(workspaceRoot);
         EnsureInsideWorkspace(root, fullPath);
         EnsureLinkTargetInsideWorkspace(root, fullPath);
-        if (Directory.Exists(fullPath)) Directory.Delete(fullPath, recursive: true);
-        else if (File.Exists(fullPath)) File.Delete(fullPath);
+        DeleteExistingPath(fullPath);
+    }
+
+    private static FileSystemInfo? TryGetExistingEntry(string path)
+    {
+        if (Directory.Exists(path)) return new DirectoryInfo(path);
+        if (File.Exists(path)) return new FileInfo(path);
+        var info = new FileInfo(path);
+        return info.LinkTarget != null ? info : null;
+    }
+
+    private static void DeleteExistingPath(string fullPath)
+    {
+        var entry = TryGetExistingEntry(fullPath);
+        if (entry == null) return;
+        try
+        {
+            if (entry.LinkTarget != null)
+            {
+                // 只移除软链接本身，绝不递归删除链接目标目录的内容。
+                if (entry is DirectoryInfo || entry.Attributes.HasFlag(FileAttributes.Directory))
+                    Directory.Delete(fullPath, recursive: false);
+                else
+                    File.Delete(fullPath);
+                return;
+            }
+            if (entry is DirectoryInfo) Directory.Delete(fullPath, recursive: true);
+            else File.Delete(fullPath);
+        }
+        catch (Exception ex) when ((ex is FileNotFoundException or DirectoryNotFoundException)
+                                   && TryGetExistingEntry(fullPath) == null)
+        {
+            // 并发已被外部删除时视作已完成，避免崩溃。
+        }
     }
 
     private static string BuildGitFailure(
@@ -2317,8 +2418,13 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
         (int ExitCode, string Output, string Error) result)
     {
         var detail = string.IsNullOrWhiteSpace(result.Error) ? result.Output : result.Error;
-        detail = detail.Trim();
-        return string.IsNullOrWhiteSpace(detail) ? prefix : $"{prefix}: {detail}";
+        return FormatFailureMessage(prefix, detail);
+    }
+
+    private static string FormatFailureMessage(string prefix, string? detail)
+    {
+        var trimmed = detail?.Trim();
+        return string.IsNullOrWhiteSpace(trimmed) ? prefix : $"{prefix}: {trimmed}";
     }
 
     private string GetWorkspaceSecurityRoot()
@@ -2422,17 +2528,29 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
 
     private static void EnsureInsideWorkspace(string root, string path)
     {
-        var normalizedRoot = root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        if (string.IsNullOrWhiteSpace(root))
+            throw new InvalidOperationException("目标路径超出工作区范围。");
+        var fullRoot = Path.GetFullPath(root);
+        var normalizedRoot = Path.EndsInDirectorySeparator(fullRoot)
+            ? fullRoot
+            : fullRoot + Path.DirectorySeparatorChar;
         var normalizedPath = Path.GetFullPath(path);
-        if (!normalizedPath.StartsWith(normalizedRoot, StringComparison.Ordinal))
+        if (!normalizedPath.StartsWith(normalizedRoot, PathComparison))
             throw new InvalidOperationException("目标路径超出工作区范围。");
     }
 
     private static void EnsureLinkTargetInsideWorkspace(string root, string path)
     {
-        FileSystemInfo info = Directory.Exists(path) ? new DirectoryInfo(path) : new FileInfo(path);
-        var target = info.ResolveLinkTarget(true);
-        if (target != null) EnsureInsideWorkspace(root, target.FullName);
+        var fullRoot = Path.GetFullPath(root);
+        var fullPath = Path.GetFullPath(path);
+        // 统一走真实路径解析：既不会因目标路径不存在而抛 FileNotFoundException，
+        // 也能拦住父目录软链逃逸、跨区悬空软链与软链环，并兼容 macOS /var -> /private/var。
+        if (!FileSystemService.TryResolveFully(fullRoot, out var resolvedRoot)
+            || !FileSystemService.TryResolveFully(fullPath, out var resolvedPath))
+        {
+            throw new InvalidOperationException("目标路径超出工作区范围。");
+        }
+        EnsureInsideWorkspace(resolvedRoot, resolvedPath);
     }
 
     private static string GetTrashDirectory(string workspaceRoot)
