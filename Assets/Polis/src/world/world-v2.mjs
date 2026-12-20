@@ -19,6 +19,7 @@ import { buildFortificationPiece } from '../art/fortifications.mjs';
 import { buildCatalogBuilding } from '../art/buildings-catalog.mjs';
 import { createParticleSystem } from '../art/particles.mjs';
 import { createBattleLayerV2 } from '../sim/battle-v2.mjs';
+import { createMapLensLayer } from '../ui/map-lens.mjs';
 import { createMultiLayerNavigator } from '../nav/pathfinder-3d.mjs';
 import { computeCrowdAvoidance, CROWD_RVO } from '../nav/crowd-rvo.mjs';
 
@@ -57,6 +58,7 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
 
   const particles = createParticleSystem(root);
   const battle = createBattleLayerV2(root, M, particles);
+  const mapLens = createMapLensLayer(root);
 
   const nav3d = createMultiLayerNavigator(mapV2);
   const grid = nav3d.ground;
@@ -111,6 +113,7 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
     buildingsRoot,
     particles,
     battle,
+    mapLens,
     citizensRoot,
     garrisonRoot,
     nav3d,
@@ -620,6 +623,7 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
     const dtSec = lastParticleWall == null ? 0.016 : Math.min(0.08, Math.max(0.001, (nowMs - lastParticleWall) / 1000));
     lastParticleWall = nowMs;
     battle.step(nowMs, dtSec, currentActiveSiege, world.wallTowers);
+    mapLens.step(nowMs);
     particles.step(dtSec);
   };
 

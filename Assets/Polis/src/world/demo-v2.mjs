@@ -97,3 +97,20 @@ export function createDemoFloodedMapV2() {
     ],
   };
 }
+
+export function createDemoPolicyCatalogV2() {
+  return [
+    { id: 'flood_relief_ration', domain: 'civic', title: '灾后平价救济粮', summary: '开仓向受灾百姓发放平价口粮，迅速安抚灾民。', prosCons: '正面：农夫与工匠高度赞誉、民心大涨；负面：消耗仓库实体粮食，长老嫌开支过重。', politicalCost: 12, resourceCost: { food: 20 }, factionDeltas: { farmers: 12, artisans: 8, merchants: -2, elders: -5 }, moraleDelta: 8 },
+    { id: 'corvee_rebuild', domain: 'civic', title: '城建征役令', summary: '动员青壮加紧修复城墙与房屋，全城工地施工大幅提速。', prosCons: '正面：建造与升级提速 +45%；负面：劳役繁重，农夫与工匠颇有怨言。', politicalCost: 10, resourceCost: {}, factionDeltas: { farmers: -10, artisans: -8, merchants: 4, elders: 6 }, moraleDelta: -6 },
+    { id: 'free_market_charter', domain: 'economy', title: '自由商港宪章', summary: '放宽港口与市集贸易限制，鼓励商队往来增收银币。', prosCons: '正面：商人工会拥护、每日税收银币大增；负面：长老认为有失礼法，底层农夫略有微词。', politicalCost: 14, resourceCost: { silver: 15 }, factionDeltas: { farmers: -4, artisans: 4, merchants: 14, elders: -6 }, moraleDelta: 1 },
+    { id: 'heavy_war_tax', domain: 'economy', title: '战时重税令', summary: '向各行会征收紧急军费，短期内迅速充实银库。', prosCons: '正面：每日银币税收 +22；负面：全城各阶层普遍不满，若民心过低易引发抗议或罢工。', politicalCost: 12, resourceCost: {}, factionDeltas: { farmers: -12, artisans: -10, merchants: -8, elders: 2 }, moraleDelta: -10 },
+    { id: 'citizen_hoplite_levy', domain: 'military', title: '公民重步征召', summary: '为民兵配发铜盾长矛，强化城墙与街头守备战力。', prosCons: '正面：城防战力大幅提升、长老赞赏；负面：耗费铜铁，农忙人手紧张惹怒农夫。', politicalCost: 15, resourceCost: { metal: 6, timber: 8 }, factionDeltas: { farmers: -6, artisans: 2, merchants: 0, elders: 9 }, moraleDelta: -2 },
+    { id: 'night_curfew_watch', domain: 'law', title: '宵禁巡夜令', summary: '入夜后收紧街巷巡逻与火烛盘查，严厉压制盗窃与纵火。', prosCons: '正面：犯罪与暴乱风险降低 40%；负面：商人夜间生意受损、市民觉得生活受束缚。', politicalCost: 10, resourceCost: { timber: 8 }, factionDeltas: { farmers: -4, artisans: -3, merchants: -8, elders: 10 }, moraleDelta: -4 },
+    { id: 'festival_of_athena', domain: 'civic', title: '雅典娜泛雅典节', summary: '筹办盛大祭典与竞技欢宴，重振劫后城邦士气。', prosCons: '正面：四大阶层民意全面回暖、平息街头躁动；负面：消耗可观粮食与银币。', politicalCost: 16, resourceCost: { food: 24, silver: 20 }, factionDeltas: { farmers: 10, artisans: 10, merchants: 8, elders: 12 }, moraleDelta: 12 },
+    { id: 'artisan_standard_code', domain: 'economy', title: '工匠良造法典', summary: '统一陶器、建材与兵器品控标准，奖励精湛手艺。', prosCons: '正面：工匠与商人工会高度支持；负面：消耗工艺品并增加质检成本，长老持保守态度。', politicalCost: 14, resourceCost: { crafts: 6 }, factionDeltas: { farmers: 0, artisans: 13, merchants: 6, elders: -4 }, moraleDelta: 3 },
+    { id: 'debt_amnesty_law', domain: 'law', title: '解负安民法', summary: '减免灾后困难平民债务，防止底层流离失所或铤而走险。', prosCons: '正面：底层农夫欢呼雀跃、大幅降低暴乱；负面：放贷商人及世族长老利益受损，强烈反对。', politicalCost: 18, resourceCost: { silver: 25 }, factionDeltas: { farmers: 16, artisans: 8, merchants: -10, elders: -12 }, moraleDelta: 9 },
+    { id: 'naval_trireme_fund', domain: 'military', title: '三列桨造舰专款', summary: '拨付木铁专款扩建爱琴海舰队，保卫航路与港口。', prosCons: '正面：海战战备提升、商人工会安心出海；负面：耗费大批木材铜铁，内陆农夫认为与己无关。', politicalCost: 16, resourceCost: { timber: 18, metal: 6 }, factionDeltas: { farmers: -6, artisans: 4, merchants: 9, elders: 4 }, moraleDelta: 0 },
+    { id: 'grain_price_cap', domain: 'economy', title: '官定平价粮令', summary: '由市政官限定集市最高粮价，保障穷人买得起面包。', prosCons: '正面：农夫与底层市民民意上升；负面：商人工会利润大减，公开抱怨干涉市场。', politicalCost: 12, resourceCost: {}, factionDeltas: { farmers: 9, artisans: 4, merchants: -12, elders: -2 }, moraleDelta: 4 },
+    { id: 'fire_bucket_brigade', domain: 'law', title: '全城邻里救火制', summary: '在各街区预置水桶与铜锣，一旦起火全城居民协同扑救。', prosCons: '正面：居民自动灭火速度翻倍，极大降低建筑烧成焦骸风险；负面：需购置木桶器材。', politicalCost: 10, resourceCost: { timber: 10 }, factionDeltas: { farmers: 5, artisans: 7, merchants: 4, elders: 4 }, moraleDelta: 3 },
+  ];
+}

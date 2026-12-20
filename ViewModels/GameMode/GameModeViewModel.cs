@@ -386,7 +386,11 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
             FastRole = new PolisModelBinding(payload.FastProviderId, payload.FastModel),
             FastMaxConcurrency = Math.Clamp(payload.FastMaxConcurrency, PolisGameSettings.MinFastConcurrency, PolisGameSettings.MaxFastConcurrency),
             NarrativeRole = new PolisModelBinding(payload.NarrativeProviderId, payload.NarrativeModel),
-            DefaultTimeScale = payload.DefaultTimeScale >= 1.5 ? 2.0 : 1.0
+            DefaultTimeScale = payload.DefaultTimeScale >= 1.5 ? 2.0 : 1.0,
+            AiAutonomyLevel = payload.AiAutonomyLevel ?? current.AiAutonomyLevel,
+            Difficulty = payload.Difficulty ?? current.Difficulty,
+            GraphicsQuality = payload.GraphicsQuality ?? current.GraphicsQuality,
+            DefaultCameraMode = payload.DefaultCameraMode ?? current.DefaultCameraMode
         };
 
         var check = PolisModelConfigValidator.Validate(updated, _configuration.Current.AiModels.Providers, _configuration.Current.AiModels.ModelMetadataProfiles);
@@ -921,7 +925,12 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
                     .Select(p => new { id = p.PlotId, progress = p.ConstructionProgress }).ToList(),
                 v2BuildingProgress = _activeSave.Map.Buildings
                     .Where(b => b.Condition is PolisBuildingCondition.Construction or PolisBuildingCondition.Upgrading)
-                    .Select(b => new { id = b.Id, progress = b.BuildProgress, health = b.Health }).ToList()
+                    .Select(b => new { id = b.Id, progress = b.BuildProgress, health = b.Health }).ToList(),
+                politicalPower = _activeSave.PoliticalPower,
+                domesticOrder = DomesticOrderEngine.Evaluate(_activeSave),
+                militaryStance = _activeSave.MilitaryStance,
+                fleet = _activeSave.Fleet,
+                activeSiege = _activeSave.ActiveSiege
             });
         }
 
@@ -930,7 +939,7 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
         if (step.TriggerActEnding) _ = GenerateChronicleAsync();
     }
 
-    // —— 高并发活跃 AI 编排（NPC 批量意图规划、流言、AI 导演、并发街头群戏、对话、辩论、编年史） ——
+    // —— 高并发活跃 AI 编排（市民心智、流言传播、外交危机导演、敌军战术指挥、顾问与编年史） ——
 
     private void TriggerConcurrentNpcPlanning()
     {
@@ -1563,6 +1572,10 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
             narrativeProviderId = settings.NarrativeRole.ProviderId,
             narrativeModel = settings.NarrativeRole.Model,
             defaultTimeScale = settings.EffectiveTimeScale,
+            aiAutonomyLevel = settings.AiAutonomyLevel,
+            difficulty = settings.Difficulty,
+            graphicsQuality = settings.GraphicsQuality,
+            defaultCameraMode = settings.DefaultCameraMode,
             fastError = check.FastError,
             narrativeError = check.NarrativeError,
             feedback = feedback ?? string.Empty,

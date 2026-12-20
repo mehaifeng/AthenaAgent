@@ -5,7 +5,8 @@ import { createGame } from './game.mjs';
 import { createTalk } from './talk.mjs';
 import { createHud } from './hud.mjs';
 import { createV2Toolbar } from './ui/v2-toolbar.mjs';
-import { createDemoFloodedMapV2, createDemoCatalogV2 } from './world/demo-v2.mjs';
+import { createMinimap } from './ui/minimap.mjs';
+import { createDemoFloodedMapV2, createDemoCatalogV2, createDemoPolicyCatalogV2 } from './world/demo-v2.mjs';
 import { isTypingTarget } from './controls.mjs';
 import { connectHost } from './bridge.mjs';
 import { createRelationsView } from './relations-view.mjs';
@@ -41,6 +42,8 @@ let liveGame = null;
 let talk = null;
 let hud = null;
 let v2Toolbar = null;
+let minimap = null;
+let lastMinimapWall = 0;
 let relationsPanel = null;
 let lang = params.get('lang') ?? 'zh-CN';
 
@@ -116,6 +119,10 @@ function liveLoop(wall) {
     lastRender = wall;
     try {
       liveGame.frame(clock(), dt, wall);
+      if (minimap && liveGame.worldDoc && wall - lastMinimapWall >= 80) {
+        lastMinimapWall = wall;
+        minimap.render(liveGame.worldDoc, liveGame.getCameraState?.(), wall);
+      }
       updateHint();
     } catch (e) {
       loopRunning = false;
@@ -133,7 +140,7 @@ function liveHandlers() {
       lang = m.lang ?? lang;
       liveGame.setTables(m.tables ?? {});
       talk?.setTables(liveGame.ui);
-      hud?.setCatalogs({ buildings: m.buildingCatalog, decrees: m.decreeCatalog });
+      hud?.setCatalogs({ buildings: m.buildingCatalog, decrees: m.decreeCatalog, policiesV2: m.policyCatalogV2 });
       if (Array.isArray(m.buildingCatalogV2)) v2Toolbar?.setCatalog(m.buildingCatalogV2);
       if (m.assets && Object.keys(m.assets).length > 0) liveGame.setAssetManifest(m.assets).then(wake, (e) => record(e?.stack ?? e));
       wake();
@@ -238,10 +245,15 @@ async function main() {
   hud = createHud({
     hudEl: document.getElementById('polis-hud'),
     objectiveEl: document.getElementById('polis-objective'),
+    alertsEl: document.getElementById('polis-alerts'),
     drawerEl: document.getElementById('polis-drawer'),
     tickerEl: document.getElementById('polis-ticker'),
     send,
     onOpenRelations: () => { toggleRelations(liveGame); wake(); },
+    onFocusPoint: (wx, wz) => { liveGame?.focusPoint(wx, wz); wake(); },
+    onApplySettings: (st) => {
+      if (st?.graphicsQuality) liveGame?.setGraphicsQuality?.(st.graphicsQuality);
+    },
     onOpenDrawer: () => {
       liveGame?.releaseKeys();
       talk?.setSuppressed(true);
@@ -292,9 +304,28 @@ async function main() {
       v2Toolbar?.applyCameraMode(mode);
       wake();
     },
+    onMapLensChange: (lens) => {
+      minimap?.setActiveLens(lens);
+      wake();
+    },
+    onOverviewChange: (active) => {
+      minimap?.setOverviewActive(active);
+      wake();
+    },
   });
   liveGame = game;
   window.__polisGame = game;
+
+  const minimapEl = document.getElementById('polis-minimap');
+  if (minimapEl) {
+    minimap = createMinimap({
+      containerEl: minimapEl,
+      onSelectLens: (lens) => { game.setMapLens(lens); wake(); },
+      onFocusPoint: (wx, wz) => { game.focusPoint(wx, wz); wake(); },
+      onToggleOverview: () => { game.toggleStrategicOverview(); wake(); },
+    });
+    window.__polisMinimap = minimap;
+  }
 
   relationsPanel = createRelationsView(document.getElementById('relations'), {
     onClose: () => {
@@ -340,20 +371,27 @@ async function main() {
     // 浏览器独立预览/测试模式：载入 V2 洪灾废墟开局世界（0 道路、破败广场、2 完好民宅 6 幸存者、7 处废墟、6 处积水、藤蔓豁口城墙）
     const demoCatalogV2 = createDemoCatalogV2();
     v2Toolbar.setCatalog(demoCatalogV2);
+    hud.setCatalogs({ policiesV2: createDemoPolicyCatalogV2() });
     const demoMapV2 = createDemoFloodedMapV2();
     game.loadWorld({
       slotId: 'preview-v2', cityName: '艾吉翁', seed: 42, day: 1, hour: 9.4, season: 'spring', weather: 'clear', timeScale: 1,
       politicalPower: 24,
+      maxPolicySlots: 3,
+      domesticOrder: { summary: '街巷安稳', activeFires: 0, unrestRisk: 0.12 },
+      militaryStance: 'patrol',
+      fleet: [],
+      activeSiege: null,
       cameraMode: 'strategy',
       mapV2: demoMapV2,
-      resources: { silver: 160, food: 107, timber: 65, stone: 45, crafts: 10, morale: 58, renown: 10, defense: 18 },
-      factions: { merchants: 5, artisans: 10, elders: 15, farmers: 10 },
+      resources: { silver: 160, food: 107, timber: 65, stone: 45, metal: 14, crafts: 10, morale: 58, renown: 10, defense: 18 },
+      factions: { merchants: 55, artisans: 60, elders: 62, farmers: 58 },
       activeDecrees: [], merchantShip: { docked: false, shipName: '米利都商船', leavesOnDay: 0 },
       onboarding: { step: 0, completed: false, hint: '洪水退去后的城邦百废待兴：点击底部工具栏自由建造民宅、铺设道路、清理废墟或疏通积水' },
       story: { act: 1, ethos: '灾后余生', endingUnlocked: false, endlessMode: false, entries: [] },
       plots: [], events: [], rumors: [], conflicts: [],
     });
     hud.applyWorld(game.worldDoc);
+    minimap?.render(game.worldDoc, game.getCameraState?.(), performance.now());
     status.phase = 'ready';
     status.ready = true;
     document.title = 'ready';

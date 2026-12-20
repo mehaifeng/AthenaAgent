@@ -220,6 +220,8 @@ export function createGame({
   onSelectEntity = null,
   onToolChange = null,
   onCameraModeChange = null,
+  onMapLensChange = null,
+  onOverviewChange = null,
   renderer = null,
   materials = null,
   overlay: overlayOverride = null,
@@ -299,6 +301,9 @@ export function createGame({
   let playerWalkDist = 0;
   let athenaWalkDist = 0;
   let cameraMode = 'strategy'; // 'strategy' | 'avatar'
+  let mapLensMode = 'normal';  // 'normal' | 'economy' | 'resource' | 'politics'
+  let strategicOverview = false;
+  let savedCameraBeforeOverview = null;
   const follow = 'player';
 
   const keys = new Set();
@@ -360,6 +365,67 @@ export function createGame({
     lastInputAt = performance.now();
   }
 
+  function setMapLens(nextLens) {
+    if (!world?.mapLens) {
+      mapLensMode = nextLens || 'normal';
+      onMapLensChange?.(mapLensMode);
+      return mapLensMode;
+    }
+    mapLensMode = world.mapLens.setLens(nextLens, worldDoc);
+    onMapLensChange?.(mapLensMode);
+    lastInputAt = performance.now();
+    return mapLensMode;
+  }
+
+  function toggleStrategicOverview(force = null) {
+    const next = force != null ? !!force : !strategicOverview;
+    if (next === strategicOverview) return strategicOverview;
+    strategicOverview = next;
+    if (strategicOverview) {
+      savedCameraBeforeOverview = {
+        x: controls.target.x,
+        z: controls.target.z,
+        zoom: R.camera.zoom,
+      };
+      if (cameraMode !== 'strategy') setCameraMode('strategy', false);
+      controls.target.set(0, 0, -4);
+      placeCamera(controls.target, 0, 62);
+      R.camera.zoom = 0.25;
+      R.camera.updateProjectionMatrix();
+      controls.update();
+    } else if (savedCameraBeforeOverview) {
+      controls.target.set(savedCameraBeforeOverview.x, world?.groundAt?.(savedCameraBeforeOverview.x, savedCameraBeforeOverview.z) ?? 0, savedCameraBeforeOverview.z);
+      placeCamera(controls.target, CAMERA.azimuth, CAMERA.elevation);
+      R.camera.zoom = Math.max(controls.minZoom, Math.min(controls.maxZoom, savedCameraBeforeOverview.zoom));
+      R.camera.updateProjectionMatrix();
+      controls.update();
+    }
+    onOverviewChange?.(strategicOverview);
+    lastInputAt = performance.now();
+    return strategicOverview;
+  }
+
+  function getCameraState() {
+    return {
+      targetX: controls.target.x,
+      targetZ: controls.target.z,
+      zoom: R.camera.zoom,
+      overview: strategicOverview,
+      lens: mapLensMode,
+    };
+  }
+
+  function setGraphicsQuality(quality) {
+    const isMed = quality === 'medium';
+    const dpr = Math.min(window.devicePixelRatio || 1, isMed ? 1.25 : 2);
+    R.renderer?.setPixelRatio?.(dpr);
+    if (R.renderer?.shadowMap) {
+      R.renderer.shadowMap.enabled = !isMed;
+      R.renderer.shadowMap.needsUpdate = true;
+    }
+    lastInputAt = performance.now();
+  }
+
   function placeCamera(target, azimuthDeg = CAMERA.azimuth, elevationDeg = CAMERA.elevation) {
     const az = THREE.MathUtils.degToRad(azimuthDeg);
     const el = THREE.MathUtils.degToRad(elevationDeg);
@@ -397,6 +463,13 @@ export function createGame({
       e.preventDefault();
       toggleCameraMode();
       return;
+    }
+    if (!e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.code === 'Digit1') { setMapLens('normal'); return; }
+      if (e.code === 'Digit2') { setMapLens('economy'); return; }
+      if (e.code === 'Digit3') { setMapLens('resource'); return; }
+      if (e.code === 'Digit4') { setMapLens('politics'); return; }
+      if (e.code === 'KeyM') { e.preventDefault(); toggleStrategicOverview(); return; }
     }
     if (e.code === 'KeyR' && !e.repeat && placement.tool === 'build') {
       e.preventDefault();
@@ -595,6 +668,7 @@ export function createGame({
     } else if (world?.isV2 && doc.mapV2) {
       world.syncMapV2(doc.mapV2);
       world.syncWarfare?.(doc.fleet ?? [], doc.activeSiege ?? null);
+      world.mapLens?.syncWorld?.(doc);
       placement.setMapState(doc.mapV2, doc.politicalPower ?? 0);
       if (doc.cameraMode) setCameraMode(doc.cameraMode, false);
       status.city = { key: slotKey, v2: true, buildings: doc.mapV2.buildings?.length ?? 0, roads: doc.mapV2.roads?.length ?? 0 };
@@ -628,9 +702,19 @@ export function createGame({
       conflicts: tick.conflicts ?? worldDoc.conflicts,
       events: tick.events ?? worldDoc.events,
       rumors: tick.rumors ?? worldDoc.rumors,
+      politicalPower: tick.politicalPower ?? worldDoc.politicalPower,
+      domesticOrder: tick.domesticOrder ?? worldDoc.domesticOrder,
+      militaryStance: tick.militaryStance ?? worldDoc.militaryStance,
+      fleet: tick.fleet ?? worldDoc.fleet,
+      activeSiege: tick.activeSiege !== undefined ? tick.activeSiege : worldDoc.activeSiege,
     };
     if (world) {
-      if (Array.isArray(tick.plots) && tick.plots.length) world.syncPlots(worldDoc.plots ?? []);
+      if (world.isV2) {
+        if (tick.fleet || tick.activeSiege !== undefined) world.syncWarfare?.(worldDoc.fleet ?? [], worldDoc.activeSiege ?? null);
+        world.mapLens?.syncWorld?.(worldDoc);
+      } else if (Array.isArray(tick.plots) && tick.plots.length) {
+        world.syncPlots(worldDoc.plots ?? []);
+      }
       world.setMerchantShipDocked(!!worldDoc.merchantShip?.docked, worldDoc.merchantShip?.originName ?? worldDoc.merchantShip?.shipName);
       world.setBoard((worldDoc.events ?? []).filter((e) => !e.resolved).length);
       world.syncClues(worldDoc.events ?? []);
@@ -1651,6 +1735,10 @@ export function createGame({
     focusPoint,
     setCameraMode,
     toggleCameraMode,
+    setMapLens,
+    toggleStrategicOverview,
+    getCameraState,
+    setGraphicsQuality,
     resize() { R.resize(); overlay.resize(); },
     frame,
     loadWorld,

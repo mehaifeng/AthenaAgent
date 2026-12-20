@@ -1,6 +1,13 @@
 // 独立城邦游戏 HUD 与交互抽屉（严格只使用 createElement / textContent，杜绝任何 innerHTML 拼接）。
-// 涵盖：顶部资源与时钟条、新手/主线目标栏、底部流言与提示条、地块清理/14类建造/升级/修复面板、
-// 异邦商船贸易面板、法令/事件/派系布告栏、街头冲突/海盗劫掠干预卡、终局《城邦编年史》阅读弹窗。
+// 涵盖：顶部实体仓储与政治资源条、可点击警报定位条、V2 无辩论政务法典/仓储民生/军备海防抽屉、
+// 底部可折叠街巷见闻栏、异邦商船贸易、冲突处置、终局《城邦编年史》与扩展城邦设置。
+import {
+  computeEconomySnapshot,
+  renderAlertsStrip,
+  renderCivicV2Drawer,
+  renderEconomyV2Drawer,
+  renderMilitaryV2Drawer,
+} from './ui/hud-v2-panels.mjs';
 
 const SEASON_LABEL = Object.freeze({ spring: '春', summer: '夏', autumn: '秋', winter: '冬' });
 const WEATHER_LABEL = Object.freeze({ clear: '晴朗', breezy: '微风', rain: '细雨', fog: '海雾' });
@@ -21,12 +28,13 @@ function formatClock(hour) {
   return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
 }
 
-export function createHud({ hudEl, objectiveEl, drawerEl, tickerEl, send, onOpenRelations, onOpenDrawer = null, onCloseDrawer = null }) {
+export function createHud({ hudEl, objectiveEl, alertsEl = null, drawerEl, tickerEl, send, onOpenRelations, onFocusPoint = null, onApplySettings = null, onOpenDrawer = null, onCloseDrawer = null }) {
   const doc = hudEl.ownerDocument;
   let world = null;
   let buildingCatalog = [];
   let decreeCatalog = [];
-  let activeDrawer = null; // null | { kind: 'plot'|'ship'|'civic'|'conflict'|'chronicle'|'settings', ... }
+  let policyCatalogV2 = [];
+  let activeDrawer = null; // null | { kind: 'plot'|'ship'|'civic'|'economy'|'military'|'conflict'|'chronicle'|'settings', ... }
   let chronicleData = null;
   let settingsState = null;
   let settingsDraft = null;
@@ -70,7 +78,8 @@ export function createHud({ hudEl, objectiveEl, drawerEl, tickerEl, send, onOpen
   const resCells = {};
   for (const [key, label] of [
     ['silver', '银币'], ['food', '粮食'], ['timber', '木材'], ['stone', '石料'],
-    ['crafts', '工艺'], ['morale', '民心'], ['renown', '声望'], ['defense', '城防'],
+    ['metal', '金属'], ['storage', '仓容'], ['pop', '人口'], ['political', '政治'],
+    ['morale', '民心'], ['defense', '城防'],
   ]) {
     const pill = el(doc, 'span', `res-pill res-${key}`);
     const kEl = el(doc, 'span', 'res-k', label);
@@ -81,13 +90,17 @@ export function createHud({ hudEl, objectiveEl, drawerEl, tickerEl, send, onOpen
   }
 
   const rightGroup = el(doc, 'div', 'hud-group hud-actions');
-  const btnCivic = el(doc, 'button', 'hud-btn hud-btn-civic', '法令与事件');
+  const btnCivic = el(doc, 'button', 'hud-btn hud-btn-civic', '政务法典');
   btnCivic.type = 'button';
   btnCivic.addEventListener('click', () => toggleDrawer({ kind: 'civic' }));
 
-  const btnRally = el(doc, 'button', 'hud-btn', '号角戒备');
-  btnRally.type = 'button';
-  btnRally.addEventListener('click', () => send('rally-defense'));
+  const btnEconomy = el(doc, 'button', 'hud-btn', '仓储民生');
+  btnEconomy.type = 'button';
+  btnEconomy.addEventListener('click', () => toggleDrawer({ kind: 'economy' }));
+
+  const btnMilitary = el(doc, 'button', 'hud-btn', '军备海防');
+  btnMilitary.type = 'button';
+  btnMilitary.addEventListener('click', () => toggleDrawer({ kind: 'military' }));
 
   const btnRelations = el(doc, 'button', 'hud-btn', '人际');
   btnRelations.type = 'button';
@@ -115,12 +128,13 @@ export function createHud({ hudEl, objectiveEl, drawerEl, tickerEl, send, onOpen
     }
   });
 
-  rightGroup.append(btnCivic, btnRally, btnRelations, btnChronicle, btnSettings);
+  rightGroup.append(btnCivic, btnEconomy, btnMilitary, btnRelations, btnChronicle, btnSettings);
   hudEl.append(leftGroup, resGroup, rightGroup);
 
-  function setCatalogs({ buildings, decrees }) {
+  function setCatalogs({ buildings, decrees, policiesV2 }) {
     if (Array.isArray(buildings)) buildingCatalog = buildings;
     if (Array.isArray(decrees)) decreeCatalog = decrees;
+    if (Array.isArray(policiesV2)) policyCatalogV2 = policiesV2;
     if (activeDrawer) renderDrawer();
   }
 
@@ -138,16 +152,34 @@ export function createHud({ hudEl, objectiveEl, drawerEl, tickerEl, send, onOpen
     for (const s of speedBtns) s.btn.classList.toggle('active', Math.abs(s.scale - ts) < 0.1);
 
     const r = w.resources ?? {};
+    const econ = computeEconomySnapshot(w);
+    const metalVal = w.mapV2?.warehouseStock?.metal ?? r.metal ?? 0;
+    const cellValues = {
+      silver: String(Math.round(r.silver ?? 0)),
+      food: String(Math.round(r.food ?? 0)),
+      timber: String(Math.round(r.timber ?? 0)),
+      stone: String(Math.round(r.stone ?? 0)),
+      metal: String(Math.round(metalVal)),
+      storage: econ.totalCap > 0 ? `${Math.round(econ.totalUsed)}/${Math.round(econ.totalCap)}` : '0/0',
+      pop: `${econ.population}/${econ.housingCap}`,
+      political: String(Math.round(Number(w.politicalPower ?? 24))),
+      morale: String(Math.round(r.morale ?? 58)),
+      defense: String(Math.round(r.defense ?? 18)),
+    };
     for (const [key, node] of Object.entries(resCells)) {
-      const val = r[key] ?? r[key.charAt(0).toUpperCase() + key.slice(1)] ?? 0;
-      node.textContent = String(Math.round(val));
+      node.textContent = cellValues[key] ?? '0';
     }
 
     const pendingEvents = (w.events ?? []).filter((e) => !e.resolved).length;
     const pendingConflicts = (w.conflicts ?? []).filter((c) => !c.resolved).length;
     const badgeCount = pendingEvents + pendingConflicts;
-    btnCivic.textContent = badgeCount > 0 ? `法令与事件 (${badgeCount})` : '法令与事件';
+    btnCivic.textContent = badgeCount > 0 ? `政务法典 (${badgeCount})` : '政务法典';
     btnCivic.classList.toggle('alert', badgeCount > 0);
+
+    const warAlert = (w.activeSiege && !w.activeSiege.resolved) || (w.fleet ?? []).some((s) => s.side === 'pirate');
+    btnMilitary.classList.toggle('alert', warAlert);
+
+    renderAlertsStrip(alertsEl, w, onFocusPoint);
 
     // 顶部目标指引栏
     const hint = w.onboarding?.hint ?? '';
@@ -186,6 +218,11 @@ export function createHud({ hudEl, objectiveEl, drawerEl, tickerEl, send, onOpen
       conflicts: tick.conflicts ?? world.conflicts,
       events: tick.events ?? world.events,
       rumors: tick.rumors ?? world.rumors,
+      politicalPower: tick.politicalPower ?? world.politicalPower,
+      domesticOrder: tick.domesticOrder ?? world.domesticOrder,
+      militaryStance: tick.militaryStance ?? world.militaryStance,
+      fleet: tick.fleet ?? world.fleet,
+      activeSiege: tick.activeSiege !== undefined ? tick.activeSiege : world.activeSiege,
     };
     applyWorld(world);
   }
@@ -285,6 +322,10 @@ export function createHud({ hudEl, objectiveEl, drawerEl, tickerEl, send, onOpen
       narrativeProviderId: settingsState.narrativeProviderId || fallbackProv,
       narrativeModel: settingsState.narrativeModel ?? '',
       defaultTimeScale: Number(settingsState.defaultTimeScale) >= 1.5 ? 2 : 1,
+      aiAutonomyLevel: settingsState.aiAutonomyLevel || 'normal',
+      difficulty: settingsState.difficulty || 'standard',
+      graphicsQuality: settingsState.graphicsQuality || 'high',
+      defaultCameraMode: settingsState.defaultCameraMode || 'strategy',
     };
   }
 
@@ -298,12 +339,17 @@ export function createHud({ hudEl, objectiveEl, drawerEl, tickerEl, send, onOpen
       narrativeProviderId: msg.narrativeProviderId ?? '',
       narrativeModel: msg.narrativeModel ?? '',
       defaultTimeScale: Number(msg.defaultTimeScale) >= 1.5 ? 2 : 1,
+      aiAutonomyLevel: msg.aiAutonomyLevel || 'normal',
+      difficulty: msg.difficulty || 'standard',
+      graphicsQuality: msg.graphicsQuality || 'high',
+      defaultCameraMode: msg.defaultCameraMode || 'strategy',
       isReady: !!msg.isReady,
       fastError: msg.fastError ?? '',
       narrativeError: msg.narrativeError ?? '',
       feedback: msg.feedback ?? '',
       feedbackIsError: !!msg.feedbackIsError,
     };
+    onApplySettings?.(settingsState);
     if (msg.closeOnSuccess && activeDrawer?.kind === 'settings') {
       settingsDraft = null;
       closeDrawer();
@@ -362,7 +408,14 @@ export function createHud({ hudEl, objectiveEl, drawerEl, tickerEl, send, onOpen
 
     if (activeDrawer.kind === 'plot') renderPlotDrawer(title, body, activeDrawer.plotId);
     else if (activeDrawer.kind === 'ship') renderShipDrawer(title, body);
-    else if (activeDrawer.kind === 'civic') renderCivicDrawer(title, body);
+    else if (activeDrawer.kind === 'civic') {
+      if (policyCatalogV2.length > 0) {
+        renderCivicV2Drawer(doc, title, body, { world, policyCatalogV2, send, onJump: onFocusPoint, onClose: closeDrawer });
+      } else {
+        renderCivicDrawer(title, body);
+      }
+    } else if (activeDrawer.kind === 'economy') renderEconomyV2Drawer(doc, title, body, { world, onJump: onFocusPoint, onClose: closeDrawer });
+    else if (activeDrawer.kind === 'military') renderMilitaryV2Drawer(doc, title, body, { world, send, onJump: onFocusPoint, onClose: closeDrawer });
     else if (activeDrawer.kind === 'conflict') renderConflictDrawer(title, body, activeDrawer.incidentId);
     else if (activeDrawer.kind === 'chronicle') renderChronicleDrawer(title, body);
     else if (activeDrawer.kind === 'settings') renderSettingsDrawer(title, body);
@@ -743,6 +796,49 @@ export function createHud({ hudEl, objectiveEl, drawerEl, tickerEl, send, onOpen
     paceSec.appendChild(pills);
     body.appendChild(paceSec);
 
+    // ④ V2 城邦自主、难度、画面与默认镜头偏好
+    const prefSec = el(doc, 'div', 'settings-section');
+    prefSec.appendChild(el(doc, 'h3', 'settings-section-title', '④ 城邦自主与体验偏好'));
+    const prefGrid = el(doc, 'div', 'settings-grid');
+
+    const addPillRow = (labelText, draftKey, choices) => {
+      prefGrid.appendChild(el(doc, 'span', 'settings-label', labelText));
+      const row = el(doc, 'div', 'settings-pills');
+      const btns = choices.map(({ val, text }) => {
+        const b = el(doc, 'button', settingsDraft[draftKey] === val ? 'settings-pill active' : 'settings-pill', text);
+        b.type = 'button';
+        b.addEventListener('click', () => {
+          settingsDraft[draftKey] = val;
+          for (const it of btns) it.btn.classList.toggle('active', it.val === val);
+        });
+        row.appendChild(b);
+        return { val, btn: b };
+      });
+      prefGrid.appendChild(row);
+    };
+
+    addPillRow('AI 自主活跃度', 'aiAutonomyLevel', [
+      { val: 'low', text: '低调省流' },
+      { val: 'normal', text: '标准活跃' },
+      { val: 'high', text: '高度鲜活' },
+    ]);
+    addPillRow('城邦挑战难度', 'difficulty', [
+      { val: 'gentle', text: '轻松建城' },
+      { val: 'standard', text: '标准史诗' },
+      { val: 'siege', text: '铁血围城' },
+    ]);
+    addPillRow('3D 画面品质', 'graphicsQuality', [
+      { val: 'medium', text: '均衡流畅' },
+      { val: 'high', text: '高清精细' },
+    ]);
+    addPillRow('默认视角模式', 'defaultCameraMode', [
+      { val: 'strategy', text: '自由战略镜头' },
+      { val: 'avatar', text: '执政官漫步' },
+    ]);
+
+    prefSec.appendChild(prefGrid);
+    body.appendChild(prefSec);
+
     if (settingsState.feedback) {
       body.appendChild(el(doc, 'div', settingsState.feedbackIsError ? 'settings-feedback error' : 'settings-feedback', settingsState.feedback));
     }
@@ -767,6 +863,10 @@ export function createHud({ hudEl, objectiveEl, drawerEl, tickerEl, send, onOpen
         narrativeProviderId: String(settingsDraft.narrativeProviderId ?? '').trim(),
         narrativeModel: String(settingsDraft.narrativeModel ?? '').trim(),
         defaultTimeScale: Number(settingsDraft.defaultTimeScale) >= 1.5 ? 2 : 1,
+        aiAutonomyLevel: settingsDraft.aiAutonomyLevel || 'normal',
+        difficulty: settingsDraft.difficulty || 'standard',
+        graphicsQuality: settingsDraft.graphicsQuality || 'high',
+        defaultCameraMode: settingsDraft.defaultCameraMode || 'strategy',
       });
     });
 

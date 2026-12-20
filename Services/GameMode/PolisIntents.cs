@@ -62,7 +62,11 @@ public sealed record PolisSettingsUpdatePayload(
     int FastMaxConcurrency,
     string NarrativeProviderId,
     string NarrativeModel,
-    double DefaultTimeScale);
+    double DefaultTimeScale,
+    string? AiAutonomyLevel = null,
+    string? Difficulty = null,
+    string? GraphicsQuality = null,
+    string? DefaultCameraMode = null);
 
 public sealed record PolisIntent(PolisIntentType Type)
 {
@@ -252,6 +256,10 @@ public static class PolisIntents
             : PolisGameSettings.DefaultFastConcurrency;
         var scaleRaw = Num(root, "defaultTimeScale") ?? 1.0;
         var defaultTimeScale = scaleRaw >= 1.5 ? 2.0 : 1.0;
+        var aiAutonomy = Str(root, "aiAutonomyLevel") is "low" or "normal" or "high" ? Str(root, "aiAutonomyLevel") : null;
+        var difficulty = Str(root, "difficulty") is "gentle" or "standard" or "siege" ? Str(root, "difficulty") : null;
+        var graphics = Str(root, "graphicsQuality") is "medium" or "high" ? Str(root, "graphicsQuality") : null;
+        var cameraMode = Str(root, "defaultCameraMode") is "strategy" or "avatar" ? Str(root, "defaultCameraMode") : null;
 
         return Ok(new PolisIntent(PolisIntentType.SaveSettings)
         {
@@ -261,7 +269,11 @@ public static class PolisIntents
                 concurrency,
                 narrativeProviderId,
                 narrativeModel,
-                defaultTimeScale)
+                defaultTimeScale,
+                aiAutonomy,
+                difficulty,
+                graphics,
+                cameraMode)
         });
     }
 

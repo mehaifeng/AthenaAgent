@@ -283,6 +283,82 @@
   body.night .v2-dock-btn, body.night .v2-pal-card, body.night .v2-insp-btn { background: rgba(255,255,255,0.08); color: #ece5d6; border-color: rgba(236, 229, 214, 0.2); }
   body.night .v2-insp-stock { background: rgba(255,255,255,0.07); color: #dfd6c4; }
 
+  /* Phase 7 紧急警报跳转条、右下角交互战略小地图、地图视角图例与 V2 抽屉视觉 */
+  #polis-alerts {
+    position: absolute; left: 50%; top: 92px; transform: translateX(-50%); z-index: 12;
+    display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; max-width: calc(100vw - 320px); pointer-events: none;
+  }
+  #polis-alerts[hidden] { display: none; }
+  .v2-alert-pill {
+    pointer-events: auto; border: 1px solid rgba(255,255,255,0.28); border-radius: 999px;
+    padding: 4px 12px; font: 600 12px inherit; cursor: pointer; box-shadow: 0 4px 14px rgba(0,0,0,0.22);
+  }
+  .v2-alert-pill.danger { background: rgba(186, 46, 36, 0.94); color: #fff8f5; }
+  .v2-alert-pill.warn { background: rgba(176, 114, 24, 0.94); color: #fffaf0; }
+  .v2-alert-pill:hover { filter: brightness(1.08); }
+
+  #polis-minimap { position: absolute; right: 14px; bottom: 14px; z-index: 13; pointer-events: none; }
+  .v2-minimap-wrap {
+    pointer-events: auto; display: flex; flex-direction: column; align-items: flex-end; gap: 6px;
+  }
+  .v2-minimap-head {
+    display: flex; gap: 3px; padding: 4px; border-radius: 9px;
+    background: rgba(248, 244, 236, 0.95); border: 1px solid rgba(90, 78, 62, 0.24);
+    box-shadow: 0 4px 14px rgba(0,0,0,0.16);
+  }
+  .v2-lens-btn {
+    border: 1px solid rgba(90, 78, 62, 0.2); background: rgba(255,255,255,0.8); color: #2b241d;
+    font: 600 11px inherit; padding: 3px 7px; border-radius: 6px; cursor: pointer; white-space: nowrap;
+  }
+  .v2-lens-btn:hover { background: #fff; border-color: #b9572f; }
+  .v2-lens-btn.active { background: #2d261f; color: #faf6ee; border-color: #d9a15b; }
+  .v2-minimap-canvas {
+    display: block; width: 196px; height: 196px; border-radius: 10px; cursor: crosshair;
+    border: 2px solid rgba(248, 244, 236, 0.92); box-shadow: 0 8px 24px rgba(0,0,0,0.28);
+  }
+  .v2-lens-legend {
+    width: 196px; box-sizing: border-box; padding: 7px 9px; border-radius: 9px;
+    background: rgba(248, 244, 236, 0.95); border: 1px solid rgba(90, 78, 62, 0.24);
+    box-shadow: 0 4px 14px rgba(0,0,0,0.16); color: #2b241d; display: flex; flex-direction: column; gap: 4px;
+  }
+  .v2-lens-legend[hidden] { display: none; }
+  .v2-legend-title { font-size: 11.5px; font-weight: 700; color: #2b221a; margin-bottom: 1px; }
+  .v2-legend-row { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #4e443a; }
+  .v2-legend-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+
+  .v2-stat-strip { display: flex; flex-wrap: wrap; gap: 8px; }
+  .v2-stat-chip {
+    padding: 5px 10px; border-radius: 8px; background: rgba(40, 34, 28, 0.08);
+    font-size: 12.5px; font-weight: 600; color: #362c22;
+  }
+  .v2-stat-chip.highlight { background: rgba(185, 132, 48, 0.2); color: #6e450f; }
+  .v2-stat-chip.warn { background: rgba(185, 62, 46, 0.16); color: #9c2b1e; }
+  .v2-faction-bars { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px 14px; }
+  .v2-fac-bar-item { display: flex; flex-direction: column; gap: 4px; }
+  .v2-fac-bar-head { display: flex; justify-content: space-between; font-size: 12px; font-weight: 600; color: #40362d; }
+  .v2-bar-track { height: 7px; border-radius: 99px; background: rgba(40, 34, 28, 0.12); overflow: hidden; }
+  .v2-bar-fill { height: 100%; border-radius: 99px; transition: width 0.25s ease; }
+  .v2-bar-fill.good { background: #3b8d56; }
+  .v2-bar-fill.mid { background: #d49635; }
+  .v2-bar-fill.bad { background: #c44634; }
+  .v2-domain-head { margin-top: 4px; font-size: 13px; font-weight: 700; color: #6e4d23; padding-bottom: 3px; border-bottom: 1px solid rgba(90, 78, 62, 0.16); }
+  .v2-pros-cons { font-size: 11.5px; color: #4a4037; background: rgba(90, 78, 62, 0.07); padding: 5px 7px; border-radius: 6px; line-height: 1.45; }
+  .v2-fac-impact { font-size: 11px; color: #5c5146; font-weight: 600; }
+  .v2-work-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 10px; border-radius: 8px; background: rgba(255, 253, 248, 0.85); border: 1px solid rgba(72, 60, 48, 0.15);
+  }
+  .v2-work-name { font-weight: 600; font-size: 13px; flex: 1; }
+  .v2-work-staff { font-size: 12px; color: #6a5e52; font-variant-numeric: tabular-nums; }
+
+  body.night .v2-minimap-head, body.night .v2-lens-legend { background: rgba(30, 28, 25, 0.94); border-color: rgba(236, 229, 214, 0.18); color: #ece5d6; }
+  body.night .v2-lens-btn { background: rgba(255,255,255,0.08); color: #ece5d6; border-color: rgba(236, 229, 214, 0.2); }
+  body.night .v2-lens-btn.active { background: #d6ccba; color: #1d1b19; }
+  body.night .v2-legend-title, body.night .v2-legend-row, body.night .v2-fac-bar-head { color: #dcd3c2; }
+  body.night .v2-minimap-canvas { border-color: rgba(214, 204, 186, 0.45); }
+  body.night .v2-stat-chip { background: rgba(255,255,255,0.08); color: #ece5d6; }
+  body.night .v2-work-row, body.night .v2-pros-cons { background: rgba(255,255,255,0.06); color: #dfd6c4; border-color: rgba(236, 229, 214, 0.14); }
+
   #error { position: absolute; inset: 0; z-index: 30; display: grid; place-items: center; background: #d8d4cd; }
   #error[hidden] { display: none; }
   #error .card { max-width: 520px; padding: 24px 28px; background: #f6f3ee; border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,0.15); color: #2a2622; }
@@ -294,7 +370,9 @@
 <canvas id="overlay"></canvas>
 <div id="polis-hud"></div>
 <div id="polis-objective" hidden></div>
+<div id="polis-alerts" hidden></div>
 <div id="polis-v2-ui"></div>
+<div id="polis-minimap"></div>
 <div id="polis-ticker" hidden></div>
 <div id="hint" hidden></div>
 <div id="talk" hidden>
