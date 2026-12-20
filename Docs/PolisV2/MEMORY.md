@@ -5,16 +5,16 @@
 
 ## 1. 当前状态快照
 - **当前分支**：`feat/standalone-polis-game`（严禁触碰仓库既有无关未提交文件：`Tools/AgentBench/*`、`terminal-bench-sample/`）
-- **当前阶段**：`P1`（进行中 — 洪灾废墟开局世界、多层次地势水系、自然资源节点、≤4 字名库、自由建造/铺路/拆除与 3D 射线拾取引擎）
-- **下一里程碑**：`P2`（城墙/箭塔/城门/马道重做 & Layer0/1 立体寻路与双排并排避让）
+- **当前阶段**：`P2`（进行中 — 城墙/箭塔/城门/马道重做 & Layer0/1 双层立体寻路与城头双人并排 RVO 巡防）
+- **下一里程碑**：`P3`（程序化高清材质 & 22 类建筑 × 6 状态 + GPU 粒子资产）
 
 ## 2. 九阶段里程碑总表
 
 | 阶段 | 主题 | 状态 | Commit | 验证记录 | 战报文件 |
 |---|---|---|---|---|---|
 | **P0** | 记忆基建、清拆辩论/播片/旧污染、Save v5 骨架 | ✅ 完成 | `3c34660` | Build 0/0, C# 7/7, Headless PASS, Node 152/152 | `phases/P0_cleanup_memory.md` |
-| **P1** | 洪灾废墟开局、多层次地势与自由建造/铺路引擎 | 🔄 进行中 | — | — | `phases/P1_flood_freebuild.md` |
-| **P2** | 城墙/箭塔/城门/马道重做 & Layer0/1 立体寻路 | ⬜ 待开始 | — | — | `phases/P2_walls_multilayer_nav.md` |
+| **P1** | 洪灾废墟开局、多层次地势与自由建造/铺路引擎 | ✅ 完成 | `f126cab` | Build 0/0, C# 8/8, Headless PASS, Node 156/156, WebGL 3 shots PASS | `phases/P1_flood_freebuild.md` |
+| **P2** | 城墙/箭塔/城门/马道重做 & Layer0/1 立体寻路 | 🔄 进行中 | — | — | `phases/P2_walls_multilayer_nav.md` |
 | **P3** | 程序化高清材质 & 22 类建筑 × 6 状态 + 粒子资产 | ⬜ 待开始 | — | — | `phases/P3_assets_6states.md` |
 | **P4** | 严格守恒资源账本、物理仓库、人口雇佣与实体施工 | ⬜ 待开始 | — | — | `phases/P4_economy_labor_logistics.md` |
 | **P5** | 无辩论政治点数法典、派系民意、治安内乱与近距名牌 | ⬜ 待开始 | — | — | `phases/P5_politics_order_labels.md` |

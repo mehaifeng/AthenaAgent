@@ -620,7 +620,8 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
         var conflicts = _activeSave?.Conflicts.Select(c => c.Id).ToHashSet(StringComparer.Ordinal) ?? new HashSet<string>(StringComparer.Ordinal);
         var buildings = _activeSave?.Map?.Buildings.Select(b => b.Id).ToHashSet(StringComparer.Ordinal) ?? new HashSet<string>(StringComparer.Ordinal);
         var puddles = _activeSave?.Map?.FloodPuddles.Select(p => p.Id).ToHashSet(StringComparer.Ordinal) ?? new HashSet<string>(StringComparer.Ordinal);
-        return new PolisIntentContext(citizens, residents, plots, events, conflicts, buildings, puddles);
+        var walls = _activeSave?.Map?.Walls.Select(w => w.Id).ToHashSet(StringComparer.Ordinal) ?? new HashSet<string>(StringComparer.Ordinal);
+        return new PolisIntentContext(citizens, residents, plots, events, conflicts, buildings, puddles, walls);
     }
 
     private void HandleIntent(PolisIntent intent)
@@ -721,6 +722,18 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
                 _activeSave = _activeSave with { CameraMode = intent.CameraMode! };
                 _dirty = true;
                 PushWorldToPage();
+                break;
+
+            case PolisIntentType.RepairWall:
+                ApplyWorldAction(PolisWallTopology.RepairWallPiece(_activeSave, intent.TargetId!));
+                break;
+
+            case PolisIntentType.UpgradeWall:
+                ApplyWorldAction(PolisWallTopology.UpgradeWallPiece(_activeSave, intent.TargetId!));
+                break;
+
+            case PolisIntentType.ToggleWallGate:
+                ApplyWorldAction(PolisWallTopology.ToggleWallGate(_activeSave, intent.TargetId!));
                 break;
 
             case PolisIntentType.TradeShip:

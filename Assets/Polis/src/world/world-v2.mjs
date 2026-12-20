@@ -15,7 +15,9 @@ import { citizenLook } from '../art/citizens.mjs';
 import { TERRAIN_V2, shoreZAt, terrainHeightAt, buildTerrainV2 } from './terrain-v2.mjs';
 import { createFloodLayer } from './flood-v2.mjs';
 import { createRoadLayer } from './roads-v2.mjs';
-import { createFootprintGridV2 } from '../nav/footprint-v2.mjs';
+import { buildFortificationPiece } from '../art/fortifications.mjs';
+import { createMultiLayerNavigator } from '../nav/pathfinder-3d.mjs';
+import { computeCrowdAvoidance, CROWD_RVO } from '../nav/crowd-rvo.mjs';
 
 /** 根据建筑类型、状态（6 态）与等级（1–3）构建清晰可读的程序化建筑体（P3 将进一步精制 22 类 6 态专属模型）。 */
 export function buildV2BuildingMesh(b, M) {
@@ -197,101 +199,9 @@ export function buildV2BuildingMesh(b, M) {
   return built;
 }
 
-/** 渲染 V2 城墙环（P1 已严格按 4.0m 墙厚、2.8m 净宽栈道、4.2m 标高、长满藤蔓与 3 处洪水缺口构建，P2 将升级精雕细刻与双层立体寻路）。 */
+/** 渲染 V2 城墙环（委派给 Phase 2 模块化精制 fortifications.mjs，统一 4.0m 墙厚 / 2.8m 双人并排栈道 / 4.2m 标高）。 */
 export function buildV2WallPieceMesh(w, M) {
-  const g = new THREE.Group();
-  g.name = `wall:${w.id}`;
-  const kit = new Kit();
-  const len = w.length ?? 10;
-  const thick = TERRAIN_V2.WALL_THICKNESS;
-  const rampartY = TERRAIN_V2.RAMPART_Y;
-  const cond = w.condition ?? 'overgrown';
-  const wallMat = M.vaultStone ?? M.stone;
-
-  if (w.type === 'wall_stair') {
-    // 实体登城石阶马道（地面 0m -> 4.2m 城头栈道）
-    const steps = 12;
-    for (let i = 0; i < steps; i++) {
-      const t = (i + 1) / steps;
-      const sh = rampartY * t;
-      kit.box(wallMat, len / steps + 0.08, sh, 2.4, -len * 0.5 + (i + 0.5) * (len / steps), sh * 0.5, 0);
-    }
-    kit.box(M.stone, len, 0.75, 0.28, 0, rampartY * 0.5 + 0.45, 1.18, 0, 0, 0.46);
-  } else if (w.type === 'watch_tower') {
-    const s = 6.0;
-    kit.box(wallMat, s, rampartY, s, 0, rampartY * 0.5, 0);
-    kit.box(M.pave, s - 0.5, 0.16, s - 0.5, 0, rampartY + 0.08, 0);
-    // 箭塔上层观望垛口
-    kit.box(wallMat, s * 0.86, 2.5, s * 0.86, 0, rampartY + 1.25, 0);
-    kit.box(M.stone, s * 0.96, 0.45, s * 0.96, 0, rampartY + 2.65, 0);
-    for (const px of [-2.1, 0, 2.1]) {
-      kit.box(M.stone, 0.85, 0.75, 0.45, px, rampartY + 3.2, s * 0.44);
-      kit.box(M.stone, 0.85, 0.75, 0.45, px, rampartY + 3.2, -s * 0.44);
-    }
-    if (cond === 'overgrown') {
-      kit.box(M.ivy, s * 0.75, 2.6, 0.4, 0, 2.2, s * 0.51);
-      kit.box(M.ivy, 0.4, 2.2, s * 0.65, s * 0.51, 2.0, 0);
-    }
-  } else if (w.type === 'wall_gate') {
-    // 城门楼：两侧厚墩 + 3.6m×4.2m 拱形门洞 + 贯通 4.2m 栈道
-    const pierW = (len - 3.6) * 0.5;
-    kit.box(wallMat, pierW, rampartY + 1.2, thick + 0.6, -(1.8 + pierW * 0.5), (rampartY + 1.2) * 0.5, 0);
-    kit.box(wallMat, pierW, rampartY + 1.2, thick + 0.6, 1.8 + pierW * 0.5, (rampartY + 1.2) * 0.5, 0);
-    kit.box(wallMat, len, 1.4, thick + 0.4, 0, rampartY + 0.5, 0);
-    kit.box(M.pave, len - 0.4, 0.16, TERRAIN_V2.WALL_WALKWAY_WIDTH, 0, rampartY + 0.08, 0);
-    // 门洞木门（开启时贴内壁，关闭时封闭）
-    if (w.gateClosed) {
-      kit.box(M.darkWood, 3.5, 3.6, 0.32, 0, 1.8, 0);
-      kit.box(M.bronze, 3.5, 0.25, 0.38, 0, 1.2, 0);
-      kit.box(M.bronze, 3.5, 0.25, 0.38, 0, 2.5, 0);
-    } else {
-      kit.box(M.darkWood, 0.26, 3.5, 1.65, -1.68, 1.75, 0.85);
-      kit.box(M.darkWood, 0.26, 3.5, 1.65, 1.68, 1.75, 0.85);
-    }
-    if (cond === 'overgrown') {
-      kit.box(M.ivy, len * 0.6, 1.2, 0.45, 0, rampartY + 0.8, thick * 0.55);
-    }
-  } else if (cond === 'breached') {
-    // 洪水冲垮的城墙豁口：两端残垣 + 中间完全贯通的碎石泥道
-    const stub = Math.min(4.2, len * 0.2);
-    kit.box(wallMat, stub, rampartY * 0.82, thick, -len * 0.5 + stub * 0.5, rampartY * 0.41, 0);
-    kit.box(wallMat, stub, rampartY * 0.75, thick, len * 0.5 - stub * 0.5, rampartY * 0.375, 0);
-    const r = rng(hashSeed(w.id));
-    for (let k = 0; k < 10; k++) {
-      const rx = (r() - 0.5) * (len - stub * 1.8);
-      const rz = (r() - 0.5) * (thick + 2.2);
-      kit.box(M.stone, 0.9 + r() * 0.9, 0.35 + r() * 0.45, 0.8 + r() * 0.8, rx, 0.22, rz, r() * Math.PI);
-    }
-    kit.box(M.ivy, stub * 0.9, 1.8, 0.4, -len * 0.5 + stub * 0.5, 1.4, thick * 0.52);
-  } else {
-    // 标准 4.0m 厚城墙段 + 2.8m 宽双人并排栈道 + 外侧 1.1m 垛口 + 内侧 0.6m 矮护栏
-    kit.box(wallMat, len, rampartY, thick, 0, rampartY * 0.5, 0);
-    kit.box(M.pave, len, 0.14, TERRAIN_V2.WALL_WALKWAY_WIDTH, 0, rampartY + 0.07, 0);
-    // 外侧女墙与垛齿
-    kit.box(M.stone, len, 0.72, 0.58, 0, rampartY + 0.36, -thick * 0.5 + 0.29);
-    const merlons = Math.max(2, Math.floor(len / 2.2));
-    for (let i = 0; i < merlons; i++) {
-      const mx = -len * 0.5 + (i + 0.5) * (len / merlons);
-      kit.box(M.stone, 1.05, 0.55, 0.58, mx, rampartY + 0.98, -thick * 0.5 + 0.29);
-    }
-    // 内侧矮栏
-    kit.box(M.stone, len, 0.55, 0.38, 0, rampartY + 0.275, thick * 0.5 - 0.19);
-    if (cond === 'overgrown') {
-      // 长满藤蔓：多簇垂挂绿藤覆盖内外城壁与垛口
-      const patches = Math.max(2, Math.floor(len / 5));
-      for (let i = 0; i < patches; i++) {
-        const vx = -len * 0.42 + (patches === 1 ? 0 : (i / (patches - 1)) * len * 0.84);
-        kit.box(M.ivy, 2.8, 2.8, 0.42, vx, 2.2, thick * 0.51);
-        kit.box(M.ivy, 2.4, 2.4, 0.42, vx + 0.8, 2.6, -thick * 0.51);
-        kit.box(M.ivy, 1.8, 0.45, 1.3, vx, rampartY + 0.25, -thick * 0.32);
-      }
-    }
-  }
-
-  const built = kit.build(g);
-  built.userData.pickKind = 'wall';
-  built.userData.wall = w;
-  return built;
+  return buildFortificationPiece(w, M);
 }
 
 /** 构建完整的 V2 洪灾开局 3D 世界，并返回与 game.mjs 兼容且支持实时增量同步的 world 句柄。 */
@@ -317,9 +227,16 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
   buildingsRoot.name = 'polis-buildings-v2';
   root.add(buildingsRoot);
 
-  const grid = createFootprintGridV2(mapV2);
+  const nav3d = createMultiLayerNavigator(mapV2);
+  const grid = nav3d.ground;
   const buildingMeshes = new Map(); // id -> { group, sig }
   const wallMeshes = new Map();     // id -> { group, sig }
+
+  // 城头多兵驻防与登城增援编队（Layer 0 地面 + Layer 1 4.2m 城头双人并排 RVO 巡防）
+  const garrisonRoot = new THREE.Group();
+  garrisonRoot.name = 'polis-garrison-v2';
+  root.add(garrisonRoot);
+  const garrison = new Map();
 
   // 角色：雅典娜（战略守护顾问）与执政官化身（avatar 模式可见，strategy 战略镜头模式下默认隐藏）
   const athenaFigure = options.assets?.character ? options.assets.character('athena') : buildCharacter(M, 'athena');
@@ -362,7 +279,10 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
     wallsRoot,
     buildingsRoot,
     citizensRoot,
+    garrisonRoot,
+    nav3d,
     grid,
+    garrison,
     athena,
     athenaFigure,
     player,
@@ -391,7 +311,7 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
       maxZ: TERRAIN_V2.WORLD_SEA_MAX_Z,
     },
     groundAt: (x, z) => terrainHeightAt(x, z),
-    pickRoots: () => [buildingsRoot, citizensRoot, flood.group, wallsRoot, terrain.nodesRoot],
+    pickRoots: () => [buildingsRoot, citizensRoot, garrisonRoot, flood.group, wallsRoot, terrain.nodesRoot],
   };
 
   function homePosFor(homeId) {
@@ -482,8 +402,137 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
     return true;
   };
 
+  // 初始化城头多兵驻防编队（6 名 ≤4 字守军：北墙 4 名双排来回并排巡防 + 东墙 1 名 + 1 名地面卫兵经登城马道增援北城楼）
+  const STARTER_GARRISON = [
+    { id: 'gar_1', name: '列奥尼', role: 'guard', layer: 1, laneSign: -1, x: -18, z: -52.6, patrolA: { x: -18, z: -52, layer: 1 }, patrolB: { x: 46, z: -52, layer: 1 } },
+    { id: 'gar_2', name: '菲洛克', role: 'archer', layer: 1, laneSign: 1, x: -16, z: -51.4, patrolA: { x: -18, z: -52, layer: 1 }, patrolB: { x: 46, z: -52, layer: 1 } },
+    { id: 'gar_3', name: '透克罗', role: 'archer', layer: 1, laneSign: 1, x: 24, z: -51.4, patrolA: { x: 46, z: -52, layer: 1 }, patrolB: { x: -18, z: -52, layer: 1 } },
+    { id: 'gar_4', name: '狄奥多', role: 'guard', layer: 1, laneSign: -1, x: 26, z: -52.6, patrolA: { x: 46, z: -52, layer: 1 }, patrolB: { x: -18, z: -52, layer: 1 } },
+    { id: 'gar_5', name: '欧律托', role: 'archer', layer: 1, laneSign: -1, x: 56, z: 12, patrolA: { x: 56, z: -8, layer: 1 }, patrolB: { x: 56, z: 34, layer: 1 } },
+    { id: 'gar_6', name: '阿尔喀', role: 'guard', layer: 0, laneSign: 1, x: -18, z: -46, patrolA: { x: -18, z: -46, layer: 0 }, patrolB: { x: 20, z: -52, layer: 1 } },
+  ];
+
+  function ensureGarrisonBuilt() {
+    if (garrison.size > 0) return;
+    for (const spec of STARTER_GARRISON) {
+      const fig = buildCharacter(M, spec.role === 'archer' ? 'archer' : 'guard');
+      const baseY = terrainHeightAt(spec.x, spec.z) + (spec.layer === 1 ? TERRAIN_V2.RAMPART_Y : 0) + 0.012;
+      fig.root.position.set(spec.x, baseY, spec.z);
+      fig.root.userData.pickKind = 'garrison';
+      fig.root.userData.soldier = spec;
+      garrisonRoot.add(fig.root);
+      garrison.set(spec.id, {
+        ...spec,
+        figure: fig,
+        path: null,
+        pathIdx: 0,
+        goingToB: true,
+        waitUntil: 0,
+        walkDist: 0,
+        yawNow: 0,
+        vx: 0,
+        vz: 0,
+        label: { text: spec.name, kind: 'citizen', key: `garrison:${spec.id}`, anchor: new THREE.Vector3(spec.x, baseY + 2.1, spec.z) },
+      });
+    }
+  }
+  ensureGarrisonBuilt();
+
+  /** 步进所有城头与登城马道士兵（Layer 0 ↔ 马道平滑升坡 ↔ Layer 1 双人并排 RVO 巡防）。 */
+  world.stepGarrison = (wall, dt) => {
+    const rvoAgents = [];
+    for (const s of garrison.values()) {
+      const pos = s.figure.root.position;
+      if (wall < s.waitUntil) {
+        s.vx = 0;
+        s.vz = 0;
+        s.figure.pose('idle', wall, { clock: wall });
+        s.label.anchor.set(pos.x, pos.y + 2.1, pos.z);
+        rvoAgents.push({ id: s.id, x: pos.x, z: pos.z, vx: 0, vz: 0, layer: s.layer, laneSign: s.laneSign });
+        continue;
+      }
+
+      if (!s.path || s.pathIdx >= s.path.length) {
+        const target = s.goingToB ? s.patrolB : s.patrolA;
+        const found = nav3d.findPath3D({ x: pos.x, z: pos.z, layer: s.layer }, target);
+        if (found && found.length > 0) {
+          s.path = found;
+          s.pathIdx = 0;
+        } else {
+          s.goingToB = !s.goingToB;
+          s.waitUntil = wall + 1200;
+          continue;
+        }
+      }
+
+      const wp = s.path[s.pathIdx];
+      // 在 2.8m 城头直道上按双人并排车道施加 ±0.65m 侧向偏移
+      let targetX = wp.x;
+      let targetZ = wp.z;
+      if (wp.layer === 1 && !wp.onStair) {
+        const axis = nav3d.rampartAxisAt(wp.x, wp.z);
+        if (axis === 0) targetZ += s.laneSign * CROWD_RVO.rampartLaneOffset;
+        else if (axis === 1) targetX += s.laneSign * CROWD_RVO.rampartLaneOffset;
+        const safe = nav3d.clampToRampart(targetX, targetZ, wp);
+        targetX = safe.x;
+        targetZ = safe.z;
+      }
+
+      const dx = targetX - pos.x;
+      const dz = targetZ - pos.z;
+      const dist = Math.hypot(dx, dz);
+      const speed = wp.onStair ? 1.55 : 1.95;
+
+      if (dist <= speed * dt + 0.16) {
+        pos.x = targetX;
+        pos.z = targetZ;
+        pos.y = wp.y + 0.012;
+        s.layer = wp.layer;
+        s.pathIdx++;
+        if (s.pathIdx >= s.path.length) {
+          s.path = null;
+          s.goingToB = !s.goingToB;
+          s.waitUntil = wall + 1400;
+        }
+      } else {
+        const step = speed * dt;
+        const vx = (dx / dist) * speed;
+        const vz = (dz / dist) * speed;
+        s.vx = vx;
+        s.vz = vz;
+        pos.x += (dx / dist) * step;
+        pos.z += (dz / dist) * step;
+        // 登城马道上按进度线性平滑插值高度（零瞬移！）
+        const targetY = wp.y + 0.012;
+        pos.y += (targetY - pos.y) * Math.min(1, dt * 8);
+        s.layer = wp.layer;
+        s.walkDist += step;
+        const targetYaw = Math.atan2(dx, dz);
+        const dYaw = Math.atan2(Math.sin(targetYaw - s.yawNow), Math.cos(targetYaw - s.yawNow));
+        s.yawNow += dYaw * Math.min(1, dt * 10);
+        s.figure.root.rotation.y = s.yawNow;
+      }
+
+      s.figure.pose('walk', wall, { clock: wall, moving: true, distance: s.walkDist, speed });
+      s.label.anchor.set(pos.x, pos.y + 2.1, pos.z);
+      rvoAgents.push({ id: s.id, x: pos.x, z: pos.z, vx: s.vx, vz: s.vz, layer: s.layer, laneSign: s.laneSign });
+    }
+
+    // 执行城头与地面双层 RVO 避让，确保并排交汇不穿模且永不跌落城墙
+    const shifts = computeCrowdAvoidance(rvoAgents, dt, nav3d);
+    for (const [id, sh] of shifts) {
+      const s = garrison.get(id);
+      if (!s) continue;
+      s.figure.root.position.x += sh.dx;
+      s.figure.root.position.z += sh.dz;
+      s.label.anchor.x = s.figure.root.position.x;
+      s.label.anchor.z = s.figure.root.position.z;
+    }
+  };
+
   /** V2 活体市民全自主活动步进（不依赖主角，自动沿真实地形与道路寻路前往工地/仓库/广场/民宅）。 */
   world.stepV2Citizens = (wall, dt) => {
+    world.stepGarrison(wall, dt);
     for (const cit of citizens.values()) {
       const rootObj = cit.figure?.root;
       if (!rootObj) continue;
@@ -659,7 +708,9 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
       }
     }
 
-    grid.rebuildAll(nextMap);
+    nav3d.rebuildAll(nextMap);
+    // 城墙拓扑变动（修复缺口/关门/被轰塌）时让城防单位重新规划路线
+    for (const s of garrison.values()) s.path = null;
     if (lampsDirty) rebakeLamps();
   }
 

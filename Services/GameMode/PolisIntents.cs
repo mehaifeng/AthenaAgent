@@ -46,7 +46,10 @@ public enum PolisIntentType
     PaintRoads,
     RemoveRoads,
     DrainFlood,
-    SetCameraMode
+    SetCameraMode,
+    RepairWall,
+    UpgradeWall,
+    ToggleWallGate
 }
 
 public sealed record PolisSettingsUpdatePayload(
@@ -89,7 +92,8 @@ public sealed record PolisIntentContext(
     IReadOnlySet<string> KnownEventIds,
     IReadOnlySet<string> KnownConflictIds,
     IReadOnlySet<string>? KnownBuildingIds = null,
-    IReadOnlySet<string>? KnownPuddleIds = null);
+    IReadOnlySet<string>? KnownPuddleIds = null,
+    IReadOnlySet<string>? KnownWallIds = null);
 
 public sealed record PolisIntentResult(PolisIntent? Intent, string? Rejection)
 {
@@ -112,7 +116,8 @@ public static class PolisIntents
         "enact-decree", "trade-ship", "interact-prop", "resolve-event",
         "resolve-conflict", "rally-defense", "enter-endless", "request-chronicle",
         "place-building", "demolish-building", "upgrade-building", "repair-building",
-        "paint-roads", "remove-roads", "drain-flood", "set-camera-mode"
+        "paint-roads", "remove-roads", "drain-flood", "set-camera-mode",
+        "repair-wall", "upgrade-wall", "toggle-wall-gate"
     };
 
     public static PolisIntentResult Validate(string rawJson, PolisIntentContext ctx)
@@ -207,6 +212,10 @@ public static class PolisIntents
                 "set-camera-mode" => Str(root, "mode") is "strategy" or "avatar"
                     ? Ok(new PolisIntent(PolisIntentType.SetCameraMode) { CameraMode = Str(root, "mode") })
                     : PolisIntentResult.Reject("invalid camera mode"),
+
+                "repair-wall" => ValidateWallTarget(root, ctx, PolisIntentType.RepairWall),
+                "upgrade-wall" => ValidateWallTarget(root, ctx, PolisIntentType.UpgradeWall),
+                "toggle-wall-gate" => ValidateWallTarget(root, ctx, PolisIntentType.ToggleWallGate),
 
                 _ => PolisIntentResult.Reject($"unknown intent '{type}'")
             };
@@ -378,6 +387,16 @@ public static class PolisIntents
         if (ctx.KnownPuddleIds != null && !ctx.KnownPuddleIds.Contains(pid))
             return PolisIntentResult.Reject("unknown puddleId");
         return Ok(new PolisIntent(PolisIntentType.DrainFlood) { TargetId = pid });
+    }
+
+    private static PolisIntentResult ValidateWallTarget(JsonElement root, PolisIntentContext ctx, PolisIntentType type)
+    {
+        var wid = Str(root, "wallId");
+        if (string.IsNullOrEmpty(wid) || wid.Length > 80)
+            return PolisIntentResult.Reject("invalid wallId");
+        if (ctx.KnownWallIds != null && !ctx.KnownWallIds.Contains(wid))
+            return PolisIntentResult.Reject("unknown wallId");
+        return Ok(new PolisIntent(type) { TargetId = wid });
     }
 
     private static List<(int GX, int GZ)>? ReadTileList(JsonElement root)

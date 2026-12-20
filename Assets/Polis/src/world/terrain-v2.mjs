@@ -217,16 +217,16 @@ export function buildTerrainV2(M, mapV2) {
   terrainMesh.userData.pickKind = 'ground';
   group.add(terrainMesh);
 
-  // 2. 卫城坡道两侧石栏与防滑石阶（视觉锚点，清晰指示通往高台的 5m 宽大道）
+  // 2. 卫城坡道实体石阶与矮石护墙（深度嵌入山体无悬空缝隙，起于北门外 z=-56.5）
   const acroRamp = new Kit();
-  for (let s = 0; s < 12; s++) {
-    const zStep = -54.5 - s * 1.0;
-    const yStep = terrainHeightAt(0, zStep) + 0.04;
-    acroRamp.box(M.pave, 6.2, 0.18, 1.05, 0, yStep, zStep);
+  for (let s = 0; s < 11; s++) {
+    const zStep = -56.5 - s * 1.0;
+    const yStep = terrainHeightAt(0, zStep) + 0.06;
+    acroRamp.box(M.stone, 5.0, 0.9, 1.08, 0, yStep - 0.45, zStep);
+    acroRamp.box(M.pave, 4.7, 0.14, 1.02, 0, yStep, zStep);
   }
-  // 坡道矮石护墙
-  acroRamp.box(M.stone, 0.45, 0.85, 13.0, -3.35, 1.8, -60.5, 0, -0.25, 0);
-  acroRamp.box(M.stone, 0.45, 0.85, 13.0, 3.35, 1.8, -60.5, 0, -0.25, 0);
+  acroRamp.box(M.stone, 0.45, 0.85, 11.2, -2.65, 1.85, -61.5, 0, -0.26, 0);
+  acroRamp.box(M.stone, 0.45, 0.85, 11.2, 2.65, 1.85, -61.5, 0, -0.26, 0);
   const rampGroup = acroRamp.build();
   rampGroup.traverse((o) => { o.receiveShadow = true; });
   group.add(rampGroup);

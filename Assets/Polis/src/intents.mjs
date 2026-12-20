@@ -39,6 +39,9 @@ export const INTENT_TYPES = Object.freeze([
   'remove-roads',
   'drain-flood',
   'set-camera-mode',
+  'repair-wall',
+  'upgrade-wall',
+  'toggle-wall-gate',
 ]);
 
 export function intent(type, fields = {}) {

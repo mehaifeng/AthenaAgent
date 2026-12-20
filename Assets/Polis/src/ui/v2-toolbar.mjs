@@ -257,10 +257,36 @@ export function createV2Toolbar({ containerEl, send, getGame, onChatCitizen = nu
       inspector.appendChild(actions);
     } else if (hit.kind === 'wall' && hit.data?.wall) {
       const w = hit.data.wall;
-      const condMap = { overgrown: '藤蔓缠绕', intact: '完好坚固', damaged: '墙体受损', breached: '洪水冲垮缺口' };
-      title.textContent = w.type === 'wall_gate' ? '古城门' : w.type === 'watch_tower' ? '城墙箭塔' : w.type === 'wall_stair' ? '登城马道' : '古城墙段';
-      inspector.appendChild(el(doc, 'div', 'v2-insp-meta', `状态：${condMap[w.condition] ?? w.condition} · 耐久 ${Math.round(w.health ?? 0)}%`));
-      inspector.appendChild(el(doc, 'div', 'v2-insp-stock', '墙厚 4.0m · 2.8m 双人并排栈道 · 4.2m 统一高台。'));
+      const condMap = { overgrown: '藤蔓缠绕', intact: '完好坚固', damaged: '战损裂痕', breached: '洪水/攻城缺口' };
+      const names = { wall_gate: '古城门楼', watch_tower: '城墙箭塔', wall_stair: '登城石马道', wall_segment: '古城墙段' };
+      title.textContent = `${names[w.type] ?? '城墙段'} · Lv.${w.level ?? 1}`;
+      inspector.appendChild(el(doc, 'div', 'v2-insp-meta', `状态：${condMap[w.condition] ?? w.condition} · 耐久 ${Math.round(w.health ?? 0)}`));
+      inspector.appendChild(el(doc, 'div', 'v2-insp-stock', '厚 4.0m · 2.8m 双人并排巡防栈道 · 4.2m 统一标高。'));
+      const actions = el(doc, 'div', 'v2-insp-actions');
+      if (w.condition !== 'intact') {
+        const rep = el(doc, 'button', 'v2-insp-btn primary', w.condition === 'breached' ? '巨石堵复缺口' : '清藤修缮加固');
+        rep.type = 'button';
+        rep.addEventListener('click', () => { send('repair-wall', { wallId: w.id }); renderInspector(null); });
+        actions.appendChild(rep);
+      }
+      if (w.condition === 'intact' && (w.level ?? 1) < 3) {
+        const up = el(doc, 'button', 'v2-insp-btn primary', `升级至 Lv.${(w.level ?? 1) + 1}`);
+        up.type = 'button';
+        up.addEventListener('click', () => { send('upgrade-wall', { wallId: w.id }); renderInspector(null); });
+        actions.appendChild(up);
+      }
+      if (w.type === 'wall_gate' && w.condition !== 'breached') {
+        const gateBtn = el(doc, 'button', 'v2-insp-btn', w.gateClosed ? '开启城门放行' : '关闭落闸防敌');
+        gateBtn.type = 'button';
+        gateBtn.addEventListener('click', () => { send('toggle-wall-gate', { wallId: w.id }); renderInspector(null); });
+        actions.appendChild(gateBtn);
+      }
+      inspector.appendChild(actions);
+    } else if (hit.kind === 'garrison' && hit.data?.soldier) {
+      const s = hit.data.soldier;
+      title.textContent = String(s.name ?? '守卫').slice(0, 4);
+      inspector.appendChild(el(doc, 'div', 'v2-insp-meta', `${s.role === 'archer' ? '城头弓手' : '重装守卫'} · 所在层：${s.layer === 1 ? '4.2m 城头栈道' : '地面巡防'}`));
+      inspector.appendChild(el(doc, 'div', 'v2-insp-stock', '全自动执行城楼双排巡逻、登城增援与城防反击，无需执政官手动操控。'));
     } else {
       inspector.hidden = true;
       return;

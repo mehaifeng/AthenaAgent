@@ -358,7 +358,7 @@ internal static class StandalonePolisTests
 
     public static Task TestPolisIntentsClosedSetAsync()
     {
-        AssertEqual(37, PolisIntents.TypeNames.Count, "纯游戏意图封闭集合共 37 条（含 V2 自由建造/道路/排水/镜头意图，已彻底清除辩论与开场播片意图）");
+        AssertEqual(40, PolisIntents.TypeNames.Count, "纯游戏意图封闭集合共 40 条（含 V2 城墙修缮/升级/开关门意图）");
         var ctx = new PolisIntentContext(
             KnownCitizenIds: new HashSet<string>(StringComparer.Ordinal) { "n:a1", "n:b2" },
             KnownResidentIds: new HashSet<string>(StringComparer.Ordinal) { "herald", "smith" },
@@ -366,7 +366,8 @@ internal static class StandalonePolisTests
             KnownEventIds: new HashSet<string>(StringComparer.Ordinal) { "ev-1" },
             KnownConflictIds: new HashSet<string>(StringComparer.Ordinal) { "inc-1" },
             KnownBuildingIds: new HashSet<string>(StringComparer.Ordinal) { "bld_agora", "bld_ruin_1" },
-            KnownPuddleIds: new HashSet<string>(StringComparer.Ordinal) { "flood_agora_sw" });
+            KnownPuddleIds: new HashSet<string>(StringComparer.Ordinal) { "flood_agora_sw" },
+            KnownWallIds: new HashSet<string>(StringComparer.Ordinal) { "wall_seg_n1", "wall_gate_n", "wall_tower_n1" });
 
         foreach (var forbidden in new[] { "approve", "say", "draft", "open-file", "attach-file", "select-island", "select-conversation", "debate-start", "debate-say", "debate-end", "intro-complete" })
         {
@@ -391,6 +392,47 @@ internal static class StandalonePolisTests
         AssertTrue(PolisIntents.Validate("""{"v":1,"type":"paint-roads","kind":"dirt","tiles":[[0,5],[1,5]]}""", ctx).Accepted, "paint-roads 放行");
         AssertTrue(PolisIntents.Validate("""{"v":1,"type":"drain-flood","puddleId":"flood_agora_sw"}""", ctx).Accepted, "drain-flood 放行");
         AssertTrue(PolisIntents.Validate("""{"v":1,"type":"set-camera-mode","mode":"strategy"}""", ctx).Accepted, "set-camera-mode 放行");
+        AssertTrue(PolisIntents.Validate("""{"v":1,"type":"repair-wall","wallId":"wall_seg_n1"}""", ctx).Accepted, "repair-wall 放行");
+        AssertTrue(PolisIntents.Validate("""{"v":1,"type":"upgrade-wall","wallId":"wall_tower_n1"}""", ctx).Accepted, "upgrade-wall 放行");
+        AssertTrue(PolisIntents.Validate("""{"v":1,"type":"toggle-wall-gate","wallId":"wall_gate_n"}""", ctx).Accepted, "toggle-wall-gate 放行");
+        return Task.CompletedTask;
+    }
+
+    public static Task TestPolisV2WallTopologyAsync()
+    {
+        var doc = PolisSaveDocument.CreateNew("wall-slot", "斯巴达", seed: 300, now: DateTimeOffset.UtcNow);
+        AssertEqual(3, doc.Map.Walls.Count(w => w.Condition == PolisWallCondition.Breached), "初始城墙含 3 处洪水豁口");
+        AssertEqual(3, doc.Map.Walls.Count(w => w.Type == PolisBuildingType.WallStair), "初始配备 3 座实体登城石马道");
+
+        // 1. 封堵洪水豁口 wall_seg_n1，消耗物理石料/木材并提升城防
+        var stoneBefore = doc.Map.TotalAvailableInWarehouses(PolisResourceType.Stone);
+        var repairBreach = PolisWallTopology.RepairWallPiece(doc, "wall_seg_n1");
+        AssertTrue(repairBreach.Ok, $"堵复洪水缺口应成功：{repairBreach.Message}");
+        doc = repairBreach.Doc;
+        AssertEqual(PolisWallCondition.Intact, doc.Map.Walls.First(w => w.Id == "wall_seg_n1").Condition, "修缮后缺口变为完好城墙");
+        AssertTrue(doc.Map.TotalAvailableInWarehouses(PolisResourceType.Stone) < stoneBefore, "修缮城墙消耗真实物理石料");
+
+        // 2. 清藤修缮箭塔并升级至 Lv.2（架设扭力弩炮台）
+        var repTower = PolisWallTopology.RepairWallPiece(doc, "wall_tower_n1");
+        AssertTrue(repTower.Ok, "清理箭塔藤蔓成功");
+        doc = repTower.Doc;
+        var upTower = PolisWallTopology.UpgradeWallPiece(doc, "wall_tower_n1");
+        AssertTrue(upTower.Ok, $"升级箭塔至 Lv.2 应成功：{upTower.Message}");
+        doc = upTower.Doc;
+        AssertEqual(2, doc.Map.Walls.First(w => w.Id == "wall_tower_n1").Level, "箭塔升至 Lv.2");
+
+        // 3. 开关城门
+        var closeGate = PolisWallTopology.ToggleWallGate(doc, "wall_gate_n");
+        AssertTrue(closeGate.Ok && closeGate.Doc.Map.Walls.First(w => w.Id == "wall_gate_n").GateClosed, "北门成功落闸关闭");
+        doc = closeGate.Doc;
+
+        // 4. 攻城锤轰击城墙至受损与轰塌
+        doc = PolisWallTopology.ApplyWallDamage(doc, "wall_seg_n1", 90, out var breached1);
+        AssertFalse(breached1, "未归零时不坍塌");
+        AssertEqual(PolisWallCondition.Damaged, doc.Map.Walls.First(w => w.Id == "wall_seg_n1").Condition, "血量过半下降为 Damaged");
+        doc = PolisWallTopology.ApplyWallDamage(doc, "wall_seg_n1", 120, out var breached2);
+        AssertTrue(breached2, "耐久归零触发 Breached 坍塌");
+        AssertEqual(PolisWallCondition.Breached, doc.Map.Walls.First(w => w.Id == "wall_seg_n1").Condition, "坍塌后状态为 Breached");
         return Task.CompletedTask;
     }
 

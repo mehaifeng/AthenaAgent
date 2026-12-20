@@ -146,9 +146,10 @@ public static class PolisStarterWorld
             new("wall_gate_w", PolisBuildingType.WallGate, -56, -8, 90, 10, 1, PolisWallCondition.Overgrown, 70),
             new("wall_gate_e", PolisBuildingType.WallGate, 56, -8, 270, 10, 1, PolisWallCondition.Overgrown, 70),
 
-            // 两座贴墙实体登城马道（北墙内侧与西墙内侧，真实衔接地面 0m → 4.2m）
+            // 三座贴墙实体登城马道（北墙、西墙、东墙内侧，真实衔接地面 0m → 4.2m 城头栈道）
             new("wall_stair_n", PolisBuildingType.WallStair, -12, -48, 0, 8, 1, PolisWallCondition.Intact, 85),
-            new("wall_stair_e", PolisBuildingType.WallStair, 52, -20, 270, 8, 1, PolisWallCondition.Intact, 85),
+            new("wall_stair_w", PolisBuildingType.WallStair, -52, -28, 90, 8, 1, PolisWallCondition.Intact, 85),
+            new("wall_stair_e", PolisBuildingType.WallStair, 52, 6, 270, 8, 1, PolisWallCondition.Intact, 85),
 
             // 北墙段（含 1 处西北洪水缺口 wall_seg_n1）
             new("wall_seg_n1", PolisBuildingType.WallSegment, -38, -52, 0, 30, 1, PolisWallCondition.Breached, 0),
