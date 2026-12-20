@@ -35,7 +35,8 @@ public sealed record PolisCitizen(
     PolisFaction Faction,
     int NameIndex = 0,
     int NameRound = 0,
-    int? WorkSlot = null);
+    int? WorkSlot = null,
+    string? ExplicitName = null);
 
 /// <summary>城邦卫戍单位：街道巡逻卫兵（警告/逮捕/近战）或城墙弓箭手（远程射击）。</summary>
 public sealed record PolisGuardUnit(
@@ -91,6 +92,41 @@ public static class PolisCitizens
     public static IReadOnlyList<PolisCitizen> Derive(PolisSaveDocument doc)
     {
         ArgumentNullException.ThrowIfNull(doc);
+        // V2 真实活体居民驱动：所有市民严格来源于 Map.LivingCitizens（开局 2 间完好住宅的 6 名幸存者），姓名 ≤ 4 字
+        if (doc.Map?.LivingCitizens is { Count: > 0 } living)
+        {
+            var bldById = doc.Map.Buildings.ToDictionary(b => b.Id, StringComparer.Ordinal);
+            var list = new List<PolisCitizen>(living.Count);
+            for (var i = 0; i < living.Count; i++)
+            {
+                var lc = living[i];
+                bldById.TryGetValue(lc.HomeBuildingId, out var home);
+                var trade = MapRoleToTrade(lc.Role);
+                list.Add(new PolisCitizen(
+                    Id: lc.Id,
+                    Seed: lc.Seed,
+                    Female: lc.Female,
+                    Age: lc.Age,
+                    Trade: trade,
+                    Home: "b:" + lc.HomeBuildingId,
+                    PlotId: lc.HomeBuildingId,
+                    HomeName: home?.CustomName ?? "幸存民居",
+                    BuildingKind: PolisBuildingKind.House,
+                    PlotX: (int)Math.Round((home?.X ?? -16.0) / 18.0),
+                    PlotZ: (int)Math.Round((home?.Z ?? -12.0) / 18.0),
+                    Index: i,
+                    DwellingOrder: i,
+                    OnStreet: i < StreetCap,
+                    NightOwl: ((lc.Seed >> 17) % NightOwlOneIn) == 0,
+                    Faction: lc.Faction,
+                    NameIndex: i,
+                    NameRound: 0,
+                    WorkSlot: null,
+                    ExplicitName: PolisNameCatalog.EnforceLimit(lc.Name)));
+            }
+            return list;
+        }
+
         var raw = new List<PolisCitizen>();
         var worldKey = $"{doc.SlotId}:{doc.Seed}";
 
@@ -164,24 +200,44 @@ public static class PolisCitizens
         return settled;
     }
 
+    private static string MapRoleToTrade(string role) => role switch
+    {
+        "farmer" => "farmer",
+        "fisher" => "fisher",
+        "woodcutter" => "carpenter",
+        "mason" => "mason",
+        "miner" => "mason",
+        "artisan" => "potter",
+        "hauler" => PolisTrades.Merchant,
+        "guard" or "archer" or "sailor" => "mason",
+        _ => "farmer"
+    };
+
     public static IReadOnlyList<PolisGuardUnit> DeriveGuards(PolisSaveDocument doc)
     {
         ArgumentNullException.ThrowIfNull(doc);
-        var patrols = 1; // 初始保底 1 名巡逻卫兵 + 2 名城墙弓箭手
-        var archers = 2;
-        foreach (var p in doc.Plots.Where(p => p.IsStanding && p.Kind.HasValue))
+        var v2Patrols = 0;
+        var v2Archers = 0;
+        if (doc.Map != null)
         {
-            var spec = PolisBuildings.SpecOf(p.Kind!.Value);
-            patrols += spec.PatrolGuardsGranted * p.Level;
-            archers += spec.WallArchersGranted * p.Level;
+            v2Patrols += doc.Map.LivingCitizens.Count(c => c.Role == "guard" && c.DetainedUntilDay <= doc.Day);
+            v2Archers += doc.Map.LivingCitizens.Count(c => c.Role == "archer" && c.DetainedUntilDay <= doc.Day);
+            foreach (var b in doc.Map.Buildings.Where(b => b.IsOperational))
+            {
+                if (b.Type == PolisBuildingType.Barracks) { v2Patrols += 2 * b.Level; v2Archers += b.Level; }
+                else if (b.Type == PolisBuildingType.GuardPost) { v2Patrols += 2 * b.Level; }
+                else if (b.Type == PolisBuildingType.ArcheryRange) { v2Archers += 2 * b.Level; }
+            }
         }
+        var patrols = Math.Max(1, v2Patrols); // 至少 1 名幸存守卫维持秩序
+        var archers = Math.Max(1, v2Archers); // 至少 1 名城头瞭望弓手
         if (doc.ActiveDecrees.Contains("militia_watch", StringComparer.OrdinalIgnoreCase))
         {
             patrols += 2;
             archers += 2;
         }
-        patrols = Math.Min(patrols, 6);
-        archers = Math.Min(archers, 6);
+        patrols = Math.Min(patrols, 10);
+        archers = Math.Min(archers, 10);
 
         var units = new List<PolisGuardUnit>(patrols + archers);
         string[] patrolNames = { "列奥尼", "泰勒马", "尼基亚", "狄奥多", "克利俄", "菲利波" };
@@ -301,6 +357,8 @@ public static class PolisCitizens
 
     public static string NameFor(PolisCitizen c, string maleCsv, string femaleCsv, string nthPattern)
     {
+        if (!string.IsNullOrWhiteSpace(c.ExplicitName))
+            return PolisNameCatalog.EnforceLimit(c.ExplicitName);
         var raw = c.Female ? femaleCsv : maleCsv;
         var names = raw.Split(new[] { '|', '｜', ',', '，' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (names.Length == 0) return c.Id;

@@ -233,6 +233,19 @@ public static class PolisWorldSimulation
                 ? "拘留期满：1 位市民已走出城北「城邦监牢」，重返城内生活。"
                 : $"拘留期满：{releasedCount} 位市民已走出城北「城邦监牢」，重返城内生活。");
 
+        // 3) 推进 V2 自由建造工地与升级进度，并在跨天时自然产出政治点数
+        var politicalPower = doc.PoliticalPower;
+        if (dayRolled)
+        {
+            var dailyPp = 6;
+            foreach (var mb in doc.Map.Buildings.Where(b => b.IsOperational))
+            {
+                var pGain = PolisBuildingCatalog.SpecOf(mb.Type).PoliticalPowerPerDay;
+                if (pGain > 0) dailyPp += pGain * mb.Level;
+            }
+            politicalPower = Math.Min(300, politicalPower + dailyPp);
+        }
+
         var updated = doc with
         {
             Day = day,
@@ -241,13 +254,18 @@ public static class PolisWorldSimulation
             Weather = weather,
             Plots = plots,
             Resources = resources,
+            PoliticalPower = politicalPower,
             MerchantShip = ship,
             Conflicts = conflicts,
             Story = nextStory,
             DetainedUntilDay = detained
         };
 
-        return new PolisSimStepResult(updated, dayRolled, notices, completedPlots, triggerDirector, triggerEnding);
+        var (mapSteppedDoc, completedV2) = PolisMapMutations.AdvanceMapConstruction(updated, deltaHours, notices);
+        if (completedV2.Count > 0)
+            completedPlots.AddRange(completedV2);
+
+        return new PolisSimStepResult(mapSteppedDoc, dayRolled, notices, completedPlots, triggerDirector, triggerEnding);
     }
 
     public static PolisActionResult ClearRuin(PolisSaveDocument doc, string plotId)

@@ -274,8 +274,7 @@ public sealed class PolisSaveStore : IPolisSaveStore
     }
 
     private static int EstimatePopulation(PolisSaveDocument doc)
-        => doc.Plots.Where(p => p.IsStanding && p.Kind.HasValue)
-            .Sum(p => PolisBuildings.SpecOf(p.Kind!.Value).HousingCapacity + Math.Max(0, p.Level - 1));
+        => doc.Map?.LivingCitizens.Count ?? 0;
 
     private SemaphoreSlim GateFor(string slotId) => _gates.GetOrAdd(slotId, static _ => new SemaphoreSlim(1, 1));
 

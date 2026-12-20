@@ -4,6 +4,8 @@
 import { createGame } from './game.mjs';
 import { createTalk } from './talk.mjs';
 import { createHud } from './hud.mjs';
+import { createV2Toolbar } from './ui/v2-toolbar.mjs';
+import { createDemoFloodedMapV2, createDemoCatalogV2 } from './world/demo-v2.mjs';
 import { isTypingTarget } from './controls.mjs';
 import { connectHost } from './bridge.mjs';
 import { createRelationsView } from './relations-view.mjs';
@@ -38,6 +40,7 @@ function fail(reason, error) {
 let liveGame = null;
 let talk = null;
 let hud = null;
+let v2Toolbar = null;
 let relationsPanel = null;
 let lang = params.get('lang') ?? 'zh-CN';
 
@@ -131,6 +134,7 @@ function liveHandlers() {
       liveGame.setTables(m.tables ?? {});
       talk?.setTables(liveGame.ui);
       hud?.setCatalogs({ buildings: m.buildingCatalog, decrees: m.decreeCatalog });
+      if (Array.isArray(m.buildingCatalogV2)) v2Toolbar?.setCatalog(m.buildingCatalogV2);
       if (m.assets && Object.keys(m.assets).length > 0) liveGame.setAssetManifest(m.assets).then(wake, (e) => record(e?.stack ?? e));
       wake();
     }),
@@ -250,6 +254,17 @@ async function main() {
   });
   window.__polisHud = hud;
 
+  v2Toolbar = createV2Toolbar({
+    containerEl: document.getElementById('polis-v2-ui'),
+    send,
+    getGame: () => liveGame,
+    onChatCitizen: (c) => {
+      talk?.openChat({ id: c.id, name: String(c.name ?? c.id).slice(0, 4), bust: null, door: false });
+      wake();
+    },
+  });
+  window.__polisV2Toolbar = v2Toolbar;
+
   const game = createGame({
     params,
     status,
@@ -270,6 +285,13 @@ async function main() {
     onOpenCivic: () => { hud.openDrawer({ kind: 'civic' }); talk.setSuppressed(true); wake(); },
     onOpenConflict: (incidentId) => { hud.openDrawer({ kind: 'conflict', incidentId }); talk.setSuppressed(true); wake(); },
     onFeedEntry: (text, kind, speaker) => hud?.pushFeed(text, kind, speaker),
+    onSelectEntity: (hit) => { v2Toolbar?.renderInspector(hit); wake(); },
+    onToolChange: (st) => { v2Toolbar?.applyToolState(st); wake(); },
+    onCameraModeChange: (mode) => {
+      document.body.classList.toggle('v2-strategy', mode === 'strategy');
+      v2Toolbar?.applyCameraMode(mode);
+      wake();
+    },
   });
   liveGame = game;
   window.__polisGame = game;
@@ -315,23 +337,21 @@ async function main() {
     host.send('ready');
     wake();
   } else {
-    // 浏览器独立预览/测试模式：载入默认演示城邦数据
-    const demoPlots = [
-      { id: 'p_0_-1', x: 0, z: -1, condition: 'healthy', kind: 'house', level: 1, progress: 100, health: 100, name: '神庙街民居' },
-      { id: 'p_-1_-1', x: -1, z: -1, condition: 'healthy', kind: 'bakery', level: 1, progress: 100, health: 100, name: '麦香面包房' },
-      { id: 'p_1_-1', x: 1, z: -1, condition: 'healthy', kind: 'pottery', level: 1, progress: 100, health: 100, name: '红绘陶坊' },
-      { id: 'p_1_1', x: 1, z: 1, condition: 'healthy', kind: 'barracks', level: 1, progress: 100, health: 100, name: '港口卫戍营' },
-      { id: 'p_2_1', x: 2, z: 1, condition: 'ruin', kind: 'warehouse', level: 1, progress: 0, health: 20, name: '倾颓旧货栈' },
-      { id: 'p_2_-1', x: 2, z: -1, condition: 'empty', kind: null, level: 1, progress: 0, health: 100, name: '待建空地' },
-    ];
+    // 浏览器独立预览/测试模式：载入 V2 洪灾废墟开局世界（0 道路、破败广场、2 完好民宅 6 幸存者、7 处废墟、6 处积水、藤蔓豁口城墙）
+    const demoCatalogV2 = createDemoCatalogV2();
+    v2Toolbar.setCatalog(demoCatalogV2);
+    const demoMapV2 = createDemoFloodedMapV2();
     game.loadWorld({
-      slotId: 'preview', cityName: '艾吉翁演示城邦', seed: 42, day: 1, hour: 10.5, season: 'spring', weather: 'clear', timeScale: 1,
-      resources: { silver: 180, food: 120, timber: 65, stone: 55, crafts: 20, morale: 74, renown: 25, defense: 30 },
-      factions: { merchants: 50, artisans: 52, elders: 55 },
-      activeDecrees: [], merchantShip: { docked: true, shipName: '罗德岛号', leavesOnDay: 4 },
-      onboarding: { step: 0, completed: false, hint: '查看城邦现况或向雅典娜请教初期策略' },
-      story: { act: 1, ethos: '新兴之邦', endingUnlocked: false, endlessMode: false, entries: [] },
-      plots: demoPlots, events: [], rumors: [], conflicts: [],
+      slotId: 'preview-v2', cityName: '艾吉翁', seed: 42, day: 1, hour: 9.4, season: 'spring', weather: 'clear', timeScale: 1,
+      politicalPower: 24,
+      cameraMode: 'strategy',
+      mapV2: demoMapV2,
+      resources: { silver: 160, food: 107, timber: 65, stone: 45, crafts: 10, morale: 58, renown: 10, defense: 18 },
+      factions: { merchants: 5, artisans: 10, elders: 15, farmers: 10 },
+      activeDecrees: [], merchantShip: { docked: false, shipName: '米利都商船', leavesOnDay: 0 },
+      onboarding: { step: 0, completed: false, hint: '洪水退去后的城邦百废待兴：点击底部工具栏自由建造民宅、铺设道路、清理废墟或疏通积水' },
+      story: { act: 1, ethos: '灾后余生', endingUnlocked: false, endlessMode: false, entries: [] },
+      plots: [], events: [], rumors: [], conflicts: [],
     });
     hud.applyWorld(game.worldDoc);
     status.phase = 'ready';

@@ -245,6 +245,44 @@
   body.night .settings-feedback.error { background: rgba(220, 92, 74, 0.18); color: #ffb4a8; border-color: rgba(220, 92, 74, 0.36); }
   body.night #relations .rel-panel { --rel-paper: #23211e; --rel-ink: #ece5d6; --rel-ink-soft: #b8b0a2; --rel-ink-faint: #8f877b; --rel-rule: rgba(236, 229, 214, 0.16); --rel-hover: rgba(236, 229, 214, 0.06); --rel-selected: rgba(236, 229, 214, 0.12); --rel-button: rgba(214, 204, 186, 0.9); --rel-button-ink: #1d1b19; }
 
+  /* V2 底部建造与道路工具栏 + 实体详情浮卡（位于对话栏之下且不重叠；对话栏打开时上移到 bottom: 76px） */
+  body.v2-strategy #talk.speaking { display: none !important; }
+  body.v2-strategy #talk { bottom: 76px; }
+  body.v2-strategy #hint { display: none !important; }
+  #polis-v2-ui { position: absolute; inset: 0; pointer-events: none; z-index: 12; }
+  .v2-toolbar-root { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; max-width: calc(100vw - 24px); }
+  .v2-tool-banner { pointer-events: auto; padding: 6px 14px; border-radius: 999px; background: rgba(34, 42, 36, 0.92); color: #edf4ec; font-size: 12.5px; box-shadow: 0 4px 14px rgba(0,0,0,0.22); border: 1px solid rgba(114, 214, 152, 0.45); white-space: nowrap; }
+  .v2-tool-banner.error { background: rgba(74, 26, 22, 0.94); color: #ffd9d2; border-color: rgba(235, 110, 96, 0.55); }
+  .v2-build-palette { pointer-events: auto; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: 780px; padding: 10px 12px; border-radius: 12px; background: rgba(248, 244, 236, 0.96); border: 1px solid rgba(90, 78, 62, 0.22); box-shadow: 0 8px 24px rgba(0,0,0,0.16); backdrop-filter: blur(8px); }
+  .v2-pal-card { width: 142px; padding: 8px 10px; border-radius: 9px; border: 1px solid rgba(90, 78, 62, 0.2); background: rgba(255, 255, 255, 0.78); color: #2b2621; text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 3px; }
+  .v2-pal-card:hover { background: #fff; border-color: #b9572f; }
+  .v2-pal-card.active { background: #2d2822; color: #f6efe2; border-color: #d9a15b; }
+  .v2-pal-name { font-size: 13px; font-weight: 600; }
+  .v2-pal-cost { font-size: 11px; color: #7b6650; }
+  .v2-pal-card.active .v2-pal-cost { color: #e2c28f; }
+  .v2-pal-desc { font-size: 11px; color: #665d53; line-height: 1.3; }
+  .v2-pal-card.active .v2-pal-desc { color: #d4cab8; }
+  .v2-dock { pointer-events: auto; display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 14px; background: rgba(248, 244, 236, 0.94); border: 1px solid rgba(90, 78, 62, 0.22); box-shadow: 0 6px 20px rgba(0,0,0,0.16); backdrop-filter: blur(8px); }
+  .v2-dock-group { display: flex; align-items: center; gap: 5px; padding-left: 8px; border-left: 1px solid rgba(90, 78, 62, 0.18); }
+  .v2-dock-btn { padding: 6px 11px; border-radius: 8px; border: 1px solid rgba(90, 78, 62, 0.22); background: rgba(255,255,255,0.72); color: #2a2520; font-size: 12.5px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+  .v2-dock-btn:hover { background: #fff; border-color: #a66a3f; }
+  .v2-dock-btn.active { background: #2d2822; color: #f7efe0; border-color: #d9a15b; }
+  .v2-cam-btn { background: rgba(66, 86, 118, 0.12); border-color: rgba(66, 86, 118, 0.34); color: #253b59; font-weight: 600; }
+  .v2-inspector { pointer-events: auto; position: absolute; right: 16px; top: 82px; width: 280px; padding: 14px 16px; border-radius: 12px; background: rgba(248, 244, 236, 0.96); border: 1px solid rgba(90, 78, 62, 0.24); box-shadow: 0 8px 24px rgba(0,0,0,0.18); color: #2a2520; display: flex; flex-direction: column; gap: 8px; }
+  .v2-inspector[hidden], .v2-build-palette[hidden], .v2-tool-banner[hidden] { display: none; }
+  .v2-insp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .v2-insp-title { font-size: 15px; font-weight: 700; }
+  .v2-insp-close { border: 0; background: transparent; font-size: 18px; line-height: 1; color: #6e645a; cursor: pointer; padding: 2px 6px; }
+  .v2-insp-meta { font-size: 12.5px; color: #5b5248; }
+  .v2-insp-stock { font-size: 12px; padding: 7px 9px; border-radius: 8px; background: rgba(90, 78, 62, 0.08); color: #3c342c; line-height: 1.45; }
+  .v2-insp-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+  .v2-insp-btn { flex: 1 1 auto; padding: 7px 10px; border-radius: 8px; border: 1px solid rgba(90, 78, 62, 0.24); background: #fff; color: #2a2520; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+  .v2-insp-btn.primary { background: #2d2822; color: #f6efe2; border-color: #2d2822; }
+  .v2-insp-btn.danger { background: rgba(185, 62, 46, 0.12); color: #9c2f22; border-color: rgba(185, 62, 46, 0.34); }
+  body.night .v2-dock, body.night .v2-build-palette, body.night .v2-inspector { background: rgba(30, 28, 25, 0.94); color: #ece5d6; border-color: rgba(236, 229, 214, 0.18); }
+  body.night .v2-dock-btn, body.night .v2-pal-card, body.night .v2-insp-btn { background: rgba(255,255,255,0.08); color: #ece5d6; border-color: rgba(236, 229, 214, 0.2); }
+  body.night .v2-insp-stock { background: rgba(255,255,255,0.07); color: #dfd6c4; }
+
   #error { position: absolute; inset: 0; z-index: 30; display: grid; place-items: center; background: #d8d4cd; }
   #error[hidden] { display: none; }
   #error .card { max-width: 520px; padding: 24px 28px; background: #f6f3ee; border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,0.15); color: #2a2622; }
@@ -256,6 +294,7 @@
 <canvas id="overlay"></canvas>
 <div id="polis-hud"></div>
 <div id="polis-objective" hidden></div>
+<div id="polis-v2-ui"></div>
 <div id="polis-ticker" hidden></div>
 <div id="hint" hidden></div>
 <div id="talk" hidden>

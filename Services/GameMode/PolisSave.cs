@@ -32,8 +32,11 @@ public sealed record PolisSaveDocument
     public PolisWeather Weather { get; init; } = PolisWeather.Clear;
     public int LastPolicyDay { get; init; } = 0;
 
-    // 城邦治理与经济状态
+    // 城邦治理与经济状态（V2 空间世界 + 严格物理仓储 + 政治点数）
     public PolisResources Resources { get; init; } = PolisResources.Starter;
+    public int PoliticalPower { get; init; } = 24;
+    public string CameraMode { get; init; } = "strategy";
+    public PolisWorldMapV2 Map { get; init; } = PolisStarterWorld.CreateFloodedStarter("default", 104729);
     public IReadOnlyList<PolisPlotState> Plots { get; init; } = Array.Empty<PolisPlotState>();
     public IReadOnlyList<string> ActiveDecrees { get; init; } = Array.Empty<string>();
     public IReadOnlyDictionary<PolisFaction, int> Factions { get; init; } = DefaultFactions();
@@ -67,18 +70,24 @@ public sealed record PolisSaveDocument
     {
         var cleanName = string.IsNullOrWhiteSpace(cityName) ? "艾吉翁" : cityName.Trim();
         if (cleanName.Length > 24) cleanName = cleanName[..24];
+        var actualSeed = seed == 0 ? 104729 : seed;
+        var map = PolisStarterWorld.CreateFloodedStarter(slotId, actualSeed);
+        var starterResources = PolisMapMutations.ComputeResourcesFromMap(map, morale: 58, renown: 10, defense: 18);
         return new PolisSaveDocument
         {
             SlotId = slotId,
             CityName = cleanName,
-            Seed = seed == 0 ? 104729 : seed,
+            Seed = actualSeed,
             CreatedAt = now,
             LastPlayedAt = now,
             Day = 1,
             HourOfDay = 8.2,
             Season = PolisSeason.Spring,
             Weather = PolisWeather.Clear,
-            Resources = PolisResources.Starter,
+            Resources = starterResources,
+            PoliticalPower = 24,
+            CameraMode = "strategy",
+            Map = map,
             Plots = PolisBuildings.CreateStarterPlots(),
             ActiveDecrees = Array.Empty<string>(),
             Factions = DefaultFactions(),
@@ -93,7 +102,7 @@ public sealed record PolisSaveDocument
                 {
                     new PolisChronicleEntry(1, PolisSeason.Spring, "洪灾余生", $"洪水退去后的「{cleanName}」一片狼藉，唯有残存的幸存者守望着这座滨海古城，等待执政官率众重建。")
                 }),
-            Player = new PolisPlayerProgress(0, 12.0, 1.0)
+            Player = new PolisPlayerProgress(0, 14.0, 0.65)
         };
     }
 }
@@ -143,10 +152,12 @@ public static class PolisSaveFormat
         try
         {
             var doc = JsonSerializer.Deserialize<PolisSaveDocument>(json, JsonOptions);
-            if (doc == null || string.IsNullOrWhiteSpace(doc.SlotId) || doc.SchemaVersion != PolisSaveDocument.CurrentSchemaVersion)
+            if (doc == null || string.IsNullOrWhiteSpace(doc.SlotId) || doc.SchemaVersion != PolisSaveDocument.CurrentSchemaVersion || doc.Map == null)
                 return null;
             return doc with
             {
+                PoliticalPower = Math.Clamp(doc.PoliticalPower, 0, 500),
+                CameraMode = string.Equals(doc.CameraMode, "avatar", StringComparison.OrdinalIgnoreCase) ? "avatar" : "strategy",
                 Plots = doc.Plots is { Count: > 0 } ? doc.Plots : PolisBuildings.CreateStarterPlots(),
                 Resources = (doc.Resources ?? PolisResources.Starter).Clamp(),
                 Factions = doc.Factions is { Count: > 0 } ? doc.Factions : PolisSaveDocument.DefaultFactions(),

@@ -38,7 +38,15 @@ public enum PolisIntentType
     ResolveConflict,
     RallyDefense,
     EnterEndless,
-    RequestChronicle
+    RequestChronicle,
+    PlaceBuilding,
+    DemolishBuilding,
+    UpgradeBuilding,
+    RepairBuilding,
+    PaintRoads,
+    RemoveRoads,
+    DrainFlood,
+    SetCameraMode
 }
 
 public sealed record PolisSettingsUpdatePayload(
@@ -62,6 +70,11 @@ public sealed record PolisIntent(PolisIntentType Type)
     public string? SecondaryId { get; init; }
     public PolisResidentKind? Resident { get; init; }
     public PolisBuildingKind? BuildingKind { get; init; }
+    public PolisBuildingType? BuildingTypeV2 { get; init; }
+    public int? RotationDeg { get; init; }
+    public PolisRoadKind? RoadKind { get; init; }
+    public IReadOnlyList<(int GX, int GZ)>? RoadTiles { get; init; }
+    public string? CameraMode { get; init; }
     public bool Overheard { get; init; }
     public bool ThroughDoor { get; init; }
     public IReadOnlyList<string>? Speakers { get; init; }
@@ -74,7 +87,9 @@ public sealed record PolisIntentContext(
     IReadOnlySet<string> KnownResidentIds,
     IReadOnlySet<string> KnownPlotIds,
     IReadOnlySet<string> KnownEventIds,
-    IReadOnlySet<string> KnownConflictIds);
+    IReadOnlySet<string> KnownConflictIds,
+    IReadOnlySet<string>? KnownBuildingIds = null,
+    IReadOnlySet<string>? KnownPuddleIds = null);
 
 public sealed record PolisIntentResult(PolisIntent? Intent, string? Rejection)
 {
@@ -95,7 +110,9 @@ public static class PolisIntents
         "chat", "athena-chat", "ambient-chat", "chorus", "knock", "call-out", "meet-resident",
         "clear-ruin", "build-plot", "upgrade-plot", "repair-plot",
         "enact-decree", "trade-ship", "interact-prop", "resolve-event",
-        "resolve-conflict", "rally-defense", "enter-endless", "request-chronicle"
+        "resolve-conflict", "rally-defense", "enter-endless", "request-chronicle",
+        "place-building", "demolish-building", "upgrade-building", "repair-building",
+        "paint-roads", "remove-roads", "drain-flood", "set-camera-mode"
     };
 
     public static PolisIntentResult Validate(string rawJson, PolisIntentContext ctx)
@@ -179,6 +196,17 @@ public static class PolisIntents
                     && Str(root, "action") is "mediate" or "arrest" or "defend"
                     ? Ok(new PolisIntent(PolisIntentType.ResolveConflict) { TargetId = cid, SecondaryId = Str(root, "action") })
                     : PolisIntentResult.Reject("unknown conflict or action"),
+
+                "place-building" => ValidatePlaceBuilding(root),
+                "demolish-building" => ValidateBuildingTarget(root, ctx, PolisIntentType.DemolishBuilding),
+                "upgrade-building" => ValidateBuildingTarget(root, ctx, PolisIntentType.UpgradeBuilding),
+                "repair-building" => ValidateBuildingTarget(root, ctx, PolisIntentType.RepairBuilding),
+                "paint-roads" => ValidatePaintRoads(root),
+                "remove-roads" => ValidateRemoveRoads(root),
+                "drain-flood" => ValidateDrainFlood(root, ctx),
+                "set-camera-mode" => Str(root, "mode") is "strategy" or "avatar"
+                    ? Ok(new PolisIntent(PolisIntentType.SetCameraMode) { CameraMode = Str(root, "mode") })
+                    : PolisIntentResult.Reject("invalid camera mode"),
 
                 _ => PolisIntentResult.Reject($"unknown intent '{type}'")
             };
@@ -289,6 +317,82 @@ public static class PolisIntents
         if (!PolisBuildings.TryParseKind(Str(root, "kind"), out var kind))
             return PolisIntentResult.Reject("unknown building kind");
         return Ok(new PolisIntent(PolisIntentType.BuildPlot) { TargetId = pid, BuildingKind = kind });
+    }
+
+    private static PolisIntentResult ValidatePlaceBuilding(JsonElement root)
+    {
+        if (!PolisBuildingCatalog.TryParseSlug(Str(root, "buildingType"), out var bType))
+            return PolisIntentResult.Reject("unknown buildingType");
+        var x = Num(root, "x");
+        var z = Num(root, "z");
+        if (!x.HasValue || !z.HasValue || Math.Abs(x.Value) > 200 || Math.Abs(z.Value) > 200)
+            return PolisIntentResult.Reject("invalid building coordinates");
+        var rotRaw = Num(root, "rotationDeg") ?? 0;
+        var rot = ((((int)Math.Round(rotRaw / 90.0) * 90) % 360) + 360) % 360;
+        return Ok(new PolisIntent(PolisIntentType.PlaceBuilding)
+        {
+            BuildingTypeV2 = bType,
+            X = x.Value,
+            Z = z.Value,
+            RotationDeg = rot
+        });
+    }
+
+    private static PolisIntentResult ValidateBuildingTarget(JsonElement root, PolisIntentContext ctx, PolisIntentType type)
+    {
+        var bid = Str(root, "buildingId");
+        if (string.IsNullOrEmpty(bid) || bid.Length > 80)
+            return PolisIntentResult.Reject("invalid buildingId");
+        if (ctx.KnownBuildingIds != null && !ctx.KnownBuildingIds.Contains(bid))
+            return PolisIntentResult.Reject("unknown buildingId");
+        return Ok(new PolisIntent(type) { TargetId = bid });
+    }
+
+    private static PolisIntentResult ValidatePaintRoads(JsonElement root)
+    {
+        var kindStr = Str(root, "kind");
+        PolisRoadKind kind = kindStr switch
+        {
+            "dirt" => PolisRoadKind.Dirt,
+            "stone" => PolisRoadKind.Stone,
+            _ => (PolisRoadKind)(-1)
+        };
+        if ((int)kind < 0) return PolisIntentResult.Reject("invalid road kind");
+        var tiles = ReadTileList(root);
+        if (tiles == null || tiles.Count == 0) return PolisIntentResult.Reject("invalid road tiles");
+        return Ok(new PolisIntent(PolisIntentType.PaintRoads) { RoadKind = kind, RoadTiles = tiles });
+    }
+
+    private static PolisIntentResult ValidateRemoveRoads(JsonElement root)
+    {
+        var tiles = ReadTileList(root);
+        if (tiles == null || tiles.Count == 0) return PolisIntentResult.Reject("invalid road tiles");
+        return Ok(new PolisIntent(PolisIntentType.RemoveRoads) { RoadTiles = tiles });
+    }
+
+    private static PolisIntentResult ValidateDrainFlood(JsonElement root, PolisIntentContext ctx)
+    {
+        var pid = Str(root, "puddleId");
+        if (string.IsNullOrEmpty(pid) || pid.Length > 80)
+            return PolisIntentResult.Reject("invalid puddleId");
+        if (ctx.KnownPuddleIds != null && !ctx.KnownPuddleIds.Contains(pid))
+            return PolisIntentResult.Reject("unknown puddleId");
+        return Ok(new PolisIntent(PolisIntentType.DrainFlood) { TargetId = pid });
+    }
+
+    private static List<(int GX, int GZ)>? ReadTileList(JsonElement root)
+    {
+        if (!root.TryGetProperty("tiles", out var arr) || arr.ValueKind != JsonValueKind.Array) return null;
+        var list = new List<(int, int)>();
+        foreach (var el in arr.EnumerateArray())
+        {
+            if (list.Count >= 120) return null;
+            if (el.ValueKind != JsonValueKind.Array || el.GetArrayLength() != 2) return null;
+            if (!el[0].TryGetInt32(out var gx) || !el[1].TryGetInt32(out var gz)) return null;
+            if (Math.Abs(gx) > 80 || Math.Abs(gz) > 80) return null;
+            list.Add((gx, gz));
+        }
+        return list;
     }
 
     private static bool IsValidSpeaker(string? id, PolisIntentContext ctx, bool allowAthena)

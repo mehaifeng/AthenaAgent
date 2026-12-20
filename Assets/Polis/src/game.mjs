@@ -25,6 +25,8 @@ import { windAt } from './art/springs.mjs';
 import { countrySpot } from './art/countryside.mjs';
 import { ONE_SHOT_MS, oneShotDone, KNOCK_MS } from './art/poses.mjs';
 import { buildWorld, PUBLIC_NAMES } from './world.mjs';
+import { buildWorldV2 } from './world/world-v2.mjs';
+import { createPlacementController } from './sim/picking-placement.mjs';
 import { framePolicy } from './frame-policy.mjs';
 import { createWeatherSystem } from './weather.mjs';
 import { createCombatDirector, resolveStreetConflictRoles } from './combat.mjs';
@@ -215,6 +217,9 @@ export function createGame({
   onOpenCivic = null,
   onOpenConflict = null,
   onFeedEntry = null,
+  onSelectEntity = null,
+  onToolChange = null,
+  onCameraModeChange = null,
   renderer = null,
   materials = null,
   overlay: overlayOverride = null,
@@ -284,7 +289,7 @@ export function createGame({
     return _projTmp.x >= -1.14 && _projTmp.x <= 1.14 && _projTmp.y >= -1.14 && _projTmp.y <= 1.14 && _projTmp.z <= 1;
   }
 
-  // —— 玩家与相机控制（固定跟随角色视角：可旋转与缩放镜头，彻底移除自由平移和视角切换） ——
+  // —— 玩家与相机控制（V2 默认自由战略镜头：WASD/右键平移、滚轮缩放全景、左键 3D 拾取/建造；Tab 一键切换执政官漫步） ——
   const playerPos = new THREE.Vector3(0, 0, 12);
   let playerYaw = Math.PI;
   let playerMoving = false;
@@ -293,18 +298,67 @@ export function createGame({
   let playerDirty = false;
   let playerWalkDist = 0;
   let athenaWalkDist = 0;
+  let cameraMode = 'strategy'; // 'strategy' | 'avatar'
   const follow = 'player';
 
   const keys = new Set();
   const controls = new OrbitControls(R.camera, R.renderer.domElement);
   controls.enableDamping = true;
   controls.dampingFactor = 0.1;
-  controls.enablePan = false;
-  controls.minZoom = 0.45;
+  controls.enablePan = true;
+  controls.minZoom = 0.18;
   controls.maxZoom = 2.6;
   controls.maxPolarAngle = Math.PI / 2 - 0.14;
-  controls.minPolarAngle = 0.28;
+  controls.minPolarAngle = 0.22;
   controls.target.set(0, 0, 0);
+
+  let selectedEntity = null;
+  const placement = createPlacementController(R.scene, R.camera, R.renderer.domElement, {
+    send,
+    onSelectEntity: (hit) => {
+      selectedEntity = hit;
+      onSelectEntity?.(hit);
+    },
+    onToolChange: (state) => {
+      controls.enableRotate = state.tool === 'select';
+      onToolChange?.(state);
+    },
+  });
+
+  function setCameraMode(nextMode, emitIntent = false) {
+    const mode = nextMode === 'avatar' ? 'avatar' : 'strategy';
+    cameraMode = mode;
+    controls.enablePan = mode === 'strategy';
+    if (world?.isV2 && world.player) {
+      world.player.visible = mode === 'avatar';
+      if (mode === 'avatar') {
+        const tx = Math.max(-110, Math.min(110, controls.target.x));
+        const tz = Math.max(-100, Math.min(48, controls.target.z));
+        playerPos.set(tx, world.groundAt(tx, tz) + 0.012, tz);
+        world.player.position.copy(playerPos);
+      }
+    }
+    if (emitIntent) send('set-camera-mode', { mode });
+    onCameraModeChange?.(mode);
+  }
+
+  function toggleCameraMode() {
+    setCameraMode(cameraMode === 'strategy' ? 'avatar' : 'strategy', true);
+  }
+
+  function focusPoint(x, z, zoom = null) {
+    const dx = x - controls.target.x;
+    const dz = z - controls.target.z;
+    controls.target.set(x, world?.groundAt?.(x, z) ?? 0, z);
+    R.camera.position.x += dx;
+    R.camera.position.z += dz;
+    if (zoom != null && Number.isFinite(zoom)) {
+      R.camera.zoom = Math.max(controls.minZoom, Math.min(controls.maxZoom, zoom));
+      R.camera.updateProjectionMatrix();
+    }
+    controls.update();
+    lastInputAt = performance.now();
+  }
 
   function placeCamera(target, azimuthDeg = CAMERA.azimuth, elevationDeg = CAMERA.elevation) {
     const az = THREE.MathUtils.degToRad(azimuthDeg);
@@ -339,7 +393,17 @@ export function createGame({
       keys.add(e.code);
       return;
     }
-    if (e.code === INTERACT_KEY && !e.repeat) {
+    if (e.code === 'Tab' && !e.repeat) {
+      e.preventDefault();
+      toggleCameraMode();
+      return;
+    }
+    if (e.code === 'KeyR' && !e.repeat && placement.tool === 'build') {
+      e.preventDefault();
+      placement.rotate();
+      return;
+    }
+    if (e.code === INTERACT_KEY && !e.repeat && cameraMode === 'avatar') {
       e.preventDefault();
       interactNearest();
     }
@@ -347,12 +411,34 @@ export function createGame({
   window.addEventListener('keyup', (e) => keys.delete(e.code));
   window.addEventListener('blur', releaseKeys);
 
+  let pointerDownAt = null;
   R.renderer.domElement.addEventListener('pointerdown', (e) => {
     lastInputAt = performance.now();
     const hitId = overlay.hit(e.clientX, e.clientY);
-    if (!hitId) return;
-    e.stopPropagation();
-    handleOverlayClick(hitId);
+    if (hitId) {
+      e.stopPropagation();
+      handleOverlayClick(hitId);
+      return;
+    }
+    pointerDownAt = { x: e.clientX, y: e.clientY, button: e.button };
+    if (world?.isV2 && placement.handlePointerDown(e, world.terrain?.terrainMesh)) {
+      e.stopPropagation();
+    }
+  });
+  R.renderer.domElement.addEventListener('pointermove', (e) => {
+    if (world?.isV2) placement.handlePointerMove(e, world.terrain?.terrainMesh);
+  });
+  R.renderer.domElement.addEventListener('pointerup', (e) => {
+    lastInputAt = performance.now();
+    if (!world?.isV2) { pointerDownAt = null; return; }
+    const moved = pointerDownAt ? Math.hypot(e.clientX - pointerDownAt.x, e.clientY - pointerDownAt.y) : 999;
+    pointerDownAt = null;
+    if (placement.isPaintingRoad || moved <= VIEW.dragPx) {
+      placement.handlePointerUp(e, world.terrain?.terrainMesh, world.pickRoots?.() ?? []);
+    }
+  });
+  R.renderer.domElement.addEventListener('contextmenu', (e) => {
+    if (placement.tool !== 'select') e.preventDefault();
   });
   R.renderer.domElement.addEventListener('wheel', () => { lastInputAt = performance.now(); }, { passive: true });
 
@@ -451,26 +537,65 @@ export function createGame({
       combat.dispose();
       combat = createCombatDirector(R.scene, assets, M, { onFeedEntry, onAutoArrest: autoArrest });
 
-      layout = createLayout(doc);
-      world = buildWorld(R.scene, doc, layout, M, { names: publicNames, assets });
-      M.water?.userData?.water?.update({ shores: world.waterShores, circles: world.waterCircles });
-      const marketPlot = layout.plots.get('market');
-      marketGeo = marketPlot ? marketGeometry(marketPlot.cx, marketPlot.cz, marketPlot.yaw ?? 0) : null;
-      athenaBrain = createAthena({ travelMs: layout.travelMs, home: 'agora:0', startAt: performance.now(), seed: doc.seed ?? 7 });
+      if (doc.mapV2) {
+        layout = null;
+        world = buildWorldV2(R.scene, doc.mapV2, M, { assets });
+        M.water?.userData?.water?.update({ shores: world.waterShores, circles: world.waterCircles });
+        marketGeo = null;
+        athenaBrain = null;
 
-      // 玩家初始位置：存档记录位置或港口栈桥入口
-      const px = Number.isFinite(doc.player?.x) ? doc.player.x : 0;
-      const pz = Number.isFinite(doc.player?.z) ? doc.player.z : layout.quayZ - 2.0;
-      playerPos.set(px, world.groundAt(px, pz) + 0.012, pz);
-      world.player.position.copy(playerPos);
-      if (Number.isFinite(doc.player?.zoom)) {
-        R.camera.zoom = Math.max(0.45, Math.min(2.6, doc.player.zoom));
+        const px = Number.isFinite(doc.player?.x) ? doc.player.x : 0;
+        const pz = Number.isFinite(doc.player?.z) ? doc.player.z : 6;
+        playerPos.set(px, world.groundAt(px, pz) + 0.012, pz);
+        world.player.position.copy(playerPos);
+        const startZoom = Number.isFinite(doc.player?.zoom) ? doc.player.zoom : 0.42;
+        R.camera.zoom = Math.max(controls.minZoom, Math.min(controls.maxZoom, startZoom));
         R.camera.updateProjectionMatrix();
-      }
-      controls.target.set(playerPos.x, 0, playerPos.z);
-      placeCamera(controls.target);
+        controls.target.set(px, 0, pz);
+        placeCamera(controls.target, 38, 38);
+        setCameraMode(doc.cameraMode ?? 'strategy', false);
+        placement.setMapState(doc.mapV2, doc.politicalPower ?? 0);
+        if (Array.isArray(doc.mapV2.livingCitizens) && doc.mapV2.livingCitizens.length > 0 && citizensData.street.length === 0) {
+          world.setCitizens(doc.mapV2.livingCitizens.map((c) => ({
+            id: c.id,
+            seed: c.seed,
+            female: c.female,
+            name: c.name,
+            home: `b:${c.homeId}`,
+            age: c.age,
+            trade: c.role,
+            faction: c.faction,
+            mood: c.mood,
+            goal: c.goal,
+          })));
+        }
+        status.city = { key: slotKey, v2: true, buildings: doc.mapV2.buildings?.length ?? 0, roads: doc.mapV2.roads?.length ?? 0 };
+      } else {
+        layout = createLayout(doc);
+        world = buildWorld(R.scene, doc, layout, M, { names: publicNames, assets });
+        M.water?.userData?.water?.update({ shores: world.waterShores, circles: world.waterCircles });
+        const marketPlot = layout.plots.get('market');
+        marketGeo = marketPlot ? marketGeometry(marketPlot.cx, marketPlot.cz, marketPlot.yaw ?? 0) : null;
+        athenaBrain = createAthena({ travelMs: layout.travelMs, home: 'agora:0', startAt: performance.now(), seed: doc.seed ?? 7 });
 
-      status.city = { key: slotKey, plots: doc.plots?.length ?? 0 };
+        const px = Number.isFinite(doc.player?.x) ? doc.player.x : 0;
+        const pz = Number.isFinite(doc.player?.z) ? doc.player.z : layout.quayZ - 2.0;
+        playerPos.set(px, world.groundAt(px, pz) + 0.012, pz);
+        world.player.position.copy(playerPos);
+        if (Number.isFinite(doc.player?.zoom)) {
+          R.camera.zoom = Math.max(0.45, Math.min(2.6, doc.player.zoom));
+          R.camera.updateProjectionMatrix();
+        }
+        controls.target.set(playerPos.x, 0, playerPos.z);
+        placeCamera(controls.target);
+        setCameraMode('avatar', false);
+        status.city = { key: slotKey, plots: doc.plots?.length ?? 0 };
+      }
+    } else if (world?.isV2 && doc.mapV2) {
+      world.syncMapV2(doc.mapV2);
+      placement.setMapState(doc.mapV2, doc.politicalPower ?? 0);
+      if (doc.cameraMode) setCameraMode(doc.cameraMode, false);
+      status.city = { key: slotKey, v2: true, buildings: doc.mapV2.buildings?.length ?? 0, roads: doc.mapV2.roads?.length ?? 0 };
     } else {
       world.syncPlots(doc.plots ?? []);
     }
@@ -866,13 +991,17 @@ export function createGame({
   function frame(t, dtMs, wall, opts = {}) {
     lastWall = wall;
     const dt = Math.min(0.1, Math.max(0.001, dtMs / 1000));
-    if (!world || !layout) {
+    if (!world || (!world.isV2 && !layout)) {
       R.render();
       return;
     }
 
     // 渐进实例化街上市民骨架（每帧最多 2 人，避免进城卡顿）
     for (let k = 0; k < 2; k++) if (!world.buildNextCitizen()) break;
+
+    if (world.isV2) {
+      world.tick?.(wall);
+    }
 
     // 1. 推进独立昼夜、四季与天气（完全脱离 OS 主题）
     const weatherInfo = weatherSys.apply({
@@ -925,32 +1054,50 @@ export function createGame({
       }
     }
 
-    // 2. 玩家与镜头步进（无开场播片，直接实时运行）
-    stepPlayer(dt, wall);
-    const k = 1 - Math.exp(-dt * 8);
-    const dx = (playerPos.x - controls.target.x) * k;
-    const dz = (playerPos.z - controls.target.z) * k;
-    controls.target.x += dx;
-    controls.target.z += dz;
-    R.camera.position.x += dx;
-    R.camera.position.z += dz;
-    controls.update();
+    // 2. 镜头与玩家步进：V2 默认自由战略镜头（WASD 平移），Tab 可切换执政官漫步
+    if (world.isV2 && cameraMode === 'strategy') {
+      stepStrategyCamera(dt, wall);
+      controls.update();
+    } else {
+      stepPlayer(dt, wall);
+      const k = 1 - Math.exp(-dt * 8);
+      const dx = (playerPos.x - controls.target.x) * k;
+      const dz = (playerPos.z - controls.target.z) * k;
+      controls.target.x += dx;
+      controls.target.z += dz;
+      R.camera.position.x += dx;
+      R.camera.position.z += dz;
+      controls.update();
+    }
 
-    // 3. 统一全城人物 A/B/C 分档与完整因果链战斗/街头冲突/押送入狱步进
-    const combatState = combat.step({
-      wall,
-      dtMs,
-      conflicts: worldDoc?.conflicts ?? [],
-      world,
-      streetCitizens: world.citizens,
-      getTier: (id, x, z) => citizenTiers.get(id) ?? (inView(x, z) ? 'B' : 'C'),
-    });
+    // 3. 统一全城人物与战斗步进
+    let combatState = { streetOverrides: new Map(), speechOut: [] };
+    if (world.isV2) {
+      world.stepV2Citizens?.(wall, dt);
+      // 雅典娜在破败/修复广场边从容巡行
+      const aAngle = wall * 0.00022;
+      const ax = Math.cos(aAngle) * 5.2;
+      const az = Math.sin(aAngle) * 4.4;
+      world.athena.position.set(ax, world.groundAt(ax, az) + 0.012, az);
+      world.athena.rotation.y = Math.atan2(-Math.sin(aAngle) * 5.2, Math.cos(aAngle) * 4.4);
+      world.athenaFigure.pose('walk', wall, { clock: wall, stride: ATHENA_STRIDE, distance: wall * 0.0012, speed: 1.2, cloth: true });
+    } else {
+      combatState = combat.step({
+        wall,
+        dtMs,
+        conflicts: worldDoc?.conflicts ?? [],
+        world,
+        streetCitizens: world.citizens,
+        getTier: (id, x, z) => citizenTiers.get(id) ?? (inView(x, z) ? 'B' : 'C'),
+      });
+      const streetOverrides = combatState.streetOverrides ?? new Map();
+      stepAthena(wall, dt);
+      const pastureInView = world.pasture ? inView(world.pasture.x, world.pasture.z, 0.8) : false;
+      world.stepSheep(wall, pastureInView);
+      stepCitizensAndTiers(wall, dt, weatherInfo, streetOverrides);
+      stepResidents(wall);
+    }
     const streetOverrides = combatState.streetOverrides ?? new Map();
-    stepAthena(wall, dt);
-    const pastureInView = world.pasture ? inView(world.pasture.x, world.pasture.z, 0.8) : false;
-    world.stepSheep(wall, pastureInView);
-    stepCitizensAndTiers(wall, dt, weatherInfo, streetOverrides);
-    stepResidents(wall);
     // 驱动北/西/东三座城门自动感应开关动画（有海盗袭城时自动关闭守城，和平期人物靠近平滑敞开）
     if (world.stepCityGates) {
       const gateActors = [playerPos, world.athena.position];
@@ -975,29 +1122,56 @@ export function createGame({
     R.placeSun(controls.target);
     R.syncMatrices();
 
-    nearestTarget = findNearestInteractable();
+    nearestTarget = (!world.isV2 || cameraMode === 'avatar') ? findNearestInteractable() : null;
     const labels = [];
     const bubbles = [];
 
-    for (const lbl of world.labels) {
-      if (lbl.hidden) continue;
-      if (lbl.kind === 'citizen') {
-        const cit = world.citizens.get(lbl.key.slice('citizen:'.length));
-        if (!cit?.figure?.root?.visible) continue;
-        if (Math.hypot(cit.figure.root.position.x - playerPos.x, cit.figure.root.position.z - playerPos.z) > TOWN.labelRadius) continue;
-      } else if (lbl.kind === 'resident') {
-        const rk = lbl.key.slice('resident:'.length);
-        const isNearTarget = nearestTarget?.kind === 'resident' && nearestTarget.id === rk;
-        const dist = Math.hypot(lbl.anchor.x - playerPos.x, lbl.anchor.z - playerPos.z);
-        if (!isNearTarget && dist > 16) continue;
-      } else if (lbl.kind === 'building' && lbl.text === '待建空地') {
-        const distCam = Math.hypot(lbl.anchor.x - controls.target.x, lbl.anchor.z - controls.target.z);
-        const distPlayer = Math.hypot(lbl.anchor.x - playerPos.x, lbl.anchor.z - playerPos.z);
-        if (Math.min(distCam, distPlayer) > 26) continue;
+    const focusRef = (world.isV2 && cameraMode === 'strategy') ? controls.target : playerPos;
+    if (world.isV2) {
+      // V2 需求 4：建筑名称仅在靠近镜头焦点或被选中时显示（最多同时显示 4 个，零杂乱重叠）
+      const nearBuildings = [];
+      const selectedBldId = selectedEntity?.kind === 'building' ? selectedEntity.data?.building?.id : null;
+      for (const lbl of world.labels) {
+        if (lbl.hidden) continue;
+        const dist = Math.hypot(lbl.anchor.x - focusRef.x, lbl.anchor.z - focusRef.z);
+        const isSel = selectedBldId && lbl.key === selectedBldId;
+        if (!isSel && dist > 24) continue;
+        nearBuildings.push({ lbl, dist: isSel ? -1 : dist });
       }
-      const p = R.projectCss(lbl.anchor);
-      if (p.z > 1) continue;
-      labels.push({ text: lbl.text, x: p.x, y: p.y, kind: lbl.kind, unmet: !!lbl.unmet });
+      nearBuildings.sort((a, b) => a.dist - b.dist);
+      for (const item of nearBuildings.slice(0, 4)) {
+        const p = R.projectCss(item.lbl.anchor);
+        if (p.z <= 1) labels.push({ text: item.lbl.text, x: p.x, y: p.y, kind: item.lbl.kind });
+      }
+      // 人物名称严格 ≤ 4 字，近景显示
+      for (const cit of world.citizens.values()) {
+        if (!cit.figure?.root?.visible) continue;
+        const cpos = cit.figure.root.position;
+        if (Math.hypot(cpos.x - focusRef.x, cpos.z - focusRef.z) > 22) continue;
+        const p = R.projectCss(cit.label.anchor);
+        if (p.z <= 1) labels.push({ text: String(cit.label.text ?? '').slice(0, 4), x: p.x, y: p.y, kind: 'citizen' });
+      }
+    } else {
+      for (const lbl of world.labels) {
+        if (lbl.hidden) continue;
+        if (lbl.kind === 'citizen') {
+          const cit = world.citizens.get(lbl.key.slice('citizen:'.length));
+          if (!cit?.figure?.root?.visible) continue;
+          if (Math.hypot(cit.figure.root.position.x - playerPos.x, cit.figure.root.position.z - playerPos.z) > TOWN.labelRadius) continue;
+        } else if (lbl.kind === 'resident') {
+          const rk = lbl.key.slice('resident:'.length);
+          const isNearTarget = nearestTarget?.kind === 'resident' && nearestTarget.id === rk;
+          const dist = Math.hypot(lbl.anchor.x - playerPos.x, lbl.anchor.z - playerPos.z);
+          if (!isNearTarget && dist > 16) continue;
+        } else if (lbl.kind === 'building' && lbl.text === '待建空地') {
+          const distCam = Math.hypot(lbl.anchor.x - controls.target.x, lbl.anchor.z - controls.target.z);
+          const distPlayer = Math.hypot(lbl.anchor.x - playerPos.x, lbl.anchor.z - playerPos.z);
+          if (Math.min(distCam, distPlayer) > 26) continue;
+        }
+        const p = R.projectCss(lbl.anchor);
+        if (p.z > 1) continue;
+        labels.push({ text: lbl.text, x: p.x, y: p.y, kind: lbl.kind, unmet: !!lbl.unmet });
+      }
     }
 
     if (nearestTarget && !openPanel && !modalOpen()) {
@@ -1071,6 +1245,38 @@ export function createGame({
     });
   }
 
+  function stepStrategyCamera(dt, wall) {
+    const az = Math.atan2(R.camera.position.x - controls.target.x, R.camera.position.z - controls.target.z);
+    const dirs = new Set();
+    for (const code of keys) {
+      const d = MOVE_KEYS[code];
+      if (d) dirs.add(d);
+    }
+    const dir = moveDirection(dirs, az);
+    const fast = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 1.8 : 1.0;
+    if (dir !== null) {
+      const panSpeed = (28 / Math.max(0.22, R.camera.zoom)) * fast;
+      const nx = Math.max(-112, Math.min(112, controls.target.x + dir.x * panSpeed * dt));
+      const nz = Math.max(-104, Math.min(106, controls.target.z + dir.z * panSpeed * dt));
+      const dx = nx - controls.target.x;
+      const dz = nz - controls.target.z;
+      controls.target.x = nx;
+      controls.target.z = nz;
+      R.camera.position.x += dx;
+      R.camera.position.z += dz;
+      playerMoving = true;
+      playerMovedAt = wall;
+      playerDirty = true;
+    } else {
+      playerMoving = false;
+      if (playerDirty && wall - playerMovedAt > SAVE_PLAYER_MS && wall - playerSavedAt > SAVE_PLAYER_MS) {
+        playerDirty = false;
+        playerSavedAt = wall;
+        send('save-player', { x: Number(controls.target.x.toFixed(2)), z: Number(controls.target.z.toFixed(2)), zoom: Number(R.camera.zoom.toFixed(2)) });
+      }
+    }
+  }
+
   function stepPlayer(dt, wall) {
     const az = Math.atan2(R.camera.position.x - controls.target.x, R.camera.position.z - controls.target.z);
     const dirs = new Set();
@@ -1083,9 +1289,12 @@ export function createGame({
     const prevX = playerPos.x;
     const prevZ = playerPos.z;
     let moved = 0;
+    const walkableFn = world.isV2
+      ? (p) => !world.grid.isBlocked(p.x, p.z)
+      : layout.walkable;
     if (dir !== null) {
       const speed = PLAYER_SPEED * (running ? RUN_FACTOR : 1);
-      const next = slide(playerPos, { x: dir.x * speed * dt, z: dir.z * speed * dt }, layout.walkable);
+      const next = slide(playerPos, { x: dir.x * speed * dt, z: dir.z * speed * dt }, walkableFn);
       moved = Math.hypot(next.x - prevX, next.z - prevZ);
       playerPos.x = next.x;
       playerPos.z = next.z;
@@ -1400,6 +1609,15 @@ export function createGame({
   }
 
   function dismiss() {
+    if (placement.tool !== 'select') {
+      placement.setTool('select');
+      return true;
+    }
+    if (selectedEntity) {
+      selectedEntity = null;
+      onSelectEntity?.(null);
+      return true;
+    }
     if (openPanel) {
       openPanel = null;
       syncUiBlocked();
@@ -1424,7 +1642,11 @@ export function createGame({
   return {
     R,
     overlay,
+    placement,
     placeCamera,
+    focusPoint,
+    setCameraMode,
+    toggleCameraMode,
     resize() { R.resize(); overlay.resize(); },
     frame,
     loadWorld,
@@ -1474,6 +1696,7 @@ export function createGame({
     get world() { return world; },
     get worldDoc() { return worldDoc; },
     get follow() { return follow; },
+    get cameraMode() { return cameraMode; },
     get camera() { return R.camera; },
     get controls() { return controls; },
     get relations() { return relations; },

@@ -326,8 +326,8 @@ internal static class StandalonePolisTests
         var now = DateTimeOffset.UtcNow;
         var doc = PolisSaveDocument.CreateNew("cit-slot", "科林斯", seed: 1024, now: now);
         var citizens = PolisCitizens.Derive(doc);
-        AssertTrue(citizens.Count >= 6, $"初始建筑应衍生市民（实际 {citizens.Count} 位）");
-        AssertTrue(citizens.All(c => c.Home.StartsWith("b:p_", StringComparison.Ordinal)), "市民住址绑定独立地块，不含任何文件夹路径");
+        AssertEqual(6, citizens.Count, $"洪灾开局 2 间完好住宅应衍生 6 位幸存居民（实际 {citizens.Count} 位）");
+        AssertTrue(citizens.All(c => c.Home.StartsWith("b:bld_", StringComparison.Ordinal)), "市民住址严格绑定 V2 物理住宅 ID，不含任何文件夹路径");
         var uniqueKeys = citizens.Select(c => (c.Female, c.NameIndex, c.NameRound)).Distinct().Count();
         AssertEqual(citizens.Count, uniqueKeys, "全城希腊人名索引唯一");
         var maleNames = Athena.UI.ViewModels.GameMode.PolisLocale.Citizen.First(c => c.JsKey == "namesMale").Fallback;
@@ -358,13 +358,15 @@ internal static class StandalonePolisTests
 
     public static Task TestPolisIntentsClosedSetAsync()
     {
-        AssertEqual(29, PolisIntents.TypeNames.Count, "纯游戏意图封闭集合共 29 条（已彻底清除辩论与开场播片意图）");
+        AssertEqual(37, PolisIntents.TypeNames.Count, "纯游戏意图封闭集合共 37 条（含 V2 自由建造/道路/排水/镜头意图，已彻底清除辩论与开场播片意图）");
         var ctx = new PolisIntentContext(
             KnownCitizenIds: new HashSet<string>(StringComparer.Ordinal) { "n:a1", "n:b2" },
             KnownResidentIds: new HashSet<string>(StringComparer.Ordinal) { "herald", "smith" },
             KnownPlotIds: new HashSet<string>(StringComparer.Ordinal) { "p_0_-1", "p_2_1" },
             KnownEventIds: new HashSet<string>(StringComparer.Ordinal) { "ev-1" },
-            KnownConflictIds: new HashSet<string>(StringComparer.Ordinal) { "inc-1" });
+            KnownConflictIds: new HashSet<string>(StringComparer.Ordinal) { "inc-1" },
+            KnownBuildingIds: new HashSet<string>(StringComparer.Ordinal) { "bld_agora", "bld_ruin_1" },
+            KnownPuddleIds: new HashSet<string>(StringComparer.Ordinal) { "flood_agora_sw" });
 
         foreach (var forbidden in new[] { "approve", "say", "draft", "open-file", "attach-file", "select-island", "select-conversation", "debate-start", "debate-say", "debate-end", "intro-complete" })
         {
@@ -383,6 +385,114 @@ internal static class StandalonePolisTests
         var saveSettings = PolisIntents.Validate("""{"v":1,"type":"save-settings","fastProviderId":"prov-fast","fastModel":"flash-pro","fastMaxConcurrency":14,"narrativeProviderId":"prov-narr","narrativeModel":"story-pro","defaultTimeScale":2}""", ctx);
         AssertTrue(saveSettings.Accepted && saveSettings.Intent?.Settings?.FastMaxConcurrency == 14 && saveSettings.Intent.Settings.DefaultTimeScale == 2.0, "save-settings 校验放行");
         AssertTrue(PolisIntents.Validate("""{"v":1,"type":"open-app-providers"}""", ctx).Accepted, "open-app-providers 放行");
+        AssertTrue(PolisIntents.Validate("""{"v":1,"type":"place-building","buildingType":"cottage","x":-10,"z":-24,"rotationDeg":90}""", ctx).Accepted, "place-building 放行");
+        AssertFalse(PolisIntents.Validate("""{"v":1,"type":"place-building","buildingType":"spaceship","x":0,"z":0}""", ctx).Accepted, "非法 V2 建筑类型拒绝");
+        AssertTrue(PolisIntents.Validate("""{"v":1,"type":"demolish-building","buildingId":"bld_ruin_1"}""", ctx).Accepted, "demolish-building 放行");
+        AssertTrue(PolisIntents.Validate("""{"v":1,"type":"paint-roads","kind":"dirt","tiles":[[0,5],[1,5]]}""", ctx).Accepted, "paint-roads 放行");
+        AssertTrue(PolisIntents.Validate("""{"v":1,"type":"drain-flood","puddleId":"flood_agora_sw"}""", ctx).Accepted, "drain-flood 放行");
+        AssertTrue(PolisIntents.Validate("""{"v":1,"type":"set-camera-mode","mode":"strategy"}""", ctx).Accepted, "set-camera-mode 放行");
+        return Task.CompletedTask;
+    }
+
+    public static Task TestPolisV2FloodStarterAndFreePlacementAsync()
+    {
+        var doc = PolisSaveDocument.CreateNew("v2-slot", "萨摩斯", seed: 2026, now: DateTimeOffset.UtcNow);
+        var map = doc.Map;
+
+        // 1. 洪灾开局硬不变量
+        AssertEqual("strategy", doc.CameraMode, "V2 默认自由战略镜头模式");
+        AssertEqual(0, map.Roads.Count, "洪灾开局零初始道路");
+        AssertEqual(6, map.FloodPuddles.Count, "洪灾开局含 6 处积水洼地");
+        AssertEqual(6, map.LivingCitizens.Count, "开局仅 2 间完好住宅的 6 名活体幸存者");
+        AssertTrue(map.LivingCitizens.All(c => c.Name.Length is >= 1 and <= 4), "所有 V2 活体居民姓名严格 ≤ 4 字");
+        AssertEqual(2, map.Buildings.Count(b => b.Type == PolisBuildingType.Cottage && b.Condition == PolisBuildingCondition.Standing), "开局仅存 2 间完好住宅");
+        AssertEqual(7, map.Buildings.Count(b => b.Id.StartsWith("bld_ruin_", StringComparison.Ordinal) && b.Condition == PolisBuildingCondition.Ruin), "开局含 7 处可拆除灾后残屋");
+        AssertEqual(PolisBuildingCondition.Ruin, map.Buildings.First(b => b.Type == PolisBuildingType.Agora).Condition, "中央市政广场开局为破败态");
+        AssertEqual(3, map.Walls.Count(w => w.Condition == PolisWallCondition.Breached), "古城墙开局存在 3 处洪水缺口");
+        AssertTrue(map.ResourceNodes.Count >= 20, "地图分布真实自然资源节点");
+        AssertEqual(32, PolisBuildingCatalog.All.Count, "V2 目录包含五大类共 32 种建筑与城防（2住宅+10资源+10军事城防+4娱乐+6地标）");
+
+        // 2. 六重自由建造校验
+        var inWater = PlacementValidator.ValidatePlacement(map, PolisBuildingType.Cottage, 0, 72, 0, doc.PoliticalPower);
+        AssertFalse(inWater.Allowed, "陆地建筑不得建于海中");
+        AssertEqual("in_water", inWater.ReasonCode, "海水拦截原因码准确");
+
+        var needCoast = PlacementValidator.ValidatePlacement(map, PolisBuildingType.Fishery, 0, -20, 0, doc.PoliticalPower);
+        AssertFalse(needCoast.Allowed, "渔港必须建在海岸带");
+        AssertEqual("requires_coast", needCoast.ReasonCode, "海岸拦截原因码准确");
+
+        var onFlood = PlacementValidator.ValidatePlacement(map, PolisBuildingType.Cottage, -8, 7, 0, doc.PoliticalPower);
+        AssertFalse(onFlood.Allowed, "未干涸洪灾积水洼地禁止建房");
+        AssertEqual("flooded_ground", onFlood.ReasonCode, "洪灾洼地拦截原因码准确");
+
+        var overlap = PlacementValidator.ValidatePlacement(map, PolisBuildingType.Cottage, -16, -12, 0, doc.PoliticalPower);
+        AssertFalse(overlap.Allowed, "不得与现有建筑重叠");
+        AssertEqual("overlap_building", overlap.ReasonCode, "净空防重叠原因码准确");
+
+        var noForest = PlacementValidator.ValidatePlacement(map, PolisBuildingType.LumberCamp, 0, 20, 0, doc.PoliticalPower);
+        AssertFalse(noForest.Allowed, "伐木场必须邻近真实森林资源点");
+        AssertEqual("missing_resource_node", noForest.ReasonCode, "资源节点邻近原因码准确");
+
+        var outTerritory = PlacementValidator.ValidatePlacement(map, PolisBuildingType.Cottage, -95, -20, 0, doc.PoliticalPower);
+        AssertFalse(outTerritory.Allowed, "超出当前疆域控制圈禁止建造");
+        AssertEqual("outside_territory", outTerritory.ReasonCode, "疆域控制圈拦截原因码准确");
+
+        // 3. 合法空地自由建造 + 物理守恒验证
+        var timberBefore = map.TotalStored(PolisResourceType.Timber);
+        var stoneBefore = map.TotalStored(PolisResourceType.Stone);
+        var placeRes = PolisMapMutations.PlaceBuilding(doc, PolisBuildingType.Cottage, -24, -28, 90);
+        AssertTrue(placeRes.Ok, $"合法干地自由建造民宅应成功：{placeRes.Message}");
+        doc = placeRes.Doc;
+        AssertEqual(timberBefore, doc.Map.TotalStored(PolisResourceType.Timber), "刚动工时木材仅从仓库转入工地备料，全城实存总量严格守恒");
+        AssertEqual(stoneBefore, doc.Map.TotalStored(PolisResourceType.Stone), "刚动工时石料严格守恒");
+        var newHouse = doc.Map.Buildings.Last();
+        AssertEqual(PolisBuildingCondition.Construction, newHouse.Condition, "新建建筑进入施工中状态");
+
+        // 4. 推进施工直至竣工 & 吸引新居民入住
+        var popBefore = doc.Map.LivingCitizens.Count;
+        for (var i = 0; i < 40 && doc.Map.Buildings.First(b => b.Id == newHouse.Id).Condition == PolisBuildingCondition.Construction; i++)
+            doc = PolisWorldSimulation.AdvanceTime(doc, realSeconds: 5, timeScale: 4.0).Doc;
+        AssertEqual(PolisBuildingCondition.Standing, doc.Map.Buildings.First(b => b.Id == newHouse.Id).Condition, "自由建造的民宅推进后竣工");
+        AssertTrue(doc.Map.LivingCitizens.Count > popBefore, "新民宅竣工吸引流民定居");
+        AssertTrue(doc.Map.LivingCitizens.All(c => c.Name.Length is >= 1 and <= 4), "新迁入居民姓名同样严格 ≤ 4 字");
+
+        // 5. 拆除灾后废墟回收实体物资 + 修缮破败市政广场 + 自由铺设土路/石路 + 排水解放积水地
+        var depotTimberBefore = doc.Map.TotalAvailableInWarehouses(PolisResourceType.Timber);
+        var clearRes = PolisMapMutations.DemolishOrClearBuilding(doc, "bld_ruin_1");
+        AssertTrue(clearRes.Ok, "拆除灾后废墟成功");
+        doc = clearRes.Doc;
+        AssertTrue(doc.Map.TotalAvailableInWarehouses(PolisResourceType.Timber) > depotTimberBefore, "清理废墟真实回收木材入库");
+        AssertFalse(doc.Map.Buildings.Any(b => b.Id == "bld_ruin_1"), "已清理废墟从地图移除");
+
+        var repairAgora = PolisMapMutations.StartRepair(doc, "bld_agora");
+        AssertTrue(repairAgora.Ok, $"修缮破败市政广场应成功：{repairAgora.Message}");
+        doc = repairAgora.Doc;
+        AssertEqual(PolisBuildingCondition.Standing, doc.Map.Buildings.First(b => b.Id == "bld_agora").Condition, "市政广场修缮后恢复完好");
+
+        var dirtRoad = PolisMapMutations.PaintRoads(doc, new[] { (0, 6), (1, 6), (2, 6) }, PolisRoadKind.Dirt);
+        AssertTrue(dirtRoad.Ok, "免费铺设夯土路成功");
+        doc = dirtRoad.Doc;
+        AssertEqual(3, doc.Map.Roads.Count, "地图新增 3 格动态道路");
+
+        var stoneBeforeRoad = doc.Map.TotalAvailableInWarehouses(PolisResourceType.Stone);
+        var stoneRoad = PolisMapMutations.PaintRoads(doc, new[] { (0, 6), (1, 6) }, PolisRoadKind.Stone);
+        AssertTrue(stoneRoad.Ok, "升级为石板路成功");
+        doc = stoneRoad.Doc;
+        AssertTrue(doc.Map.TotalAvailableInWarehouses(PolisResourceType.Stone) < stoneBeforeRoad, "石板路真实消耗物理仓库石料");
+
+        // 连续排水两次使南低地积水洼地彻底干涸，随后该位置允许建房
+        var beforeDrain = PlacementValidator.ValidatePlacement(doc.Map, PolisBuildingType.Cottage, -24, 22, 0, doc.PoliticalPower, checkResources: false);
+        AssertFalse(beforeDrain.Allowed, "排水前南低地积水洼地禁止建房");
+        AssertEqual("flooded_ground", beforeDrain.ReasonCode, "排水前明确因积水洼地拦截");
+        var d1 = PolisMapMutations.DrainFloodPuddle(doc, "flood_south_west");
+        AssertTrue(d1.Ok, "第一次疏通排水成功");
+        doc = d1.Doc;
+        var d2 = PolisMapMutations.DrainFloodPuddle(doc, "flood_south_west");
+        AssertTrue(d2.Ok, "第二次疏通排水成功并彻底排干");
+        doc = d2.Doc;
+        AssertFalse(doc.Map.FloodPuddles.Any(p => p.Id == "flood_south_west"), "排干后的积水洼地已移除");
+        var afterDrain = PlacementValidator.ValidatePlacement(doc.Map, PolisBuildingType.Cottage, -24, 22, 0, doc.PoliticalPower, checkResources: false);
+        AssertTrue(afterDrain.Allowed, $"排干积水后该区域应允许自由建造（实际拒绝：{afterDrain.ReasonZh}）");
         return Task.CompletedTask;
     }
 

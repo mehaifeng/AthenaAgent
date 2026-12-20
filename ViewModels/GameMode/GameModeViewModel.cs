@@ -618,7 +618,9 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
         var plots = _activeSave?.Plots.Select(p => p.PlotId).ToHashSet(StringComparer.Ordinal) ?? new HashSet<string>(StringComparer.Ordinal);
         var events = _activeSave?.Events.Select(e => e.Id).ToHashSet(StringComparer.Ordinal) ?? new HashSet<string>(StringComparer.Ordinal);
         var conflicts = _activeSave?.Conflicts.Select(c => c.Id).ToHashSet(StringComparer.Ordinal) ?? new HashSet<string>(StringComparer.Ordinal);
-        return new PolisIntentContext(citizens, residents, plots, events, conflicts);
+        var buildings = _activeSave?.Map?.Buildings.Select(b => b.Id).ToHashSet(StringComparer.Ordinal) ?? new HashSet<string>(StringComparer.Ordinal);
+        var puddles = _activeSave?.Map?.FloodPuddles.Select(p => p.Id).ToHashSet(StringComparer.Ordinal) ?? new HashSet<string>(StringComparer.Ordinal);
+        return new PolisIntentContext(citizens, residents, plots, events, conflicts, buildings, puddles);
     }
 
     private void HandleIntent(PolisIntent intent)
@@ -685,6 +687,40 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
 
             case PolisIntentType.RepairPlot:
                 ApplyWorldAction(PolisWorldSimulation.RepairBuilding(_activeSave, intent.TargetId!));
+                break;
+
+            case PolisIntentType.PlaceBuilding:
+                ApplyWorldAction(PolisMapMutations.PlaceBuilding(_activeSave, intent.BuildingTypeV2!.Value, intent.X!.Value, intent.Z!.Value, intent.RotationDeg ?? 0));
+                break;
+
+            case PolisIntentType.DemolishBuilding:
+                ApplyWorldAction(PolisMapMutations.DemolishOrClearBuilding(_activeSave, intent.TargetId!));
+                break;
+
+            case PolisIntentType.UpgradeBuilding:
+                ApplyWorldAction(PolisMapMutations.StartUpgrade(_activeSave, intent.TargetId!));
+                break;
+
+            case PolisIntentType.RepairBuilding:
+                ApplyWorldAction(PolisMapMutations.StartRepair(_activeSave, intent.TargetId!));
+                break;
+
+            case PolisIntentType.PaintRoads:
+                ApplyWorldAction(PolisMapMutations.PaintRoads(_activeSave, intent.RoadTiles!, intent.RoadKind!.Value));
+                break;
+
+            case PolisIntentType.RemoveRoads:
+                ApplyWorldAction(PolisMapMutations.RemoveRoads(_activeSave, intent.RoadTiles!));
+                break;
+
+            case PolisIntentType.DrainFlood:
+                ApplyWorldAction(PolisMapMutations.DrainFloodPuddle(_activeSave, intent.TargetId!));
+                break;
+
+            case PolisIntentType.SetCameraMode:
+                _activeSave = _activeSave with { CameraMode = intent.CameraMode! };
+                _dirty = true;
+                PushWorldToPage();
                 break;
 
             case PolisIntentType.TradeShip:
@@ -850,7 +886,10 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
                 season = _activeSave.Season.ToString().ToLowerInvariant(),
                 weather = _activeSave.Weather.ToString().ToLowerInvariant(),
                 plots = _activeSave.Plots.Where(p => p.Condition == PolisPlotCondition.UnderConstruction)
-                    .Select(p => new { id = p.PlotId, progress = p.ConstructionProgress }).ToList()
+                    .Select(p => new { id = p.PlotId, progress = p.ConstructionProgress }).ToList(),
+                v2BuildingProgress = _activeSave.Map.Buildings
+                    .Where(b => b.Condition is PolisBuildingCondition.Construction or PolisBuildingCondition.Upgrading)
+                    .Select(b => new { id = b.Id, progress = b.BuildProgress, health = b.Health }).ToList()
             });
         }
 
@@ -1397,6 +1436,36 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
             summary = zh ? d.ZhSummary : d.EnSummary
         }).ToList();
 
+        var catalogV2 = PolisBuildingCatalog.All.Select(s => new
+        {
+            type = s.Slug,
+            category = s.Category.ToString().ToLowerInvariant(),
+            name = zh ? s.ZhName : s.EnName,
+            desc = zh ? s.ZhDesc : s.EnDesc,
+            width = s.WidthM,
+            depth = s.DepthM,
+            maxLevel = PolisBuildingCatalog.MaxLevel,
+            requiresCoast = s.RequiresCoast,
+            requiresNearNode = s.RequiresNearNode?.ToString().ToLowerInvariant(),
+            fertileBonus = s.FertileBonus,
+            isFortification = s.IsFortification,
+            isUnique = s.IsUnique,
+            housing = s.HousingLv1,
+            workers = s.WorkerSlotsLv1,
+            storage = s.StorageCapacityLv1,
+            radius = s.ServiceRadiusM,
+            appeal = s.AppealImpact,
+            defense = s.DefensePower,
+            politicalCost = s.PoliticalCost,
+            cost = new
+            {
+                timber = s.TimberCost,
+                stone = s.StoneCost,
+                metal = s.MetalCost,
+                silver = s.SilverCost
+            }
+        }).ToList();
+
         var manifest = _assetStore.LoadManifest();
         Enqueue(new
         {
@@ -1404,6 +1473,7 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
             lang = _localization.CurrentLanguage,
             tables,
             buildingCatalog = catalog,
+            buildingCatalogV2 = catalogV2,
             decreeCatalog = decrees,
             assets = manifest.Assets.ToDictionary(
                 k => k.Key,
@@ -1478,6 +1548,9 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
             weather = doc.Weather.ToString().ToLowerInvariant(),
             timeScale = _timeScale,
             resources = doc.Resources,
+            politicalPower = doc.PoliticalPower,
+            cameraMode = doc.CameraMode,
+            mapV2 = BuildMapV2Payload(doc),
             factions = doc.Factions.ToDictionary(k => k.Key.ToString().ToLowerInvariant(), v => v.Value),
             activeDecrees = doc.ActiveDecrees,
             merchantShip = doc.MerchantShip,
@@ -1659,11 +1732,114 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
         return (null, null);
     }
 
+    private static object BuildMapV2Payload(PolisSaveDocument doc)
+    {
+        var m = doc.Map;
+        return new
+        {
+            territoryRadiusM = m.TerritoryRadiusM,
+            floodLevel = m.FloodLevel,
+            totalStorageCapacity = m.TotalStorageCapacity(),
+            warehouseStock = new
+            {
+                food = m.TotalAvailableInWarehouses(PolisResourceType.Food),
+                timber = m.TotalAvailableInWarehouses(PolisResourceType.Timber),
+                stone = m.TotalAvailableInWarehouses(PolisResourceType.Stone),
+                metal = m.TotalAvailableInWarehouses(PolisResourceType.Metal),
+                crafts = m.TotalAvailableInWarehouses(PolisResourceType.Crafts),
+                silver = m.TotalAvailableInWarehouses(PolisResourceType.Silver)
+            },
+            buildings = m.Buildings.Select(b =>
+            {
+                var spec = PolisBuildingCatalog.SpecOf(b.Type);
+                return new
+                {
+                    id = b.Id,
+                    type = spec.Slug,
+                    category = spec.Category.ToString().ToLowerInvariant(),
+                    name = b.CustomName,
+                    x = b.X,
+                    z = b.Z,
+                    rotationDeg = b.RotationDeg,
+                    width = spec.WidthM,
+                    depth = spec.DepthM,
+                    condition = b.Condition.ToString().ToLowerInvariant(),
+                    level = b.Level,
+                    targetLevel = b.TargetLevel,
+                    maxLevel = PolisBuildingCatalog.MaxLevel,
+                    progress = b.BuildProgress,
+                    health = b.Health,
+                    onFire = b.OnFire,
+                    fireIntensity = b.FireIntensity,
+                    storageCap = spec.StorageCapacityAtLevel(Math.Max(1, b.Level)),
+                    storage = b.LocalStorage.ToDictionary(kv => kv.Key.ToString().ToLowerInvariant(), kv => kv.Value),
+                    siteMaterials = b.SiteMaterials.ToDictionary(kv => kv.Key.ToString().ToLowerInvariant(), kv => kv.Value)
+                };
+            }).ToList(),
+            roads = m.Roads.Select(r => new
+            {
+                gx = r.GX,
+                gz = r.GZ,
+                kind = r.Kind.ToString().ToLowerInvariant(),
+                wrecked = r.Wrecked
+            }).ToList(),
+            walls = m.Walls.Select(w => new
+            {
+                id = w.Id,
+                type = PolisBuildingCatalog.SpecOf(w.Type).Slug,
+                x = w.X,
+                z = w.Z,
+                rotationDeg = w.RotationDeg,
+                length = w.LengthM,
+                level = w.Level,
+                condition = w.Condition.ToString().ToLowerInvariant(),
+                health = w.Health,
+                gateClosed = w.GateClosed
+            }).ToList(),
+            floodPuddles = m.FloodPuddles.Select(p => new
+            {
+                id = p.Id,
+                x = p.X,
+                z = p.Z,
+                rx = p.RadiusX,
+                rz = p.RadiusZ,
+                waterLevel = p.WaterLevel
+            }).ToList(),
+            resourceNodes = m.ResourceNodes.Select(n => new
+            {
+                id = n.Id,
+                kind = n.Kind.ToString().ToLowerInvariant(),
+                x = n.X,
+                z = n.Z,
+                radius = n.RadiusM,
+                remaining = n.Remaining,
+                maxCapacity = n.MaxCapacity
+            }).ToList(),
+            livingCitizens = m.LivingCitizens.Select(c => new
+            {
+                id = c.Id,
+                seed = c.Seed,
+                name = c.Name,
+                female = c.Female,
+                age = c.Age.ToString().ToLowerInvariant(),
+                homeId = c.HomeBuildingId,
+                workId = c.WorkplaceBuildingId,
+                role = c.Role,
+                faction = c.Faction.ToString().ToLowerInvariant(),
+                health = c.Health,
+                hunger = c.Hunger,
+                morale = c.Morale,
+                mood = c.Mood,
+                goal = c.CurrentGoal
+            }).ToList()
+        };
+    }
+
     private PolisWorldFacts BuildWorldFacts(PolisSaveDocument doc)
     {
         var zh = PolisTalk.IsChinese(_localization.CurrentLanguage);
         var decreeNames = doc.ActiveDecrees.Select(PolisDecrees.Find).Where(d => d != null).Select(d => zh ? d!.ZhTitle : d!.EnTitle).ToList();
-        var buildingNames = doc.Plots.Where(p => p.IsStanding && p.Kind.HasValue).Select(p => p.CustomName ?? PolisBuildings.SpecOf(p.Kind!.Value).ZhName).ToList();
+        var buildingNames = doc.Map.Buildings.Where(b => b.IsOperational).Select(b => b.CustomName).ToList();
         var rumors = doc.Rumors.TakeLast(4).Select(r => r.Text).ToList();
         return new PolisWorldFacts(doc.CityName, doc.Day, doc.HourOfDay, doc.Season, doc.Weather, _citizens.Count, doc.Resources, doc.Story.Act, decreeNames, buildingNames, rumors);
     }
