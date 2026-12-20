@@ -265,6 +265,9 @@ public static class PolisWorldSimulation
         if (completedV2.Count > 0)
             completedPlots.AddRange(completedV2);
 
+        if (dayRolled || mapSteppedDoc.Map.Buildings.Any(b => b.OnFire) || mapSteppedDoc.Conflicts.Any(c => !c.Resolved && c.Kind is "riot" or "arson"))
+            mapSteppedDoc = DomesticOrderEngine.StepDomesticOrder(mapSteppedDoc, deltaHours, dayRolled, notices);
+
         return new PolisSimStepResult(mapSteppedDoc, dayRolled, notices, completedPlots, triggerDirector, triggerEnding);
     }
 

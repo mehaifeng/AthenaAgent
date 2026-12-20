@@ -358,7 +358,7 @@ internal static class StandalonePolisTests
 
     public static Task TestPolisIntentsClosedSetAsync()
     {
-        AssertEqual(40, PolisIntents.TypeNames.Count, "纯游戏意图封闭集合共 40 条（含 V2 城墙修缮/升级/开关门意图）");
+        AssertEqual(42, PolisIntents.TypeNames.Count, "纯游戏意图封闭集合共 42 条（含 V2 无辩论政策颁布/废止意图）");
         var ctx = new PolisIntentContext(
             KnownCitizenIds: new HashSet<string>(StringComparer.Ordinal) { "n:a1", "n:b2" },
             KnownResidentIds: new HashSet<string>(StringComparer.Ordinal) { "herald", "smith" },
@@ -395,6 +395,77 @@ internal static class StandalonePolisTests
         AssertTrue(PolisIntents.Validate("""{"v":1,"type":"repair-wall","wallId":"wall_seg_n1"}""", ctx).Accepted, "repair-wall 放行");
         AssertTrue(PolisIntents.Validate("""{"v":1,"type":"upgrade-wall","wallId":"wall_tower_n1"}""", ctx).Accepted, "upgrade-wall 放行");
         AssertTrue(PolisIntents.Validate("""{"v":1,"type":"toggle-wall-gate","wallId":"wall_gate_n"}""", ctx).Accepted, "toggle-wall-gate 放行");
+        AssertTrue(PolisIntents.Validate("""{"v":1,"type":"enact-policy","policyId":"flood_relief_ration"}""", ctx).Accepted, "enact-policy 放行");
+        AssertTrue(PolisIntents.Validate("""{"v":1,"type":"repeal-policy","policyId":"flood_relief_ration"}""", ctx).Accepted, "repeal-policy 放行");
+        return Task.CompletedTask;
+    }
+
+    public static Task TestPolisV2PoliciesAndDomesticOrderAsync()
+    {
+        var doc = PolisSaveDocument.CreateNew("pol-slot", "底比斯", seed: 505, now: DateTimeOffset.UtcNow);
+        AssertEqual(12, PolisPolicyCatalog.All.Count, "V2 政策目录含 12 项无辩论古希腊法典");
+        AssertEqual(2, PoliticsEngine.ComputeMaxPolicySlots(doc.Map), "初始破败城邦政策槽为 2");
+
+        // 1. 无需辩论，直接耗政治点与实体粮食颁布「灾后平价救济粮」，产生正负混合民意（农夫/工匠赞，长老嫌耗费）
+        var foodBefore = doc.Map.TotalAvailableInWarehouses(PolisResourceType.Food);
+        var farmersBefore = doc.Factions[PolisFaction.Farmers];
+        var eldersBefore = doc.Factions[PolisFaction.Elders];
+        var p1 = PoliticsEngine.EnactPolicy(doc, "flood_relief_ration");
+        AssertTrue(p1.Ok, $"直接颁布救济粮令成功：{p1.Message}");
+        doc = p1.Doc;
+        AssertEqual(foodBefore - 20, doc.Map.TotalAvailableInWarehouses(PolisResourceType.Food), "政策真实消耗物理仓库 20 粮食");
+        AssertTrue(doc.Factions[PolisFaction.Farmers] > farmersBefore, "农夫阶层支持度上升");
+        AssertTrue(doc.Factions[PolisFaction.Elders] < eldersBefore, "长老阶层因财政开支产生负面民意");
+        AssertEqual(12, doc.PoliticalPower, "政治点数正确扣除 12 点");
+
+        // 2. 再颁布争议政策「战时重税令」占满 2 槽，再颁布第 3 项应被槽位上限拒绝，废止后恢复可用
+        var p2 = PoliticsEngine.EnactPolicy(doc, "heavy_war_tax");
+        AssertTrue(p2.Ok, "颁布战时重税令占满第 2 槽");
+        doc = p2.Doc;
+        var p3 = PoliticsEngine.EnactPolicy(doc with { PoliticalPower = 50 }, "night_curfew_watch");
+        AssertFalse(p3.Ok, "超过当前政策槽上限（2/2）应拒绝颁布");
+        var rep = PoliticsEngine.RepealPolicy(doc, "heavy_war_tax");
+        AssertTrue(rep.Ok, "废止旧政策腾出槽位");
+        doc = rep.Doc;
+        var pFire = PoliticsEngine.EnactPolicy(doc with { PoliticalPower = 40 }, "fire_bucket_brigade");
+        AssertTrue(pFire.Ok, "腾出槽位后成功颁布全城邻里救火制");
+        doc = pFire.Doc;
+
+        // 3. 失火与全自主居民救火：居民自动扑灭保住建筑
+        var notices = new List<string>();
+        var ignited = DomesticOrderEngine.IgniteBuilding(doc, "bld_cot_1", 0.5);
+        AssertTrue(ignited.Map.Buildings.First(b => b.Id == "bld_cot_1").OnFire, "目标建筑起火");
+        for (var i = 0; i < 6 && ignited.Map.Buildings.First(b => b.Id == "bld_cot_1").OnFire; i++)
+            ignited = DomesticOrderEngine.StepDomesticOrder(ignited, deltaHours: 0.5, dayRolled: false, notices);
+        AssertFalse(ignited.Map.Buildings.First(b => b.Id == "bld_cot_1").OnFire, "全城居民与守卫自动提水扑灭大火，无需主角操作");
+        AssertTrue(ignited.Map.Buildings.First(b => b.Id == "bld_cot_1").Condition != PolisBuildingCondition.Burned, "及时救火保住了建筑未烧成焦骸");
+
+        // 4. 无人救火的大火会真实把建筑烧成 Burned 焦骸
+        var unmannedFire = DomesticOrderEngine.IgniteBuilding(
+            doc with { Map = doc.Map with { LivingCitizens = Array.Empty<PolisLivingCitizen>() }, ActiveDecrees = Array.Empty<string>() },
+            "bld_cot_2", 1.0);
+        for (var i = 0; i < 12; i++)
+            unmannedFire = DomesticOrderEngine.StepDomesticOrder(unmannedFire, deltaHours: 1.0, dayRolled: false, notices);
+        AssertEqual(PolisBuildingCondition.Burned, unmannedFire.Map.Buildings.First(b => b.Id == "bld_cot_2").Condition, "无人扑救的猛火最终将建筑烧毁为 Burned 焦骸");
+
+        // 5. 城内暴乱破坏铺装道路变为狼藉道路（Wrecked），且巡逻守卫全自主逮捕送入监牢、期满自动释放
+        var paintRes = PolisMapMutations.PaintRoads(doc, new[] { (-8, -3), (-7, -3) }, PolisRoadKind.Stone);
+        AssertTrue(paintRes.Ok, $"在老宅门前铺设石板路成功：{paintRes.Message}");
+        var riotDoc = paintRes.Doc;
+        var rioterId = riotDoc.Map.LivingCitizens[0].Id;
+        riotDoc = riotDoc with
+        {
+            Conflicts = new[]
+            {
+                new PolisConflictIncident("riot_test", "riot", "灾民抗议暴乱", -15, -5, new[] { rioterId }, Array.Empty<string>(), 2, riotDoc.Day)
+            }
+        };
+        riotDoc = DomesticOrderEngine.StepDomesticOrder(riotDoc, deltaHours: 1.0, dayRolled: false, notices);
+        AssertTrue(riotDoc.Map.Roads.Any(r => r.Wrecked), "暴乱破坏了邻近石板路使其变为狼藉道路");
+        AssertTrue(riotDoc.Conflicts.First(c => c.Id == "riot_test").Resolved, "巡逻守卫全自主平息暴乱");
+        AssertTrue(riotDoc.Map.LivingCitizens.First(c => c.Id == rioterId).DetainedUntilDay > riotDoc.Day, "闹事者被守卫自动逮捕送入监牢");
+        var releaseDoc = DomesticOrderEngine.StepDomesticOrder(riotDoc with { Day = riotDoc.Day + 3 }, deltaHours: 1.0, dayRolled: true, notices);
+        AssertEqual(0, releaseDoc.Map.LivingCitizens.First(c => c.Id == rioterId).DetainedUntilDay, "刑满后自动走出监牢返岗");
         return Task.CompletedTask;
     }
 

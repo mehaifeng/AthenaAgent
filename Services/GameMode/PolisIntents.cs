@@ -49,7 +49,9 @@ public enum PolisIntentType
     SetCameraMode,
     RepairWall,
     UpgradeWall,
-    ToggleWallGate
+    ToggleWallGate,
+    EnactPolicy,
+    RepealPolicy
 }
 
 public sealed record PolisSettingsUpdatePayload(
@@ -117,7 +119,8 @@ public static class PolisIntents
         "resolve-conflict", "rally-defense", "enter-endless", "request-chronicle",
         "place-building", "demolish-building", "upgrade-building", "repair-building",
         "paint-roads", "remove-roads", "drain-flood", "set-camera-mode",
-        "repair-wall", "upgrade-wall", "toggle-wall-gate"
+        "repair-wall", "upgrade-wall", "toggle-wall-gate",
+        "enact-policy", "repeal-policy"
     };
 
     public static PolisIntentResult Validate(string rawJson, PolisIntentContext ctx)
@@ -216,6 +219,13 @@ public static class PolisIntents
                 "repair-wall" => ValidateWallTarget(root, ctx, PolisIntentType.RepairWall),
                 "upgrade-wall" => ValidateWallTarget(root, ctx, PolisIntentType.UpgradeWall),
                 "toggle-wall-gate" => ValidateWallTarget(root, ctx, PolisIntentType.ToggleWallGate),
+
+                "enact-policy" => Str(root, "policyId") is { Length: > 0 } epId && PolisPolicyCatalog.Find(epId) != null
+                    ? Ok(new PolisIntent(PolisIntentType.EnactPolicy) { TargetId = epId })
+                    : PolisIntentResult.Reject("unknown policyId"),
+                "repeal-policy" => Str(root, "policyId") is { Length: > 0 } rpId && PolisPolicyCatalog.Find(rpId) != null
+                    ? Ok(new PolisIntent(PolisIntentType.RepealPolicy) { TargetId = rpId })
+                    : PolisIntentResult.Reject("unknown policyId"),
 
                 _ => PolisIntentResult.Reject($"unknown intent '{type}'")
             };

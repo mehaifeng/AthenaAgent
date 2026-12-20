@@ -1128,28 +1128,30 @@ export function createGame({
 
     const focusRef = (world.isV2 && cameraMode === 'strategy') ? controls.target : playerPos;
     if (world.isV2) {
-      // V2 需求 4：建筑名称仅在靠近镜头焦点或被选中时显示（最多同时显示 4 个，零杂乱重叠）
+      // V2 需求 4：建筑名称仅在靠近镜头焦点或被选中时渐显（最多同时显示 3 个，随距离平滑淡出，零杂乱重叠）
       const nearBuildings = [];
       const selectedBldId = selectedEntity?.kind === 'building' ? selectedEntity.data?.building?.id : null;
       for (const lbl of world.labels) {
         if (lbl.hidden) continue;
         const dist = Math.hypot(lbl.anchor.x - focusRef.x, lbl.anchor.z - focusRef.z);
         const isSel = selectedBldId && lbl.key === selectedBldId;
-        if (!isSel && dist > 24) continue;
-        nearBuildings.push({ lbl, dist: isSel ? -1 : dist });
+        if (!isSel && dist > 22) continue;
+        const alpha = isSel ? 1.0 : Math.max(0.25, Math.min(1, 1 - (dist - 10) / 14));
+        nearBuildings.push({ lbl, dist: isSel ? -1 : dist, alpha });
       }
       nearBuildings.sort((a, b) => a.dist - b.dist);
-      for (const item of nearBuildings.slice(0, 4)) {
+      for (const item of nearBuildings.slice(0, 3)) {
         const p = R.projectCss(item.lbl.anchor);
-        if (p.z <= 1) labels.push({ text: item.lbl.text, x: p.x, y: p.y, kind: item.lbl.kind });
+        if (p.z <= 1) labels.push({ text: item.lbl.text, x: p.x, y: p.y, kind: item.lbl.kind, alpha: item.alpha });
       }
-      // 人物名称严格 ≤ 4 字，近景显示
+      // 人物名称严格 ≤ 4 字，近景显示（含城头守卫）
       for (const cit of world.citizens.values()) {
         if (!cit.figure?.root?.visible) continue;
         const cpos = cit.figure.root.position;
-        if (Math.hypot(cpos.x - focusRef.x, cpos.z - focusRef.z) > 22) continue;
+        const dist = Math.hypot(cpos.x - focusRef.x, cpos.z - focusRef.z);
+        if (dist > 20) continue;
         const p = R.projectCss(cit.label.anchor);
-        if (p.z <= 1) labels.push({ text: String(cit.label.text ?? '').slice(0, 4), x: p.x, y: p.y, kind: 'citizen' });
+        if (p.z <= 1) labels.push({ text: String(cit.label.text ?? '').slice(0, 4), x: p.x, y: p.y, kind: 'citizen', alpha: Math.max(0.35, 1 - (dist - 10) / 12) });
       }
     } else {
       for (const lbl of world.labels) {

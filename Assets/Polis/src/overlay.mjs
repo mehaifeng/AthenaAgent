@@ -112,21 +112,21 @@ export function createOverlay(canvas) {
     ctx.closePath();
   }
 
-  function label({ text, x, y, kind, flash = 0, unmet = false, keyCap = 'E' }) {
+  function label({ text, x, y, kind, flash = 0, unmet = false, keyCap = 'E', alpha = 1 }) {
     if (kind === 'prompt') { prompt(text, x, y, keyCap); return; }
+    const a = Math.max(0.05, Math.min(1, alpha ?? 1));
     const size = kind === 'public' ? 13 : kind === 'resident' || kind === 'tree' || kind === 'lost' ? 11.5 : 12;
     ctx.font = `${kind === 'public' || kind === 'athena' ? 600 : 500} ${size}px ${FONT}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    // 还没结识的居民：名字后面一个省略号（他有话要说——邀请，不是"轮到你了"，所以不带点缀色，也不用彩色的表情符号）
     const shown = kind === 'resident' && unmet ? `${text} …` : kind === 'lost' ? `▢ ${text}` : text;
     const w = ctx.measureText(shown).width + 12;
-    ctx.globalAlpha = 0.86;
+    ctx.globalAlpha = 0.86 * a;
     ctx.fillStyle = kind === 'public' ? palette.labelDark : kind === 'tree' ? palette.tree : palette.label;
     roundRect(x - w / 2, y - 10, w, 20, 4);
     ctx.fill();
     if (kind === 'lost') {
-      ctx.globalAlpha = 0.7;
+      ctx.globalAlpha = 0.7 * a;
       ctx.setLineDash([3, 3]);
       ctx.strokeStyle = palette.labelInk;
       ctx.lineWidth = 1;
@@ -134,15 +134,35 @@ export function createOverlay(canvas) {
       ctx.setLineDash([]);
     }
     if (flash > 0) {
-      // 外部改动：名牌轻轻闪一下（没有光、没有角色动作——光属于雅典娜）
-      ctx.globalAlpha = 0.5 * flash;
+      ctx.globalAlpha = 0.5 * flash * a;
       ctx.strokeStyle = palette.labelInk;
       ctx.lineWidth = 1.5;
       ctx.stroke();
     }
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha = a;
     ctx.fillStyle = kind === 'public' ? palette.labelDarkInk : kind === 'tree' ? (palette === OVERLAY_PALETTES.day ? '#f3efe8' : '#1d1b19') : palette.labelInk;
     ctx.fillText(shown, x, y + 0.5);
+    ctx.globalAlpha = 1;
+  }
+
+  /** 对屏幕投影后的建筑/人物名牌执行轻量二维防重叠排布（避免相邻人物或建筑牌互相压字）。 */
+  function placeLabelsWithoutOverlap(rawLabels) {
+    const boxes = [];
+    const out = [];
+    for (const item of rawLabels ?? []) {
+      if (item.kind === 'prompt') { out.push(item); continue; }
+      const estW = Math.max(40, [...String(item.text ?? '')].length * 13 + 16);
+      const estH = 22;
+      let y = item.y;
+      for (let tries = 0; tries < 4; tries++) {
+        const hit = boxes.some((b) => Math.abs(item.x - b.x) < (estW + b.w) * 0.5 + 4 && Math.abs(y - b.y) < estH + 3);
+        if (!hit) break;
+        y -= estH + 4;
+      }
+      boxes.push({ x: item.x, y, w: estW });
+      out.push(y === item.y ? item : { ...item, y });
+    }
+    return out;
   }
 
   /**
@@ -380,7 +400,7 @@ export function createOverlay(canvas) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
     const top = frame.topInset ?? 0;
-    for (const l of frame.labels) label(l);
+    for (const l of placeLabelsWithoutOverlap(frame.labels)) label(l);
     const rawBubbles = [...(frame.bubbles ?? [])];
     if (frame.bubble) rawBubbles.push(frame.bubble);
     if (rawBubbles.length > 0) {

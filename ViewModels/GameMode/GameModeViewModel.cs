@@ -736,6 +736,14 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
                 ApplyWorldAction(PolisWallTopology.ToggleWallGate(_activeSave, intent.TargetId!));
                 break;
 
+            case PolisIntentType.EnactPolicy:
+                ApplyWorldAction(PoliticsEngine.EnactPolicy(_activeSave, intent.TargetId!));
+                break;
+
+            case PolisIntentType.RepealPolicy:
+                ApplyWorldAction(PoliticsEngine.RepealPolicy(_activeSave, intent.TargetId!));
+                break;
+
             case PolisIntentType.TradeShip:
                 ApplyWorldAction(PolisWorldSimulation.TradeWithMerchantShip(_activeSave, intent.TargetId!));
                 break;
@@ -1479,6 +1487,19 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
             }
         }).ToList();
 
+        var policyCatalogV2 = PolisPolicyCatalog.All.Select(p => new
+        {
+            id = p.Id,
+            domain = p.Domain,
+            title = p.ZhTitle,
+            summary = p.ZhSummary,
+            prosCons = p.ZhProsCons,
+            politicalCost = p.PoliticalCost,
+            resourceCost = p.ResourceCost.ToDictionary(kv => kv.Key.ToString().ToLowerInvariant(), kv => kv.Value),
+            factionDeltas = p.FactionApprovalDeltas.ToDictionary(kv => kv.Key.ToString().ToLowerInvariant(), kv => kv.Value),
+            moraleDelta = p.MoraleImmediateDelta
+        }).ToList();
+
         var manifest = _assetStore.LoadManifest();
         Enqueue(new
         {
@@ -1487,6 +1508,7 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
             tables,
             buildingCatalog = catalog,
             buildingCatalogV2 = catalogV2,
+            policyCatalogV2,
             decreeCatalog = decrees,
             assets = manifest.Assets.ToDictionary(
                 k => k.Key,
@@ -1562,6 +1584,8 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
             timeScale = _timeScale,
             resources = doc.Resources,
             politicalPower = doc.PoliticalPower,
+            maxPolicySlots = PoliticsEngine.ComputeMaxPolicySlots(doc.Map),
+            domesticOrder = DomesticOrderEngine.Evaluate(doc),
             cameraMode = doc.CameraMode,
             mapV2 = BuildMapV2Payload(doc),
             factions = doc.Factions.ToDictionary(k => k.Key.ToString().ToLowerInvariant(), v => v.Value),
