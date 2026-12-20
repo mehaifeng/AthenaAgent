@@ -9,7 +9,9 @@ import {
 } from './kit.mjs';
 import { amphoraBody, statuePlinth, buildSack, buildNetRack, buildLamp } from './props.mjs';
 import { STALLS, STALL, STALL_KINDS, stallToMarket } from '../market.mjs';
-import { TERRACE, PLOT_SIZE } from '../civic-layout.mjs';
+
+const PLOT_SIZE = 12.5;
+const TERRACE = Object.freeze({ size: PLOT_SIZE, aisle: 3.1, sideWalk: 5.65, buildingFront: -0.2 });
 
 
 // ------------------------------------------------------------------
@@ -531,8 +533,8 @@ export function buildBoat(M) {
 // 广场：委托板（一块立着的大理石碑，带小山花，碑面上钉着三张建议）、日晷与传令官的讲台、两条石凳、一尊方柱头像。
 // 委托板的三张纸条在城里不写字（文字画在叠加层上）；有几条建议就钉几张。
 // ------------------------------------------------------------------
-/** 辩台（广场局部坐标）：讲台正前方 2.6 米处，长 3.4 米，沿 x 放，两端各站一位辩手。 */
-export const AGORA_DAIS = Object.freeze({ x: -2.0, z: -0.95, len: 3.4, depth: 1.2, h: 0.22 });
+/** 双讲台辩论台（广场局部坐标）：位于公民广场中心 (0,0) 与南侧城邦喷泉 (0,8.6) 之间，平台两侧各立一座独立大理石演讲台。 */
+export const AGORA_DAIS = Object.freeze({ x: 0, z: 3.6, len: 5.0, depth: 2.0, h: 0.24, podiumOffset: 1.02, standOffset: 1.92 });
 
 export function buildAgora(M) {
   const kit = new Kit();
@@ -546,9 +548,7 @@ export function buildAgora(M) {
   }
   kit.box(M.marble, 0.42, 1.5, 0.42, 4.6, 0.75, -3.6);
   kit.add(M.marble, new THREE.SphereGeometry(0.26, 16, 12), m4(4.6, 1.75, -3.6, 0, 0, 0, 0.9, 1.15, 0.95));
-  // 日晷：一根短柱上一块平放的圆晷盘，北半边刻着一道道放射的时辰线，正中立着一片三角形的铜晷针；
-  // 旁边是传令官站的两级讲台（bema）。M2 美术审查：第一版是柱头上一块方石里挖出的半球（skaphe），
-  // 从斜上方看是白盘子上一道黑色的月牙，读成一张脸，不像日晷
+  // 日晷与传令官讲台（bema）
   const dial = new THREE.Vector3(-4.6, 1.08, -3.4);
   kit.cylinder(M.marble, 0.2, 0.26, 0.98, dial.x, 0.49, dial.z, 14);
   kit.cylinder(M.marble, 0.46, 0.42, 0.1, dial.x, dial.y, dial.z, 28);
@@ -561,11 +561,26 @@ export function buildAgora(M) {
   kit.add(M.bronze, new THREE.ExtrudeGeometry(gnomon, { depth: 0.02, bevelEnabled: false }), m4(dial.x - 0.01, dial.y + 0.05, dial.z + 0.19, Math.PI / 2));
   kit.box(M.marble, 1.6, 0.22, 1.2, -4.4, 0.11, -1.9);
   kit.box(M.marble, 1.1, 0.22, 0.8, -4.4, 0.33, -2.05);
-  // 辩台（2026-10-13，用户：日晷前的讲台增加一个，辩论议题定下时两方选手站上去）：讲台正前方一座低矮的长条石台，
-  // 你和雅典娜各站一端、面对面，传令官仍在他的讲台上主持。0.22 米高——低于挡路的身体那一段（0.35–1.6 米），是地面不是障碍，
-  // 广场上的路照样从上面走
-  kit.box(M.marble, AGORA_DAIS.len, AGORA_DAIS.h, AGORA_DAIS.depth, AGORA_DAIS.x, AGORA_DAIS.h / 2, AGORA_DAIS.z);
-  kit.box(M.marble, AGORA_DAIS.len + 0.08, 0.04, AGORA_DAIS.depth + 0.08, AGORA_DAIS.x, AGORA_DAIS.h - 0.02, AGORA_DAIS.z);
+
+  // 双讲台公民大会辩论台：坐落于公民广场中心 (0,0) 与城邦喷泉 (0,8.6) 之间，正反两方各占一座独立演讲台面对面辩论
+  const dx = AGORA_DAIS.x;
+  const dz = AGORA_DAIS.z;
+  const dh = AGORA_DAIS.h;
+  kit.box(M.stone, AGORA_DAIS.len + 0.36, dh * 0.5, AGORA_DAIS.depth + 0.36, dx, dh * 0.25, dz);
+  kit.box(M.marble, AGORA_DAIS.len, dh * 0.5, AGORA_DAIS.depth, dx, dh * 0.75, dz);
+  // 辩台中央镶嵌青铜月桂装饰环（低于 0.35m 不挡路）
+  kit.cylinder(M.bronze, 0.42, 0.44, 0.02, dx, dh + 0.01, dz, 20);
+  // 左右两座独立大理石讲台（podium / lectern，实心带碰撞体积，位于 x = ±podiumOffset，两人各自站在讲台外侧面向对手）
+  for (const sx of [-1, 1]) {
+    const px = dx + sx * AGORA_DAIS.podiumOffset;
+    kit.box(M.marble, 0.56, 0.14, 0.62, px, dh + 0.07, dz);
+    kit.box(M.vaultStone, 0.44, 0.84, 0.5, px, dh + 0.14 + 0.42, dz);
+    kit.box(M.marble, 0.56, 0.1, 0.64, px, dh + 1.03, dz);
+    // 面向各自辩手倾斜的木质演讲书案与青铜徽章（左讲台朝左外侧 -x，右讲台朝右外侧 +x）
+    kit.box(M.wood, 0.46, 0.06, 0.56, px, dh + 1.12, dz, 0, 0, -sx * 0.26);
+    kit.cylinder(M.bronze, 0.14, 0.14, 0.03, px - sx * 0.23, dh + 0.62, dz, 12, 0, Math.PI / 2);
+  }
+
   const notices = [];
   for (let i = 0; i < 3; i++) {
     const sheet = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.44), M.papyrus);
@@ -582,13 +597,21 @@ export function buildAgora(M) {
   group.userData.board = new THREE.Vector3(0, 1.8, -4.2);
   group.userData.sundial = new THREE.Vector3(-4.6, 1.2, -3.4);
   group.userData.bema = new THREE.Vector3(-4.4, 0.44, -2.05);
-  group.userData.dais = { x: AGORA_DAIS.x, z: AGORA_DAIS.z, len: AGORA_DAIS.len, y: AGORA_DAIS.h };
-  // 讲台的两级是地面（world.groundAt）：传令官站在上一级的台面上，不是站在街面上、腿陷进石头 0.43 米
-  // （M3 第四轮，用户：他出门、回来都从讲台的侧面穿过去）；你踩上下一级的前沿也落在 0.22 米的台面上
+  group.userData.dais = {
+    x: dx,
+    z: dz,
+    len: AGORA_DAIS.len,
+    depth: AGORA_DAIS.depth,
+    y: dh,
+    podiumOffset: AGORA_DAIS.podiumOffset,
+    standOffset: AGORA_DAIS.standOffset,
+    podiumAthena: { x: dx - AGORA_DAIS.standOffset, z: dz },
+    podiumYou: { x: dx + AGORA_DAIS.standOffset, z: dz },
+  };
   group.userData.floors = [
     { minX: -4.4 - 0.8, maxX: -4.4 + 0.8, minZ: -1.9 - 0.6, maxZ: -1.9 + 0.6, y: 0.22 },
     { minX: -4.4 - 0.55, maxX: -4.4 + 0.55, minZ: -2.05 - 0.4, maxZ: -2.05 + 0.4, y: 0.44 },
-    { minX: AGORA_DAIS.x - AGORA_DAIS.len / 2, maxX: AGORA_DAIS.x + AGORA_DAIS.len / 2, minZ: AGORA_DAIS.z - AGORA_DAIS.depth / 2, maxZ: AGORA_DAIS.z + AGORA_DAIS.depth / 2, y: AGORA_DAIS.h },
+    { minX: dx - AGORA_DAIS.len / 2 - 0.18, maxX: dx + AGORA_DAIS.len / 2 + 0.18, minZ: dz - AGORA_DAIS.depth / 2 - 0.18, maxZ: dz + AGORA_DAIS.depth / 2 + 0.18, y: dh },
   ];
   return group;
 }
@@ -706,13 +729,492 @@ export function buildVault(M) {
   return group;
 }
 
-/** 橄榄林的台地标：第一块台地上一根方柱头像（名牌挂在它上面）。树由 world.mjs 按委托实例化。 */
+/** 橄榄林的台地标：保留作为农业区石碑标记。 */
 export function buildGroveMarker(M) {
   const kit = new Kit();
   kit.box(M.marble, 0.4, 1.3, 0.4, 0, 0.65, 0);
   kit.add(M.marble, new THREE.SphereGeometry(0.22, 14, 10), m4(0, 1.5, 0, 0, 0, 0, 0.9, 1.1, 0.95));
   const group = kit.build();
   group.userData.height = 2.2;
+  return group;
+}
+
+/** 城防城墙段：厚重条石墙身 + 顶部宽阔石板巡逻走道（供城墙卫兵往返巡逻）+ 城外垛口与城内低护栏（沿局部 X 铺设，-Z 为城外）。 */
+export function buildWallSegment(M, { length = 14 } = {}) {
+  const kit = new Kit();
+  // 厚石墙主体（厚 2.1m，顶高 3.6m）
+  kit.box(M.stone, length, 3.6, 2.1, 0, 1.8, 0);
+  // 顶部外沿大理石压顶线脚与城墙巡逻石板通道（y = 3.72m，宽 1.36m 供士兵成列巡逻）
+  kit.box(M.marble, length + 0.12, 0.16, 2.26, 0, 3.64, 0);
+  kit.box(M.pave, length, 0.06, 1.34, 0, 3.73, 0.08);
+  // 城内侧低护墙（高 0.38m）防巡逻坠落，城外侧高垛口供弓手掩蔽
+  kit.box(M.stone, length, 0.38, 0.28, 0, 3.91, 0.88);
+  const count = Math.max(3, Math.floor(length / 1.55));
+  for (let i = 0; i < count; i++) {
+    const x = -length / 2 + 0.8 + i * ((length - 1.6) / Math.max(1, count - 1));
+    kit.box(M.stone, 0.74, 0.9, 0.44, x, 4.17, -0.82);
+  }
+  const group = kit.build();
+  group.userData.height = 4.65;
+  group.userData.rampartY = 3.76;
+  return group;
+}
+
+/**
+ * 新城墙一体化城门楼（用于北门、西门、东门三处城门）：
+ * 双侧实心石砌门墩与城墙无缝咬合，中央 4.0m 净宽拱门通道，顶部带巡逻连桥与城墙走道齐平互通，
+ * 配有可平滑动画开启/关闭的双扇包铜厚橡木城门（setOpen(0..1)）。
+ */
+export function buildWallGate(M) {
+  const kit = new Kit();
+  const archHalf = 2.0;
+  const pierW = 2.2;
+  const pierD = 2.7;
+  const pierH = 4.4;
+  for (const sx of [-1, 1]) {
+    const px = sx * (archHalf + pierW / 2);
+    kit.box(M.stone, pierW + 0.25, 0.35, pierD + 0.25, px, 0.175, 0);
+    kit.box(M.vaultStone, pierW, pierH, pierD, px, 0.35 + pierH / 2, 0);
+    kit.box(M.marble, pierW + 0.2, 0.18, pierD + 0.2, px, 0.35 + pierH + 0.09, 0);
+    // 门墩顶部垛口
+    for (const dx of [-0.6, 0.6]) {
+      kit.box(M.stone, 0.56, 0.82, 0.42, px + dx, 0.35 + pierH + 0.56, -pierD / 2 + 0.2);
+      kit.box(M.stone, 0.56, 0.82, 0.42, px + dx, 0.35 + pierH + 0.56, pierD / 2 - 0.2);
+    }
+  }
+  // 门洞上方横跨石砌巡逻连桥与山花（底沿 y = 3.55m，高出人身高度带；顶部与城墙走道联通）
+  const spanW = archHalf * 2 + pierW * 2;
+  kit.box(M.stone, spanW, 1.15, pierD - 0.24, 0, 4.12, 0);
+  kit.box(M.marble, spanW + 0.2, 0.18, pierD - 0.06, 0, 4.74, 0);
+  kit.box(M.pave, spanW - 0.4, 0.05, 1.45, 0, 4.85, 0.12);
+  kit.add(M.marble, gable(archHalf * 2 + 1.4, 0.95, 1.2), m4(0, 4.82, -pierD / 2 + 0.65));
+  for (const bx of [-1.2, 0, 1.2]) {
+    kit.box(M.stone, 0.65, 0.78, 0.38, bx, 5.2, -pierD / 2 + 0.25);
+  }
+  // 门楼壁灯（夜间照亮城门通道）
+  for (const sx of [-1, 1]) {
+    kit.cylinder(M.bronze, 0.04, 0.05, 0.36, sx * (archHalf + 0.5), 2.85, pierD / 2 + 0.18, 6);
+    kit.box(M.lanternPane, 0.2, 0.28, 0.2, sx * (archHalf + 0.5), 3.12, pierD / 2 + 0.18);
+  }
+
+  // 可开关双扇包铜厚橡木城门（以门墩内角为铰链轴，0=完全闭合严丝合缝，1=向城内 +Z 展开 94°）
+  const leafW = archHalf - 0.08;
+  const leafH = 3.35;
+  const leaves = [];
+  for (const side of [-1, 1]) {
+    const pivot = new THREE.Group();
+    pivot.name = side < 0 ? 'gate-leaf-left' : 'gate-leaf-right';
+    pivot.position.set(side * (archHalf - 0.04), 0.02, -0.06);
+    pivot.userData.noFootprint = true;
+    const leafKit = new Kit();
+    const cx = -side * (leafW / 2);
+    leafKit.box(M.darkWood, leafW, leafH, 0.16, cx, leafH / 2, 0);
+    // 上中下三条青铜铁箍与拉环（前后略凸出 0.02m 避免 Z-fighting）
+    for (const by of [0.55, 1.65, 2.75]) {
+      leafKit.box(M.bronze, leafW - 0.06, 0.14, 0.2, cx, by, 0);
+    }
+    leafKit.box(M.wood, 0.12, leafH - 0.08, 0.19, -side * (leafW - 0.08), leafH / 2, 0);
+    leafKit.add(M.bronze, new THREE.TorusGeometry(0.11, 0.022, 6, 14), m4(-side * (leafW - 0.28), 1.45, 0.13));
+    leafKit.add(M.bronze, new THREE.TorusGeometry(0.11, 0.022, 6, 14), m4(-side * (leafW - 0.28), 1.45, -0.13));
+    const leafMesh = leafKit.build();
+    leafMesh.traverse((o) => { o.userData.noFootprint = true; });
+    pivot.add(leafMesh);
+    kit.object(pivot);
+    leaves.push({ pivot, side });
+  }
+
+  const group = kit.build();
+  let openRatio = 1;
+  const setOpen = (k) => {
+    openRatio = Math.max(0, Math.min(1, Number(k) || 0));
+    const angle = openRatio * (Math.PI * 0.52);
+    for (const { pivot, side } of leaves) {
+      pivot.rotation.y = side * angle;
+    }
+  };
+  setOpen(1);
+  group.userData.height = 6.3;
+  group.userData.archHalfWidth = archHalf;
+  group.userData.rampartY = 4.88;
+  group.userData.leaves = leaves;
+  group.userData.setOpen = setOpen;
+  group.userData.getOpen = () => openRatio;
+  group.userData.lamps = [[-2.5, 3.12, pierD / 2 + 0.18], [2.5, 3.12, pierD / 2 + 0.18]];
+  return group;
+}
+
+/**
+ * 城防箭塔 / 瞭望塔（取消外挂木梯）：
+ * 塔基城内侧设石砌拱门与木门供士兵进出上下内部石阶，塔顶平台（deckY = 3.76）带楼梯间出口、垛口、烽火盆与城邦旗帜，
+ * 与左右城墙巡逻走道直接联通。
+ */
+export function buildWallTower(M) {
+  const kit = new Kit();
+  const W = 4.8, D = 4.8, H = 3.72;
+  kit.box(M.stone, W + 0.5, 0.4, D + 0.5, 0, 0.2, 0);
+  kit.box(M.vaultStone, W, H - 0.4, D, 0, 0.4 + (H - 0.4) / 2, 0);
+  kit.box(M.marble, W + 0.35, 0.18, D + 0.35, 0, H, 0);
+  kit.box(M.pave, W - 0.35, 0.05, D - 0.35, 0, H + 0.1, 0);
+  // 塔底城内侧（+z）登楼石门框与内凹包铜木门（供士兵由此门进出上下城楼，无任何外挂木梯、零共面闪烁）
+  const fz = D / 2;
+  kit.box(M.stone, 0.24, 2.28, 0.22, -0.68, 0.4 + 1.14, fz + 0.11);
+  kit.box(M.stone, 0.24, 2.28, 0.22, 0.68, 0.4 + 1.14, fz + 0.11);
+  kit.box(M.stone, 1.66, 0.26, 0.26, 0, 0.4 + 2.41, fz + 0.13);
+  kit.box(M.stone, 1.56, 0.16, 0.42, 0, 0.28, fz + 0.22);
+  kit.box(M.darkWood, 1.12, 2.2, 0.07, 0, 0.4 + 1.1, fz + 0.045);
+  kit.box(M.bronze, 1.06, 0.1, 0.09, 0, 0.4 + 0.65, fz + 0.05);
+  kit.box(M.bronze, 1.06, 0.1, 0.09, 0, 0.4 + 1.68, fz + 0.05);
+  kit.add(M.bronze, new THREE.TorusGeometry(0.065, 0.015, 6, 12), m4(0.32, 0.4 + 1.15, fz + 0.105));
+  // 塔顶楼梯间出入口石亭（士兵经内部楼梯登上城楼）
+  kit.box(M.vaultStone, 1.55, 1.45, 1.2, 0, H + 0.1 + 0.72, 1.15);
+  kit.box(M.tile, 1.78, 0.14, 1.42, 0, H + 0.1 + 1.5, 1.15, 0, -0.18);
+  kit.box(M.darkWood, 0.88, 1.18, 0.08, 0, H + 0.1 + 0.59, 0.53);
+  // 外侧与侧向射击垛口（东西两侧留出衔接城墙走道的豁口）
+  for (const sx of [-1.6, 0, 1.6]) {
+    kit.box(M.stone, 0.8, 0.92, 0.42, sx, H + 0.54, -D / 2 + 0.16);
+  }
+  for (const sx of [-1.65, 1.65]) {
+    kit.box(M.stone, 0.8, 0.82, 0.36, sx, H + 0.49, D / 2 - 0.14);
+  }
+  // 塔顶青铜烽火盆与一面城邦旗帜
+  kit.cylinder(M.bronze, 0.32, 0.22, 0.55, 1.45, H + 0.38, -1.2, 10);
+  kit.cylinder(M.darkWood, 0.05, 0.06, 3.2, -1.55, H + 1.62, -1.35, 8);
+  kit.box(M.terracotta, 1.15, 0.65, 0.04, -0.95, H + 2.78, -1.35);
+  const group = kit.build();
+  group.userData.height = H + 3.4;
+  group.userData.deckY = H + 0.12;
+  group.userData.doorOffset = [0, 0, fz + 0.9];
+  return group;
+}
+
+/**
+ * 港口法罗斯灯塔（Lighthouse）：三级古典石砌灯塔 + 精致八柱青铜穹顶火亭 + 旋转抛物面铜镜与真实聚光灯。
+ * 彻底移除会触发 GTAO 黑块的 Sprite 平面，改由实体灯芯火光 + 渲染器原生 GlowPass 产出纯净圆形夜间辉光；
+ * 白天完全熄灯静置，仅在入夜后点火并旋转照明。
+ */
+export function buildLighthouse(M) {
+  const kit = new Kit();
+  // 基座圆形礁石台与上沿线脚（底部伸入海面以下，顶面高出水面）
+  kit.cylinder(M.stone, 3.85, 4.2, 1.6, 0, 0.1, 0, 24);
+  kit.cylinder(M.marble, 3.65, 3.72, 0.18, 0, 0.96, 0, 24);
+  // 一层方塔身 + 底座线脚 + 面向陆地（-z）的登塔石门
+  kit.box(M.stone, 4.15, 0.36, 4.15, 0, 1.22, 0);
+  kit.box(M.marble, 3.75, 4.5, 3.75, 0, 3.65, 0);
+  kit.box(M.stone, 4.05, 0.24, 4.05, 0, 5.98, 0);
+  // 塔基北侧（朝向连通陆地的引桥）拱门门框与内凹木门（零共面闪烁）
+  kit.box(M.stone, 0.22, 2.05, 0.18, -0.62, 2.38, -1.94);
+  kit.box(M.stone, 0.22, 2.05, 0.18, 0.62, 2.38, -1.94);
+  kit.box(M.stone, 1.46, 0.24, 0.22, 0, 3.46, -1.94);
+  kit.box(M.darkWood, 1.02, 1.98, 0.08, 0, 2.36, -1.89);
+
+  // 二层八角收分塔身 + 环形挑台护栏
+  kit.cylinder(M.marble, 1.48, 1.82, 3.35, 0, 7.75, 0, 8);
+  kit.cylinder(M.stone, 2.08, 1.92, 0.28, 0, 9.52, 0, 16);
+  // 观景挑台青铜护栏柱与扶手环
+  kit.add(M.bronze, new THREE.TorusGeometry(1.94, 0.04, 6, 24), m4(0, 10.12, 0, 0, Math.PI / 2, 0));
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    kit.cylinder(M.bronze, 0.028, 0.032, 0.56, Math.cos(a) * 1.94, 9.86, Math.sin(a) * 1.94, 6);
+  }
+
+  // 三层古典八柱青铜火亭（高透视开敞列柱 + 檐口 + 攒尖青铜肋瓦顶 + 镀金尖顶）
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const cx = Math.cos(a) * 1.24;
+    const cz = Math.sin(a) * 1.24;
+    kit.cylinder(M.marble, 0.1, 0.12, 1.95, cx, 10.62, cz, 8);
+    kit.box(M.marble, 0.24, 0.1, 0.24, cx, 11.62, cz, a);
+  }
+  kit.cylinder(M.marble, 1.46, 1.46, 0.24, 0, 11.76, 0, 16);
+  kit.add(M.tile, new THREE.ConeGeometry(1.62, 1.25, 16), m4(0, 12.5, 0));
+  // 屋顶青铜肋条与顶部青铜尖塔宝顶
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    kit.box(M.bronze, 0.05, 1.45, 0.05, Math.cos(a) * 0.82, 12.5, Math.sin(a) * 0.82, -a, 0, -Math.cos(0) * 0.9);
+  }
+  kit.cylinder(M.bronze, 0.16, 0.24, 0.22, 0, 13.16, 0, 12);
+  kit.add(M.bronze, new THREE.SphereGeometry(0.14, 10, 8), m4(0, 13.38, 0));
+  kit.cylinder(M.bronze, 0.02, 0.07, 0.52, 0, 13.72, 0, 8);
+
+  // 中央雕花青铜火盆底座与炭床（白天熄灭时清晰可见真实古典器物）
+  kit.cylinder(M.stone, 0.48, 0.62, 0.34, 0, 9.83, 0, 12);
+  kit.cylinder(M.bronze, 0.62, 0.36, 0.44, 0, 10.22, 0, 14);
+  kit.add(M.dark, new THREE.SphereGeometry(0.46, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), m4(0, 10.42, 0, 0, 0, 0, 1, 0.32, 1));
+
+  // 夜间点火焰心与柔和内层火冠（仅在夜间亮起，交由渲染器 4 级高斯 GlowPass 产生自然无黑框的圆光晕）
+  const flameMat = new THREE.MeshStandardMaterial({
+    color: 0xfff4d0,
+    emissive: new THREE.Color(0xffc85a),
+    emissiveIntensity: 0.0,
+    roughness: 0.2,
+    metalness: 0.0,
+  });
+  const flame = new THREE.Mesh(new THREE.SphereGeometry(0.36, 14, 12), flameMat);
+  flame.position.set(0, 10.68, 0);
+  flame.scale.set(1.0, 1.32, 1.0);
+  flame.visible = false;
+  flame.userData.noFootprint = true;
+  flame.userData.noMask = true;
+  kit.object(flame);
+
+  // 旋转光学总成：青铜抛物面反射镜框架 + 暖色灯室点光 + 旋转扫描海面的真实聚光灯（SpotLight）
+  const beamPivot = new THREE.Group();
+  beamPivot.position.set(0, 10.68, 0);
+  beamPivot.userData.noFootprint = true;
+
+  // 抛物面青铜反光镜背板（位于灯芯后方 -z 侧，随 beamPivot 旋转聚光向前方 +z 投射）
+  const reflector = new THREE.Mesh(
+    new THREE.SphereGeometry(0.76, 14, 10, Math.PI * 0.72, Math.PI * 0.56, Math.PI * 0.25, Math.PI * 0.5),
+    M.bronze,
+  );
+  reflector.position.set(0, 0.02, -0.04);
+  reflector.userData.noFootprint = true;
+  beamPivot.add(reflector);
+
+  // 镜前聚光玻璃透镜环（白天呈冷灰微透，夜晚亮起暖金光点）
+  const lensMat = new THREE.MeshStandardMaterial({
+    color: 0xdbe6ec,
+    emissive: new THREE.Color(0xffd782),
+    emissiveIntensity: 0.0,
+    roughness: 0.18,
+    metalness: 0.15,
+  });
+  const lensDisc = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.06, 16).rotateX(Math.PI / 2), lensMat);
+  lensDisc.position.set(0, 0.02, 0.62);
+  lensDisc.userData.noFootprint = true;
+  beamPivot.add(lensDisc);
+  const lensRim = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.045, 8, 20), M.bronze);
+  lensRim.position.set(0, 0.02, 0.62);
+  lensRim.userData.noFootprint = true;
+  beamPivot.add(lensRim);
+
+  const lanternLight = new THREE.PointLight(0xffcf75, 0, 22, 1.45);
+  lanternLight.position.set(0, 0, 0);
+  beamPivot.add(lanternLight);
+
+  const spotLight = new THREE.SpotLight(0xffe19c, 0, 88, Math.PI / 5.0, 0.85, 1.12);
+  spotLight.position.set(0, 0, 0.45);
+  const spotTarget = new THREE.Object3D();
+  spotTarget.position.set(0, -10.68, 28);
+  beamPivot.add(spotTarget);
+  spotLight.target = spotTarget;
+  beamPivot.add(spotLight);
+  kit.object(beamPivot);
+
+  const group = kit.build();
+  group.userData.height = 14.0;
+  group.userData.beamPivot = beamPivot;
+  group.userData.flame = flame;
+  group.userData.flameMat = flameMat;
+  group.userData.lensMat = lensMat;
+  group.userData.beamMat = lensMat;
+  group.userData.spotLight = spotLight;
+  group.userData.lanternLight = lanternLight;
+  return group;
+}
+
+/** 异邦商船（MerchantShip）：宽体远航商船、展开彩条方帆、满载货箱与陶罐，随商船靠港动态显隐。 */
+export function buildMerchantShip(M) {
+  const group = buildBoat(M);
+  group.scale.set(1.22, 1.18, 1.28);
+  const kit = new Kit();
+  // 展开的彩色远航风帆（挂在主桅横桁上）
+  kit.box(M.awning, 3.6, 2.7, 0.08, 0, 3.55, 0.55, 0, 0.14);
+  for (let k = -2; k <= 2; k++) kit.box(M.terracotta, 0.34, 2.72, 0.09, k * 0.72, 3.55, 0.56, 0, 0.14);
+  // 甲板上的远航货物箱与陶瓶
+  for (let i = 0; i < 4; i++) kit.box(M.wood, 0.65, 0.52, 0.65, -0.35 + (i % 2) * 0.7, 0.52, -1.6 + Math.floor(i / 2) * 0.85, i * 0.2);
+  for (let i = 0; i < 3; i++) kit.add(M.terracotta, amphoraBody(), m4(-0.4 + i * 0.4, 0.26, 1.4, i, 0, 0, 0.7));
+  kit.build(group);
+  group.userData.height = 7.4;
+  return group;
+}
+
+/** 卫城抬高大理石台基（托起雅典娜神庙）。 */
+export function buildAcropolisBase(M) {
+  const kit = new Kit();
+  kit.box(M.stone, 14.4, 1.1, 14.4, 0, 0.55, 0);
+  kit.box(M.marble, 13.8, 0.2, 13.8, 0, 1.2, 0);
+  // 正面（南侧）宏伟大台阶
+  for (let k = 0; k < 5; k++) {
+    kit.box(M.marble, 4.8, 0.24, 0.42, 0, 0.12 + k * 0.24, 7.2 + (4 - k) * 0.4);
+  }
+  const group = kit.build();
+  group.userData.height = 1.4;
+  group.userData.floors = [{ minX: -7.2, maxX: 7.2, minZ: -7.2, maxZ: 7.2, y: 1.3 }];
+  return group;
+}
+
+/**
+ * 城邦监牢（Desmoterion）：建于北城门外防务带（远离居民区），
+ * 西翼为石砌值守卫所（陶瓦斜顶 + 挂灯），东翼为露天青铜铁栅拘留院，
+ * 从南侧斜俯视角可清楚看见被拘留者在铁栅院内静坐/踱步，避免押走后凭空消失。
+ */
+export function buildPrison(M) {
+  const kit = new Kit();
+  const W = 8.4, D = 7.6;
+  // 灰石地台与拘留院石板地坪
+  kit.box(M.stone, W + 0.6, 0.22, D + 0.6, 0, 0.11, 0);
+  kit.box(M.pave, 5.2, 0.06, 6.8, 1.4, 0.24, 0);
+
+  // 西翼：值守卫所（厚石墙 + 陶瓦双坡顶 + 窄铁窗）
+  const whW = 3.0, whH = 3.3, whD = 6.6;
+  kit.box(M.vaultStone, whW, whH, whD, -2.7, 0.22 + whH / 2, 0);
+  kit.box(M.marble, whW + 0.24, 0.16, whD + 0.24, -2.7, 0.22 + whH + 0.08, 0);
+  // 卫所双坡陶瓦屋顶（以 x = -2.7 为屋脊中心）
+  const rHalf = whW / 2 + 0.28;
+  const rRise = 0.85;
+  const rSlope = Math.hypot(rHalf, rRise);
+  const rPitch = Math.atan2(rRise, rHalf);
+  const rBaseY = 0.22 + whH + 0.16;
+  for (const sx of [1, -1]) {
+    kit.box(M.tile, whD + 0.56, 0.14, rSlope, -2.7 + sx * rHalf / 2, rBaseY + rRise / 2 + 0.05, 0, Math.PI / 2, sx * rPitch);
+  }
+  kit.cylinder(M.tile, 0.09, 0.09, whD + 0.56, -2.7, rBaseY + rRise + 0.06, 0, 8, Math.PI / 2);
+  // 卫所南门框与内凹深木门（左右门柱 + 顶部石过梁完全分离，与墙面和木门面错开净距，彻底消除 Z-fighting 闪烁）
+  const doorFrontZ = whD / 2;
+  kit.box(M.stone, 0.22, 2.26, 0.2, -2.7 - 0.62, 0.22 + 1.13, doorFrontZ + 0.1);
+  kit.box(M.stone, 0.22, 2.26, 0.2, -2.7 + 0.62, 0.22 + 1.13, doorFrontZ + 0.1);
+  kit.box(M.stone, 1.56, 0.24, 0.24, -2.7, 0.22 + 2.38, doorFrontZ + 0.12);
+  kit.box(M.stone, 1.44, 0.12, 0.32, -2.7, 0.22 + 0.06, doorFrontZ + 0.14);
+  kit.box(M.darkWood, 1.02, 2.12, 0.06, -2.7, 0.22 + 1.16, doorFrontZ + 0.045);
+  kit.add(M.bronze, new THREE.TorusGeometry(0.06, 0.014, 6, 12), m4(-2.7 + 0.32, 0.22 + 1.15, doorFrontZ + 0.095));
+  // 卫所南墙门口青铜壁灯
+  kit.cylinder(M.bronze, 0.05, 0.06, 0.45, -1.65, 2.55, whD / 2 + 0.25, 8);
+  kit.box(M.lanternPane, 0.22, 0.3, 0.22, -1.65, 2.86, whD / 2 + 0.25);
+
+  // 东翼：露天拘留院（北墙厚石墙、东墙半高石基+青铜栅栏、南墙青铜栅栏与铁栅门）
+  const wallH = 2.85;
+  // 北后墙（实心石墙）
+  kit.box(M.vaultStone, 5.6, wallH, 0.48, 1.4, 0.22 + wallH / 2, -3.45);
+  kit.box(M.stone, 5.8, 0.16, 0.62, 1.4, 0.22 + wallH + 0.08, -3.45);
+  // 东侧矮石墙基 + 青铜立柱与铁栅（保持视觉通透）
+  kit.box(M.vaultStone, 0.46, 1.05, 6.9, 3.98, 0.22 + 0.525, 0);
+  kit.box(M.stone, 0.56, 0.14, 7.1, 3.98, 0.22 + wallH, 0);
+  for (let z = -3.0; z <= 3.01; z += 0.5) {
+    kit.cylinder(M.bronze, 0.04, 0.04, wallH - 1.05, 3.98, 0.22 + 1.05 + (wallH - 1.05) / 2, z, 6);
+  }
+  // 东墙转角石柱
+  kit.box(M.vaultStone, 0.58, wallH + 0.15, 0.58, 3.98, 0.22 + (wallH + 0.15) / 2, 3.45);
+  kit.box(M.vaultStone, 0.58, wallH + 0.15, 0.58, 3.98, 0.22 + (wallH + 0.15) / 2, -3.45);
+
+  // 南正面青铜铁栅墙（左右两段铁栅 + 中央铁栅门框）
+  kit.box(M.stone, 5.3, 0.18, 0.46, 1.4, 0.22 + wallH, 3.45);
+  // 左段矮基与铁栅（x: -1.1 .. 0.6）
+  kit.box(M.vaultStone, 1.7, 0.58, 0.42, -0.25, 0.22 + 0.29, 3.45);
+  for (let x = -0.95; x <= 0.48; x += 0.34) {
+    kit.cylinder(M.bronze, 0.042, 0.042, wallH - 0.58, x, 0.22 + 0.58 + (wallH - 0.58) / 2, 3.45, 6);
+  }
+  // 右段矮基与铁栅（x: 2.2 .. 3.7）
+  kit.box(M.vaultStone, 1.5, 0.58, 0.42, 2.95, 0.22 + 0.29, 3.45);
+  for (let x = 2.38; x <= 3.55; x += 0.34) {
+    kit.cylinder(M.bronze, 0.042, 0.042, wallH - 0.58, x, 0.22 + 0.58 + (wallH - 0.58) / 2, 3.45, 6);
+  }
+  // 铁栅门石柱与横梁（x = 0.65 与 x = 2.15，中留 1.4m 铁门）
+  kit.box(M.vaultStone, 0.42, wallH + 0.22, 0.52, 0.65, 0.22 + (wallH + 0.22) / 2, 3.45);
+  kit.box(M.vaultStone, 0.42, wallH + 0.22, 0.52, 2.15, 0.22 + (wallH + 0.22) / 2, 3.45);
+  // 铁栅门扇横栓与竖条（横栓在 z 轴错开 0.05m 避开竖条表面共面闪烁）
+  kit.box(M.bronze, 1.28, 0.08, 0.05, 1.4, 0.95, 3.45 + 0.055);
+  kit.box(M.bronze, 1.28, 0.08, 0.05, 1.4, 2.15, 3.45 + 0.055);
+  for (let x = 0.95; x <= 1.88; x += 0.3) {
+    kit.cylinder(M.bronze, 0.036, 0.036, wallH - 0.26, x, 0.22 + (wallH - 0.26) / 2 + 0.04, 3.45, 6);
+  }
+
+  // 拘留院内简易木长凳与陶水罐（增强生活实感）
+  kit.box(M.wood, 1.8, 0.1, 0.46, 1.4, 0.72, -2.55);
+  kit.box(M.darkWood, 0.14, 0.46, 0.42, 0.7, 0.47, -2.55);
+  kit.box(M.darkWood, 0.14, 0.46, 0.42, 2.1, 0.47, -2.55);
+  kit.add(M.terracotta, amphoraBody(), m4(-0.45, 0.28, -2.55, 0.3, 0, 0, 0.65));
+
+  // 门前一块石砌警示柱与城邦盾徽
+  kit.box(M.stone, 0.55, 1.35, 0.55, -0.6, 0.9, 4.15);
+  kit.cylinder(M.bronze, 0.22, 0.22, 0.06, -0.6, 1.15, 4.44, 12, Math.PI / 2, 0);
+
+  const group = kit.build();
+  group.userData.height = 5.1;
+  group.userData.gateOffset = [1.4, 0, 4.6];
+  group.userData.yardOffsets = [
+    [0.2, 0, 0.4],
+    [2.3, 0, 0.5],
+    [0.35, 0, -1.4],
+    [2.35, 0, -1.3],
+  ];
+  group.userData.lamps = [[-1.65, 2.82, whD / 2 + 0.25]];
+  return group;
+}
+
+/** 城郊农舍（务农配套建筑）：夯土石基、双坡陶瓦顶、木檐廊、谷袋、双耳陶罐与农具。 */
+export function buildFarmhouse(M) {
+  const kit = new Kit();
+  const W = 5.4, D = 4.2, H = 2.75;
+  kit.box(M.stone, W + 0.35, 0.32, D + 0.35, 0, 0.16, 0);
+  kit.box(M.wall, W, H, D, 0, 0.32 + H / 2, 0);
+  gabledRoof(kit, M.tile, M.stone, W + 0.2, D + 0.2, 1.05, 0.32 + H, 0, 0.38);
+  // 前檐木门框与内凹木门（零闪烁）+ 两扇农舍小窗
+  const fz = D / 2;
+  kit.box(M.wood, 0.14, 1.92, 0.14, -0.52, 0.32 + 0.96, fz + 0.07);
+  kit.box(M.wood, 0.14, 1.92, 0.14, 0.52, 0.32 + 0.96, fz + 0.07);
+  kit.box(M.wood, 1.18, 0.16, 0.16, 0, 0.32 + 1.96, fz + 0.08);
+  kit.box(M.darkWood, 0.88, 1.86, 0.06, 0, 0.32 + 0.93, fz + 0.03);
+  for (const sx of [-1.7, 1.7]) window_(kit, M, 0.65, 0.72, sx, 0.32 + 1.52, fz);
+  // 门前凉棚与谷袋陶罐
+  for (const sx of [-1.8, 1.8]) kit.cylinder(M.wood, 0.09, 0.1, 2.4, sx, 1.2, fz + 1.25, 8);
+  kit.box(M.wood, 3.8, 0.08, 1.35, 0, 2.42, fz + 0.65, 0, 0.16);
+  for (let i = 0; i < 3; i++) {
+    const s = buildSack(M);
+    s.scale.setScalar(0.75);
+    s.position.set(-1.55 + i * 0.45, 0, fz + 0.72 + (i % 2) * 0.2);
+    kit.object(s);
+  }
+  kit.add(M.terracotta, amphoraBody(), m4(1.45, 0, fz + 0.65, 0.4, 0, 0, 0.78));
+  const group = kit.build();
+  group.userData.height = 0.32 + H + 1.25;
+  return group;
+}
+
+/** 城郊谷仓与农具棚（务农配套建筑）：敞开式石柱木梁谷仓，堆放干草捆、大粮袋与木车轮。 */
+export function buildBarn(M) {
+  const kit = new Kit();
+  const W = 6.2, D = 4.6, H = 2.9;
+  kit.box(M.stone, W + 0.3, 0.24, D + 0.3, 0, 0.12, 0);
+  // 后墙与东西侧半墙 + 支撑木柱
+  kit.box(M.vaultStone, W, H, 0.42, 0, 0.24 + H / 2, -D / 2 + 0.21);
+  for (const sx of [-1, 1]) {
+    kit.box(M.vaultStone, 0.42, 1.5, D - 0.6, sx * (W / 2 - 0.21), 0.24 + 0.75, 0);
+    for (const sz of [-1.2, 0.5, 2.0]) kit.cylinder(M.darkWood, 0.12, 0.14, H, sx * (W / 2 - 0.22), 0.24 + H / 2, sz, 8);
+  }
+  gabledRoof(kit, M.tile, M.wood, W + 0.3, D + 0.3, 1.15, 0.24 + H, 0, 0.42);
+  // 仓内草捆、粮袋与斜靠木轮
+  for (let i = 0; i < 4; i++) {
+    kit.box(M.wheat, 1.05, 0.62, 0.85, -1.6 + (i % 2) * 1.15, 0.55 + Math.floor(i / 2) * 0.62, -0.85);
+  }
+  for (let i = 0; i < 4; i++) {
+    const s = buildSack(M);
+    s.scale.setScalar(0.82);
+    s.position.set(1.0 + (i % 2) * 0.65, 0.24, -0.7 + Math.floor(i / 2) * 0.68);
+    kit.object(s);
+  }
+  kit.add(M.darkWood, new THREE.TorusGeometry(0.55, 0.06, 6, 16), m4(-W / 2 - 0.16, 0.58, 0.6, Math.PI / 2, 0.12));
+  const group = kit.build();
+  group.userData.height = 0.24 + H + 1.3;
+  return group;
+}
+
+/** 牧人石屋与饮水槽（畜牧配套建筑）：圆石砌筑小草屋 + 石砌饮水槽 + 干草堆。 */
+export function buildShepherdHut(M) {
+  const kit = new Kit();
+  kit.cylinder(M.stone, 2.15, 2.25, 0.24, 0, 0.12, 0, 18);
+  kit.cylinder(M.vaultStone, 1.9, 2.0, 2.2, 0, 0.24 + 1.1, 0, 16);
+  kit.add(M.wheat, new THREE.ConeGeometry(2.35, 1.55, 16), m4(0, 0.24 + 2.2 + 0.72, 0));
+  // 门洞与木门
+  kit.box(M.wood, 0.14, 1.68, 0.14, -0.46, 0.24 + 0.84, 1.95);
+  kit.box(M.wood, 0.14, 1.68, 0.14, 0.46, 0.24 + 0.84, 1.95);
+  kit.box(M.wood, 1.08, 0.14, 0.16, 0, 0.24 + 1.72, 1.96);
+  kit.box(M.darkWood, 0.78, 1.62, 0.06, 0, 0.24 + 0.81, 1.9);
+  // 旁边石砌饮水槽（带水）
+  kit.box(M.stone, 1.45, 0.48, 0.64, 2.75, 0.24, 0.5);
+  kit.box(M.plinthSea, 1.24, 0.08, 0.44, 2.75, 0.47, 0.5);
+  const group = kit.build();
+  group.userData.height = 4.1;
   return group;
 }
 

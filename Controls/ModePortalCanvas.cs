@@ -15,13 +15,10 @@ using SkiaSharp;
 namespace Athena.UI.Controls;
 
 /// <summary>
-/// 模式选择门廊原生 SkiaSharp 60fps 渲染控件（零放大、零跳切、进退镜像对称的主题色薄雾过渡）：
-/// - 常驻入口入场态：退出动效的精确反向——主窗口实时主题色薄雾自按钮处舒缓铺开，
-///   雅典娜双像按「沾染主题强调色的雕版高光与彩线 → 排线 → 纸底暗部」从雾中缓缓浮现；
-/// - 静息/悬停态：低饱和静谧底色、光标圆形聚光唤醒写实雕版光影与点睛色、中缝微让；
-/// - 选中退出态：原地唤醒并缓慢融汇为主窗口实时 Canvas/Surface/Accent 主题色薄雾，呼吸般轻散揭幕；
-/// - 返回取消态：约 680ms 反向融回主题色薄雾并轻散退回当前会话界面；
-/// - 隐藏时零资产解码与零计时器开销；无 Skia 租约时自动优雅回退。
+/// 三模式手风琴门廊原生 SkiaSharp 60fps 渲染控件（Peripatos × Ergasterion × Polis）：
+/// - 静息时三栏等宽（1/3 : 1/3 : 1/3）；光标移入某栏时该栏平滑展宽至 ~48%、另外两栏收窄至 ~26%；
+/// - 实时通知 <see cref="SeamLayoutChanged"/> 使文字排版层与点击命中层与着色器边界逐帧完全同步；
+/// - 保持零放大、进退镜像对称的主题色薄雾过渡；隐藏时零资产解码与零计时器开销。
 /// </summary>
 public sealed class ModePortalCanvas : Control
 {
@@ -48,46 +45,18 @@ public sealed class ModePortalCanvas : Control
     public static readonly StyledProperty<AppMode?> HoveredModeProperty =
         AvaloniaProperty.Register<ModePortalCanvas, AppMode?>(nameof(HoveredMode));
 
-    public bool IsLightTheme
-    {
-        get => GetValue(IsLightThemeProperty);
-        set => SetValue(IsLightThemeProperty, value);
-    }
+    public bool IsLightTheme { get => GetValue(IsLightThemeProperty); set => SetValue(IsLightThemeProperty, value); }
+    public Color ThemeCanvasColor { get => GetValue(ThemeCanvasColorProperty); set => SetValue(ThemeCanvasColorProperty, value); }
+    public Color ThemeSurfaceColor { get => GetValue(ThemeSurfaceColorProperty); set => SetValue(ThemeSurfaceColorProperty, value); }
+    public Color ThemeAccentColor { get => GetValue(ThemeAccentColorProperty); set => SetValue(ThemeAccentColorProperty, value); }
+    public AppMode? HoveredMode { get => GetValue(HoveredModeProperty); set => SetValue(HoveredModeProperty, value); }
 
-    public Color ThemeCanvasColor
-    {
-        get => GetValue(ThemeCanvasColorProperty);
-        set => SetValue(ThemeCanvasColorProperty, value);
-    }
+    /// <summary>三栏动态手风琴比例变化时触发（参数为归一化左缝 seam1、右缝 seam2）。</summary>
+    public event Action<double, double>? SeamLayoutChanged;
 
-    public Color ThemeSurfaceColor
-    {
-        get => GetValue(ThemeSurfaceColorProperty);
-        set => SetValue(ThemeSurfaceColorProperty, value);
-    }
-
-    public Color ThemeAccentColor
-    {
-        get => GetValue(ThemeAccentColorProperty);
-        set => SetValue(ThemeAccentColorProperty, value);
-    }
-
-    public AppMode? HoveredMode
-    {
-        get => GetValue(HoveredModeProperty);
-        set => SetValue(HoveredModeProperty, value);
-    }
-
-    /// <summary>反向主题薄雾入场接近显形时触发，让门廊标题文字柔和浮现。</summary>
     public event EventHandler? EntranceChromeReady;
-
-    /// <summary>当用户点击某一侧且主界面应当开始在底层准备就绪时触发（t=0 同步切主界面模式，门廊无缝揭幕）。</summary>
     public event EventHandler<AppMode>? TransitionStarted;
-
-    /// <summary>当主题色融汇与缓韵揭幕完全结束、门廊可关闭时触发。</summary>
     public event EventHandler<AppMode>? TransitionCompleted;
-
-    /// <summary>当用户按 Esc 或点击返回且主题薄雾轻散完成时触发。</summary>
     public event EventHandler? DismissCompleted;
 
     private static readonly object AssetGate = new();
@@ -95,6 +64,8 @@ public sealed class ModePortalCanvas : Control
     private static SKImage? _peripatosLight;
     private static SKImage? _ergasterionDark;
     private static SKImage? _ergasterionLight;
+    private static SKImage? _polisDark;
+    private static SKImage? _polisLight;
     private static bool _assetsLoaded;
 
     private DispatcherTimer? _timer;
@@ -111,32 +82,50 @@ public sealed class ModePortalCanvas : Control
 
     internal bool IsActive => _isActive;
 
-    // Smoothly interpolated visual state
+    /// <summary>当前手风琴左缝与右缝归一化位置（供测试与叠加层读取）。</summary>
+    public double CurrentSeam1 => _seam1;
+    public double CurrentSeam2 => _seam2;
+
     private float _themeMix;
     private float _canvasR = 0.031f, _canvasG = 0.031f, _canvasB = 0.039f;
     private float _surfaceR = 0.071f, _surfaceG = 0.071f, _surfaceB = 0.078f;
     private float _accentR = 0.878f, _accentG = 0.878f, _accentB = 0.878f;
-    private float _seamOffset;
-    private float _leftSpotX = 0.26f, _leftSpotY = 0.45f, _targetLeftSpotX = 0.26f, _targetLeftSpotY = 0.45f;
-    private float _rightSpotX = 0.74f, _rightSpotY = 0.45f, _targetRightSpotX = 0.74f, _targetRightSpotY = 0.45f;
-    private float _leftRadius, _targetLeftRadius, _leftLit, _targetLeftLit;
-    private float _rightRadius, _targetRightRadius, _rightLit, _targetRightLit;
-    private float _leftPx, _leftPy, _targetLeftPx, _targetLeftPy, _leftScale = 1f, _targetLeftScale = 1f;
-    private float _rightPx, _rightPy, _targetRightPx, _targetRightPy, _rightScale = 1f, _targetRightScale = 1f;
 
-    // Reverse theme-veil entrance timeline (~1,560 ms total — exact slow mirror of exit)
+    // Accordion seams (0..1): idle 1/3 & 2/3, hovered panel expands to 48% while others narrow to 26% each
+    private const float IdleSeam1 = 1f / 3f;
+    private const float IdleSeam2 = 2f / 3f;
+    private float _seam1 = IdleSeam1;
+    private float _seam2 = IdleSeam2;
+    private float _lastNotifiedSeam1 = IdleSeam1;
+    private float _lastNotifiedSeam2 = IdleSeam2;
+
+    // 3 panels: 0=Peripatos, 1=Ergasterion, 2=Polis
+    private readonly float[] _spotX = { 0.17f, 0.50f, 0.83f };
+    private readonly float[] _spotY = { 0.45f, 0.45f, 0.45f };
+    private readonly float[] _targetSpotX = { 0.17f, 0.50f, 0.83f };
+    private readonly float[] _targetSpotY = { 0.45f, 0.45f, 0.45f };
+    private readonly float[] _radius = { 0f, 0f, 0f };
+    private readonly float[] _targetRadius = { 0f, 0f, 0f };
+    private readonly float[] _lit = { 0f, 0f, 0f };
+    private readonly float[] _targetLit = { 0f, 0f, 0f };
+    private readonly float[] _px = { 0f, 0f, 0f };
+    private readonly float[] _py = { 0f, 0f, 0f };
+    private readonly float[] _targetPx = { 0f, 0f, 0f };
+    private readonly float[] _targetPy = { 0f, 0f, 0f };
+    private readonly float[] _scale = { 1f, 1f, 1f };
+    private readonly float[] _targetScale = { 1f, 1f, 1f };
+
+    // Timelines (preserved exact timing harmony)
     private const double EnterFogDurationMs = 760.0;
     private const double EnterRevealStartMs = 460.0;
     private const double EnterRevealDurationMs = 1040.0;
     private const double EnterChromeReadyMs = 1220.0;
     private const double EnterTotalMs = 1560.0;
 
-    // Graceful reverse theme-veil dismiss timeline (~680 ms total)
     private const double DismissWashDurationMs = 360.0;
     private const double DismissLiftStartMs = 220.0;
     private const double DismissLiftDurationMs = 460.0;
 
-    // Slow, natural theme-bridged veil-lift exit timeline (~1,820 ms total)
     private const double AwakenDurationMs = 860.0;
     private const double UnchosenWashDurationMs = 820.0;
     private const double ThemeWashStartMs = 460.0;
@@ -160,26 +149,40 @@ public sealed class ModePortalCanvas : Control
         Focusable = false;
     }
 
+    public static int PanelIndexOf(AppMode mode) => mode switch
+    {
+        AppMode.Peripatos => 0,
+        AppMode.Ergasterion => 1,
+        AppMode.Polis => 2,
+        _ => 1
+    };
+
+    public static AppMode ModeOfPanel(int index) => index switch
+    {
+        0 => AppMode.Peripatos,
+        1 => AppMode.Ergasterion,
+        _ => AppMode.Polis
+    };
+
+    public static (float Seam1, float Seam2) TargetSeamsFor(AppMode? hovered) => hovered switch
+    {
+        AppMode.Peripatos => (0.48f, 0.74f),
+        AppMode.Ergasterion => (0.26f, 0.74f),
+        AppMode.Polis => (0.26f, 0.52f),
+        _ => (IdleSeam1, IdleSeam2)
+    };
+
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
         if (_isActive)
         {
-            // 冷启动首次打开门廊时，ModePortalOverlayView 在模板挂树前已调用 SetActive(true, playReverseEntrance: true)；
-            // 此处严禁以默认参数覆盖正在进行的 Entering/Selecting/Dismissing 状态，只需确保资产与渲染计时器就绪。
             EnsureAssetsLoaded();
-            if (!_completionRaised)
-            {
-                StartTimer();
-            }
+            if (!_completionRaised) StartTimer();
             InvalidateVisual();
             return;
         }
-
-        if (IsEffectivelyVisible)
-        {
-            SetActive(true);
-        }
+        if (IsEffectivelyVisible) SetActive(true);
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
@@ -188,7 +191,6 @@ public sealed class ModePortalCanvas : Control
         base.OnDetachedFromVisualTree(e);
     }
 
-    /// <summary>由外层覆盖层按可见性显式启停：隐藏时零解码、零计时器开销。</summary>
     public void SetActive(bool active, bool playReverseEntrance = false, Point? entranceOriginNormalized = null)
     {
         if (!active)
@@ -229,7 +231,6 @@ public sealed class ModePortalCanvas : Control
         InvalidateVisual();
     }
 
-    /// <summary>触发选定模式的非放大、缓慢自然主题色衔接与揭幕过渡（支持鼠标点击坐标或键盘触发）。</summary>
     public void BeginSelection(AppMode mode, Point? pointerPoint = null)
     {
         if (_phase is PortalMotionPhase.Selecting or PortalMotionPhase.Dismissing) return;
@@ -241,26 +242,24 @@ public sealed class ModePortalCanvas : Control
 
         var w = Math.Max(1.0, Bounds.Width);
         var h = Math.Max(1.0, Bounds.Height);
+        var defaultX = mode switch { AppMode.Peripatos => 0.24, AppMode.Ergasterion => 0.50, _ => 0.76 };
         _originNormalized = pointerPoint is { } pt
             ? new Point(Math.Clamp(pt.X / w, 0.0, 1.0), Math.Clamp(pt.Y / h, 0.0, 1.0))
-            : new Point(mode == AppMode.Peripatos ? 0.28 : 0.72, 0.48);
+            : new Point(defaultX, 0.48);
 
-        // 严禁放大配图：点击后缩放与视差温和归位到静止的 1.0，让画面在原位自然融汇至主窗口主题色。
-        _targetLeftScale = 1f;
-        _targetRightScale = 1f;
-        _targetLeftPx = 0f;
-        _targetLeftPy = 0f;
-        _targetRightPx = 0f;
-        _targetRightPy = 0f;
+        for (var i = 0; i < 3; i++)
+        {
+            _targetScale[i] = 1f;
+            _targetPx[i] = 0f;
+            _targetPy[i] = 0f;
+        }
 
         HoveredMode = mode;
         TransitionStarted?.Invoke(this, mode);
-
         StartTimer();
         InvalidateVisual();
     }
 
-    /// <summary>由「返回」按钮或 Esc 触发：沿用同款主题色薄雾柔和退回当前会话界面。</summary>
     public void BeginDismiss()
     {
         if (_phase is PortalMotionPhase.Selecting or PortalMotionPhase.Dismissing) return;
@@ -274,7 +273,6 @@ public sealed class ModePortalCanvas : Control
         InvalidateVisual();
     }
 
-    /// <summary>允许代码/无头测试即时完成选择并跳过等待。</summary>
     public void CompleteImmediately(AppMode mode)
     {
         _phase = PortalMotionPhase.Selecting;
@@ -287,6 +285,9 @@ public sealed class ModePortalCanvas : Control
         TransitionCompleted?.Invoke(this, mode);
     }
 
+    public AppMode ResolveModeAtNormalizedX(double nx)
+        => nx < _seam1 ? AppMode.Peripatos : nx < _seam2 ? AppMode.Ergasterion : AppMode.Polis;
+
     public void UpdatePointer(Point pos)
     {
         if (_phase != PortalMotionPhase.Idle) return;
@@ -296,26 +297,23 @@ public sealed class ModePortalCanvas : Control
         var nx = (float)Math.Clamp(pos.X / w, 0.0, 1.0);
         var ny = (float)Math.Clamp(pos.Y / h, 0.0, 1.0);
 
-        var mode = nx < 0.5f ? AppMode.Peripatos : AppMode.Ergasterion;
+        var mode = ResolveModeAtNormalizedX(nx);
         if (HoveredMode != mode)
         {
             SetHoverTargets(mode);
         }
 
-        if (mode == AppMode.Peripatos)
+        var idx = PanelIndexOf(mode);
+        var centerX = idx switch
         {
-            _targetLeftSpotX = nx;
-            _targetLeftSpotY = ny;
-            _targetLeftPx = (0.28f - nx) * 20f;
-            _targetLeftPy = (0.50f - ny) * 10f;
-        }
-        else
-        {
-            _targetRightSpotX = nx;
-            _targetRightSpotY = ny;
-            _targetRightPx = (0.72f - nx) * 20f;
-            _targetRightPy = (0.50f - ny) * 10f;
-        }
+            0 => _seam1 * 0.5f,
+            1 => (_seam1 + _seam2) * 0.5f,
+            _ => (_seam2 + 1f) * 0.5f
+        };
+        _targetSpotX[idx] = nx;
+        _targetSpotY[idx] = ny;
+        _targetPx[idx] = (centerX - nx) * 18f;
+        _targetPy[idx] = (0.50f - ny) * 10f;
     }
 
     public void ClearPointer()
@@ -330,24 +328,18 @@ public sealed class ModePortalCanvas : Control
         if (_phase != PortalMotionPhase.Idle) return;
         EnsureTimerRunningIfActive();
         SetHoverTargets(mode);
-        if (mode == AppMode.Peripatos)
+        if (mode is { } m)
         {
-            _targetLeftSpotX = 0.28f;
-            _targetLeftSpotY = 0.44f;
-        }
-        else if (mode == AppMode.Ergasterion)
-        {
-            _targetRightSpotX = 0.72f;
-            _targetRightSpotY = 0.44f;
+            var idx = PanelIndexOf(m);
+            var (s1, s2) = TargetSeamsFor(m);
+            _targetSpotX[idx] = idx switch { 0 => s1 * 0.5f, 1 => (s1 + s2) * 0.5f, _ => (s2 + 1f) * 0.5f };
+            _targetSpotY[idx] = 0.44f;
         }
     }
 
     private void EnsureTimerRunningIfActive()
     {
-        if (_isActive && _timer == null && !_completionRaised)
-        {
-            StartTimer();
-        }
+        if (_isActive && _timer == null && !_completionRaised) StartTimer();
     }
 
     private void SnapThemeColors()
@@ -363,50 +355,39 @@ public sealed class ModePortalCanvas : Control
     private void ResetHoverStateImmediate()
     {
         SetHoverTargets(null);
-        _seamOffset = 0f;
-        _leftRadius = 0f; _leftLit = 0f; _leftScale = 1f; _leftPx = 0f; _leftPy = 0f;
-        _rightRadius = 0f; _rightLit = 0f; _rightScale = 1f; _rightPx = 0f; _rightPy = 0f;
+        _seam1 = IdleSeam1;
+        _seam2 = IdleSeam2;
+        _lastNotifiedSeam1 = _seam1;
+        _lastNotifiedSeam2 = _seam2;
+        SeamLayoutChanged?.Invoke(_seam1, _seam2);
+        for (var i = 0; i < 3; i++)
+        {
+            _radius[i] = 0f; _lit[i] = 0f; _scale[i] = 1f; _px[i] = 0f; _py[i] = 0f;
+        }
     }
 
     private void SetHoverTargets(AppMode? mode)
     {
         HoveredMode = mode;
-        var spotRadius = (float)Math.Clamp(Math.Max(Bounds.Width, 960) * 0.26, 260, 410);
+        var spotRadius = (float)Math.Clamp(Math.Max(Bounds.Width, 960) * 0.25, 250, 400);
+        var activeIdx = mode is { } m ? PanelIndexOf(m) : -1;
 
-        if (mode == AppMode.Peripatos)
+        for (var i = 0; i < 3; i++)
         {
-            _targetLeftRadius = spotRadius;
-            _targetLeftLit = 1f;
-            _targetLeftScale = 1.012f;
-            _targetRightRadius = 0f;
-            _targetRightLit = 0f;
-            _targetRightScale = 0.996f;
-            _targetRightPx = 0f;
-            _targetRightPy = 0f;
-        }
-        else if (mode == AppMode.Ergasterion)
-        {
-            _targetRightRadius = spotRadius;
-            _targetRightLit = 1f;
-            _targetRightScale = 1.012f;
-            _targetLeftRadius = 0f;
-            _targetLeftLit = 0f;
-            _targetLeftScale = 0.996f;
-            _targetLeftPx = 0f;
-            _targetLeftPy = 0f;
-        }
-        else
-        {
-            _targetLeftRadius = 0f;
-            _targetLeftLit = 0f;
-            _targetLeftScale = 1f;
-            _targetLeftPx = 0f;
-            _targetLeftPy = 0f;
-            _targetRightRadius = 0f;
-            _targetRightLit = 0f;
-            _targetRightScale = 1f;
-            _targetRightPx = 0f;
-            _targetRightPy = 0f;
+            if (i == activeIdx)
+            {
+                _targetRadius[i] = spotRadius;
+                _targetLit[i] = 1f;
+                _targetScale[i] = 1.012f;
+            }
+            else
+            {
+                _targetRadius[i] = 0f;
+                _targetLit[i] = 0f;
+                _targetScale[i] = activeIdx >= 0 ? 0.996f : 1f;
+                _targetPx[i] = 0f;
+                _targetPy[i] = 0f;
+            }
         }
     }
 
@@ -435,15 +416,11 @@ public sealed class ModePortalCanvas : Control
 
         if (!IsEffectivelyVisible)
         {
-            // 窗口暂时隐藏/最小化时跳过重绘；但必须继续结算 Entering/Selecting/Dismissing 定时阶段，
-            // 防止 EntranceChromeReady / TransitionCompleted / DismissCompleted 丢失造成永久卡态。
-            // 进入 Idle 后才停表休眠，待窗口恢复渲染或交互时由 Render / 指针事件自动唤醒。
             if (_phase == PortalMotionPhase.Idle)
             {
                 StopTimer();
                 return;
             }
-
             AdvanceTimedPhase();
             return;
         }
@@ -464,32 +441,33 @@ public sealed class ModePortalCanvas : Control
         _accentG += (a.G / 255f - _accentG) * 0.14f;
         _accentB += (a.B / 255f - _accentB) * 0.14f;
 
-        var relaxFactor = _phase == PortalMotionPhase.Idle ? 0.08f : 0.055f;
-        var targetSeam = _phase != PortalMotionPhase.Idle
-            ? 0f
-            : HoveredMode switch
-            {
-                AppMode.Peripatos => 0.020f,
-                AppMode.Ergasterion => -0.020f,
-                _ => 0f
-            };
-        _seamOffset += (targetSeam - _seamOffset) * relaxFactor;
+        var accordionEase = _phase == PortalMotionPhase.Idle ? 0.13f : 0.06f;
+        var (targetS1, targetS2) = _phase == PortalMotionPhase.Idle
+            ? TargetSeamsFor(HoveredMode)
+            : _phase == PortalMotionPhase.Selecting
+                ? TargetSeamsFor(_chosenMode)
+                : (IdleSeam1, IdleSeam2);
+        _seam1 += (targetS1 - _seam1) * accordionEase;
+        _seam2 += (targetS2 - _seam2) * accordionEase;
 
-        _leftSpotX += (_targetLeftSpotX - _leftSpotX) * 0.15f;
-        _leftSpotY += (_targetLeftSpotY - _leftSpotY) * 0.15f;
-        _leftRadius += (_targetLeftRadius - _leftRadius) * 0.11f;
-        _leftLit += (_targetLeftLit - _leftLit) * 0.11f;
-        _leftPx += (_targetLeftPx - _leftPx) * relaxFactor;
-        _leftPy += (_targetLeftPy - _leftPy) * relaxFactor;
-        _leftScale += (_targetLeftScale - _leftScale) * relaxFactor;
+        if (Math.Abs(_seam1 - _lastNotifiedSeam1) > 0.0004f || Math.Abs(_seam2 - _lastNotifiedSeam2) > 0.0004f)
+        {
+            _lastNotifiedSeam1 = _seam1;
+            _lastNotifiedSeam2 = _seam2;
+            SeamLayoutChanged?.Invoke(_seam1, _seam2);
+        }
 
-        _rightSpotX += (_targetRightSpotX - _rightSpotX) * 0.15f;
-        _rightSpotY += (_targetRightSpotY - _rightSpotY) * 0.15f;
-        _rightRadius += (_targetRightRadius - _rightRadius) * 0.11f;
-        _rightLit += (_targetRightLit - _rightLit) * 0.11f;
-        _rightPx += (_targetRightPx - _rightPx) * relaxFactor;
-        _rightPy += (_targetRightPy - _rightPy) * relaxFactor;
-        _rightScale += (_targetRightScale - _rightScale) * relaxFactor;
+        var relaxFactor = _phase == PortalMotionPhase.Idle ? 0.09f : 0.055f;
+        for (var i = 0; i < 3; i++)
+        {
+            _spotX[i] += (_targetSpotX[i] - _spotX[i]) * 0.15f;
+            _spotY[i] += (_targetSpotY[i] - _spotY[i]) * 0.15f;
+            _radius[i] += (_targetRadius[i] - _radius[i]) * 0.11f;
+            _lit[i] += (_targetLit[i] - _lit[i]) * 0.11f;
+            _px[i] += (_targetPx[i] - _px[i]) * relaxFactor;
+            _py[i] += (_targetPy[i] - _py[i]) * relaxFactor;
+            _scale[i] += (_targetScale[i] - _scale[i]) * relaxFactor;
+        }
 
         InvalidateVisual();
         AdvanceTimedPhase();
@@ -500,9 +478,6 @@ public sealed class ModePortalCanvas : Control
         if (_phase == PortalMotionPhase.Entering)
         {
             var elapsedMs = Stopwatch.GetElapsedTime(_phaseStartTimestamp).TotalMilliseconds;
-            // 窗口可见时，必须确认画布已实际绘制出「主窗体被完全遮盖且双像已清晰显形」的帧，
-            // 再通知文字层渐显，杜绝慢帧/软渲染场景下时钟跑过导致文字抢先浮现在主窗体上。
-            // 窗口隐藏时跳回纯时间推进，保持隐藏/恢复韧性不卡态。
             var portraitFrameCommitted = !IsEffectivelyVisible
                 || (Volatile.Read(ref _committedEnterFog) >= 0.99f
                     && Volatile.Read(ref _committedEnterReveal) >= 0.75f);
@@ -555,14 +530,9 @@ public sealed class ModePortalCanvas : Control
         EnsureTimerRunningIfActive();
 
         var bounds = new Rect(0, 0, Bounds.Width, Bounds.Height);
-        var hoverSide = HoveredMode switch
-        {
-            AppMode.Peripatos => -1f,
-            AppMode.Ergasterion => 1f,
-            _ => 0f
-        };
+        var hoverIdx = HoveredMode is { } hm ? (float)PanelIndexOf(hm) : -1f;
 
-        float chosenSide = 0f;
+        float chosenIdx = -1f;
         float awaken = 0f;
         float unchosenWash = 0f;
         float themeWash = 0f;
@@ -589,7 +559,7 @@ public sealed class ModePortalCanvas : Control
         else if (_phase == PortalMotionPhase.Selecting)
         {
             var elapsedMs = Stopwatch.GetElapsedTime(_phaseStartTimestamp).TotalMilliseconds;
-            chosenSide = _chosenMode == AppMode.Peripatos ? -1f : 1f;
+            chosenIdx = PanelIndexOf(_chosenMode);
             awaken = (float)EaseOutSine(Math.Clamp(elapsedMs / AwakenDurationMs, 0.0, 1.0));
             unchosenWash = (float)EaseInOutSine(Math.Clamp(elapsedMs / UnchosenWashDurationMs, 0.0, 1.0));
             themeWash = elapsedMs > ThemeWashStartMs
@@ -605,16 +575,18 @@ public sealed class ModePortalCanvas : Control
             bounds,
             _peripatosDark, _peripatosLight,
             _ergasterionDark, _ergasterionLight,
+            _polisDark, _polisLight,
             _themeMix,
             new[] { _canvasR, _canvasG, _canvasB },
             new[] { _surfaceR, _surfaceG, _surfaceB },
             new[] { _accentR, _accentG, _accentB },
-            _seamOffset, hoverSide,
-            new SKPoint(_leftSpotX, _leftSpotY), _leftRadius, _leftLit,
-            new SKPoint(_rightSpotX, _rightSpotY), _rightRadius, _rightLit,
-            new SKPoint(_leftPx, _leftPy), new SKPoint(_rightPx, _rightPy),
-            _leftScale, _rightScale,
-            chosenSide, _originNormalized, awaken, unchosenWash, themeWash, veilLift,
+            _seam1, _seam2, hoverIdx,
+            new SKPoint(_spotX[0], _spotY[0]), _radius[0], _lit[0],
+            new SKPoint(_spotX[1], _spotY[1]), _radius[1], _lit[1],
+            new SKPoint(_spotX[2], _spotY[2]), _radius[2], _lit[2],
+            new SKPoint(_px[0], _py[0]), new SKPoint(_px[1], _py[1]), new SKPoint(_px[2], _py[2]),
+            _scale[0], _scale[1], _scale[2],
+            chosenIdx, _originNormalized, awaken, unchosenWash, themeWash, veilLift,
             enterFog, enterReveal));
     }
 
@@ -638,6 +610,8 @@ public sealed class ModePortalCanvas : Control
             _peripatosLight = LoadSkImage("Portal/PeripatosLight.webp");
             _ergasterionDark = LoadSkImage("Portal/ErgasterionDark.webp");
             _ergasterionLight = LoadSkImage("Portal/ErgasterionLight.webp");
+            _polisDark = LoadSkImage("Portal/PolisDark.webp");
+            _polisLight = LoadSkImage("Portal/PolisLight.webp");
             _ = ModePortalShaders.PortalEffect;
         }
     }
@@ -662,34 +636,20 @@ public sealed class ModePortalCanvas : Control
     private sealed class PortalDrawOperation(
         ModePortalCanvas owner,
         Rect bounds,
-        SKImage? leftDark,
-        SKImage? leftLight,
-        SKImage? rightDark,
-        SKImage? rightLight,
+        SKImage? leftDark, SKImage? leftLight,
+        SKImage? midDark, SKImage? midLight,
+        SKImage? rightDark, SKImage? rightLight,
         float themeMix,
-        float[] themeCanvas,
-        float[] themeSurface,
-        float[] themeAccent,
-        float seamOffset,
-        float hoverSide,
-        SKPoint leftSpot,
-        float leftRadius,
-        float leftLit,
-        SKPoint rightSpot,
-        float rightRadius,
-        float rightLit,
-        SKPoint leftParallax,
-        SKPoint rightParallax,
-        float leftScale,
-        float rightScale,
-        float chosenSide,
-        Point origin,
-        float awaken,
-        float unchosenWash,
-        float themeWash,
-        float veilLift,
-        float enterFog,
-        float enterReveal) : ICustomDrawOperation
+        float[] themeCanvas, float[] themeSurface, float[] themeAccent,
+        float seam1, float seam2, float hoverIdx,
+        SKPoint spot0, float radius0, float lit0,
+        SKPoint spot1, float radius1, float lit1,
+        SKPoint spot2, float radius2, float lit2,
+        SKPoint px0, SKPoint px1, SKPoint px2,
+        float scale0, float scale1, float scale2,
+        float chosenIdx, Point origin,
+        float awaken, float unchosenWash, float themeWash, float veilLift,
+        float enterFog, float enterReveal) : ICustomDrawOperation
     {
         public Rect Bounds => bounds;
         public bool HitTest(Point p) => bounds.Contains(p);
@@ -698,14 +658,13 @@ public sealed class ModePortalCanvas : Control
 
         public void Render(ImmediateDrawingContext context)
         {
-            if (Math.Abs(chosenSide) > 0.5f && veilLift >= 0.998f) return;
-            if (Math.Abs(chosenSide) < 0.5f && enterFog <= 0.002f) return;
+            if (chosenIdx >= -0.5f && veilLift >= 0.998f) return;
+            if (chosenIdx < -0.5f && enterFog <= 0.002f) return;
 
             var leaseFeature = context.TryGetFeature<ISkiaSharpApiLeaseFeature>();
             if (leaseFeature == null)
             {
-                if (Math.Abs(chosenSide) < 0.5f)
-                    owner.NotifyEntranceFrameCommitted(enterFog, enterReveal);
+                if (chosenIdx < -0.5f) owner.NotifyEntranceFrameCommitted(enterFog, enterReveal);
                 return;
             }
             using var lease = leaseFeature.Lease();
@@ -714,22 +673,25 @@ public sealed class ModePortalCanvas : Control
             var h = (float)bounds.Height;
 
             var effect = ModePortalShaders.PortalEffect;
-            if (effect == null || leftDark == null || leftLight == null || rightDark == null || rightLight == null)
+            if (effect == null || leftDark == null || leftLight == null
+                || midDark == null || midLight == null
+                || rightDark == null || rightLight == null)
             {
                 var bg = new SKColor(
                     (byte)Math.Clamp(Math.Round(themeCanvas[0] * 255f), 0, 255),
                     (byte)Math.Clamp(Math.Round(themeCanvas[1] * 255f), 0, 255),
                     (byte)Math.Clamp(Math.Round(themeCanvas[2] * 255f), 0, 255));
-                var alphaScalar = Math.Abs(chosenSide) > 0.5f ? (1f - veilLift) : enterFog;
+                var alphaScalar = chosenIdx >= -0.5f ? (1f - veilLift) : enterFog;
                 using var fallbackPaint = new SKPaint { Color = bg.WithAlpha((byte)(Math.Clamp(alphaScalar, 0f, 1f) * 255)) };
                 canvas.DrawRect(0, 0, w, h, fallbackPaint);
-                if (Math.Abs(chosenSide) < 0.5f)
-                    owner.NotifyEntranceFrameCommitted(enterFog, enterReveal);
+                if (chosenIdx < -0.5f) owner.NotifyEntranceFrameCommitted(enterFog, enterReveal);
                 return;
             }
 
             using var sLD = leftDark.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
             using var sLL = leftLight.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+            using var sMD = midDark.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+            using var sML = midLight.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
             using var sRD = rightDark.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
             using var sRL = rightLight.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
 
@@ -741,19 +703,25 @@ public sealed class ModePortalCanvas : Control
                 ["uThemeCanvas"] = themeCanvas,
                 ["uThemeSurface"] = themeSurface,
                 ["uThemeAccent"] = themeAccent,
-                ["uSeamOffset"] = seamOffset,
-                ["uHoverSide"] = hoverSide,
-                ["uLeftSpot"] = new[] { leftSpot.X, leftSpot.Y },
-                ["uLeftRadius"] = leftRadius,
-                ["uLeftLit"] = leftLit,
-                ["uRightSpot"] = new[] { rightSpot.X, rightSpot.Y },
-                ["uRightRadius"] = rightRadius,
-                ["uRightLit"] = rightLit,
-                ["uLeftParallax"] = new[] { leftParallax.X, leftParallax.Y },
-                ["uRightParallax"] = new[] { rightParallax.X, rightParallax.Y },
-                ["uLeftScale"] = leftScale,
-                ["uRightScale"] = rightScale,
-                ["uChosenSide"] = chosenSide,
+                ["uSeam1"] = seam1,
+                ["uSeam2"] = seam2,
+                ["uHoverIdx"] = hoverIdx,
+                ["uSpot0"] = new[] { spot0.X, spot0.Y },
+                ["uRadius0"] = radius0,
+                ["uLit0"] = lit0,
+                ["uSpot1"] = new[] { spot1.X, spot1.Y },
+                ["uRadius1"] = radius1,
+                ["uLit1"] = lit1,
+                ["uSpot2"] = new[] { spot2.X, spot2.Y },
+                ["uRadius2"] = radius2,
+                ["uLit2"] = lit2,
+                ["uParallax0"] = new[] { px0.X, px0.Y },
+                ["uParallax1"] = new[] { px1.X, px1.Y },
+                ["uParallax2"] = new[] { px2.X, px2.Y },
+                ["uScale0"] = scale0,
+                ["uScale1"] = scale1,
+                ["uScale2"] = scale2,
+                ["uChosenIdx"] = chosenIdx,
                 ["uOrigin"] = new[] { (float)origin.X, (float)origin.Y },
                 ["uAwaken"] = awaken,
                 ["uUnchosenWash"] = unchosenWash,
@@ -767,6 +735,8 @@ public sealed class ModePortalCanvas : Control
             {
                 ["uLeftDark"] = sLD,
                 ["uLeftLight"] = sLL,
+                ["uMidDark"] = sMD,
+                ["uMidLight"] = sML,
                 ["uRightDark"] = sRD,
                 ["uRightLight"] = sRL
             };
@@ -774,8 +744,7 @@ public sealed class ModePortalCanvas : Control
             using var shader = effect.ToShader(uniforms, children);
             using var paint = new SKPaint { Shader = shader, IsAntialias = true };
             canvas.DrawRect(0, 0, w, h, paint);
-            if (Math.Abs(chosenSide) < 0.5f)
-                owner.NotifyEntranceFrameCommitted(enterFog, enterReveal);
+            if (chosenIdx < -0.5f) owner.NotifyEntranceFrameCommitted(enterFog, enterReveal);
         }
     }
 }

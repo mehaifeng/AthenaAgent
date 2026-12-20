@@ -45,14 +45,10 @@ partial class Program
         AssertTrue(!chipBlocked.CanSteer && chipBlocked.ReasonLocKey == "Chat.Queue.SteerBlocked.Chips",
             "挂载引用/技能芯片必须禁止 Steer");
 
-        // Leading slash commands, hidden commands, and inline $skill tokens block Steer.
+        // Leading slash commands and inline $skill tokens block Steer.
         var slashBlocked = PromptSteerEligibility.Evaluate("/plan 先分析", null, null, false);
         AssertTrue(!slashBlocked.CanSteer && slashBlocked.ReasonLocKey == "Chat.Queue.SteerBlocked.Command",
             "行首 /plan 必须禁止 Steer");
-
-        var hiddenBlocked = PromptSteerEligibility.Evaluate("#GAMEMODE ON#", null, null, false);
-        AssertTrue(!hiddenBlocked.CanSteer && hiddenBlocked.ReasonLocKey == "Chat.Queue.SteerBlocked.Command",
-            "隐藏本地指令必须禁止 Steer");
 
         var skillBlocked = PromptSteerEligibility.Evaluate("请用 $pptx 生成幻灯片", null, null, false);
         AssertTrue(!skillBlocked.CanSteer && skillBlocked.ReasonLocKey == "Chat.Queue.SteerBlocked.Command",

@@ -2,7 +2,6 @@ using Athena.UI.Services;
 using Athena.UI.Controls;
 using Athena.UI.Models;
 using Athena.UI.ViewModels;
-using Athena.UI.ViewModels.GameMode;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -236,32 +235,7 @@ public partial class MainConversationView : UserControl
 
     internal void RefreshTitleBarNativeDragSurface() => _centerTitleBarDragHelper?.RefreshNativeDragSurface();
 
-    /// <summary>
-    /// 游戏模式（中间区域的另一种呈现），由外壳注入；与 <see cref="Workbench"/> 同一形状。为空时（设计器、单独挂载的
-    /// 测试窗口）标题栏不出现切换按钮。
-    /// </summary>
-    public static readonly StyledProperty<GameModeViewModel?> GameModeProperty =
-        AvaloniaProperty.Register<MainConversationView, GameModeViewModel?>(nameof(GameMode));
-
-    public GameModeViewModel? GameMode
-    {
-        get => GetValue(GameModeProperty);
-        set => SetValue(GameModeProperty, value);
-    }
-
-    /// <summary>中间区域此刻是不是游戏（外壳绑到 <see cref="GameModeViewModel.IsGameMode"/>）。</summary>
-    public static readonly StyledProperty<bool> IsGameModeActiveProperty =
-        AvaloniaProperty.Register<MainConversationView, bool>(nameof(IsGameModeActive));
-
-    public bool IsGameModeActive
-    {
-        get => GetValue(IsGameModeActiveProperty);
-        set => SetValue(IsGameModeActiveProperty, value);
-    }
-
-    /// <summary>
-    /// 幕布此刻是否可见：会话切换中（游戏模式里不需要——气泡树根本不建），或者从游戏切回对话、正在重建气泡树。
-    /// </summary>
+    /// <summary>幕布此刻是否可见：会话切换中。</summary>
     public static readonly StyledProperty<bool> IsVeilVisibleProperty =
         AvaloniaProperty.Register<MainConversationView, bool>(nameof(IsVeilVisible));
 
@@ -271,27 +245,9 @@ public partial class MainConversationView : UserControl
         private set => SetValue(IsVeilVisibleProperty, value);
     }
 
-    /// <summary>游戏模式里、以及切回对话后幕布还没画出来之前：不给气泡树数据源（不建树）。</summary>
-    private bool _bubblesWithheld;
-
-    /// <summary>从游戏切回对话、重建气泡树期间：幕布升着，等它画出一帧再付布局的账。</summary>
-    private bool _restoringBubbles;
-    private DispatcherTimer? _restoreTimer;
-
-    /// <summary>幕布升起之后等多久再重建气泡树：够提交一帧幕布（同一个 dispatcher turn 里重建，幕布一个像素都画不出来）。</summary>
-    internal static readonly TimeSpan BubbleRestoreDelay = TimeSpan.FromMilliseconds(60);
-
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
-        if (change.Property == IsGameModeActiveProperty)
-        {
-            var active = change.GetNewValue<bool>();
-            if (_viewModel is not null) _viewModel.IsGameModeActive = active;
-            OnGameModeActiveChanged(active);
-            UpdateVeil();
-            return;
-        }
         if (change.Property == IsRenamingConversationProperty)
         {
             if (change.GetNewValue<bool>())
@@ -318,38 +274,15 @@ public partial class MainConversationView : UserControl
         else StopVeilAnimations();
     }
 
-    private void UpdateVeil() => IsVeilVisible = (IsSwitching && !IsGameModeActive) || _restoringBubbles;
+    private void UpdateVeil() => IsVeilVisible = IsSwitching;
 
-    /// <summary>暂停隐藏消息列表的数据源与预览，恢复对话时重新定位到末尾。</summary>
-    private void OnGameModeActiveChanged(bool active)
-    {
-        _restoreTimer?.Stop();
-        _bubblesWithheld = true;
-        if (active)
-        {
-            _restoringBubbles = false;
-            UpdateMessagesSource();
-            // 对话模式的细节在游戏里不出现：开着的检查器与猫头鹰村弹层收起来
-            if (_viewModel?.IsContextInspectorOpen == true) _viewModel.CloseContextInspectorCommand.Execute(null);
-            if (_viewModel?.IsSubAgentPopupOpen == true) _viewModel.IsSubAgentPopupOpen = false;
-            return;
-        }
-        _restoringBubbles = true;
-        _restoreTimer ??= new DispatcherTimer(BubbleRestoreDelay, DispatcherPriority.Background, (_, _) => RestoreBubbles());
-        _restoreTimer.Start();
-    }
-
-    /// <summary>
-    /// 气泡树的数据源：对话模式下是当前会话的消息；游戏模式下、以及切回对话后幕布还没画出来之前，没有。
-    /// 不用 XAML 绑定，是因为 DataContext 换绑时绑定会重新产出值，盖掉这里给的 null。
-    /// </summary>
     private void UpdateMessagesSource()
     {
         var messages = this.FindControl<ItemsControl>("MessagesItemsControl");
         if (messages == null) return;
         foreach (var message in _observedMessages) message.PropertyChanged -= OnMessageVisibilityChanged;
         _observedMessages.Clear();
-        if (_bubblesWithheld || _viewModel == null)
+        if (_viewModel == null)
         {
             messages.ItemsSource = null;
             _bubbleMessages.Clear();
@@ -359,21 +292,6 @@ public partial class MainConversationView : UserControl
         foreach (var message in _viewModel.Messages) ObserveMessage(message);
         _bubbleMessages.ReplaceAll(_viewModel.Messages.Where(IsBubbleCandidate));
         messages.ItemsSource = _bubbleMessages;
-    }
-
-    private void RestoreBubbles()
-    {
-        _restoreTimer?.Stop();
-        if (IsGameModeActive) return;
-        _bubblesWithheld = false;
-        UpdateMessagesSource();
-        // ContextIdle 低于布局与滚到底：落幕排在新内容排好之后
-        Dispatcher.UIThread.Post(() =>
-        {
-            ScrollToBottomIfHasMessages();
-            _restoringBubbles = false;
-            UpdateVeil();
-        }, DispatcherPriority.ContextIdle);
     }
 
     /// <summary>幕布出现时在合成器上启动动效，隐藏时停止。</summary>
@@ -631,7 +549,6 @@ public partial class MainConversationView : UserControl
         if (DataContext is MainConversationViewModel viewModel)
         {
             _viewModel = viewModel;
-            _viewModel.IsGameModeActive = IsGameModeActive;
             viewModel.Messages.CollectionChanged += OnMessagesCollectionChanged;
             viewModel.PropertyChanged += OnViewModelPropertyChanged;
             viewModel.InputFocusRequested += OnInputFocusRequested;
@@ -664,15 +581,14 @@ public partial class MainConversationView : UserControl
 
     private void OnInputFocusRequested(object? sender, System.EventArgs e)
     {
-        // 游戏模式下输入框收起了：预填的字由城里的对话栏展开接住（GameModeViewModel.OnChatInputFocusRequested）
-        if (_messageInputTextBox == null || IsGameModeActive) return;
+        if (_messageInputTextBox == null) return;
         _messageInputTextBox.Focus();
         _messageInputTextBox.CaretIndex = _messageInputTextBox.Text?.Length ?? 0;
     }
 
     private void OnInputEditRequested(object? sender, ComposerTextEditRequestedEventArgs e)
     {
-        if (_messageInputTextBox == null || IsGameModeActive) return;
+        if (_messageInputTextBox == null) return;
         _suppressComposerRequery = true;
         try
         {
@@ -847,7 +763,7 @@ public partial class MainConversationView : UserControl
 
     private void OnMessagesCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        if (_viewModel == null || _bubblesWithheld) return;
+        if (_viewModel == null) return;
         if (e.Action == NotifyCollectionChangedAction.Add && e.NewItems != null)
         {
             foreach (ChatMessage message in e.NewItems)

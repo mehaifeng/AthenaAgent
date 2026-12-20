@@ -87,7 +87,7 @@ export const TOWN = Object.freeze({
 });
 
 /** 去处（站点名，与 layout.sitePoint 一致）。 */
-export const DESTINATIONS = Object.freeze(['agora:0', 'agora:1', 'agora:2', 'agora:3', 'agora:4', 'agora:5', 'market', 'harbor', 'temple', 'library', 'grove:0']);
+export const DESTINATIONS = Object.freeze(['agora:0', 'agora:1', 'agora:2', 'agora:3', 'agora:4', 'agora:5', 'market', 'harbor', 'temple', 'library']);
 
 /** 种子 → [0, 1) 的一串数（mulberry32），同一个种子永远同一串。 */
 export function seeded(seed) {
@@ -230,10 +230,10 @@ export function planCitizen(citizen, layout) {
       if (!far || walkMs < far.walkMs) far = { site, out, walkMs, destPoint, spot, visit, clear: null };
       continue;
     }
-    if (!routeClear(out, layout.walkable, 0.1)) continue;   // 0.1 米一查（0.25 米会漏过斜着擦过墙角的那一小段）
+    if (!routeClear(out, layout.walkable, 0.1) || !routeClear(out.slice(-2), layout.walkable, 0.05)) continue;   // 0.1 米全线 + 终点斜切 0.05 米复核
     return planned({ site, out, walkMs, destPoint, spot, visit: clearVisit(visit, layout.walkable) });
   }
-  if (far && routeClear(far.out, layout.walkable, 0.1)) return planned({ ...far, visit: clearVisit(far.visit, layout.walkable) });
+  if (far && routeClear(far.out, layout.walkable, 0.1) && routeClear(far.out.slice(-2), layout.walkable, 0.05)) return planned({ ...far, visit: clearVisit(far.visit, layout.walkable) });
   return { id: citizen.id, home: { site: homeSite, point: homePoint, yaw: homeYaw }, dest: null, out: null, walkMs: 0, stayMs: TOWN.stayMs, periodMs: TOWN.periodMs, offset: Math.floor(offsetFrac * TOWN.periodMs), door: doorOf(door), craft: craftOf(craft, { ...place, home: fallback(null), dest: null, spot: null }) };
 }
 

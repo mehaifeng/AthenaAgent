@@ -2203,19 +2203,24 @@
     <system:String x:Key="Chat.Queue.SteerBlocked.Attachments">包含附件，需等本轮结束后作为新回合发送</system:String>
     <system:String x:Key="Chat.Queue.ModeHintWhileSending">（将加入待发队列）</system:String>
 
-    <!-- 双模式门廊与 Peripatos / Ergasterion -->
+    <!-- 三模式门廊与 Peripatos / Ergasterion / Polis -->
     <system:String x:Key="ModePortal.Peripatos.Subtitle">漫游 · 跨界信使</system:String>
     <system:String x:Key="ModePortal.Peripatos.Description">不绑定固定文件夹，随时开启对话；需要时临时加入目录或文件，适合日常问答与跨目录整理。</system:String>
     <system:String x:Key="ModePortal.Ergasterion.Subtitle">工坊 · 精密造物</system:String>
     <system:String x:Key="ModePortal.Ergasterion.Description">围绕指定项目文件夹开展工作，配备文件树、改动对比与内置终端，适合长期维护项目与开发。</system:String>
+    <system:String x:Key="ModePortal.Polis.Subtitle">城邦 · 雅典娜纪元</system:String>
+    <system:String x:Key="ModePortal.Polis.Description">独立 3D 古希腊城邦模拟游戏：以执政官身份建造经营、颁布法令、与雅典娜辩论、应对危机与高并发 AI 驱动的鲜活市民生态。</system:String>
+    <system:String x:Key="ModePortal.Polis.SetupRequired">需先配置游戏模型</system:String>
     <system:String x:Key="ModePortal.Back">返回</system:String>
-    <system:String x:Key="ModePortal.BackTip">返回当前会话（Esc）</system:String>
-    <system:String x:Key="AppMode.OpenPortal">选择会话模式</system:String>
-    <system:String x:Key="AppMode.OpenPortal.Tooltip">打开模式选择门廊，在漫游模式与工坊模式之间切换</system:String>
+    <system:String x:Key="ModePortal.BackTip">返回当前界面（Esc）</system:String>
+    <system:String x:Key="AppMode.OpenPortal">切换模式</system:String>
+    <system:String x:Key="AppMode.OpenPortal.Tooltip">打开三模式选择门廊，在漫游、工坊与城邦游戏之间切换</system:String>
     <system:String x:Key="AppMode.Peripatos">漫游</system:String>
     <system:String x:Key="AppMode.Ergasterion">工坊</system:String>
+    <system:String x:Key="AppMode.Polis">城邦</system:String>
     <system:String x:Key="AppMode.Peripatos.Tooltip">Peripatos（漫游模式）：独立会话空间、动态挂载目录与跨会话洞察</system:String>
     <system:String x:Key="AppMode.Ergasterion.Tooltip">Ergasterion（工坊模式）：围绕工作区项目深耕、审阅与构建</system:String>
+    <system:String x:Key="AppMode.Polis.Tooltip">Polis（城邦模式）：独立 3D AI 原生古希腊城邦游戏</system:String>
     <system:String x:Key="AppMode.Peripatos.NewChat">新建漫游对话</system:String>
     <system:String x:Key="AppMode.Peripatos.SectionTitle">漫游会话</system:String>
     <system:String x:Key="AppMode.MountBar.Label">动态上下文</system:String>

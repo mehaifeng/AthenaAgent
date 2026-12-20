@@ -4,18 +4,12 @@ using System.Linq;
 
 namespace Athena.UI.Services.GameMode;
 
-/// <summary>
-/// 一门职业：页面认的键、中英文名、他平时在哪儿干什么（提示词里那一句），以及分配的分量。
-/// </summary>
+/// <summary>一门市民职业：页面认的键、中英文名、工作短语与基础抽签权重。</summary>
 public sealed record PolisTrade(string Key, string Zh, string En, string ZhWork, string EnWork, int Weight);
 
 /// <summary>
-/// 职业表（第四轮需求 5，2026-10-15，用户：先预先确定需要创建的职业，这些职业会分配给 NPC，也会指导新游戏资产的创建——
-/// 农田、捕鱼、纺织、畜牧等等，允许有无业的人）。页面的 <c>art/crafts.mjs</c> 按同样的键挑他干的活；一张表在
-/// <c>Docs/GameMode_M6_Plan_CN.md</c>。职业不和十位职业居民的行当撞（<see cref="PolisTalk.ResidentTrades"/>）：他们在远处就靠行当被认出来。
-///
-/// 怎么分（<see cref="Pick"/>）：按种子加权挑；建筑的类型让某些职业更常见（作坊多工匠、仓库多商贩和磨坊工、雕塑园多石匠和陶工、
-/// 柱廊书库多乐师、村舍多农夫和牧人），市集的摊主一律是商贩。无业约占一成。
+/// 城邦市民职业表（含农夫、牧人、渔夫、织工、纺纱工、陶工、面包师、磨坊工、鞋匠、石匠、木匠、乐师、商贩与无业游民）。
+/// 按建筑类型精准加权：面包房出面包师、陶坊出陶工、织坊出织工、剧场出乐师、酒馆与货栈多商贩等。
 /// </summary>
 public static class PolisTrades
 {
@@ -35,15 +29,11 @@ public static class PolisTrades
         new PolisTrade("cobbler", "鞋匠", "cobbler", "缝补凉鞋", "stitches and mends sandals", 6),
         new PolisTrade("mason", "石匠", "mason", "在家门前琢石料", "dresses stone blocks by the door", 6),
         new PolisTrade("carpenter", "木匠", "carpenter", "在家门前的锯木架上锯木头", "saws timber on the sawhorse by the door", 6),
-        new PolisTrade("musician", "乐师", "musician", "在广场上弹里拉琴", "plays the lyre in the agora", 5),
+        new PolisTrade("musician", "乐师", "musician", "在广场和剧场弹里拉琴", "plays the lyre in the agora and odeon", 5),
         new PolisTrade(Merchant, "商贩", "merchant", "在市集上吆喝买卖", "calls out wares at the market", 6),
         new PolisTrade(Idle, "无业的人", "person without work", "没有正经营生，打打零工、四处闲逛", "has no steady work, takes odd jobs and wanders about", 9),
     };
 
-    /// <summary>
-    /// 一座城里这一行最多几位（2026-10-15，用户：放牧的最多 2 人、种田的最多 3 人，站位不同）。城北只有一块羊圈、至多三块田，
-    /// 人多了只能挤在同一个站位上。没写的职业不限。超出的由 <see cref="PolisCitizens.CapTrades"/> 改抽别的行当。
-    /// </summary>
     public static IReadOnlyDictionary<string, int> Caps { get; } = new Dictionary<string, int>(StringComparer.Ordinal) { ["farmer"] = 3, ["herder"] = 2 };
 
     private static readonly Dictionary<string, PolisTrade> ByKeyMap = All.ToDictionary(t => t.Key, StringComparer.Ordinal);
@@ -54,32 +44,27 @@ public static class PolisTrades
 
     public static PolisTrade ByKey(string key) => ByKeyMap.TryGetValue(key, out var t) ? t : ByKeyMap[Idle];
 
-    /// <summary>建筑类型让哪些职业更常见（乘在分量上，没写的乘 1）。</summary>
-    private static double Bias(PolisDwelling dwelling, string trade)
+    private static double Bias(PolisBuildingKind kind, string trade) => kind switch
     {
-        if (dwelling.Cottage) return trade switch { "farmer" or "herder" => 3, "spinner" => 2, "baker" => 1.5, _ => 1 };
-        return dwelling.Kind switch
-        {
-            PolisBuildingKind.Workshop => trade switch { "potter" or "carpenter" or "mason" => 3, "cobbler" or "weaver" => 2, _ => 1 },
-            PolisBuildingKind.Warehouse => trade switch { Merchant or "miller" => 3, "baker" => 2, _ => 1 },
-            PolisBuildingKind.Treasury => trade switch { Merchant => 3, "miller" => 1.5, _ => 1 },
-            PolisBuildingKind.SculptureGarden => trade switch { "mason" => 3, "potter" or "musician" => 2, _ => 1 },
-            PolisBuildingKind.StoaLibrary => trade switch { "musician" => 3, "weaver" or "spinner" => 1.5, _ => 1 },
-            _ => trade switch { "farmer" or "herder" or "spinner" => 1.5, _ => 1 },
-        };
-    }
+        PolisBuildingKind.Bakery => trade switch { "baker" => 6, "miller" => 2.5, _ => 0.8 },
+        PolisBuildingKind.Granary => trade switch { "farmer" or "miller" => 4, "baker" => 2, _ => 0.8 },
+        PolisBuildingKind.Pottery => trade switch { "potter" => 6, "mason" => 1.5, _ => 0.8 },
+        PolisBuildingKind.Weaver => trade switch { "weaver" => 5, "spinner" => 3.5, _ => 0.8 },
+        PolisBuildingKind.Workshop => trade switch { "carpenter" or "mason" => 4.5, "potter" or "cobbler" => 2, _ => 0.8 },
+        PolisBuildingKind.Warehouse => trade switch { Merchant => 4.5, "fisher" or "carpenter" => 2, _ => 0.8 },
+        PolisBuildingKind.Tavern => trade switch { Merchant or "musician" => 3, "baker" or Idle => 2, _ => 0.9 },
+        PolisBuildingKind.Odeon => trade switch { "musician" => 6, "weaver" or Merchant => 1.5, _ => 0.8 },
+        PolisBuildingKind.SculptureGarden => trade switch { "mason" => 4, "potter" or "musician" => 2.5, _ => 0.8 },
+        PolisBuildingKind.Stoa => trade switch { Merchant or "musician" => 2.5, "cobbler" or "spinner" => 1.8, _ => 1 },
+        PolisBuildingKind.Clinic or PolisBuildingKind.Shrine => trade switch { "miller" or "spinner" => 2.5, "musician" => 2, _ => 1 },
+        _ => trade switch { "farmer" or "herder" or "fisher" => 2, "spinner" or "cobbler" => 1.5, _ => 1 }
+    };
 
-    /// <summary>
-    /// 按种子与住所挑一门职业（市集的摊主一律是商贩）。同一个种子、同一处住所永远是同一门。<paramref name="exclude"/> 里的职业不挑
-    /// （<see cref="PolisCitizens.CapTrades"/> 给满了额的人改行用）。
-    /// </summary>
-    public static string Pick(uint seed, PolisDwelling dwelling, IReadOnlySet<string>? exclude = null)
+    public static string Pick(uint seed, PolisBuildingKind kind, IReadOnlySet<string>? exclude = null)
     {
-        ArgumentNullException.ThrowIfNull(dwelling);
-        if (dwelling.Stall) return Merchant;
-        var weights = All.Select(t => exclude?.Contains(t.Key) == true ? 0 : t.Weight * Bias(dwelling, t.Key)).ToList();
+        var weights = All.Select(t => exclude?.Contains(t.Key) == true ? 0 : t.Weight * Bias(kind, t.Key)).ToList();
         var total = weights.Sum();
-        // 用种子的高几位，与男女（最低位）、年纪（>> 12）不相关
+        if (total <= 0) return Idle;
         var x = ((seed >> 20) ^ (seed * 2654435761u >> 9)) % 100_000 / 100_000.0 * total;
         for (var i = 0; i < All.Count; i++)
         {

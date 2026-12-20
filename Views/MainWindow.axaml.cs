@@ -184,6 +184,7 @@ public partial class MainWindow : Window
         foreach (var helper in _dragHelpers)
             helper.RefreshNativeDragSurface();
         this.FindControl<MainConversationView>("MainConversationView")?.RefreshTitleBarNativeDragSurface();
+        this.FindControl<Athena.UI.Views.GameMode.PolisView>("PolisView")?.RefreshTitleBarNativeDragSurface();
     }
 
     public MainWindow()

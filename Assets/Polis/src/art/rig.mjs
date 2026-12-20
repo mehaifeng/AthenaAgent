@@ -670,6 +670,10 @@ export const HAIR_STYLES = Object.freeze({
   artisan: { front: 0.44, temple: 0.25, side: 0.05, back: -0.4, thick: 0.007, volume: 0.003, backVolume: 0.003, curls: { amp: 0.003, freq: 11 } },
   // 女祭司：中分，两鬓的波浪往后拢进面纱（不挽髻：面纱从头顶披下来，髻会从面纱后面顶出一个包）
   priestess: { front: 0.48, temple: 0.22, side: -0.05, back: -0.45, thick: 0.007, volume: 0.003, backVolume: 0.004, part: 0.004, strands: 18, strandAmp: 0.002, waves: 4, waveAmp: 0.002 },
+  // 城防与战斗角色（各自独立发式：头盔/兜帽下露出的短发或利落束发）
+  guard: { front: 0.54, temple: 0.34, side: 0.16, back: -0.28, thick: 0.005, volume: 0.001, backVolume: 0.002, curls: { amp: 0.0016, freq: 10 } },
+  archer: { front: 0.48, temple: 0.28, side: 0.06, back: -0.36, thick: 0.006, volume: 0.002, backVolume: 0.002, strands: 20, strandAmp: 0.0015 },
+  raider: { front: 0.42, temple: 0.18, side: -0.04, back: -0.52, thick: 0.0075, volume: 0.004, backVolume: 0.004, strands: 11, strandAmp: 0.004, curls: { amp: 0.0028, freq: 6 } },
   // —— 居民的通用发式（M-B，art/citizens.mjs 按种子挑）：上面那十三种是按人调的，人人一款；城里几十位居民共用这五款，
   // 和衣式、衣色、头带、胡子、身高、脸型组合起来，一座城里撞不了脸。都没有挂弹簧骨的长发（省一点，居民一多就看得出来）
   // 男子短发：齐整、略带波浪，盖到耳上
@@ -1169,6 +1173,40 @@ function headgear(spec, M, strips, scale, surface) {
       out.push(s);
       break;
     }
+    case 'helmet': {
+      // 古希腊科林斯式青铜头盔与马鬃冠饰（城邦巡逻卫兵与城墙弓兵）
+      const dome = mesh(new THREE.SphereGeometry(0.118, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.62), M.bronze);
+      dome.position.set(0, 0.025, -0.004);
+      out.push(dome);
+      for (const sx of [-1, 1]) {
+        const cheek = mesh(new THREE.BoxGeometry(0.022, 0.11, 0.085), M.bronze);
+        cheek.position.set(sx * 0.088, -0.032, 0.035);
+        cheek.rotation.y = sx * 0.28;
+        out.push(cheek);
+      }
+      const nose = mesh(new THREE.BoxGeometry(0.018, 0.075, 0.022), M.bronze);
+      nose.position.set(0, 0.005, 0.105);
+      out.push(nose);
+      const crestHolder = mesh(new THREE.BoxGeometry(0.02, 0.045, 0.09), M.bronze);
+      crestHolder.position.set(0, 0.15, -0.01);
+      out.push(crestHolder);
+      const crest = mesh(new THREE.TorusGeometry(0.11, 0.026, 8, 20, Math.PI * 1.15), M.terracotta);
+      crest.position.set(0, 0.11, -0.03);
+      crest.rotation.y = Math.PI / 2;
+      crest.rotation.z = -0.35;
+      out.push(crest);
+      break;
+    }
+    case 'hood': {
+      // 袭击者兜帽与深色布巾
+      const hood = mesh(new THREE.SphereGeometry(0.125, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.68), M.dark);
+      hood.position.set(0, 0.015, -0.018);
+      out.push(hood);
+      const scarf = mesh(new THREE.CylinderGeometry(0.092, 0.104, 0.07, 14), M.leather);
+      scarf.position.set(0, -0.065, 0.012);
+      out.push(scarf);
+      break;
+    }
     default:
       break;
   }
@@ -1176,7 +1214,7 @@ function headgear(spec, M, strips, scale, surface) {
 }
 
 /** 挂在左手上的小件（其余挂在右手）。 */
-export const LEFT_HAND_PROPS = Object.freeze(['tablet', 'palette', 'abacus', 'chisel', 'tongs', 'distaff', 'mortar', 'sandal', 'lyre']);
+export const LEFT_HAND_PROPS = Object.freeze(['tablet', 'palette', 'abacus', 'chisel', 'tongs', 'distaff', 'mortar', 'sandal', 'lyre', 'shield', 'bow']);
 
 /**
  * 两只手一起拿的东西（M3 第三轮）：不挂在哪一只手上，每帧按两只手此刻的握点摆——展开的卷轴两根轴各在一只拳里、
@@ -1203,6 +1241,8 @@ export const PROP_CURL = Object.freeze({
   crook: 0.9,
   // 市集（2026-10-15）：捏在指尖递过去的一枚钱、两只掌心托着的一包货
   coin: 0.55, parcel: 0.3,
+  // 城防战斗器械：长矛、青铜短剑、圆盾、反曲弓、羽箭
+  spear: 0.92, sword: 0.92, shield: 0.85, bow: 0.88, arrow: 0.6,
 });
 
 /** 两手一起拿的东西，每只手拿着它的哪个点。 */
@@ -1382,6 +1422,44 @@ function buildProp(name, M, accentGift, sx = -1) {
         const x = -0.06 + k * 0.02;
         add(rodBetween([x, P[1] - 0.05, P[2] + 0.12], [x * 1.3, P[1] - 0.05, P[2] + 0.4], 0.0012, 0.0012, 3), M.papyrus);
       }
+      break;
+    }
+    case 'spear': {
+      // 古希腊重步兵长矛（dory）：细长木杆 + 青铜叶形矛头 + 矛尾铜箍
+      add(rodBetween([0, F[1] - 0.82, F[2]], [0, F[1] + 1.15, F[2]], 0.016, 0.014, 8), M.darkWood);
+      add(new THREE.ConeGeometry(0.038, 0.24, 6), M.bronze, [0, F[1] + 1.25, F[2]]);
+      add(new THREE.ConeGeometry(0.022, 0.1, 6), M.bronze, [0, F[1] - 0.86, F[2]], [Math.PI, 0, 0]);
+      break;
+    }
+    case 'sword': {
+      // 古希腊青铜短剑（xiphos）：护手 + 剑身
+      add(rodBetween(along(-0.12), along(0.06), 0.015, 0.015, 6), M.leather);
+      add(new THREE.BoxGeometry(0.025, 0.028, 0.12), M.bronze, along(0.07));
+      add(new THREE.BoxGeometry(0.54, 0.014, 0.052), M.bronze, along(0.35));
+      add(new THREE.ConeGeometry(0.028, 0.12, 4), M.bronze, along(0.66), [0, 0, -sx * Math.PI / 2]);
+      break;
+    }
+    case 'shield': {
+      // 古希腊重步兵大圆盾（aspis）：木盾面 + 青铜盾沿 + 中心凸起盾脐
+      const disc = add(new THREE.CylinderGeometry(0.34, 0.34, 0.035, 22), M.terracotta, [sx * 0.05, P[1] - 0.02, P[2] + 0.08], [Math.PI / 2, 0, 0]);
+      disc.castShadow = true;
+      add(new THREE.TorusGeometry(0.34, 0.024, 8, 24), M.bronze, [sx * 0.05, P[1] - 0.02, P[2] + 0.095]);
+      add(new THREE.SphereGeometry(0.075, 12, 8), M.bronze, [sx * 0.05, P[1] - 0.02, P[2] + 0.11]);
+      break;
+    }
+    case 'bow': {
+      // 古希腊反曲弓：弧形木弓臂 + 弓弦
+      const arc = new THREE.TorusGeometry(0.56, 0.016, 6, 20, Math.PI * 0.82);
+      const bowMesh = add(arc, M.darkWood, [0, F[1], F[2] + 0.45], [0, Math.PI / 2, -Math.PI * 0.41]);
+      bowMesh.scale.set(1, 1.12, 1);
+      add(rodBetween([0, F[1] - 0.56, F[2] + 0.04], [0, F[1] + 0.56, F[2] + 0.04], 0.003, 0.003, 4), M.papyrus);
+      break;
+    }
+    case 'arrow': {
+      // 羽箭：细杆 + 铜箭头 + 尾羽
+      add(rodBetween(along(-0.22), along(0.42), 0.006, 0.006, 5), M.wood);
+      add(new THREE.ConeGeometry(0.016, 0.06, 4), M.bronze, along(0.45), [0, 0, -sx * Math.PI / 2]);
+      add(new THREE.BoxGeometry(0.08, 0.025, 0.004), M.papyrus, along(-0.18));
       break;
     }
     default:
@@ -1752,6 +1830,21 @@ export function buildFigure(M, spec) {
   beltMesh.name = 'belt';
   J.spine.add(beltMesh);
   if (upper.sash) { const sashMesh = mesh(upper.sash, spec.trim ?? cloth); sashMesh.name = 'sash'; J.spine.add(sashMesh); }
+  if (spec.cuirass) {
+    // 城防士兵青铜/皮质胸甲与肩甲
+    const armorMat = spec.cuirass === 'leather' ? M.leather : M.bronze;
+    const chestPlate = mesh(new THREE.CylinderGeometry(0.165 * b, 0.145 * b, 0.42, 16), armorMat);
+    chestPlate.scale.set(1.05, 1, 0.78);
+    chestPlate.position.set(0, 0.28, 0.008);
+    chestPlate.name = 'cuirass';
+    J.spine.add(chestPlate);
+    for (const sx of [-1, 1]) {
+      const pauldron = mesh(new THREE.SphereGeometry(0.065 * b, 10, 8), armorMat);
+      pauldron.position.set(sx * 0.175 * b, 0.46, 0.005);
+      pauldron.scale.set(1.1, 0.65, 1.15);
+      J.spine.add(pauldron);
+    }
+  }
   if (spec.garment === 'chlamys') {
     // 传令官的斗篷：挂在肩上、垂到大腿后面，三条弹簧骨——跑起来、风里会扬起来（M3）
     const c = cape(spec);
@@ -2144,5 +2237,25 @@ export function buildFigure(M, spec) {
       }
       return want ? 0 : detailMeshes?.length ?? 0;
     },
+    /** 切换统一囚衣材质（入狱时把主衣料与外衣/腰带统一换成粗麻囚衣，获释后恢复市民原衣料）。 */
+    setPrisonUniform(on, prisonCloth, prisonTrim = null) {
+      const want = !!on;
+      if (state.prisonUniform === want) return;
+      state.prisonUniform = want;
+      if (!state.garmentSlots) {
+        const slots = [];
+        root.traverse((o) => {
+          if (!o.isMesh) return;
+          if (spec.cloth && o.material === spec.cloth) slots.push({ mesh: o, orig: spec.cloth, role: 'cloth' });
+          else if (spec.trim && o.material === spec.trim) slots.push({ mesh: o, orig: spec.trim, role: 'trim' });
+        });
+        state.garmentSlots = slots;
+      }
+      for (const s of state.garmentSlots) {
+        if (want && prisonCloth) s.mesh.material = s.role === 'trim' ? (prisonTrim ?? prisonCloth) : prisonCloth;
+        else s.mesh.material = s.orig;
+      }
+    },
+    get isPrisonUniform() { return !!state.prisonUniform; },
   };
 }

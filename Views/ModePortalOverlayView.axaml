@@ -30,7 +30,7 @@
     </UserControl.Styles>
 
     <Panel x:Name="PortalRoot" Background="Transparent">
-        <!-- 原生 SkiaSharp 60fps 进退镜像对称的主题色薄雾过渡画布（零放大、零跳切） -->
+        <!-- 原生 SkiaSharp 60fps 三模式手风琴主题色薄雾过渡画布 -->
         <controls:ModePortalCanvas x:Name="PortalCanvas"
                                    IsLightTheme="{Binding IsLightTheme}"
                                    ThemeCanvasColor="{Binding ThemeCanvasColor}"
@@ -38,7 +38,7 @@
                                    ThemeAccentColor="{Binding ThemeAccentColor}"
                                    HoveredMode="{Binding HoveredMode, Mode=TwoWay}" />
 
-        <!-- 顶栏品牌标识 + 左右模式标题与简洁说明层（入场配图显形遮盖主窗体后才柔和浮现，选中/返回时提前淡出，不拦截点击） -->
+        <!-- 顶栏品牌标识 + 三栏手风琴模式标题与说明层（列宽随着色器边界 60fps 实时联动） -->
         <Panel x:Name="PortalTypographyLayer"
                IsVisible="{Binding !IsEntering}"
                Opacity="0"
@@ -55,107 +55,184 @@
                        Opacity="0.92"
                        Foreground="{DynamicResource App.TextPrimary}" />
 
-            <Grid ColumnDefinitions="*,*">
-                <!-- 左侧：Peripatos（漫游） -->
+            <Grid x:Name="PortalColumnsGrid" ColumnDefinitions="*,*,*">
+                <!-- 左栏：Peripatos（漫游） -->
                 <StackPanel Grid.Column="0"
                             VerticalAlignment="Bottom"
                             HorizontalAlignment="Left"
-                            Margin="56,0,64,60"
-                            Spacing="7"
+                            Margin="36,0,28,54"
+                            Spacing="6"
                             Opacity="{Binding PeripatosTextOpacity}">
                     <StackPanel.Transitions>
                         <Transitions>
-                            <DoubleTransition Property="Opacity" Duration="0:0:0.38" Easing="CubicEaseOut" />
+                            <DoubleTransition Property="Opacity" Duration="0:0:0.32" Easing="CubicEaseOut" />
                         </Transitions>
                     </StackPanel.Transitions>
                     <TextBlock Text="ΠΕΡΙΠΑΤΟΣ · ATHENA PRONOIA"
                                FontFamily="Georgia, Palatino Linotype, serif"
-                               FontSize="12.5"
+                               FontSize="11.5"
                                FontWeight="SemiBold"
-                               LetterSpacing="3.5"
+                               LetterSpacing="3"
                                Opacity="0.86"
+                               TextTrimming="CharacterEllipsis"
                                Foreground="{DynamicResource App.TextPrimary}" />
                     <TextBlock Text="PERIPATOS"
                                FontFamily="Georgia, Palatino Linotype, serif"
-                               FontSize="41"
+                               FontSize="34"
                                FontWeight="Bold"
-                               LetterSpacing="5"
+                               LetterSpacing="4"
+                               TextTrimming="CharacterEllipsis"
                                Foreground="{DynamicResource App.TextPrimary}" />
                     <TextBlock Text="{loc:Loc ModePortal.Peripatos.Subtitle}"
                                FontFamily="Georgia, Songti SC, Noto Serif CJK SC, serif"
-                               FontSize="17"
+                               FontSize="15.5"
                                FontWeight="SemiBold"
-                               LetterSpacing="3"
+                               LetterSpacing="2.2"
+                               TextTrimming="CharacterEllipsis"
                                Foreground="{DynamicResource App.TextPrimary}"
                                Opacity="0.96" />
-                    <Border Height="1.5" Width="68" HorizontalAlignment="Left" Margin="0,8,0,4"
+                    <Border Height="1.5" Width="56" HorizontalAlignment="Left" Margin="0,6,0,3"
                             Background="{DynamicResource App.TextPrimary}" Opacity="0.68" />
                     <TextBlock Text="{loc:Loc ModePortal.Peripatos.Description}"
-                               MaxWidth="350"
+                               MaxWidth="340"
                                TextWrapping="Wrap"
-                               FontSize="13.5"
+                               FontSize="13"
                                FontWeight="Medium"
-                               LineHeight="22"
+                               LineHeight="21"
                                Foreground="{DynamicResource App.TextPrimary}"
                                Opacity="{Binding PeripatosDescOpacity}">
                         <TextBlock.Transitions>
                             <Transitions>
-                                <DoubleTransition Property="Opacity" Duration="0:0:0.42" Easing="CubicEaseOut" />
+                                <DoubleTransition Property="Opacity" Duration="0:0:0.35" Easing="CubicEaseOut" />
                             </Transitions>
                         </TextBlock.Transitions>
                     </TextBlock>
                 </StackPanel>
 
-                <!-- 右侧：Ergasterion（工坊） -->
+                <!-- 中栏：Ergasterion（工坊） -->
                 <StackPanel Grid.Column="1"
                             VerticalAlignment="Bottom"
-                            HorizontalAlignment="Right"
-                            Margin="64,0,56,60"
-                            Spacing="7"
+                            HorizontalAlignment="Center"
+                            Margin="24,0,24,54"
+                            Spacing="6"
                             Opacity="{Binding ErgasterionTextOpacity}">
                     <StackPanel.Transitions>
                         <Transitions>
-                            <DoubleTransition Property="Opacity" Duration="0:0:0.38" Easing="CubicEaseOut" />
+                            <DoubleTransition Property="Opacity" Duration="0:0:0.32" Easing="CubicEaseOut" />
                         </Transitions>
                     </StackPanel.Transitions>
                     <TextBlock Text="ΕΡΓΑΣΤΗΡΙΟΝ · ATHENA ERGANE"
-                               HorizontalAlignment="Right"
+                               HorizontalAlignment="Center"
                                FontFamily="Georgia, Palatino Linotype, serif"
-                               FontSize="12.5"
-                               FontWeight="SemiBold"
-                               LetterSpacing="3.5"
-                               Opacity="0.86"
-                               Foreground="{DynamicResource App.TextPrimary}" />
-                    <TextBlock Text="ERGASTERION"
-                               HorizontalAlignment="Right"
-                               FontFamily="Georgia, Palatino Linotype, serif"
-                               FontSize="41"
-                               FontWeight="Bold"
-                               LetterSpacing="5"
-                               Foreground="{DynamicResource App.TextPrimary}" />
-                    <TextBlock Text="{loc:Loc ModePortal.Ergasterion.Subtitle}"
-                               HorizontalAlignment="Right"
-                               FontFamily="Georgia, Songti SC, Noto Serif CJK SC, serif"
-                               FontSize="17"
+                               FontSize="11.5"
                                FontWeight="SemiBold"
                                LetterSpacing="3"
+                               Opacity="0.86"
+                               TextTrimming="CharacterEllipsis"
+                               Foreground="{DynamicResource App.TextPrimary}" />
+                    <TextBlock Text="ERGASTERION"
+                               HorizontalAlignment="Center"
+                               FontFamily="Georgia, Palatino Linotype, serif"
+                               FontSize="34"
+                               FontWeight="Bold"
+                               LetterSpacing="4"
+                               TextTrimming="CharacterEllipsis"
+                               Foreground="{DynamicResource App.TextPrimary}" />
+                    <TextBlock Text="{loc:Loc ModePortal.Ergasterion.Subtitle}"
+                               HorizontalAlignment="Center"
+                               FontFamily="Georgia, Songti SC, Noto Serif CJK SC, serif"
+                               FontSize="15.5"
+                               FontWeight="SemiBold"
+                               LetterSpacing="2.2"
+                               TextTrimming="CharacterEllipsis"
                                Foreground="{DynamicResource App.TextPrimary}"
                                Opacity="0.96" />
-                    <Border Height="1.5" Width="68" HorizontalAlignment="Right" Margin="0,8,0,4"
+                    <Border Height="1.5" Width="56" HorizontalAlignment="Center" Margin="0,6,0,3"
                             Background="{DynamicResource App.TextPrimary}" Opacity="0.68" />
                     <TextBlock Text="{loc:Loc ModePortal.Ergasterion.Description}"
-                               HorizontalAlignment="Right"
-                               TextAlignment="Right"
-                               MaxWidth="350"
+                               HorizontalAlignment="Center"
+                               TextAlignment="Center"
+                               MaxWidth="340"
                                TextWrapping="Wrap"
-                               FontSize="13.5"
+                               FontSize="13"
                                FontWeight="Medium"
-                               LineHeight="22"
+                               LineHeight="21"
                                Foreground="{DynamicResource App.TextPrimary}"
                                Opacity="{Binding ErgasterionDescOpacity}">
                         <TextBlock.Transitions>
                             <Transitions>
-                                <DoubleTransition Property="Opacity" Duration="0:0:0.42" Easing="CubicEaseOut" />
+                                <DoubleTransition Property="Opacity" Duration="0:0:0.35" Easing="CubicEaseOut" />
+                            </Transitions>
+                        </TextBlock.Transitions>
+                    </TextBlock>
+                </StackPanel>
+
+                <!-- 右栏：Polis（雅典娜的城邦） -->
+                <StackPanel Grid.Column="2"
+                            VerticalAlignment="Bottom"
+                            HorizontalAlignment="Right"
+                            Margin="28,0,36,54"
+                            Spacing="6"
+                            Opacity="{Binding PolisTextOpacity}">
+                    <StackPanel.Transitions>
+                        <Transitions>
+                            <DoubleTransition Property="Opacity" Duration="0:0:0.32" Easing="CubicEaseOut" />
+                        </Transitions>
+                    </StackPanel.Transitions>
+                    <Border HorizontalAlignment="Right"
+                            Padding="8,3"
+                            CornerRadius="999"
+                            Margin="0,0,0,4"
+                            Background="{DynamicResource App.PanelVeilBrush}"
+                            BorderBrush="{DynamicResource SemiOrange5}"
+                            BorderThickness="1"
+                            IsVisible="{Binding ShowPolisSetupHint}">
+                        <TextBlock Text="{loc:Loc ModePortal.Polis.SetupRequired}"
+                                   FontSize="11"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource App.WarningForeground}" />
+                    </Border>
+                    <TextBlock Text="ΠΟΛΙΣ · ATHENA POLIAS"
+                               HorizontalAlignment="Right"
+                               FontFamily="Georgia, Palatino Linotype, serif"
+                               FontSize="11.5"
+                               FontWeight="SemiBold"
+                               LetterSpacing="3"
+                               Opacity="0.86"
+                               TextTrimming="CharacterEllipsis"
+                               Foreground="{DynamicResource App.TextPrimary}" />
+                    <TextBlock Text="POLIS"
+                               HorizontalAlignment="Right"
+                               FontFamily="Georgia, Palatino Linotype, serif"
+                               FontSize="34"
+                               FontWeight="Bold"
+                               LetterSpacing="4"
+                               TextTrimming="CharacterEllipsis"
+                               Foreground="{DynamicResource App.TextPrimary}" />
+                    <TextBlock Text="{loc:Loc ModePortal.Polis.Subtitle}"
+                               HorizontalAlignment="Right"
+                               FontFamily="Georgia, Songti SC, Noto Serif CJK SC, serif"
+                               FontSize="15.5"
+                               FontWeight="SemiBold"
+                               LetterSpacing="2.2"
+                               TextTrimming="CharacterEllipsis"
+                               Foreground="{DynamicResource App.TextPrimary}"
+                               Opacity="0.96" />
+                    <Border Height="1.5" Width="56" HorizontalAlignment="Right" Margin="0,6,0,3"
+                            Background="{DynamicResource App.TextPrimary}" Opacity="0.68" />
+                    <TextBlock Text="{loc:Loc ModePortal.Polis.Description}"
+                               HorizontalAlignment="Right"
+                               TextAlignment="Right"
+                               MaxWidth="340"
+                               TextWrapping="Wrap"
+                               FontSize="13"
+                               FontWeight="Medium"
+                               LineHeight="21"
+                               Foreground="{DynamicResource App.TextPrimary}"
+                               Opacity="{Binding PolisDescOpacity}">
+                        <TextBlock.Transitions>
+                            <Transitions>
+                                <DoubleTransition Property="Opacity" Duration="0:0:0.35" Easing="CubicEaseOut" />
                             </Transitions>
                         </TextBlock.Transitions>
                     </TextBlock>
@@ -163,9 +240,9 @@
             </Grid>
         </Panel>
 
-        <!-- 精确 50/50 交互命中层（入场与退出期间禁用点击，避免误触） -->
+        <!-- 整面统一指针交互命中层（命中边界由 ModePortalCanvas 实时手风琴坐标决定，绝无边界抖动） -->
         <Grid x:Name="PortalHitGrid"
-              ColumnDefinitions="*,*"
+              ColumnDefinitions="*,*,*"
               IsVisible="{Binding ShowOverlayChrome}">
             <Border x:Name="PeripatosHitZone"
                     Grid.Column="0"
@@ -177,9 +254,14 @@
                     Background="Transparent"
                     Cursor="Hand"
                     AutomationProperties.Name="Ergasterion" />
+            <Border x:Name="PolisHitZone"
+                    Grid.Column="2"
+                    Background="Transparent"
+                    Cursor="Hand"
+                    AutomationProperties.Name="Polis" />
         </Grid>
 
-        <!-- 常驻入口手动唤起时提供的克制「返回」胶囊（置于 38px 标题栏下方右上角，避让三端系统窗口按钮） -->
+        <!-- 返回胶囊 -->
         <Button x:Name="PortalBackButton"
                 Classes="portal-back-btn"
                 VerticalAlignment="Top"

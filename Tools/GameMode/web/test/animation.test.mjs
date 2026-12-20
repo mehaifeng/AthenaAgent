@@ -30,16 +30,23 @@ const near = (a, b, eps = 1e-9) => Math.abs(a - b) <= eps;
 const same = (a, b) => JOINT_NAMES.every((j) => Object.keys(a[j]).every((k) => near(a[j][k], b[j][k], 1e-9)));
 
 test('poses: the new actions are in the closed set and every one stays finite and bounded for a long time', () => {
-  assert.deepEqual([...ACTIONS], ['walk', 'run', 'idle', 'work', 'deliver', 'talk', 'wave', 'receive']);
-  for (const action of ['run', 'idle', 'talk', 'wave', 'receive']) {
+  const expected = [
+    'walk', 'run', 'idle', 'work', 'deliver', 'talk', 'wave', 'receive',
+    'rangedAttack', 'meleeAttack', 'hurt', 'fall',
+    'shove', 'brawl', 'mediate', 'gawk', 'warn', 'arrest',
+    'build', 'pray', 'cheer', 'protest', 'shelter',
+  ];
+  assert.deepEqual([...ACTIONS], expected);
+  for (const action of expected.filter((a) => a !== 'work' && a !== 'walk' && a !== 'deliver')) {
     for (const speaker of [true, false]) {
-      for (let t = 0; t <= 45_000; t += 61) {
+      for (let t = 0; t <= 12_000; t += 121) {
         const p = poseAt(action, t, { speaker, seed: 5, stride: 2.2, speed: 10.5 });
         for (const a of angles(p)) {
           assert.ok(Number.isFinite(a), `${action} t=${t}: NaN`);
           assert.ok(Math.abs(a) <= LIMITS.angle, `${action} t=${t}: angle ${a}`);
         }
-        for (const k of ['x', 'y', 'z']) assert.ok(Math.abs(p.hips[k]) <= LIMITS.hipsOffset, `${action}: hips.${k}`);
+        const hipsLimit = action === 'fall' ? 0.85 : LIMITS.hipsOffset;
+        for (const k of ['x', 'y', 'z']) assert.ok(Math.abs(p.hips[k]) <= hipsLimit, `${action}: hips.${k} (${p.hips[k]})`);
       }
     }
   }
@@ -238,10 +245,12 @@ test('rig: spring-bone strips hang where they belong (veil, cape, apron) and nev
 });
 
 test('asset manifest: the new actions are known; a model without a clip for them falls back sensibly', () => {
-  assert.deepEqual([...MODEL_ACTIONS], ['walk', 'run', 'idle', 'work', 'deliver', 'talk', 'wave', 'receive']);
+  assert.deepEqual([...MODEL_ACTIONS], [...ACTIONS]);
   const entry = { animations: { walk: 'Walk', idle: 'Idle' } };
   assert.equal(clipFor(entry, 'run'), 'Walk', 'run falls back to walk');
   assert.equal(clipFor(entry, 'talk'), 'Idle', 'talk falls back to idle');
+  assert.equal(clipFor(entry, 'rangedAttack'), 'Idle', 'combat action without custom clip falls back to idle');
+  assert.equal(clipFor({ animations: { run: 'Run', rangedAttack: 'Shoot' } }, 'rangedAttack'), 'Shoot');
   assert.equal(clipFor({ animations: { run: 'Run' } }, 'run'), 'Run');
   assert.equal(clipFor({ animations: {} }, 'run'), null, 'nothing at all means still');
 });

@@ -2,6 +2,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:Athena.UI.ViewModels"
         xmlns:views="using:Athena.UI.Views"
+        xmlns:gmv="using:Athena.UI.Views.GameMode"
         xmlns:controls="using:Athena.UI.Controls"
         xmlns:chrome="using:Avalonia.Controls.Chrome"
         xmlns:loc="using:Athena.UI.Markup"
@@ -907,8 +908,6 @@
                                                     ClarificationQueue="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ClarificationQueue}"
                                                     ApprovalModePicker="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ApprovalModePicker}"
                                                     IsSwitching="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).IsConversationSwitching}"
-                                                    GameMode="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).GameMode}"
-                                                    IsGameModeActive="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).IsGameModeActive}"
                                                     DataContext="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).DisplayedConversation}"/>
                     </Border>
 
@@ -1074,6 +1073,14 @@
                     </views:VirtualPetView>
                 </Grid>
             </Panel>
+
+            <!-- 独立城邦游戏模式全窗体宿主（与对话三栏完全解耦，低于模态弹窗与三模式门廊） -->
+            <gmv:PolisView x:Name="PolisView"
+                           Grid.Row="0"
+                           Grid.RowSpan="2"
+                           ZIndex="180"
+                           DataContext="{Binding GameMode}"
+                           IsVisible="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).IsPolisMode, FallbackValue=False}"/>
 
             <!-- 模态弹窗覆盖层：严格位于顶部标题栏下方（Grid.Row="1"），不遮挡顶部窗口控制区 -->
             <Grid x:Name="MainPageOverlay"

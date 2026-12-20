@@ -41,6 +41,9 @@ export const CHARACTERS = Object.freeze({
   painter: { hair: 'sakkos', headgear: 'sakkos', garment: 'chiton', beard: null, attribute: 'brush', age: 'young', wash: 0.22, jaw: 0.3, female: true },
   artisan: { hair: 'short', headgear: 'headband', garment: 'exomis', beard: 'full', attribute: 'chisel', age: 'adult', wash: 0.4, jaw: 0.7 },
   priestess: { hair: 'veiled', headgear: 'veilWreath', garment: 'peplos', beard: null, attribute: 'phiale', age: 'adult', wash: 0.18, jaw: 0.3, female: true },
+  guard: { hair: 'short', headgear: 'pilos', garment: 'exomis', beard: 'short', attribute: 'staff', age: 'adult', wash: 0.44, jaw: 0.72 },
+  archer: { hair: 'short', headgear: 'pilos', garment: 'exomis', beard: 'stubble', attribute: null, age: 'young', wash: 0.36, jaw: 0.52 },
+  raider: { hair: 'curly', headgear: null, garment: 'exomis', beard: 'full', attribute: null, age: 'adult', wash: 0.52, jaw: 0.78 },
 });
 
 const f1 = (n) => Math.round(n * 10) / 10;

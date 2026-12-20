@@ -5,14 +5,11 @@ using SkiaSharp;
 namespace Athena.UI.Controls;
 
 /// <summary>
-/// 模式选择门廊统一 SkiaSharp SkSL 运行期着色器（零放大、零跳切、进退完全镜像对称）：
-/// - 常驻入口入场态（约 1.56s，退出动效的精确时间镜像）：
-///   先由点击处向外柔和浮起与底层主窗口完全同色的 Canvas/Surface/Accent 主题色薄雾，
-///   随后雅典娜双像按「沾染主题强调色的雕版高光与彩线 → 排线 → 纸底暗部」由雾中浮现定格；
-/// - 静息/悬停态：左右 50/50 羽化模糊中缝拼接 + 暗调静谧底色 + 光标圆形聚光唤醒写实雕版光影与点睛色；
-/// - 选中退出态（约 1.82s 三段叠化）：零放大原地唤醒、按「纸底暗部 → 排线 → 雕版高光」融汇为主窗口主题色薄雾并缓韵揭幕；
-/// - 返回取消态（约 0.68s）：同款主题色薄雾收回并轻散回当前会话界面。
-/// 若在无 GPU/特殊 Skia 环境中编译失败，调用方自动回退原生绘制，不抛出异常。
+/// 三模式手风琴门廊统一 SkiaSharp SkSL 运行期着色器（Peripatos × Ergasterion × Polis）：
+/// - 三栏动态手风琴边界（uSeam1, uSeam2）：光标悬停哪一栏，该栏平滑展宽、另两栏收窄，
+///   人像按基准宽居中采样，随边界拉开如帷幕般显露更多画面而不拉伸变形；
+/// - 进退完全镜像对称的主题色薄雾过渡（零放大、零跳切）；
+/// - 无 GPU/特殊 Skia 环境中编译失败时调用方优雅回退纯色绘制。
 /// </summary>
 internal static class ModePortalShaders
 {
@@ -23,6 +20,8 @@ internal static class ModePortalShaders
     private const string UnifiedPortalSksl = """
         uniform shader uLeftDark;
         uniform shader uLeftLight;
+        uniform shader uMidDark;
+        uniform shader uMidLight;
         uniform shader uRightDark;
         uniform shader uRightLight;
         uniform float2 uRes;
@@ -31,33 +30,40 @@ internal static class ModePortalShaders
         uniform float3 uThemeCanvas;   // Main window canvas sRGB (0..1)
         uniform float3 uThemeSurface;  // Main window sidebar surface sRGB (0..1)
         uniform float3 uThemeAccent;   // Main window emphasis accent sRGB (0..1)
-        uniform float uSeamOffset;     // -0.020..+0.020 horizontal shift
-        uniform float uHoverSide;      // -1 = Left, 0 = None, +1 = Right
-        uniform float2 uLeftSpot;      // normalized 0..1 within canvas
-        uniform float uLeftRadius;     // px
-        uniform float uLeftLit;        // 0..1
-        uniform float2 uRightSpot;     // normalized 0..1 within canvas
-        uniform float uRightRadius;    // px
-        uniform float uRightLit;       // 0..1
-        uniform float2 uLeftParallax;  // px
-        uniform float2 uRightParallax; // px
-        uniform float uLeftScale;      // gently relaxes back to 1.0 on click (zero zoom-in)
-        uniform float uRightScale;     // gently relaxes back to 1.0 on click (zero zoom-in)
-        uniform float uChosenSide;     // 0 = idle/hover/enter/dismiss, -1 = Peripatos, +1 = Ergasterion
+        uniform float uSeam1;          // normalized x of seam between Left (0) and Mid (1)
+        uniform float uSeam2;          // normalized x of seam between Mid (1) and Right (2)
+        uniform float uHoverIdx;       // -1 = None, 0 = Peripatos, 1 = Ergasterion, 2 = Polis
+        uniform float2 uSpot0;
+        uniform float uRadius0;
+        uniform float uLit0;
+        uniform float2 uSpot1;
+        uniform float uRadius1;
+        uniform float uLit1;
+        uniform float2 uSpot2;
+        uniform float uRadius2;
+        uniform float uLit2;
+        uniform float2 uParallax0;
+        uniform float2 uParallax1;
+        uniform float2 uParallax2;
+        uniform float uScale0;
+        uniform float uScale1;
+        uniform float uScale2;
+        uniform float uChosenIdx;      // -1 = idle/hover/enter/dismiss, 0/1/2 = selected mode
         uniform float2 uOrigin;        // normalized 0..1 click/entry origin
-        uniform float uAwaken;         // 0..1 slow atmospheric illumination on chosen half
-        uniform float uUnchosenWash;   // 0..1 gentle submersion of unchosen half into theme atmosphere
-        uniform float uThemeWash;      // 0..1 organic filigree wash of chosen half into theme atmosphere
-        uniform float uVeilLift;       // 0..1 serene radial lift of theme-colored atmospheric veil
-        uniform float uEnterFog;       // 0..1 reverse theme-veil breath-in over live main window (1.0 when settled)
-        uniform float uEnterReveal;    // 0..1 reverse filigree emergence out of theme mist (1.0 when settled)
+        uniform float uAwaken;
+        uniform float uUnchosenWash;
+        uniform float uThemeWash;
+        uniform float uVeilLift;
+        uniform float uEnterFog;
+        uniform float uEnterReveal;
 
-        float2 mapHalfUv(float2 fragCoord, float halfStartX, float halfWidth, float focusX, float focusY, float scale, float2 parallax) {
-            float2 local = float2((fragCoord.x - halfStartX) / max(1.0, halfWidth), fragCoord.y / max(1.0, uRes.y));
+        float2 mapPanelUv(float2 fragCoord, float panelCenterX, float refWidth, float focusX, float focusY, float scale, float2 parallax) {
+            float halfStartX = panelCenterX - refWidth * 0.5;
+            float2 local = float2((fragCoord.x - halfStartX) / max(1.0, refWidth), fragCoord.y / max(1.0, uRes.y));
             float2 centered = (local - 0.5) / max(0.5, scale) + 0.5;
-            centered -= parallax / float2(max(1.0, halfWidth), max(1.0, uRes.y));
+            centered -= parallax / float2(max(1.0, refWidth), max(1.0, uRes.y));
 
-            float boxAspect = halfWidth / max(1.0, uRes.y);
+            float boxAspect = refWidth / max(1.0, uRes.y);
             float imgAspect = uImgRes.x / max(1.0, uImgRes.y);
             float2 uv = centered;
             if (boxAspect > imgAspect) {
@@ -70,7 +76,6 @@ internal static class ModePortalShaders
             return clamp(uv, float2(0.0), float2(1.0)) * uImgRes;
         }
 
-        // Computes graded RGB + engraving filigree priority for a portrait half (dark theme).
         float4 gradePortraitDark(
             half3 cD,
             float isHovered,
@@ -86,12 +91,11 @@ internal static class ModePortalShaders
             float prioD = clamp(lumD * 0.84 + chromaD * 0.72, 0.0, 1.20);
 
             float3 gD = float3(lumD);
-            float dimSatD = mix(0.22, 0.42, isHovered) * mix(1.0, 0.62, isOtherHovered);
-            float dimBriD = mix(0.28, 0.38, isHovered) * mix(1.0, 0.54, isOtherHovered);
+            float dimSatD = mix(0.22, 0.44, isHovered) * mix(1.0, 0.60, isOtherHovered);
+            float dimBriD = mix(0.28, 0.40, isHovered) * mix(1.0, 0.52, isOtherHovered);
             float3 mutedD = mix(gD, colD, dimSatD) * dimBriD;
             float3 vividD = clamp(mix(gD, colD, 1.16) * 1.10, 0.0, 1.0);
 
-            // Serene radial awakening: smooth tonal rise softly kissed by the main window accent
             float threshD = mix(1.02, -0.20, radialWave);
             float stratD = smoothstep(threshD - 0.24, threshD + 0.24, prioD);
             float softBloomD = sin(radialWave * 3.14159) * 0.12 * isChosen;
@@ -102,7 +106,6 @@ internal static class ModePortalShaders
             return float4(outD, prioD);
         }
 
-        // Computes graded RGB + engraving filigree priority for a portrait half (light theme).
         float4 gradePortraitLight(
             half3 cL,
             float isHovered,
@@ -118,8 +121,8 @@ internal static class ModePortalShaders
             float prioL = clamp((1.0 - lumL) * 0.78 + chromaL * 0.85, 0.0, 1.20);
 
             float3 gL = float3(lumL);
-            float dimSatL = mix(0.18, 0.38, isHovered) * mix(1.0, 0.62, isOtherHovered);
-            float dimBriL = mix(0.60, 0.72, isHovered) * mix(1.0, 0.82, isOtherHovered);
+            float dimSatL = mix(0.18, 0.40, isHovered) * mix(1.0, 0.60, isOtherHovered);
+            float dimBriL = mix(0.60, 0.74, isHovered) * mix(1.0, 0.80, isOtherHovered);
             float3 mutedL = mix(float3(0.26, 0.28, 0.32), mix(gL, colL, dimSatL) * dimBriL, 0.78);
             float3 vividL = clamp(mix(gL, colL, 1.15) * 1.02, 0.0, 1.0);
 
@@ -137,12 +140,11 @@ internal static class ModePortalShaders
             float viewAspect = uRes.x / max(1.0, uRes.y);
             float2 vUv = fragCoord / max(float2(1.0), uRes);
             float clickDist = length((vUv - uOrigin) * float2(viewAspect, 1.0));
-            float isSelecting = abs(uChosenSide) > 0.5 ? 1.0 : 0.0;
+            float isSelecting = uChosenIdx >= -0.5 ? 1.0 : 0.0;
 
             float sidebarBand = 1.0 - smoothstep(0.14, 0.27, vUv.x);
             float3 baseThemeRgb = mix(uThemeCanvas, uThemeSurface, sidebarBand * 0.82);
 
-            // Fast path: pure theme-colored mist before portraits begin emerging (or after dismiss wash)
             if (isSelecting < 0.5 && uEnterReveal <= 0.001) {
                 float accentWave = sin(clamp(uEnterFog * 0.35, 0.0, 1.0) * 3.14159);
                 float accentHalo = exp(-pow(clickDist * 1.10, 2.0)) * accentWave;
@@ -156,91 +158,123 @@ internal static class ModePortalShaders
                 return half4(half3(enterAtmosphere * finalAlpha), half(finalAlpha));
             }
 
-            float seamX = uRes.x * (0.5 + uSeamOffset);
-            float halfW = uRes.x * 0.57;
-            float seamBand = max(72.0, uRes.x * 0.075);
-            float blend = smoothstep(seamX - seamBand, seamX + seamBand, fragCoord.x);
+            float seam1X = uRes.x * uSeam1;
+            float seam2X = uRes.x * uSeam2;
+            float seamBand = max(44.0, uRes.x * 0.048);
 
-            float leftHovered = uHoverSide < -0.5 ? 1.0 : 0.0;
-            float rightHovered = uHoverSide > 0.5 ? 1.0 : 0.0;
+            float t1 = smoothstep(seam1X - seamBand, seam1X + seamBand, fragCoord.x);
+            float t2 = smoothstep(seam2X - seamBand, seam2X + seamBand, fragCoord.x);
+            float w0 = 1.0 - t1;
+            float w1 = t1 * (1.0 - t2);
+            float w2 = t2;
 
-            float leftChosen = uChosenSide < -0.5 ? 1.0 : 0.0;
-            float rightChosen = uChosenSide > 0.5 ? 1.0 : 0.0;
-            float leftUnchosen = rightChosen;
-            float rightUnchosen = leftChosen;
+            float hasHover = uHoverIdx >= -0.5 ? 1.0 : 0.0;
+            float hov0 = abs(uHoverIdx - 0.0) < 0.25 ? 1.0 : 0.0;
+            float hov1 = abs(uHoverIdx - 1.0) < 0.25 ? 1.0 : 0.0;
+            float hov2 = abs(uHoverIdx - 2.0) < 0.25 ? 1.0 : 0.0;
+
+            float ch0 = abs(uChosenIdx - 0.0) < 0.25 ? 1.0 : 0.0;
+            float ch1 = abs(uChosenIdx - 1.0) < 0.25 ? 1.0 : 0.0;
+            float ch2 = abs(uChosenIdx - 2.0) < 0.25 ? 1.0 : 0.0;
 
             float radialWave = smoothstep(0.0, 1.0, clamp(uAwaken * 1.42 - clickDist * 0.36, 0.0, 1.0));
+            float refWidth = max(uRes.x * 0.45, uRes.y * 0.58);
 
-            float4 resL = float4(0.0);
-            if (blend < 0.999) {
-                float2 uvL = mapHalfUv(fragCoord, 0.0, halfW, 0.44, 0.36, uLeftScale, uLeftParallax);
-                float dL = length(fragCoord - uLeftSpot * uRes);
-                float spotL = (1.0 - smoothstep(uLeftRadius * 0.28, max(1.0, uLeftRadius), dL)) * uLeftLit;
+            float4 res0 = float4(0.0);
+            if (w0 > 0.001) {
+                float center0 = seam1X * 0.5;
+                float2 uv0 = mapPanelUv(fragCoord, center0, refWidth, 0.48, 0.36, uScale0, uParallax0);
+                float d0 = length(fragCoord - uSpot0 * uRes);
+                float spot0 = (1.0 - smoothstep(uRadius0 * 0.28, max(1.0, uRadius0), d0)) * uLit0;
+                float un0 = isSelecting * (1.0 - ch0);
                 if (uThemeMix <= 0.001) {
-                    resL = gradePortraitDark(uLeftDark.eval(uvL).rgb, leftHovered, rightHovered, spotL, leftChosen, leftUnchosen, radialWave);
+                    res0 = gradePortraitDark(uLeftDark.eval(uv0).rgb, hov0, hasHover * (1.0 - hov0), spot0, ch0, un0, radialWave);
                 } else if (uThemeMix >= 0.999) {
-                    resL = gradePortraitLight(uLeftLight.eval(uvL).rgb, leftHovered, rightHovered, spotL, leftChosen, leftUnchosen, radialWave);
+                    res0 = gradePortraitLight(uLeftLight.eval(uv0).rgb, hov0, hasHover * (1.0 - hov0), spot0, ch0, un0, radialWave);
                 } else {
-                    float4 dRes = gradePortraitDark(uLeftDark.eval(uvL).rgb, leftHovered, rightHovered, spotL, leftChosen, leftUnchosen, radialWave);
-                    float4 lRes = gradePortraitLight(uLeftLight.eval(uvL).rgb, leftHovered, rightHovered, spotL, leftChosen, leftUnchosen, radialWave);
-                    resL = mix(dRes, lRes, uThemeMix);
+                    res0 = mix(
+                        gradePortraitDark(uLeftDark.eval(uv0).rgb, hov0, hasHover * (1.0 - hov0), spot0, ch0, un0, radialWave),
+                        gradePortraitLight(uLeftLight.eval(uv0).rgb, hov0, hasHover * (1.0 - hov0), spot0, ch0, un0, radialWave),
+                        uThemeMix);
                 }
             }
 
-            float4 resR = float4(0.0);
-            if (blend > 0.001) {
-                float2 uvR = mapHalfUv(fragCoord, uRes.x - halfW, halfW, 0.56, 0.36, uRightScale, uRightParallax);
-                float dR = length(fragCoord - uRightSpot * uRes);
-                float spotR = (1.0 - smoothstep(uRightRadius * 0.28, max(1.0, uRightRadius), dR)) * uRightLit;
+            float4 res1 = float4(0.0);
+            if (w1 > 0.001) {
+                float center1 = (seam1X + seam2X) * 0.5;
+                float2 uv1 = mapPanelUv(fragCoord, center1, refWidth, 0.54, 0.36, uScale1, uParallax1);
+                float d1 = length(fragCoord - uSpot1 * uRes);
+                float spot1 = (1.0 - smoothstep(uRadius1 * 0.28, max(1.0, uRadius1), d1)) * uLit1;
+                float un1 = isSelecting * (1.0 - ch1);
                 if (uThemeMix <= 0.001) {
-                    resR = gradePortraitDark(uRightDark.eval(uvR).rgb, rightHovered, leftHovered, spotR, rightChosen, rightUnchosen, radialWave);
+                    res1 = gradePortraitDark(uMidDark.eval(uv1).rgb, hov1, hasHover * (1.0 - hov1), spot1, ch1, un1, radialWave);
                 } else if (uThemeMix >= 0.999) {
-                    resR = gradePortraitLight(uRightLight.eval(uvR).rgb, rightHovered, leftHovered, spotR, rightChosen, rightUnchosen, radialWave);
+                    res1 = gradePortraitLight(uMidLight.eval(uv1).rgb, hov1, hasHover * (1.0 - hov1), spot1, ch1, un1, radialWave);
                 } else {
-                    float4 dRes = gradePortraitDark(uRightDark.eval(uvR).rgb, rightHovered, leftHovered, spotR, rightChosen, rightUnchosen, radialWave);
-                    float4 lRes = gradePortraitLight(uRightLight.eval(uvR).rgb, rightHovered, leftHovered, spotR, rightChosen, rightUnchosen, radialWave);
-                    resR = mix(dRes, lRes, uThemeMix);
+                    res1 = mix(
+                        gradePortraitDark(uMidDark.eval(uv1).rgb, hov1, hasHover * (1.0 - hov1), spot1, ch1, un1, radialWave),
+                        gradePortraitLight(uMidLight.eval(uv1).rgb, hov1, hasHover * (1.0 - hov1), spot1, ch1, un1, radialWave),
+                        uThemeMix);
                 }
             }
 
-            // Soft feathered blend across the blurred central seam band
-            float3 color = mix(resL.rgb, resR.rgb, blend);
-            float filigree = clamp(mix(resL.a, resR.a, blend) / 1.15, 0.0, 1.0);
+            float4 res2 = float4(0.0);
+            if (w2 > 0.001) {
+                float center2 = (seam2X + uRes.x) * 0.5;
+                float2 uv2 = mapPanelUv(fragCoord, center2, refWidth, 0.52, 0.38, uScale2, uParallax2);
+                float d2 = length(fragCoord - uSpot2 * uRes);
+                float spot2 = (1.0 - smoothstep(uRadius2 * 0.28, max(1.0, uRadius2), d2)) * uLit2;
+                float un2 = isSelecting * (1.0 - ch2);
+                if (uThemeMix <= 0.001) {
+                    res2 = gradePortraitDark(uRightDark.eval(uv2).rgb, hov2, hasHover * (1.0 - hov2), spot2, ch2, un2, radialWave);
+                } else if (uThemeMix >= 0.999) {
+                    res2 = gradePortraitLight(uRightLight.eval(uv2).rgb, hov2, hasHover * (1.0 - hov2), spot2, ch2, un2, radialWave);
+                } else {
+                    res2 = mix(
+                        gradePortraitDark(uRightDark.eval(uv2).rgb, hov2, hasHover * (1.0 - hov2), spot2, ch2, un2, radialWave),
+                        gradePortraitLight(uRightLight.eval(uv2).rgb, hov2, hasHover * (1.0 - hov2), spot2, ch2, un2, radialWave),
+                        uThemeMix);
+                }
+            }
 
-            // Harmonize seam mist & subtle vignettes with the active main window theme color
+            float wSum = max(0.0001, w0 + w1 + w2);
+            float3 color = (res0.rgb * w0 + res1.rgb * w1 + res2.rgb * w2) / wSum;
+            float filigree = clamp(((res0.a * w0 + res1.a * w1 + res2.a * w2) / wSum) / 1.15, 0.0, 1.0);
+
+            // Harmonize both accordion seams with mist + delicate hairline
             float3 defaultMist = mix(float3(0.039, 0.043, 0.055), float3(0.86, 0.84, 0.80), uThemeMix);
             float3 mistTint = mix(defaultMist, uThemeCanvas, 0.58);
             float chromeFade = (1.0 - clamp(uUnchosenWash * 1.15, 0.0, 1.0)) * smoothstep(0.32, 1.0, uEnterReveal);
-            float seamDist = abs(fragCoord.x - seamX);
-            float mist = exp(-pow(seamDist / (seamBand * 0.62), 2.0));
+            float seamDist1 = abs(fragCoord.x - seam1X);
+            float seamDist2 = abs(fragCoord.x - seam2X);
+            float nearestSeam = min(seamDist1, seamDist2);
+            float mist = exp(-pow(nearestSeam / (seamBand * 0.62), 2.0));
             color = mix(color, mistTint, mist * 0.34 * chromeFade);
 
             float vFade = smoothstep(0.12, 0.28, vUv.y) * (1.0 - smoothstep(0.72, 0.88, vUv.y));
-            float hairline = smoothstep(1.4, 0.0, seamDist) * vFade * 0.22 * chromeFade;
+            float hairline = smoothstep(1.4, 0.0, nearestSeam) * vFade * 0.24 * chromeFade;
             float3 defaultLine = mix(float3(0.84, 0.74, 0.54), float3(0.14, 0.17, 0.23), uThemeMix);
             float3 lineCol = mix(defaultLine, uThemeAccent, 0.35);
             color = mix(color, lineCol, hairline);
 
-            // Deeper, high-contrast bottom vignette for crisp typography legibility
+            // Top & bottom contrast vignettes for crisp typography legibility
             float vigKeep = (1.0 - clamp(uAwaken * 0.92, 0.0, 1.0)) * smoothstep(0.24, 1.0, uEnterReveal);
             float topVig = (1.0 - smoothstep(0.0, 0.24, vUv.y)) * 0.52 * vigKeep;
-            float botVig = smoothstep(0.54, 1.0, vUv.y) * 0.88 * vigKeep;
+            float botVig = smoothstep(0.52, 1.0, vUv.y) * 0.90 * vigKeep;
             float3 defaultVig = mix(float3(0.024, 0.027, 0.036), float3(0.95, 0.935, 0.905), uThemeMix);
             float3 vigCol = mix(defaultVig, uThemeCanvas, 0.60);
-            color = mix(color, vigCol, clamp(topVig + botVig, 0.0, 0.91));
+            color = mix(color, vigCol, clamp(topVig + botVig, 0.0, 0.92));
 
             float finalAlpha = 1.0;
             if (isSelecting > 0.5) {
-                // Slow, natural theme-color-bridged exit transition (Portal -> MainWindow)
                 float accentWave = sin(clamp(uAwaken * 0.22 + uThemeWash * 0.78, 0.0, 1.0) * 3.14159);
                 float accentHalo = exp(-pow(clickDist * 1.10, 2.0)) * accentWave;
                 float accentAmt = mix(0.13, 0.08, uThemeMix) * (1.0 - uVeilLift * 0.82);
                 float3 themeAtmosphere = mix(baseThemeRgb, uThemeAccent, clamp(accentHalo * accentAmt, 0.0, 0.16));
 
-                float chosenMask = leftChosen > 0.5 ? (1.0 - blend) : blend;
+                float chosenMask = (ch0 * w0 + ch1 * w1 + ch2 * w2) / wSum;
 
-                float unchosenEdge = leftChosen > 0.5 ? (1.0 - vUv.x) : vUv.x;
-                float unchosenProgress = clamp(uUnchosenWash * 1.32 - unchosenEdge * 0.28, 0.0, 1.0);
+                float unchosenProgress = clamp(uUnchosenWash * 1.32 - clickDist * 0.22, 0.0, 1.0);
                 float unchosenMix = smoothstep(0.0, 1.0, unchosenProgress);
                 float3 unchosenWashed = mix(color, themeAtmosphere, unchosenMix);
 
@@ -261,9 +295,6 @@ internal static class ModePortalShaders
                 float liftTail = 1.0 - smoothstep(0.88, 1.0, uVeilLift);
                 finalAlpha = clamp((1.0 - smoothstep(0.0, 1.0, liftProgress)) * liftTail, 0.0, 1.0);
             } else if (uEnterFog < 0.999 || uEnterReveal < 0.999) {
-                // Exact time-mirror reverse of the exit transition (MainWindow -> Portal, and Dismiss back):
-                // 1) MainWindow's exact theme-colored mist breathes in softly from the entry button outward (alpha 0 -> 1).
-                // 2) Both Athena engravings emerge out of the mist filigree-first (accent-tinted highlights -> hatching -> substrate).
                 float revWash = 1.0 - uEnterReveal;
                 float accentWave = sin(clamp(uEnterFog * 0.35 + uEnterReveal * 0.65, 0.0, 1.0) * 3.14159);
                 float accentHalo = exp(-pow(clickDist * 1.10, 2.0)) * accentWave;
@@ -287,7 +318,6 @@ internal static class ModePortalShaders
                 finalAlpha = clamp(max(smoothstep(0.0, 1.0, fogProgress) * fogStart, fogComplete), 0.0, 1.0);
             }
 
-            // Premultiplied alpha output required by SkiaSharp
             return half4(half3(color * finalAlpha), half(finalAlpha));
         }
         """;
@@ -308,25 +338,18 @@ internal static class ModePortalShaders
         {
             if (_initialized) return;
             _initialized = true;
-            _portalEffect = Compile(UnifiedPortalSksl, nameof(PortalEffect));
-        }
-    }
-
-    private static SKRuntimeEffect? Compile(string sksl, string name)
-    {
-        try
-        {
-            var effect = SKRuntimeEffect.CreateShader(sksl, out var error);
-            if (effect == null)
+            try
             {
-                Log.Warning("ModePortalShaders failed to compile {Shader}: {Error}", name, error);
+                _portalEffect = SKRuntimeEffect.CreateShader(UnifiedPortalSksl, out var error);
+                if (_portalEffect == null && !string.IsNullOrWhiteSpace(error))
+                {
+                    Log.Warning("ModePortalShaders SkSL compile failed: {Error}", error);
+                }
             }
-            return effect;
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "ModePortalShaders exception compiling {Shader}", name);
-            return null;
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "ModePortalShaders initialization failed; falling back to native rendering.");
+            }
         }
     }
 }

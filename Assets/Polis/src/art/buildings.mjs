@@ -45,8 +45,20 @@ function decorate(kit, M, b, r, { w, d, h, y0 = 0 }) {
       for (const sx of [-1, 1]) for (const sz of [-1, 1]) kit.box(M.darkWood, 0.05, 0.42, 0.05, side * (w / 2 - 1.5) + sx * 0.2, y0 + 0.21, d / 2 + 0.6 + sz * 0.13);
     }
   }
-  if (state === 'ivy' || state === 'ruin') ivy(kit, M, r, { w, d, h, y0, strands: state === 'ruin' ? 6 : 4 });
-  if (state === 'ruin') rubble(kit, M, r, 5, w, d);
+  if (state === 'ivy' || state === 'ruin' || state === 'damaged') ivy(kit, M, r, { w, d, h, y0, strands: state === 'ruin' ? 6 : 3 });
+  if (state === 'ruin' || state === 'damaged') rubble(kit, M, r, state === 'damaged' ? 4 : 5, w, d);
+  // 建筑等级 2–3 的细节打磨：彩饰门楣、青铜火盆/盆栽与悬挂招牌
+  const level = Math.max(1, Math.min(3, b.level ?? 1));
+  if (level >= 2 && state !== 'ruin' && state !== 'underconstruction') {
+    for (const sx of [-1, 1]) {
+      kit.cylinder(M.terracotta, 0.24, 0.18, 0.36, sx * (w / 2 - 0.5), y0 + 0.18, d / 2 + 0.42, 10);
+      kit.add(M.olive, leafClump(0.22, r, 0.78), m4(sx * (w / 2 - 0.5), y0 + 0.56, d / 2 + 0.42));
+    }
+  }
+  if (level >= 3 && state !== 'ruin' && state !== 'underconstruction') {
+    kit.box(M.bronze, w * 0.72, 0.08, 0.08, 0, y0 + Math.min(h, 3.2) + 0.08, d / 2 + 0.06);
+    for (const sx of [-1, 1]) kit.add(M.marble, palmette(0.45, 0.34), m4(sx * (w / 2 - 0.2), y0 + h + 0.2, d / 2 + 0.06));
+  }
   if (b.incomplete) {
     // 未完全测绘：门边插一根测量杆，挂一块布
     kit.cylinder(M.wood, 0.04, 0.05, 2.6, w / 2 + 0.4, 1.3, d / 2 + 0.9, 6);
@@ -502,24 +514,360 @@ export function buildWarehouse(M, b, r) {
   return group;
 }
 
-/** 类型 → 构造函数（world.mjs 与资产表用）。 */
+// ------------------------------------------------------------------
+// 独立城邦游戏专属地块状态与 14 类希腊建筑（废墟、空地、施工脚手架、酒馆、剧场、医馆、烘焙坊、
+// 陶窑坊、织布坊、粮仓、兵营、小圣所等）
+// ------------------------------------------------------------------
+
+/** 待清理的古希腊废墟地块：断柱、矮残墙、常春藤与碎瓦砾。 */
+export function buildRuinPlot(M, b, r) {
+  const kit = new Kit();
+  const W = 9.2, D = 7.6, H = 2.1;
+  kit.add(M.earth, groundPlane(10.8, 9.6, 3), m4(0, 0.015, 0));
+  ruinShell(kit, M.stone, r, { w: W, h: H, d: D, y: 0.04, t: 0.42, floor: M.earth, gaps: [{ x: 0, w: 2.2 }] });
+  for (const sx of [-1, 1]) {
+    kit.instance('ruin-stump', () => column(1.5 + (sx > 0 ? 0.5 : 0), { detail: 'low' }), M.marble, m4(sx * 2.6, 0.04, D / 2 - 0.6, r() * 6));
+  }
+  kit.cylinder(M.marble, 0.26, 0.28, 2.2, 1.4, 0.28, D / 2 + 0.8, 12, 0, Math.PI / 2, 0.4);
+  rubble(kit, M, r, 7, W, D);
+  ivy(kit, M, r, { w: W, d: D, h: H, y0: 0.04, strands: 5 });
+  const group = kit.build();
+  group.userData.height = 2.8;
+  group.userData.subtype = 'ruin';
+  return group;
+}
+
+/** 已清理待建空地：平整石板边沿 + 四角青铜测绘桩，邀请玩家走近按 E 建造。 */
+export function buildEmptyPlot(M) {
+  const kit = new Kit();
+  kit.add(M.earth, groundPlane(10.4, 9.2, 3), m4(0, 0.018, 0));
+  for (const sx of [-1, 1]) {
+    kit.box(M.stone, 10.6, 0.16, 0.28, 0, 0.08, sx * 4.65);
+    kit.box(M.stone, 0.28, 0.16, 9.4, sx * 5.25, 0.08, 0);
+  }
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+    kit.cylinder(M.wood, 0.05, 0.06, 0.85, sx * 4.8, 0.42, sz * 4.2, 8);
+    kit.box(M.bronze, 0.14, 0.14, 0.14, sx * 4.8, 0.88, sz * 4.2);
+  }
+  const group = kit.build();
+  group.userData.height = 1.6;
+  group.userData.subtype = 'empty';
+  return group;
+}
+
+/** 施工中建筑：半砌石基、木质脚手架、人字吊臂与堆叠石料（高度随 progress 0..100 增长）。 */
+export function buildUnderConstruction(M, b, r) {
+  const kit = new Kit();
+  const prog = Math.max(0.15, Math.min(1, (b.progress ?? 40) / 100));
+  const W = 8.4, D = 6.6, H = 1.4 + prog * 2.8;
+  kit.box(M.stone, W + 0.4, 0.3, D + 0.4, 0, 0.15, 0);
+  ruinShell(kit, M.wall, r, { w: W, h: H, d: D, y: 0.3, t: 0.4, floor: M.pave, gaps: [{ x: 0, w: 1.8 }] });
+  // 外圈双层脚手架木杆与踏板
+  for (const sx of [-1, 0, 1]) {
+    const px = sx * (W / 2 + 0.35);
+    kit.cylinder(M.wood, 0.06, 0.07, 4.4, px, 2.2, D / 2 + 0.45, 6);
+    kit.cylinder(M.wood, 0.06, 0.07, 4.4, px, 2.2, -D / 2 - 0.45, 6);
+  }
+  for (const fy of [1.7, 3.1]) {
+    kit.box(M.wood, W + 1.1, 0.08, 0.55, 0, fy, D / 2 + 0.45);
+    kit.box(M.darkWood, W + 1.1, 0.06, 0.06, 0, fy + 0.65, D / 2 + 0.72);
+  }
+  // 一台人字木吊架悬吊石块
+  kit.cylinder(M.darkWood, 0.07, 0.09, 4.8, 2.2, 2.3, 1.2, 6, 0.18, 0.16);
+  kit.cylinder(M.darkWood, 0.07, 0.09, 4.8, 3.3, 2.3, 1.2, 6, -0.18, 0.16);
+  kit.cylinder(M.awning, 0.02, 0.02, 1.9, 2.75, 3.4, 1.6, 4);
+  kit.box(M.marble, 0.65, 0.45, 0.55, 2.75, 2.35, 1.6, 0.25);
+  for (let i = 0; i < 4; i++) kit.box(M.marble, 0.75, 0.48, 0.55, -3.2 + (i % 2) * 0.85, 0.24 + Math.floor(i / 2) * 0.48, D / 2 + 1.35, i * 0.1);
+  const group = kit.build();
+  group.userData.height = 4.9;
+  group.userData.subtype = 'underconstruction';
+  return group;
+}
+
+/**
+ * 建筑扩建升级中：完整保留原有 Lv.N 建筑主体（酒馆/民居/面包房/兵营等一眼可辨），
+ * 仅在其外墙与屋檐周围加装高空扩建脚手架、帆布防尘围幕、屋顶加层吊臂与待吊装的大理石柱石，
+ * 与从零新建（buildUnderConstruction 裸地基半砌残墙）截然不同。
+ */
+export function buildUpgrading(M, b, r, ctx) {
+  const baseKind = b.baseKind && b.baseKind !== 'upgrading' && b.baseKind !== 'underconstruction' && BUILDINGS[b.baseKind]
+    ? b.baseKind
+    : (b.targetKind && BUILDINGS[b.targetKind] ? b.targetKind : 'house');
+  const baseBuilder = BUILDINGS[baseKind] ?? buildHouse;
+  const group = baseBuilder(M, {
+    ...b,
+    kind: baseKind,
+    state: 'lived',
+    condition: 'healthy',
+    level: Math.max(1, b.level ?? 1),
+  }, r, ctx);
+
+  const progRaw = Number(b.progress ?? 0.4);
+  const prog = Math.max(0.1, Math.min(1, progRaw <= 1 ? progRaw : progRaw / 100));
+  const H = Math.max(3.4, group.userData.height ?? 4.4);
+  const W = 9.4;
+  const D = 7.4;
+  const kit = new Kit();
+
+  // 环绕原建筑外沿的高空扩建脚手架立柱（高于原屋檐，呈现加层扩建轮廓）
+  const scaffH = H + 1.1;
+  for (const sx of [-1, 0, 1]) {
+    const px = sx * (W / 2);
+    kit.cylinder(M.wood, 0.055, 0.065, scaffH, px, scaffH / 2, D / 2, 6);
+    kit.cylinder(M.wood, 0.055, 0.065, scaffH, px, scaffH / 2, -D / 2, 6);
+  }
+  for (const sz of [-0.5, 0.5]) {
+    kit.cylinder(M.wood, 0.055, 0.065, scaffH, -W / 2, scaffH / 2, sz * D, 6);
+    kit.cylinder(M.wood, 0.055, 0.065, scaffH, W / 2, scaffH / 2, sz * D, 6);
+  }
+  // 高层施工马道与安全横栏（建在原建筑二层/屋檐高度）
+  for (const fy of [Math.max(2.2, H * 0.55), H - 0.15]) {
+    kit.box(M.wood, W + 0.5, 0.08, 0.52, 0, fy, D / 2);
+    kit.box(M.darkWood, W + 0.5, 0.06, 0.06, 0, fy + 0.72, D / 2 + 0.24);
+    kit.box(M.wood, 0.52, 0.08, D + 0.4, W / 2, fy, 0);
+  }
+  // 东侧挂起的浅色亚麻施工防尘布帘（直观标示翻新加层而非新建）
+  kit.box(M.awning, 0.06, H * 0.65, D * 0.68, W / 2 + 0.24, H * 0.68, 0);
+  kit.box(M.terracotta, W * 0.36, 0.12, 0.06, -W * 0.2, H + 0.52, D / 2 + 0.26);
+
+  // 屋顶扩建人字高吊臂：随进度把新大理石檐梁吊升至屋顶加层区
+  const liftY = H * 0.65 + prog * 1.4;
+  kit.cylinder(M.darkWood, 0.075, 0.095, H + 2.2, 2.8, (H + 2.2) / 2, D / 2 - 0.6, 6, 0.12, 0.14);
+  kit.cylinder(M.darkWood, 0.075, 0.095, H + 2.2, 3.8, (H + 2.2) / 2, D / 2 - 0.6, 6, -0.12, 0.14);
+  kit.cylinder(M.awning, 0.022, 0.022, Math.max(0.6, H + 1.8 - liftY), 3.3, (H + 1.8 + liftY) / 2, D / 2 + 0.1, 4);
+  kit.box(M.marble, 0.95, 0.38, 0.48, 3.3, liftY, D / 2 + 0.1, 0.15);
+
+  // 门前整齐码放的升级用新石柱与红陶瓦箱
+  kit.cylinder(M.marble, 0.16, 0.18, 1.8, -3.4, 0.18, D / 2 + 0.72, 10, 0, Math.PI / 2, 0.15);
+  kit.box(M.tile, 0.9, 0.42, 0.6, -1.8, 0.21, D / 2 + 0.75);
+  kit.build(group);
+
+  group.userData.height = H + 2.3;
+  group.userData.subtype = 'upgrading';
+  return group;
+}
+
+/** 希腊酒馆（Tavern）：彩条遮阳篷、露天酒桌与石凳、酒坛架与门前悬挂的调酒缸招牌。 */
+export function buildTavern(M, b, r) {
+  if (b.state === 'underconstruction') return buildUnderConstruction(M, b, r);
+  const kit = new Kit();
+  const level = Math.max(1, Math.min(3, b.level ?? 1));
+  const W = 8.4 + (level - 1) * 0.6, D = 5.6, H = level >= 2 ? 4.8 : 3.2;
+  kit.box(M.stone, W + 0.4, 0.25, D + 0.4, 0, 0.125, -0.6);
+  kit.box(M.plasterShades[1], W, H, D, 0, 0.25 + H / 2, -0.6);
+  door(kit, M, 1.5, 2.2, 0, 0.25, D / 2 - 0.6, { lintel: M.darkWood, lantern: 'both' });
+  for (const sx of [-1, 1]) window_(kit, M, 0.75, 0.65, sx * (W * 0.32), 2.0, D / 2 - 0.6);
+  if (level >= 2) for (const wx of [-W * 0.28, 0, W * 0.28]) window_(kit, M, 0.62, 0.6, wx, 4.1, D / 2 - 0.6);
+  gabledRoof(kit, M.terracotta, M.plasterShades[1], W, D, 1.3, 0.25 + H, -0.6, 0.4);
+  // 门前宽大的条纹遮阳篷与露天木桌酒坛
+  const awZ = D / 2 + 0.85;
+  for (const sx of [-1, 0, 1]) kit.cylinder(M.darkWood, 0.06, 0.07, 2.55, sx * (W * 0.42), 1.28, awZ + 1.0, 8);
+  kit.box(M.clothShades[2], W * 0.9, 0.08, 2.5, 0, 2.65, awZ, 0, -0.14);
+  for (let k = -3; k <= 3; k++) kit.box(M.awning, 0.22, 0.09, 2.52, k * 1.0, 2.66, awZ, 0, -0.14);
+  for (const sx of [-1, 1]) {
+    kit.box(M.wood, 1.5, 0.08, 0.85, sx * 2.2, 0.78, awZ + 0.15);
+    for (const lx of [-0.55, 0.55]) kit.box(M.darkWood, 0.08, 0.76, 0.65, sx * 2.2 + lx, 0.38, awZ + 0.15);
+    kit.box(M.wood, 1.4, 0.06, 0.34, sx * 2.2, 0.44, awZ + 0.85);
+    kit.add(M.terracotta, amphoraBody(), m4(sx * (W / 2 - 0.5), 0, awZ + 0.8, sx, 0, 0, 0.88));
+  }
+  decorate(kit, M, b, r, { w: W, d: D + 2, h: H });
+  const group = kit.build();
+  group.userData.height = H + 2.2;
+  group.userData.subtype = 'tavern';
+  return group;
+}
+
+/** 露天剧场 / 音乐厅（Odeon）：半圆形阶梯大理石观众席 + 正面舞台柱廊。 */
+export function buildOdeon(M, b, r) {
+  if (b.state === 'underconstruction') return buildUnderConstruction(M, b, r);
+  const kit = new Kit();
+  const level = Math.max(1, Math.min(3, b.level ?? 1));
+  const y0 = podium(kit, M.marble, 10.6, 9.2, { steps: 2, stepH: 0.2, stepT: 0.24 });
+  const rings = 3 + level;
+  for (let ring = 0; ring < rings; ring++) {
+    const rad = 2.0 + ring * 0.78;
+    const tierH = 0.46 * (ring + 1);
+    const segs = 12;
+    for (let i = 0; i < segs; i++) {
+      const a0 = Math.PI + (i / segs) * Math.PI;
+      const a1 = Math.PI + ((i + 1) / segs) * Math.PI;
+      const am = (a0 + a1) / 2;
+      const len = 2 * rad * Math.sin(Math.PI / (2 * segs)) + 0.08;
+      kit.box(M.marble, len, tierH, 0.72, Math.cos(am) * rad, y0 + tierH / 2, 1.5 + Math.sin(am) * rad * 0.9, -am - Math.PI / 2);
+    }
+  }
+  // 舞台背景柱廊（skene）
+  kit.box(M.marble, 7.6, 0.35, 2.0, 0, y0 + 0.18, 2.5);
+  colonnade(kit, M.marble, { n: 5, x0: -3.2, x1: 3.2, y: y0 + 0.35, z: 2.9, height: 2.8, order: 'ionic', key: 'odeon' });
+  kit.box(M.marble, 7.4, 0.34, 0.75, 0, y0 + 3.32, 2.9);
+  decorate(kit, M, b, r, { w: 10.2, d: 8.8, h: 3.6, y0 });
+  const group = kit.build();
+  group.userData.height = y0 + 4.4;
+  group.userData.subtype = 'odeon';
+  return group;
+}
+
+/** 阿斯克勒庇俄斯医馆（Clinic）：洁白柱廊、静水池与药草花圃。 */
+export function buildClinic(M, b, r) {
+  if (b.state === 'underconstruction') return buildUnderConstruction(M, b, r);
+  const kit = new Kit();
+  const W = 9.4, D = 5.4, H = 3.4;
+  const y0 = podium(kit, M.marble, W + 0.5, D + 0.5, { steps: 2, stepH: 0.22, stepT: 0.24, z: -0.9 });
+  kit.box(M.wall, W - 0.6, H, D - 1.4, 0, y0 + H / 2, -1.6);
+  door(kit, M, 1.5, 2.4, 0, y0, -1.6 + (D - 1.4) / 2, { lintel: M.marble, lantern: 'both' });
+  colonnade(kit, M.marble, { n: 6, x0: -W / 2 + 0.6, x1: W / 2 - 0.6, y: y0, z: -0.9 + D / 2 - 0.45, height: H, order: 'ionic', key: 'clinic' });
+  kit.box(M.marble, W + 0.2, 0.42, D + 0.2, 0, y0 + H + 0.21, -0.9);
+  gabledRoof(kit, M.tile, M.marble, W + 0.2, D + 0.2, 1.15, y0 + H + 0.42, -0.9, 0.35);
+  // 门前净水池与两侧药草圃
+  kit.box(M.marble, 2.8, 0.35, 1.8, 0, 0.18, 3.0);
+  kit.box(M.plinthSea, 2.3, 0.08, 1.3, 0, 0.34, 3.0);
+  for (const sx of [-1, 1]) {
+    kit.box(M.stone, 2.1, 0.32, 1.4, sx * 3.1, 0.16, 3.0);
+    for (let i = 0; i < 4; i++) kit.add(M.greens, leafClump(0.2 + r() * 0.08, r, 0.7), m4(sx * 3.1 + (i - 1.5) * 0.42, 0.45, 3.0));
+  }
+  decorate(kit, M, b, r, { w: W, d: D + 2, h: H, y0 });
+  const group = kit.build();
+  group.userData.height = y0 + H + 2.0;
+  group.userData.subtype = 'clinic';
+  return group;
+}
+
+/** 烘焙坊（Bakery）：圆形石砌面包窑、高烟囱、门前面粉袋与面包展示柜。 */
+export function buildBakery(M, b, r) {
+  if (b.state === 'underconstruction') return buildUnderConstruction(M, b, r);
+  const kit = new Kit();
+  const W = 7.4, D = 5.4, H = 3.2;
+  kit.box(M.stone, W + 0.3, 0.24, D + 0.3, 0, 0.12, -0.5);
+  kit.box(M.plasterShades[0], W, H, D, 0, 0.24 + H / 2, -0.5);
+  door(kit, M, 1.4, 2.15, -0.9, 0.24, D / 2 - 0.5, { lintel: M.darkWood, lantern: 1 });
+  window_(kit, M, 0.75, 0.65, 1.7, 2.0, D / 2 - 0.5);
+  gabledRoof(kit, M.tile, M.plasterShades[0], W, D, 1.2, 0.24 + H, -0.5, 0.35);
+  // 侧面圆顶石窑与烟囱
+  kit.add(M.stone, new THREE.SphereGeometry(1.25, 18, 12, 0, Math.PI * 2, 0, Math.PI / 2), m4(W / 2 + 1.0, 0.1, -0.3));
+  kit.box(M.dark, 0.65, 0.55, 0.14, W / 2 + 1.0, 0.45, 0.9);
+  chimney(kit, M.terracotta, W / 2 + 1.0, -0.9, 4.8, 0.32);
+  // 门口面包摊台与金黄圆面包
+  kit.box(M.wood, 2.2, 0.85, 0.8, 1.6, 0.42, D / 2 + 0.65);
+  for (let i = 0; i < 5; i++) kit.add(M.crust, new THREE.SphereGeometry(0.14, 10, 8), m4(0.8 + i * 0.4, 0.92, D / 2 + 0.65, 0, 0, 0, 1, 0.58, 1));
+  decorate(kit, M, b, r, { w: W, d: D, h: H });
+  const group = kit.build();
+  group.userData.height = H + 2.2;
+  group.userData.subtype = 'bakery';
+  return group;
+}
+
+/** 城防兵营（Barracks）：垛口石砌堡墙、双柱门廊、成排青铜圆盾与矛架。 */
+export function buildBarracks(M, b, r) {
+  if (b.state === 'underconstruction') return buildUnderConstruction(M, b, r);
+  const kit = new Kit();
+  const level = Math.max(1, Math.min(3, b.level ?? 1));
+  const W = 9.4, D = 6.2, H = 3.8 + (level - 1) * 0.5;
+  kit.box(M.stone, W + 0.6, 0.36, D + 0.6, 0, 0.18, -0.4);
+  kit.box(M.vaultStone, W, H, D, 0, 0.36 + H / 2, -0.4);
+  door(kit, M, 2.0, 2.5, 0, 0.36, D / 2 - 0.4, { lintel: M.stone, frame: M.stone, lantern: 'both' });
+  // 女儿墙垛口
+  const topY = 0.36 + H;
+  flatRoof(kit, M.stone, M.vaultStone, W, D, topY, -0.4);
+  for (let i = -4; i <= 4; i++) {
+    kit.box(M.stone, 0.62, 0.68, 0.38, i * 1.05, topY + 0.54, D / 2 - 0.56);
+    kit.box(M.stone, 0.62, 0.68, 0.38, i * 1.05, topY + 0.54, -D / 2 - 0.24);
+  }
+  // 墙面悬挂希腊重步兵圆盾
+  for (const sx of [-3.2, -1.8, 1.8, 3.2]) {
+    kit.add(M.terracotta, new THREE.CylinderGeometry(0.42, 0.42, 0.06, 18), m4(sx, 2.3, D / 2 - 0.35, 0, Math.PI / 2));
+    kit.add(M.bronze, new THREE.TorusGeometry(0.42, 0.03, 6, 20), m4(sx, 2.3, D / 2 - 0.32));
+  }
+  // 门口武器长矛架
+  for (const sx of [-1, 1]) {
+    const rx = sx * 3.1, rz = D / 2 + 0.55;
+    kit.box(M.darkWood, 1.3, 0.12, 0.3, rx, 0.08, rz);
+    for (let k = -2; k <= 2; k++) {
+      kit.cylinder(M.wood, 0.022, 0.024, 2.4, rx + k * 0.24, 1.25, rz, 6);
+      kit.add(M.bronze, new THREE.ConeGeometry(0.05, 0.24, 6), m4(rx + k * 0.24, 2.55, rz));
+    }
+  }
+  decorate(kit, M, b, r, { w: W, d: D, h: H });
+  const group = kit.build();
+  group.userData.height = topY + 1.5;
+  group.userData.subtype = 'barracks';
+  return group;
+}
+
+/** 雅典娜小圣所（Shrine）：精致爱奥尼亚双柱神龛 + 门前青铜祭坛与三足鼎。 */
+export function buildShrine(M, b, r) {
+  if (b.state === 'underconstruction') return buildUnderConstruction(M, b, r);
+  const group = buildTreasury(M, { ...b, subtype: b.level >= 2 ? 'acroteria' : 'ionic', sizeClass: Math.max(2, b.level ?? 1) }, r);
+  group.userData.subtype = 'shrine';
+  return group;
+}
+
+/** 陶窑坊（Pottery）与织布坊（Weaver）：强制锁定对应专业子型并支持施工态。 */
+export function buildPottery(M, b, r) {
+  if (b.state === 'underconstruction') return buildUnderConstruction(M, b, r);
+  return buildWorkshop(M, { ...b, subtype: 'potter', sizeClass: Math.max(2, b.level ?? 1) }, r);
+}
+
+export function buildWeaver(M, b, r) {
+  if (b.state === 'underconstruction') return buildUnderConstruction(M, b, r);
+  return buildWorkshop(M, { ...b, subtype: 'weaver', sizeClass: Math.max(2, b.level ?? 1) }, r);
+}
+
+export function buildGranary(M, b, r) {
+  if (b.state === 'underconstruction') return buildUnderConstruction(M, b, r);
+  return buildWarehouse(M, { ...b, subtype: 'granary', sizeClass: Math.max(2, b.level ?? 1) }, r);
+}
+
+export function buildStoa(M, b, r) {
+  if (b.state === 'underconstruction') return buildUnderConstruction(M, b, r);
+  return buildStoaLibrary(M, { ...b, subtype: (b.level ?? 1) >= 3 ? 'double' : 'wings', sizeClass: Math.max(2, b.level ?? 1) }, r);
+}
+
+/** 类型 → 构造函数（world.mjs 与资产表用；包含全部 14 类可建造建筑 + 废墟/空地/施工中）。 */
 export const BUILDINGS = Object.freeze({
   stoaLibrary: buildStoaLibrary,
-  house: buildHouse,
-  workshop: buildWorkshop,
-  sculptureGarden: buildSculptureGarden,
-  treasury: buildTreasury,
-  warehouse: buildWarehouse,
+  stoa: buildStoa,
+  house: (M, b, r, ctx) => (b.state === 'underconstruction' ? buildUnderConstruction(M, b, r) : buildHouse(M, b, r, ctx)),
+  tavern: buildTavern,
+  odeon: buildOdeon,
+  clinic: buildClinic,
+  workshop: (M, b, r, ctx) => (b.state === 'underconstruction' ? buildUnderConstruction(M, b, r) : buildWorkshop(M, b, r, ctx)),
+  bakery: buildBakery,
+  pottery: buildPottery,
+  weaver: buildWeaver,
+  granary: buildGranary,
+  barracks: buildBarracks,
+  shrine: buildShrine,
+  sculptureGarden: (M, b, r, ctx) => (b.state === 'underconstruction' ? buildUnderConstruction(M, b, r) : buildSculptureGarden(M, b, r, ctx)),
+  treasury: (M, b, r, ctx) => (b.state === 'underconstruction' ? buildUnderConstruction(M, b, r) : buildTreasury(M, b, r, ctx)),
+  warehouse: (M, b, r, ctx) => (b.state === 'underconstruction' ? buildUnderConstruction(M, b, r) : buildWarehouse(M, b, r, ctx)),
+  ruin: buildRuinPlot,
+  empty: buildEmptyPlot,
+  underconstruction: buildUnderConstruction,
+  upgrading: buildUpgrading,
 });
 
 /** 每类的子型（美术审查逐个渲染）。 */
 export const SUBTYPES = Object.freeze({
   stoaLibrary: ['straight', 'wings', 'double'],
+  stoa: ['straight', 'wings', 'double'],
   house: ['courtyard', 'balcony', 'pergola', 'twin'],
+  tavern: ['tavern'],
+  odeon: ['odeon'],
+  clinic: ['clinic'],
   workshop: ['potter', 'weaver', 'carpenter', 'mason'],
+  bakery: ['bakery'],
+  pottery: ['potter'],
+  weaver: ['weaver'],
+  granary: ['granary'],
+  barracks: ['barracks'],
+  shrine: ['ionic', 'acroteria'],
   sculptureGarden: ['arc', 'avenue', 'exedra'],
   treasury: ['doric', 'ionic', 'acroteria'],
   warehouse: ['store', 'granary', 'jarShed'],
+  ruin: ['ruin'],
+  empty: ['empty'],
+  underconstruction: ['underconstruction'],
+  upgrading: ['upgrading'],
 });
 
 export { entablature, colonnade };

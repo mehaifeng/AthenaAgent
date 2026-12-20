@@ -6,10 +6,58 @@
 // M2：对话面板（居民、委托板、神谕、场馆）左边画说话人的 2D 半身像（busts.mjs，白底陶瓶的线描）；
 // 传令官的报告每一行可点；摆放时顶上一条提示；群岛海图是整屏的一张 2D 图。全部画在 canvas 上。
 import { drawBust } from './art/busts.mjs';
-import { drawVoyage, VOYAGE_PALETTES } from './voyage.mjs';
 
 /** 头顶的话最多几行（再多最后一行带省略号）。 */
-export const BUBBLE_LINES = 5;
+export const BUBBLE_LINES = 3;
+/** 同一帧里允许同时显示的次要/环境气泡上限，避免遮挡建筑与人物。 */
+export const MAX_AMBIENT_BUBBLES = 2;
+
+function rectsOverlap(a, b, gap = 6) {
+  return !(a.bx + a.w + gap <= b.bx || b.bx + b.w + gap <= a.bx || a.by + a.h + gap <= b.by || b.by + b.h + gap <= a.by);
+}
+
+/**
+ * 纯几何屏幕防重叠排版：
+ * - priority 1（玩家发言、正在对话者、雅典娜、辩论发言者）优先保留，若彼此碰撞则轻柔上错最多两级；
+ * - priority >= 2（环境闲聊、街头冲突/卫兵喊话）最多同屏显示 MAX_AMBIENT_BUBBLES 条，凡重叠或出屏直接跳过（改由左下角街巷见闻承载）。
+ */
+export function layoutBubbles(measured, { viewW = 1280, viewH = 720, topInset = 64 } = {}) {
+  if (!Array.isArray(measured) || measured.length === 0) return [];
+  const sorted = measured
+    .map((m, idx) => ({ ...m, priority: m.priority ?? 1, alpha: m.alpha ?? 1, _idx: idx }))
+    .sort((a, b) => (a.priority - b.priority) || (b.alpha - a.alpha) || (a._idx - b._idx));
+
+  const placed = [];
+  let ambientCount = 0;
+  const minY = topInset + 4;
+  const maxBottom = Math.max(minY + 40, viewH - 68);
+
+  for (const item of sorted) {
+    const bx = Math.min(Math.max(10, item.bx), Math.max(10, viewW - item.w - 10));
+    let by = item.by;
+    const candidate = { ...item, bx, by };
+
+    if (candidate.priority >= 2) {
+      if (ambientCount >= MAX_AMBIENT_BUBBLES) continue;
+      if (candidate.by < minY || candidate.by + candidate.h > maxBottom) continue;
+      if (placed.some((p) => rectsOverlap(candidate, p, 6))) continue;
+      placed.push(candidate);
+      ambientCount++;
+    } else {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const blocker = placed.find((p) => rectsOverlap(candidate, p, 6));
+        if (!blocker) break;
+        const shifted = blocker.by - candidate.h - 6;
+        if (shifted >= minY) candidate.by = shifted;
+        else break;
+      }
+      candidate.by = Math.max(minY, Math.min(candidate.by, maxBottom - candidate.h));
+      placed.push(candidate);
+    }
+  }
+  // 次要气泡先画，主要气泡压在最上层
+  return placed.sort((a, b) => b.priority - a.priority);
+}
 
 const FONT = '"PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif';
 const ACCENT = '#b9572f';
@@ -130,39 +178,59 @@ export function createOverlay(canvas) {
   }
 
   /**
-   * 头顶的话：一行放得下就是一行；放不下折成几行（最多 BUBBLE_LINES 行，再多的最后一行带省略号——提示词要一句话不超过 80 字，
-   * 很少用到）。还在想（typing）时字是一串循环的点，气泡宽度按三个点定，点数变了气泡不跳。锚点 (x, y) 是尾巴尖，运动自检逐帧核对它。
+   * 测量单条气泡的排版尺寸（区分主对话气泡与紧凑环境胶囊），供 layoutBubbles 做防重叠裁剪。
    */
-  function bubble({ text, x, y, alpha, typing = false }) {
-    ctx.font = `500 15px ${FONT}`;
+  function measureBubble(b) {
+    const compact = !!b.compact || (b.priority ?? 1) >= 2;
+    const fontSize = compact ? 12 : 13.5;
+    const maxText = compact ? 172 : 236;
+    const maxLines = compact ? 2 : BUBBLE_LINES;
+    const lineH = compact ? 16 : 19;
+    const padX = compact ? 16 : 20;
+    const padY = compact ? 11 : 13;
+    const tailGap = compact ? 8 : 11;
+    ctx.font = `500 ${fontSize}px ${FONT}`;
+    let lines = b.typing ? [String(b.text ?? '')] : wrap(b.text, maxText, maxLines + 1);
+    if (lines.length > maxLines) {
+      lines = lines.slice(0, maxLines);
+      lines[maxLines - 1] = `${lines[maxLines - 1].slice(0, -1)}…`;
+    }
+    const widest = b.typing ? ctx.measureText('···').width : Math.max(24, ...lines.map((l) => ctx.measureText(l).width));
+    const w = Math.min(widest + padX, maxText + padX);
+    const h = padY * 2 + (lines.length - 1) * lineH;
+    const bx = b.x - w / 2;
+    const by = b.y - h - tailGap;
+    return { ...b, compact, fontSize, lineH, padY, lines, w, h, bx, by };
+  }
+
+  /**
+   * 绘制已完成防重叠排版的单条头顶气泡。
+   */
+  function drawPlacedBubble(b) {
+    const { x, y, bx, by, w, h, lines, lineH, fontSize, padY, alpha, compact } = b;
+    ctx.font = `500 ${fontSize}px ${FONT}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const maxText = 300;
-    let lines = typing ? [String(text ?? '')] : wrap(text, maxText, BUBBLE_LINES + 1);
-    if (lines.length > BUBBLE_LINES) {
-      lines = lines.slice(0, BUBBLE_LINES);
-      lines[BUBBLE_LINES - 1] = `${lines[BUBBLE_LINES - 1].slice(0, -1)}…`;
-    }
-    const widest = typing ? ctx.measureText('···').width : Math.max(...lines.map((l) => ctx.measureText(l).width));
-    const w = Math.min(widest + 24, maxText + 24);
-    const lineH = 21;
-    const h = 30 + (lines.length - 1) * lineH;
-    const bx = x - w / 2, by = y - h - 12;
-    ctx.globalAlpha = alpha;
+    ctx.globalAlpha = compact ? alpha * 0.88 : alpha;
     ctx.fillStyle = palette.bubble;
     ctx.strokeStyle = palette.bubbleEdge;
     ctx.lineWidth = 1;
-    roundRect(bx, by, w, h, 8);
+    roundRect(bx, by, w, h, compact ? 10 : 8);
     ctx.fill();
     ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(x - 6, by + h - 0.5);
-    ctx.lineTo(x, y - 3);
-    ctx.lineTo(x + 6, by + h - 0.5);
-    ctx.closePath();
-    ctx.fill();
+    // 只有当气泡未被大幅横向/纵向移位时画小尾尖，避免错位悬空尾巴
+    const tailX = Math.min(bx + w - 10, Math.max(bx + 10, x));
+    if (y - (by + h) <= 22 && y - (by + h) >= 2) {
+      ctx.beginPath();
+      ctx.moveTo(tailX - 4.5, by + h - 0.5);
+      ctx.lineTo(tailX, Math.min(y - 2, by + h + 7));
+      ctx.lineTo(tailX + 4.5, by + h - 0.5);
+      ctx.closePath();
+      ctx.fill();
+    }
     ctx.fillStyle = palette.bubbleInk;
-    lines.forEach((line, k) => ctx.fillText(line, x, by + 15 + k * lineH + 0.5, w - 16));
+    const cx = bx + w / 2;
+    lines.forEach((line, k) => ctx.fillText(line, cx, by + padY + k * lineH + 0.5, w - 12));
     ctx.globalAlpha = 1;
   }
 
@@ -420,7 +488,7 @@ export function createOverlay(canvas) {
     const h = Math.max(bustH + 28, 48 + body.length * 20 + rowsH + 56);
     const y = H - h - 18;
     paper(x, y, w, h);
-    drawBust(ctx, view.bust, view.expression ?? 'neutral', x + 12, y + 14, bustH);
+    if (view.bust) drawBust(ctx, view.bust, view.expression ?? 'neutral', x + 12, y + 14, bustH);
     const text = (str, tx, ty, maxW, font, color) => {
       ctx.font = font;
       ctx.fillStyle = color;
@@ -679,43 +747,28 @@ export function createOverlay(canvas) {
     ctx.fillText('×', x + w - 20, y + 20);
   }
 
-  /**
-   * 航海过场（9.2）：出港 → 海上 → 靠岸。它同时是加载遮罩——C# 在后台测绘新的城邦。整块画在叠加层上（voyage.mjs），
-   * 是 2D 的：过场期间三维场景还停在旧城（或者还没有城），没有什么需要投影。M3 第三轮：天空、云、两座岛、透视的海、
-   * 一条会起伏的希腊船、海鸥、标题牌与航线（第一版是灰底上一条剪影小船、一行字）。
-   */
-  function voyage(v, t) {
-    drawVoyage(ctx, window.innerWidth, window.innerHeight, v, t, night ? VOYAGE_PALETTES.night : VOYAGE_PALETTES.day);
-  }
-
   function draw(frame) {
     regions = [];
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
-    if (frame.voyage) {
-      voyage(frame.voyage, frame.time);
-      if (frame.voyage.alpha >= 1) return regions;
-    }
-    // 实时模式左上角是视角与海图的工具条（DOM）：顶上的几块面板往下让出它的高度
     const top = frame.topInset ?? 0;
-    if (frame.chart) {
-      chart({ ...frame.chart, closeLabel: frame.ui.close }, frame.time, top);
-      return regions;
-    }
     for (const l of frame.labels) label(l);
-    // 居民的话（M-B：两个人闲聊、跟你打招呼）在雅典娜的那一句底下——她的话最后画，永远在最上面
-    for (const b of frame.bubbles ?? []) bubble(b);
-    if (frame.bubble) bubble(frame.bubble);
+    const rawBubbles = [...(frame.bubbles ?? [])];
+    if (frame.bubble) rawBubbles.push(frame.bubble);
+    if (rawBubbles.length > 0) {
+      const measured = rawBubbles.map(measureBubble);
+      const placed = layoutBubbles(measured, {
+        viewW: window.innerWidth,
+        viewH: window.innerHeight,
+        topInset: Math.max(54, top - 28),
+      });
+      for (const b of placed) drawPlacedBubble(b);
+    }
     if (frame.athenaEdge) athenaMarker(frame.athenaEdge, frame.time);
     for (const e of frame.edges) edgeMarker(e, frame.time);
     if (frame.hud) hud(frame.hud);
-    if (frame.notices && !frame.placing) notices(frame.notices, frame.ui, top);
-    if (frame.fog) fog(frame.fog, frame.ui);
-    else if (frame.herald) herald(frame.herald, frame.ui, top);
-    else if (frame.debate) debateBoard(frame.debate, frame.ui, top);
-    if (frame.placing && !frame.fog) placingHint(frame.placing, frame.ui, top);
-    if (frame.card && !frame.fog) card(frame.card, frame.ui);
-    else if (frame.panel && !frame.fog) dialog(frame.panel, frame.ui);
+    if (frame.debate) debateBoard(frame.debate, frame.ui, top);
+    if (frame.panel) dialog(frame.panel, frame.ui);
     return regions;
   }
 

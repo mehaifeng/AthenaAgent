@@ -222,7 +222,7 @@ test('tools: the sailor hauls the moored boat in from the pier, the rope tied to
   assert.ok(Math.abs(sailor.home.y - (0.1 + 0.012)) < 1e-6, `he stands on the pier deck (${sailor.home.y.toFixed(3)})`);
   assert.ok(Math.abs(w.groundAt(sailor.home.x, sailor.home.z) - 0.1) < 1e-6, 'the pier deck is a floor: whoever walks it stands on it');
   assert.ok(w.boatMoored(), 'the boat is moored at home');
-  assert.ok(w.waterShores.length >= 5 && w.waterShores.length <= 8, `the sea knows ${w.waterShores.length} shores (quay, pier, terraces)`);
+  assert.ok(w.waterShores.length >= 3 && w.waterShores.length <= 8, `the sea knows ${w.waterShores.length} shores (quay, pier, lighthouse)`);
   const cleat = w.boatCleat(new THREE.Vector3());
   const span = Math.hypot(cleat.x - sailor.home.x, cleat.z - sailor.home.z);
   assert.ok(span > 1 && span < 2.4, `the boat's rail is ${span.toFixed(2)} m from him`);

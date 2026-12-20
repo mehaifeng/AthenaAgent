@@ -1,72 +1,395 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:gm="using:Athena.UI.ViewModels.GameMode"
+             xmlns:vm="using:Athena.UI.ViewModels.GameMode"
+             xmlns:models="using:Athena.UI.Models"
+             xmlns:gm="using:Athena.UI.Services.GameMode"
              xmlns:loc="using:Athena.UI.Markup"
              x:Class="Athena.UI.Views.GameMode.PolisView"
-             x:DataType="gm:GameModeViewModel"
-             x:Name="PolisRoot">
-    <!-- 游戏视图：占满标题栏以下的整个中间区域，连同输入框那一行（设计稿 12.1；说话在城里的对话栏）。
-         WebView 惰性创建在 PolisPageHost 里（代码后台按 PageUrl 建/拆）。
-         原生 WebView 永远在最上层，Avalonia 画不到它上面——所以失败时 ViewModel 先拆掉 WebView，下面的失败面板才看得见。 -->
-    <!-- 底色跟着白天 / 夜里（代码后台按主题变体换，SyncTheme） -->
-    <Grid x:Name="PolisSurface" Background="#E4DFD6">
-        <TextBlock x:Name="PolisLoadingText"
-                   HorizontalAlignment="Center"
-                   VerticalAlignment="Center"
-                   Foreground="#4A433D"
-                   FontSize="{DynamicResource App.FontSize.Body}"
-                   Text="{loc:Loc GameMode.Loading}"
-                   IsVisible="{Binding IsLoading}"/>
+             x:DataType="vm:GameModeViewModel">
 
-        <Border x:Name="PolisPageHost"
-                IsVisible="{Binding IsSurfaceVisible}"
-                HorizontalAlignment="Stretch"
-                VerticalAlignment="Stretch"/>
+    <Grid x:Name="PolisRoot" RowDefinitions="Auto,*" Background="{DynamicResource App.CanvasBackground}">
+        <!-- 顶部独立游戏标题栏（左侧避让 macOS 红绿灯，右侧避让系统窗口控制按钮，空白区支持拖动窗口与双击最大化） -->
+        <Border x:Name="PolisTitleBar"
+                Grid.Row="0"
+                Height="40"
+                Background="{DynamicResource App.SectionBg}"
+                BorderBrush="{DynamicResource App.TitleBarBorderBrush}"
+                BorderThickness="0,0,0,1">
+            <Grid>
+                <!-- 空白区拖拽/双击最大化独立底板（与交互按钮同级，避免 Windows 上 HTCAPTION 吞掉按钮点击） -->
+                <Border x:Name="PolisTitleBarDragArea" Background="Transparent"/>
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Margin="82,0,118,0">
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <Button x:Name="PolisSwitchModeButton"
+                                Classes="btn-secondary compact"
+                                Command="{Binding OpenModePortalCommand}"
+                                ToolTip.Tip="{loc:Loc AppMode.OpenPortal.Tooltip}">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <PathIcon Data="{StaticResource AthenaIconModePortal}" Width="13" Height="13"
+                                          Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                <TextBlock Text="{loc:Loc AppMode.OpenPortal}" FontWeight="SemiBold"/>
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="PolisLobbyButton"
+                                Classes="btn-secondary compact"
+                                Command="{Binding ReturnToLobbyCommand}"
+                                IsVisible="{Binding HasActiveSession}">
+                            <TextBlock Text="存档大厅"/>
+                        </Button>
+                    </StackPanel>
 
-        <Border x:Name="PolisFailurePanel"
-                IsVisible="{Binding HasFailure}"
-                HorizontalAlignment="Center"
-                VerticalAlignment="Center"
-                MaxWidth="560"
-                Margin="24"
-                Padding="24,20"
-                CornerRadius="10"
-                Background="#F6F3EE"
-                BorderBrush="#33000000"
-                BorderThickness="1">
-            <StackPanel Spacing="10">
-                <TextBlock x:Name="PolisFailureTitle"
-                           Text="{Binding FailureTitle}"
-                           FontWeight="SemiBold"
-                           Foreground="#2A2622"
-                           FontSize="{DynamicResource App.FontSize.Heading}"/>
-                <TextBlock x:Name="PolisFailureReason"
-                           Text="{Binding FailureReason}"
-                           TextWrapping="Wrap"
-                           Foreground="#2A2622"/>
-                <TextBlock Text="{loc:Loc GameMode.Failure.DetailHint}"
-                           TextWrapping="Wrap"
-                           Foreground="#6B625A"
-                           FontSize="{DynamicResource App.FontSize.Caption}"/>
-                <!-- 技术细节，方便反馈：可选中、可复制，不可编辑 -->
-                <TextBox x:Name="PolisFailureDetail"
-                         Text="{Binding FailureDetail}"
-                         IsReadOnly="True"
-                         TextWrapping="Wrap"
-                         MaxHeight="140"
-                         FontFamily="Menlo, Consolas, monospace"
-                         FontSize="{DynamicResource App.FontSize.Caption}"/>
-                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
-                    <Button x:Name="PolisRetryButton"
-                            Classes="btn-secondary"
-                            Content="{loc:Loc GameMode.Failure.Retry}"
-                            Command="{Binding RetryCommand}"/>
-                    <Button x:Name="PolisReturnButton"
-                            Classes="btn-primary"
-                            Content="{loc:Loc GameMode.Failure.Return}"
-                            Command="{Binding ReturnToConversationCommand}"/>
-                </StackPanel>
-            </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                IsHitTestVisible="False">
+                        <TextBlock Text="{Binding ActiveCityBanner}"
+                                   FontWeight="SemiBold"
+                                   FontSize="13"
+                                   Foreground="{DynamicResource App.TextPrimary}"
+                                   VerticalAlignment="Center"/>
+                        <Border Padding="8,2"
+                                CornerRadius="999"
+                                Background="{DynamicResource App.SelectedBackground}"
+                                BorderBrush="{DynamicResource App.SurfaceBorder}"
+                                BorderThickness="1">
+                            <TextBlock Text="{Binding AiTelemetryBadge}"
+                                       FontSize="11"
+                                       Foreground="{DynamicResource App.TextSecondary}"/>
+                        </Border>
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <Button x:Name="PolisSettingsButton"
+                                Classes="btn-secondary compact"
+                                Command="{Binding OpenSettingsCommand}">
+                            <TextBlock Text="⚙ 游戏设置"/>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </Grid>
         </Border>
+
+        <!-- 主体区域：WebView 3D 世界 / 多存档大厅与模型门禁 / 独立游戏内供应商模型设置页 / 故障卡片 -->
+        <Grid x:Name="PolisSurface" Grid.Row="1">
+            <!-- 1) 3D 城邦 WebView（仅当模型就绪且未打开大厅/设置/门廊/模态窗时显示，彻底杜绝原生 WebView 空域遮挡） -->
+            <Border x:Name="PolisPageHost"
+                    IsVisible="{Binding IsWebViewVisible}"
+                    HorizontalAlignment="Stretch"
+                    VerticalAlignment="Stretch"/>
+
+            <StackPanel HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        Spacing="8"
+                        IsVisible="{Binding IsLoading}">
+                <TextBlock x:Name="PolisLoadingText"
+                           Text="正在驶入爱琴海城邦……"
+                           FontSize="15"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource App.TextPrimary}"
+                           HorizontalAlignment="Center"/>
+            </StackPanel>
+
+            <!-- 2) 城邦多存档大厅 & 未配置模型强制门禁 -->
+            <ScrollViewer IsVisible="{Binding ShowLobbyOverlay}"
+                          VerticalScrollBarVisibility="Auto"
+                          Background="{DynamicResource App.CanvasBackground}">
+                <StackPanel MaxWidth="760"
+                            Margin="32,28,32,40"
+                            Spacing="20"
+                            HorizontalAlignment="Stretch">
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="ΠΟΛΙΣ · 雅典娜的城邦"
+                                   FontFamily="Georgia, Songti SC, serif"
+                                   FontSize="28"
+                                   FontWeight="Bold"
+                                   Foreground="{DynamicResource App.TextPrimary}"/>
+                        <TextBlock Text="以执政官身份治理灾后重生的古希腊海滨城邦：建造经营、颁布法令、与雅典娜辩论、应对海盗袭城与高并发 AI 驱动的鲜活市民生态。"
+                                   TextWrapping="Wrap"
+                                   FontSize="13.5"
+                                   Foreground="{DynamicResource App.TextSecondary}"/>
+                    </StackPanel>
+
+                    <!-- 严格模型门禁卡片：未配置快模型与叙事模型时不可游玩 -->
+                    <Border Padding="16"
+                            CornerRadius="10"
+                            Background="{DynamicResource App.SectionBg}"
+                            BorderBrush="{DynamicResource SemiOrange5}"
+                            BorderThickness="1.5"
+                            IsVisible="{Binding !IsModelReady}">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
+                            <StackPanel Grid.Column="0" Spacing="5">
+                                <TextBlock Text="游戏模式尚未解锁：请先配置活跃 AI 模型"
+                                           FontSize="14.5"
+                                           FontWeight="Bold"
+                                           Foreground="{DynamicResource App.WarningForeground}"/>
+                                <TextBlock Text="城邦市民的自主行为规划、多点街头群戏、流言演变、AI 叙事导演、雅典娜交谈与公民大会辩论均依赖高并发 AI 实时驱动（不提供离线或节能模式）。"
+                                           TextWrapping="Wrap"
+                                           FontSize="12.5"
+                                           Foreground="{DynamicResource App.TextSecondary}"/>
+                                <TextBlock Text="{Binding FastModelError}"
+                                           IsVisible="{Binding FastModelError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                           FontSize="12"
+                                           Foreground="{DynamicResource SemiRed5}"/>
+                                <TextBlock Text="{Binding NarrativeModelError}"
+                                           IsVisible="{Binding NarrativeModelError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                           FontSize="12"
+                                           Foreground="{DynamicResource SemiRed5}"/>
+                            </StackPanel>
+                            <Button Grid.Column="1"
+                                    Classes="btn-primary"
+                                    VerticalAlignment="Center"
+                                    Command="{Binding OpenSettingsCommand}"
+                                    Content="立即配置游戏模型"/>
+                        </Grid>
+                    </Border>
+
+                    <!-- 模型就绪摘要条 -->
+                    <Border Padding="12,10"
+                            CornerRadius="8"
+                            Background="{DynamicResource App.SectionBg}"
+                            BorderBrush="{DynamicResource App.SurfaceBorder}"
+                            BorderThickness="1"
+                            IsVisible="{Binding IsModelReady}">
+                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                            <TextBlock Grid.Column="0"
+                                       Text="{Binding ModelStatusSummary}"
+                                       VerticalAlignment="Center"
+                                       FontSize="12.5"
+                                       Foreground="{DynamicResource App.TextSecondary}"
+                                       TextTrimming="CharacterEllipsis"/>
+                            <Button Grid.Column="1"
+                                    Classes="btn-primary compact"
+                                    IsVisible="{Binding HasActiveSession}"
+                                    Command="{Binding ResumeActiveSessionCommand}"
+                                    Content="返回当前城邦"/>
+                            <Button Grid.Column="2"
+                                    Classes="btn-secondary compact"
+                                    Command="{Binding OpenSettingsCommand}"
+                                    Content="调整模型配置"/>
+                        </Grid>
+                    </Border>
+
+                    <!-- 新建独立城邦存档 -->
+                    <Border Padding="18"
+                            CornerRadius="10"
+                            Background="{DynamicResource App.SectionBg}"
+                            BorderBrush="{DynamicResource App.SurfaceBorder}"
+                            BorderThickness="1">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="开创一座新城邦（多存档独立隔离）" FontSize="15" FontWeight="SemiBold"/>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                                <TextBox Grid.Column="0"
+                                         Text="{Binding NewCityName, Mode=TwoWay}"
+                                         PlaceholderText="为你的古希腊城邦命名（如：艾吉翁、米利都、德尔斐）"/>
+                                <Button x:Name="PolisNewGameButton"
+                                        Grid.Column="1"
+                                        Classes="btn-primary"
+                                        IsEnabled="{Binding CanPlay}"
+                                        Command="{Binding CreateAndPlaySlotCommand}"
+                                        Content="起航建城"/>
+                            </Grid>
+                            <TextBlock Text="{Binding LobbyError}"
+                                       IsVisible="{Binding LobbyError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                       FontSize="12"
+                                       Foreground="{DynamicResource SemiRed5}"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 已有存档列表 -->
+                    <StackPanel Spacing="10">
+                        <TextBlock Text="已有城邦存档（最多 6 个槽位）" FontSize="15" FontWeight="SemiBold"/>
+                        <ItemsControl ItemsSource="{Binding SaveSlots}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="gm:PolisSaveSlotMeta">
+                                    <Border Margin="0,0,0,8"
+                                            Padding="14"
+                                            CornerRadius="8"
+                                            Background="{DynamicResource App.SectionBg}"
+                                            BorderBrush="{DynamicResource App.SurfaceBorder}"
+                                            BorderThickness="1">
+                                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                                            <StackPanel Grid.Column="0" Spacing="3">
+                                                <TextBlock Text="{Binding CityName}" FontSize="15" FontWeight="Bold"/>
+                                                <TextBlock FontSize="12" Foreground="{DynamicResource App.TextSecondary}">
+                                                    <Run Text="第 "/>
+                                                    <Run Text="{Binding Day}"/>
+                                                    <Run Text=" 日 · 第 "/>
+                                                    <Run Text="{Binding Act}"/>
+                                                    <Run Text=" 幕 · 人口 "/>
+                                                    <Run Text="{Binding Population}"/>
+                                                    <Run Text=" · 银币 "/>
+                                                    <Run Text="{Binding Silver}"/>
+                                                    <Run Text=" · 民心 "/>
+                                                    <Run Text="{Binding Morale}"/>
+                                                </TextBlock>
+                                            </StackPanel>
+                                            <Button Grid.Column="1"
+                                                    Classes="btn-primary compact"
+                                                    VerticalAlignment="Center"
+                                                    IsEnabled="{Binding $parent[UserControl].((vm:GameModeViewModel)DataContext).CanPlay}"
+                                                    Command="{Binding $parent[UserControl].((vm:GameModeViewModel)DataContext).LoadAndPlaySlotCommand}"
+                                                    CommandParameter="{Binding SlotId}"
+                                                    Content="载入城邦"/>
+                                            <Button Grid.Column="2"
+                                                    Classes="btn-secondary compact"
+                                                    VerticalAlignment="Center"
+                                                    Command="{Binding $parent[UserControl].((vm:GameModeViewModel)DataContext).DeleteSlotCommand}"
+                                                    CommandParameter="{Binding SlotId}"
+                                                    Content="删除"/>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- 3) 开局前独立设置页（按供应商配置高并发快模型与强叙事模型；进入城邦后改由游戏画面内 HTML/CSS 弹窗展开） -->
+            <ScrollViewer IsVisible="{Binding ShowSettingsOverlay}"
+                          VerticalScrollBarVisibility="Auto"
+                          Background="{DynamicResource App.CanvasBackground}">
+                <StackPanel MaxWidth="720"
+                            Margin="32,28,32,40"
+                            Spacing="18"
+                            HorizontalAlignment="Stretch">
+                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                        <StackPanel Grid.Column="0" Spacing="4">
+                            <TextBlock Text="城邦游戏设置 · 供应商模型配置" FontSize="22" FontWeight="Bold"/>
+                            <TextBlock Text="为城邦选择高并发快模型与强叙事模型。所有 NPC 行为、流言、事件与辩论均保持高度活跃（无离线或节能模式）。"
+                                       TextWrapping="Wrap"
+                                       FontSize="12.5"
+                                       Foreground="{DynamicResource App.TextSecondary}"/>
+                        </StackPanel>
+                        <Button Grid.Column="1"
+                                Classes="btn-secondary"
+                                VerticalAlignment="Center"
+                                Command="{Binding OpenAppProvidersCommand}"
+                                Content="管理应用供应商"/>
+                        <Button Grid.Column="2"
+                                Classes="btn-secondary"
+                                VerticalAlignment="Center"
+                                Command="{Binding CloseSettingsCommand}"
+                                Content="返回"/>
+                    </Grid>
+
+                    <!-- 高并发快模型槽位 -->
+                    <Border Padding="16"
+                            CornerRadius="10"
+                            Background="{DynamicResource App.SectionBg}"
+                            BorderBrush="{DynamicResource App.SurfaceBorder}"
+                            BorderThickness="1">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="① 高并发快模型（NPC 自主规划 · 街头并发群戏 · 流言演化 · AI 导演 · 陪审团）"
+                                       FontSize="14" FontWeight="SemiBold"/>
+                            <Grid ColumnDefinitions="120,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="10" ColumnSpacing="10">
+                                <TextBlock Grid.Row="0" Grid.Column="0" Text="供应商" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="FastProviderCombo"
+                                          Grid.Row="0" Grid.Column="1"
+                                          HorizontalAlignment="Stretch"
+                                          ItemsSource="{Binding Providers}"
+                                          SelectedItem="{Binding SelectedFastProvider}">
+                                    <ComboBox.ItemTemplate>
+                                        <DataTemplate x:DataType="models:OpenAiProviderConfiguration">
+                                            <TextBlock Text="{Binding DisplayName}"/>
+                                        </DataTemplate>
+                                    </ComboBox.ItemTemplate>
+                                </ComboBox>
+
+                                <TextBlock Grid.Row="1" Grid.Column="0" Text="模型 ID" VerticalAlignment="Center"/>
+                                <Grid Grid.Row="1" Grid.Column="1" ColumnDefinitions="*,*" ColumnSpacing="8">
+                                    <ComboBox Grid.Column="0"
+                                              HorizontalAlignment="Stretch"
+                                              PlaceholderText="从供应商模型列表选取"
+                                              ItemsSource="{Binding FastAvailableModels}"
+                                              SelectedItem="{Binding FastModelId, Mode=TwoWay}"/>
+                                    <TextBox x:Name="FastModelIdBox"
+                                             Grid.Column="1"
+                                             Text="{Binding FastModelId, Mode=TwoWay}"
+                                             PlaceholderText="或直接输入模型 ID（推荐 Flash / Mini 等快速高并发模型）"/>
+                                </Grid>
+
+                                <TextBlock Grid.Row="2" Grid.Column="0" Text="最大并发路数" VerticalAlignment="Center"/>
+                                <Grid Grid.Row="2" Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                                    <Slider Grid.Column="0" Minimum="4" Maximum="24" IsSnapToTickEnabled="True" TickFrequency="2"
+                                            Value="{Binding FastMaxConcurrency, Mode=TwoWay}"/>
+                                    <TextBlock Grid.Column="1" VerticalAlignment="Center" FontWeight="SemiBold"
+                                               Text="{Binding FastMaxConcurrency, StringFormat={}{0} 路并发}"/>
+                                </Grid>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 强叙事与辩论模型槽位 -->
+                    <Border Padding="16"
+                            CornerRadius="10"
+                            Background="{DynamicResource App.SectionBg}"
+                            BorderBrush="{DynamicResource App.SurfaceBorder}"
+                            BorderThickness="1">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="② 强叙事与辩论模型（雅典娜深度交谈 · 公民大会反方辩论 · 终局《城邦编年史》）"
+                                       FontSize="14" FontWeight="SemiBold"/>
+                            <Grid ColumnDefinitions="120,*" RowDefinitions="Auto,Auto" RowSpacing="10" ColumnSpacing="10">
+                                <TextBlock Grid.Row="0" Grid.Column="0" Text="供应商" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="NarrativeProviderCombo"
+                                          Grid.Row="0" Grid.Column="1"
+                                          HorizontalAlignment="Stretch"
+                                          ItemsSource="{Binding Providers}"
+                                          SelectedItem="{Binding SelectedNarrativeProvider}">
+                                    <ComboBox.ItemTemplate>
+                                        <DataTemplate x:DataType="models:OpenAiProviderConfiguration">
+                                            <TextBlock Text="{Binding DisplayName}"/>
+                                        </DataTemplate>
+                                    </ComboBox.ItemTemplate>
+                                </ComboBox>
+
+                                <TextBlock Grid.Row="1" Grid.Column="0" Text="模型 ID" VerticalAlignment="Center"/>
+                                <Grid Grid.Row="1" Grid.Column="1" ColumnDefinitions="*,*" ColumnSpacing="8">
+                                    <ComboBox Grid.Column="0"
+                                              HorizontalAlignment="Stretch"
+                                              PlaceholderText="从供应商模型列表选取"
+                                              ItemsSource="{Binding NarrativeAvailableModels}"
+                                              SelectedItem="{Binding NarrativeModelId, Mode=TwoWay}"/>
+                                    <TextBox x:Name="NarrativeModelIdBox"
+                                             Grid.Column="1"
+                                             Text="{Binding NarrativeModelId, Mode=TwoWay}"
+                                             PlaceholderText="或直接输入模型 ID（推荐旗舰推理/写作模型）"/>
+                                </Grid>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                        <Button x:Name="SavePolisSettingsButton"
+                                Classes="btn-primary"
+                                Command="{Binding SaveSettingsCommand}"
+                                Content="保存游戏配置"/>
+                        <TextBlock Text="{Binding SettingsFeedback}"
+                                   VerticalAlignment="Center"
+                                   FontSize="12.5"
+                                   Foreground="{DynamicResource App.TextSecondary}"/>
+                    </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- 4) WebView 故障回退卡片 -->
+            <Border MaxWidth="460"
+                    Padding="24"
+                    CornerRadius="12"
+                    Background="{DynamicResource App.SectionBg}"
+                    BorderBrush="{DynamicResource App.SurfaceBorder}"
+                    BorderThickness="1"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    IsVisible="{Binding HasFailure}">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="{Binding FailureTitle}" FontSize="16" FontWeight="SemiBold"/>
+                    <TextBlock Text="{Binding FailureMessage}" TextWrapping="Wrap" Foreground="{DynamicResource App.TextSecondary}"/>
+                    <TextBox Text="{Binding FailureDetails}" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="110"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                        <Button Classes="btn-secondary" Command="{Binding OpenModePortalCommand}" Content="切换模式"/>
+                        <Button Classes="btn-primary" Command="{Binding RetryPageCommand}" Content="重试加载"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
     </Grid>
 </UserControl>

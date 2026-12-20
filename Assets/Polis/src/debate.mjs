@@ -10,7 +10,7 @@ export const DEBATE = Object.freeze({
   interactAhead: 1.4,       // 按 E 的那一点：讲台中心往正面走这么远（台阶前）
   stageAhead: 2.6,          // 舞台中心离讲台中心多远
   sideOffset: 1.2,          // 你和她各离舞台中心多远（面对面）
-  rings: [2.5, 3.3],        // 观众的两圈（第四轮：从 3.4 / 4.6 收近，辩台半长 1.7 米，两端站着你和她，最近的观众离你们一米多）
+  rings: [2.5, 3.3],        // 观众的两圈（无宽辩台时 2.5 / 3.3 米；带双讲台宽辩台时自动外扩至辩台边缘外侧）
   spread: 1.35,             // 半圆张开（± 弧度）
   perRing: [7, 9],
   maxAudience: 14,
@@ -44,23 +44,38 @@ export function nearestStandable(p, walkable) {
  * 返回 { interact, stage, you, athena, audience: [{ x, z, yaw }], front }——yaw 是面朝讲台（观众）或面朝对手（你和她）。
  */
 export function debateStage({ bema, center, walkable, dais = null }) {
-  const front = unit(center.x - bema.x, center.z - bema.z);
+  const hasDualPodiums = !!(dais && dais.podiumYou && dais.podiumAthena);
+  const front = hasDualPodiums
+    ? unit(center.x - dais.x, center.z - dais.z)
+    : unit(center.x - bema.x, center.z - bema.z);
   const side = { x: -front.z, z: front.x };
   const at = (d, s = 0) => ({ x: bema.x + front.x * d + side.x * s, z: bema.z + front.z * d + side.z * s });
   const stage = dais ? { x: dais.x, z: dais.z } : at(DEBATE.stageAhead);
-  const interact = nearestStandable(at(DEBATE.interactAhead), walkable) ?? at(DEBATE.interactAhead);
-  // 辩台两端（沿 x）：你在离广场中心近的那一端，她在讲台那一端
-  const end = dais ? dais.len / 2 - DEBATE.daisInset : 0;
-  const nearCenter = dais && Math.abs(dais.x + end - center.x) < Math.abs(dais.x - end - center.x) ? 1 : -1;
-  const you = dais ? { x: dais.x + nearCenter * end, z: dais.z } : nearestStandable(at(DEBATE.stageAhead, DEBATE.sideOffset), walkable) ?? stage;
-  const athena = dais ? { x: dais.x - nearCenter * end, z: dais.z } : nearestStandable(at(DEBATE.stageAhead, -DEBATE.sideOffset), walkable) ?? stage;
+  const interact = hasDualPodiums
+    ? (nearestStandable({ x: dais.x + front.x * 1.7, z: dais.z + front.z * 1.7 }, walkable) ?? { x: dais.x, z: dais.z - 1.7 })
+    : (nearestStandable(at(DEBATE.interactAhead), walkable) ?? at(DEBATE.interactAhead));
+  let you;
+  let athena;
+  if (hasDualPodiums) {
+    you = nearestStandable(dais.podiumYou, walkable) ?? { ...dais.podiumYou };
+    athena = nearestStandable(dais.podiumAthena, walkable) ?? { ...dais.podiumAthena };
+  } else if (dais) {
+    const end = dais.len / 2 - DEBATE.daisInset;
+    const nearCenter = Math.abs(dais.x + end - center.x) <= Math.abs(dais.x - end - center.x) ? 1 : -1;
+    you = { x: dais.x + nearCenter * end, z: dais.z };
+    athena = { x: dais.x - nearCenter * end, z: dais.z };
+  } else {
+    you = nearestStandable(at(DEBATE.stageAhead, DEBATE.sideOffset), walkable) ?? stage;
+    athena = nearestStandable(at(DEBATE.stageAhead, -DEBATE.sideOffset), walkable) ?? stage;
+  }
   const yawTo = (from, to) => Math.atan2(to.x - from.x, to.z - from.z);
   const audience = [];
   const taken = [you, athena];
-  DEBATE.rings.forEach((r, ring) => {
+  DEBATE.rings.forEach((baseR, ring) => {
+    const r = dais?.len ? Math.max(baseR, dais.len / 2 + 0.35 + ring * 0.85) : baseR;
     const n = DEBATE.perRing[ring];
     for (let k = 0; k < n; k++) {
-      // 半圆朝外（背对讲台的那一侧），正中对着讲台
+      // 半圆朝向开放广场一侧，正对双讲台辩论台
       const a = -DEBATE.spread + (2 * DEBATE.spread * k) / (n - 1);
       const dir = { x: front.x * Math.cos(a) + side.x * Math.sin(a), z: front.z * Math.cos(a) + side.z * Math.sin(a) };
       const p = nearestStandable({ x: stage.x + dir.x * r, z: stage.z + dir.z * r }, walkable);

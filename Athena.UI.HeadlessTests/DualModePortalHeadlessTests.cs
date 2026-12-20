@@ -345,9 +345,12 @@ internal static class DualModePortalHeadlessTests
                 canvas.UpdatePointer(new Avalonia.Point(200, 400));
                 return vm.ModePortal.HoveredMode == AppMode.Peripatos;
             }, 3000, "首次打开门廊入场结束后，鼠标游走左侧应触发 Peripatos 悬停态");
-            canvas.UpdatePointer(new Avalonia.Point(1080, 400));
+            canvas.UpdatePointer(new Avalonia.Point(640, 400));
             Check(vm.ModePortal.HoveredMode == AppMode.Ergasterion,
-                "首次打开门廊入场结束后，鼠标游走右侧应触发 Ergasterion 悬停态");
+                "首次打开门廊入场结束后，鼠标游走中栏应触发 Ergasterion 悬停态");
+            canvas.UpdatePointer(new Avalonia.Point(1080, 400));
+            Check(vm.ModePortal.HoveredMode == AppMode.Polis,
+                "首次打开门廊入场结束后，鼠标游走右栏应触发 Polis 悬停态");
 
             // 验证 Esc 退场正常关闭，且退场期间持续抑制浏览器、关闭后恢复内置浏览器预览且文字层归零
             overlay.RequestAnimatedDismiss();

@@ -2202,19 +2202,24 @@
     <system:String x:Key="Chat.Queue.SteerBlocked.Attachments">Contains attachments and must run as a new turn.</system:String>
     <system:String x:Key="Chat.Queue.ModeHintWhileSending">(will be queued)</system:String>
 
-    <!-- Dual-Mode Portal & Peripatos / Ergasterion -->
+    <!-- Three-Mode Portal & Peripatos / Ergasterion / Polis -->
     <system:String x:Key="ModePortal.Peripatos.Subtitle">Roaming · Cross-Domain Inquiry</system:String>
     <system:String x:Key="ModePortal.Peripatos.Description">Start chatting without locking to a folder; attach files or directories only when needed for everyday tasks.</system:String>
     <system:String x:Key="ModePortal.Ergasterion.Subtitle">Workshop · Focused Craft</system:String>
     <system:String x:Key="ModePortal.Ergasterion.Description">Work inside a dedicated project folder with a file tree, diff review, and terminal for focused building.</system:String>
+    <system:String x:Key="ModePortal.Polis.Subtitle">Polis · Age of Athena</system:String>
+    <system:String x:Key="ModePortal.Polis.Description">Standalone 3D ancient Greek polis game: govern, build, enact decrees, debate Athena, defend the walls, and live among AI-driven townsfolk.</system:String>
+    <system:String x:Key="ModePortal.Polis.SetupRequired">Model Setup Required</system:String>
     <system:String x:Key="ModePortal.Back">Back</system:String>
-    <system:String x:Key="ModePortal.BackTip">Return to current session (Esc)</system:String>
-    <system:String x:Key="AppMode.OpenPortal">Choose Session Mode</system:String>
-    <system:String x:Key="AppMode.OpenPortal.Tooltip">Open the mode portal to switch between Peripatos and Ergasterion</system:String>
+    <system:String x:Key="ModePortal.BackTip">Return to current view (Esc)</system:String>
+    <system:String x:Key="AppMode.OpenPortal">Switch Mode</system:String>
+    <system:String x:Key="AppMode.OpenPortal.Tooltip">Open the mode portal to switch between Peripatos, Ergasterion, and Polis</system:String>
     <system:String x:Key="AppMode.Peripatos">Peripatos</system:String>
     <system:String x:Key="AppMode.Ergasterion">Ergasterion</system:String>
+    <system:String x:Key="AppMode.Polis">Polis</system:String>
     <system:String x:Key="AppMode.Peripatos.Tooltip">Peripatos (Roaming Mode): isolated sessions, dynamic folder mounts, and cross-session insight</system:String>
     <system:String x:Key="AppMode.Ergasterion.Tooltip">Ergasterion (Workshop Mode): workspace-centered coding, review, and building</system:String>
+    <system:String x:Key="AppMode.Polis.Tooltip">Polis (Game Mode): standalone 3D AI-native ancient Greek city game</system:String>
     <system:String x:Key="AppMode.Peripatos.NewChat">New Roaming Chat</system:String>
     <system:String x:Key="AppMode.Peripatos.SectionTitle">Roaming Chats</system:String>
     <system:String x:Key="AppMode.MountBar.Label">Mounted</system:String>

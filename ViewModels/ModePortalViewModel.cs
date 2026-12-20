@@ -8,18 +8,21 @@ using CommunityToolkit.Mvvm.Input;
 namespace Athena.UI.ViewModels;
 
 /// <summary>
-/// 模式选择门廊（Peripatos × Ergasterion）视图模型。
-/// 负责门廊悬停态、跟随主应用/系统主题的配图与主题色同步、常驻入口触发的反向主题薄雾入场、可取消返回及模式确认派发。
+/// 三模式手风琴选择门廊（Peripatos × Ergasterion × Polis）视图模型。
+/// 负责三栏悬停态、跟随主应用/系统主题的配图与主题色同步、游戏模型就绪提示、反向主题薄雾入场与模式确认派发。
 /// </summary>
 public partial class ModePortalViewModel : ViewModelBase
 {
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsPeripatosHovered))]
     [NotifyPropertyChangedFor(nameof(IsErgasterionHovered))]
+    [NotifyPropertyChangedFor(nameof(IsPolisHovered))]
     [NotifyPropertyChangedFor(nameof(PeripatosTextOpacity))]
     [NotifyPropertyChangedFor(nameof(ErgasterionTextOpacity))]
+    [NotifyPropertyChangedFor(nameof(PolisTextOpacity))]
     [NotifyPropertyChangedFor(nameof(PeripatosDescOpacity))]
     [NotifyPropertyChangedFor(nameof(ErgasterionDescOpacity))]
+    [NotifyPropertyChangedFor(nameof(PolisDescOpacity))]
     private AppMode? _hoveredMode;
 
     [ObservableProperty]
@@ -50,34 +53,46 @@ public partial class ModePortalViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(ShowDismissButton))]
     private bool _canDismiss;
 
-    /// <summary>标记下一次呈现是否以「主题色薄雾反向浮现」入场（由常驻「选择会话模式」按钮触发）。</summary>
-    public bool PendingReverseEntrance { get; private set; }
+    /// <summary>游戏模式所需的活跃 AI 模型是否已配置就绪（未就绪时在 Polis 栏位展示温和提示，进入后落到游戏内模型设置门禁）。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowPolisSetupHint))]
+    private bool _isPolisModelReady;
 
-    /// <summary>常驻入口触发时的归一化起始坐标（例如左侧顶部按钮位置），供主题薄雾自点击处铺开。</summary>
+    public bool PendingReverseEntrance { get; private set; }
     public Point? EntranceOriginNormalized { get; private set; }
 
     public bool IsPeripatosHovered => HoveredMode == AppMode.Peripatos;
     public bool IsErgasterionHovered => HoveredMode == AppMode.Ergasterion;
+    public bool IsPolisHovered => HoveredMode == AppMode.Polis;
     public bool ShowOverlayChrome => !IsTransitioning && !IsEntering;
     public bool ShowDismissButton => CanDismiss && ShowOverlayChrome;
+    public bool ShowPolisSetupHint => !IsPolisModelReady;
     public double ChromeOpacity => (IsTransitioning || IsEntering) ? 0.0 : 1.0;
 
     public double PeripatosTextOpacity => HoveredMode switch
     {
         AppMode.Peripatos => 1.0,
-        AppMode.Ergasterion => 0.44,
-        _ => 0.80
+        null => 0.80,
+        _ => 0.42
     };
 
     public double ErgasterionTextOpacity => HoveredMode switch
     {
         AppMode.Ergasterion => 1.0,
-        AppMode.Peripatos => 0.44,
-        _ => 0.80
+        null => 0.80,
+        _ => 0.42
+    };
+
+    public double PolisTextOpacity => HoveredMode switch
+    {
+        AppMode.Polis => 1.0,
+        null => 0.80,
+        _ => 0.42
     };
 
     public double PeripatosDescOpacity => HoveredMode == AppMode.Peripatos ? 0.98 : 0.0;
     public double ErgasterionDescOpacity => HoveredMode == AppMode.Ergasterion ? 0.98 : 0.0;
+    public double PolisDescOpacity => HoveredMode == AppMode.Polis ? 0.98 : 0.0;
 
     public event EventHandler<AppMode>? ModeEntering;
     public event EventHandler<AppMode>? ModeEntered;
@@ -99,7 +114,6 @@ public partial class ModePortalViewModel : ViewModelBase
         CanDismiss = canDismiss;
         PendingReverseEntrance = playReverseEntrance;
         EntranceOriginNormalized = entranceOriginNormalized;
-        // 先置入场态再清退出态，避免 ChromeOpacity 在重置瞬间出现 0 -> 1 -> 0 抖动
         IsEntering = playReverseEntrance;
         IsTransitioning = false;
         HoveredMode = null;
@@ -113,10 +127,7 @@ public partial class ModePortalViewModel : ViewModelBase
         return req;
     }
 
-    public void NotifyEntranceChromeReady()
-    {
-        IsEntering = false;
-    }
+    public void NotifyEntranceChromeReady() => IsEntering = false;
 
     public void NotifyTransitionStarted(AppMode mode)
     {
@@ -126,10 +137,7 @@ public partial class ModePortalViewModel : ViewModelBase
         ModeEntering?.Invoke(this, mode);
     }
 
-    public void NotifyTransitionCompleted(AppMode mode)
-    {
-        ModeEntered?.Invoke(this, mode);
-    }
+    public void NotifyTransitionCompleted(AppMode mode) => ModeEntered?.Invoke(this, mode);
 
     public void NotifyDismissStarted()
     {
@@ -139,7 +147,6 @@ public partial class ModePortalViewModel : ViewModelBase
 
     public void NotifyDismissCompleted()
     {
-        // 先通知关闭门廊隐藏覆盖层，再清理状态，防止隐藏瞬间触发文字层反弹显现
         DismissRequested?.Invoke(this, EventArgs.Empty);
         IsTransitioning = false;
         IsEntering = false;

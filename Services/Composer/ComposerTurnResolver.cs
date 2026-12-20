@@ -25,7 +25,6 @@ public sealed record ComposerSubmissionRequest(
     string? WorkspaceDirectoryPath,
     bool IsSending,
     bool IsCompressing,
-    bool IsGameModeActive,
     bool IsEffortAvailable,
     IReadOnlyList<ComposerEffortOption> EffortOptions,
     IReadOnlyList<string>? MountedDirectories = null);
@@ -37,7 +36,7 @@ public interface IComposerTurnResolver
 
 /// <summary>
 /// 统一发送路由与回合编译器：
-/// 1) 优先拦截既有隐藏本地指令（#GAMEMODE ON# / #GAMEMDOE OFF#）与 7 个内置本地元命令；
+/// 1) 优先拦截内置本地元命令；
 /// 2) 编译 /plan、/ask、/review 只读模式（ActiveTurnDirective + TurnToolPolicy.ReadOnlyWithClarification）；
 /// 3) 校验并收集显式 Agent Skills（/skill 或 $skill，零提权引导 activate_skill）；
 /// 4) 解析 @file/@folder/@kb/@diff/@mcp 与 /mcp Prompt，按不可信边界与总字符上限（60 000）拼装，
@@ -83,15 +82,6 @@ public sealed partial class ComposerTurnResolver : IComposerTurnResolver
     public async Task<ComposerTurnPlan> ResolveAsync(ComposerSubmissionRequest request, CancellationToken cancellationToken)
     {
         var rawText = request.RawInputText ?? string.Empty;
-
-        // 1) 隐藏本地游戏模式命令：无条件最先拦截，100% 兼容既有 #GAMEMODE ON# / #GAMEMDOE OFF# 语义。
-        if (ComposerBuiltInCommands.TryMatchHiddenGameModeCommand(rawText, out var gameModeEnabled))
-        {
-            return ComposerTurnPlan.ForLocalAction(new ComposerLocalAction(
-                ComposerLocalActionKind.GameModeToggle,
-                Flag: gameModeEnabled));
-        }
-
         var workingText = rawText.Trim();
         var activeMode = request.ActiveModeChip?.TargetKey;
         var chips = new List<ComposerChipItem>(request.PendingChips);
@@ -485,11 +475,6 @@ public sealed partial class ComposerTurnResolver : IComposerTurnResolver
         if (request.IsSending && !cmd.AllowWhileSending)
         {
             return ComposerTurnPlan.ForError(L("Composer.Disabled.WhileSending", "回复进行中不可执行该命令。"));
-        }
-
-        if (request.IsGameModeActive && !cmd.AllowInGameMode)
-        {
-            return ComposerTurnPlan.ForError(L("Composer.Disabled.InGameMode", "城邦模式下不可用该命令。"));
         }
 
         var arg = argumentText.Trim();

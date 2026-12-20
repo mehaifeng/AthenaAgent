@@ -6,10 +6,18 @@
 // 约定：人物正面朝 +z，y 向上。关节绕 x 轴转正角 = 上端朝前倾（脊柱前倾、点头）；手臂与腿垂向 −y，
 // 所以"向前抬"是负角（肩 / 胯 rx < 0），膝盖向后弯是正角。rz 是外展（左正右负，左右镜像）。单位：弧度、米、毫秒。
 
-export const ACTIONS = Object.freeze(['walk', 'run', 'idle', 'work', 'deliver', 'talk', 'wave', 'receive']);
+export const ACTIONS = Object.freeze([
+  'walk', 'run', 'idle', 'work', 'deliver', 'talk', 'wave', 'receive',
+  // 战斗动作（城墙弓兵远程攻击、近战交锋、受伤受击、倒下）
+  'rangedAttack', 'meleeAttack', 'hurt', 'fall',
+  // 街头冲突与执法动作（推搡、斗殴、劝架、围观、巡逻警告、逮捕押送）
+  'shove', 'brawl', 'mediate', 'gawk', 'warn', 'arrest',
+  // 城邦日常与天气动作（修建、祈祷、欢呼、抗议、避雨）
+  'build', 'pray', 'cheer', 'protest', 'shelter',
+]);
 
-/** 一次性的动作（挥手、接过）：从站姿出发、回到站姿，时长固定（毫秒）；调用方到点就换回停。 */
-export const ONE_SHOT_MS = Object.freeze({ wave: 1600, receive: 1600 });
+/** 一次性的动作：从站姿出发、回到站姿（fall 保持倒地），时长固定（毫秒）。 */
+export const ONE_SHOT_MS = Object.freeze({ wave: 1600, receive: 1600, hurt: 700, shove: 950, fall: 1100 });
 
 /** 停着时的小动作：拿着家什的人只看一眼、换换重心（抱臂、挠头、整衣要腾出手）。 */
 export const FIDGETS = Object.freeze(['look', 'shift', 'arms', 'scratch', 'garment']);
@@ -275,23 +283,26 @@ export function walkPeriod({ stride = 1.3, speed = 1.3 } = {}) {
  * 走：腿前后摆、回摆时屈膝；髋一个周期起伏两次（两腿并拢时最高）；手臂与同侧腿反向摆；身体略前倾、肩髋反向扭。
  * 长袍下看不见腿，读得出"在走"靠的是起伏、摆臂和下摆的晃动（裙摆随步幅前后一伸一缩）。
  */
-function walk(t, style) {
+function walk(t, style = {}) {
   const p = restPose();
-  const P = style.period ?? walkPeriod(style);
-  const ph = ((t % P) / P) * TAU;
+  const stride = style.stride ?? 1.3;
+  const ph = Number.isFinite(style.distance)
+    ? ((style.distance / Math.max(0.4, 2 * stride)) * TAU)
+    : (((t % (style.period ?? walkPeriod(style))) / (style.period ?? walkPeriod(style))) * TAU);
   const s = Math.sin(ph);
-  const swing = style.legSwing ?? 0.42;
+  const paceScale = Number.isFinite(style.speed) ? Math.max(0.45, Math.min(1.18, style.speed / Math.max(0.5, stride))) : 1;
+  const swing = (style.legSwing ?? 0.42) * paceScale;
   p.legL.rx = -swing * s;
   p.legR.rx = swing * s;
   // 摆动腿往前收时屈膝：左腿在 sin 从正转负（向前摆）的半周屈膝
-  p.kneeL.rx = 0.62 * Math.max(0, Math.cos(ph)) * Math.max(0, s + 0.3);
-  p.kneeR.rx = 0.62 * Math.max(0, -Math.cos(ph)) * Math.max(0, -s + 0.3);
-  p.hips.y = 0.018 * Math.cos(2 * ph) - 0.006;
-  p.hips.ry = 0.07 * s;
-  p.spine.ry = -0.09 * s;
+  p.kneeL.rx = 0.62 * paceScale * Math.max(0, Math.cos(ph)) * Math.max(0, s + 0.3);
+  p.kneeR.rx = 0.62 * paceScale * Math.max(0, -Math.cos(ph)) * Math.max(0, -s + 0.3);
+  p.hips.y = 0.018 * paceScale * Math.cos(2 * ph) - 0.006;
+  p.hips.ry = 0.07 * paceScale * s;
+  p.spine.ry = -0.09 * paceScale * s;
   p.spine.rx = 0.06;
   p.head.ry = 0.04 * s;
-  const arm = style.armSwing ?? 0.36;
+  const arm = (style.armSwing ?? 0.36) * paceScale;
   p.shoulderL.rx = arm * s;
   p.shoulderR.rx = -arm * s;
   p.elbowL.rx = -0.22 - 0.16 * Math.max(0, -s);
@@ -354,23 +365,27 @@ export function fidgetAt(t, style = {}) {
  * 跑（按住 Shift）：步幅大、前倾、肘弯成直角前后摆、两腿交叉时腾空最高——和走的区别在剪影上一眼能看出来。
  * 周期仍由步幅 / 速度算（phase 按走过的距离推进，脚不打滑）。
  */
-function run(t, style) {
+function run(t, style = {}) {
   const p = restPose();
-  const P = style.period ?? walkPeriod({ stride: style.stride ?? 2.2, speed: style.speed ?? 6 });
-  const ph = ((t % P) / P) * TAU;
+  const stride = style.stride ?? 2.2;
+  const P = style.period ?? walkPeriod({ stride, speed: style.speed ?? 6 });
+  const ph = Number.isFinite(style.distance)
+    ? ((style.distance / Math.max(0.6, 2 * stride)) * TAU)
+    : (((t % P) / P) * TAU);
   const s = Math.sin(ph);
-  const swing = style.legSwing ?? 0.72;
+  const paceScale = Number.isFinite(style.speed) ? Math.max(0.55, Math.min(1.15, style.speed / 5.5)) : 1;
+  const swing = (style.legSwing ?? 0.72) * paceScale;
   p.legL.rx = -swing * s;
   p.legR.rx = swing * s;
-  p.kneeL.rx = 1.1 * Math.max(0, Math.cos(ph)) * Math.max(0, s + 0.4);
-  p.kneeR.rx = 1.1 * Math.max(0, -Math.cos(ph)) * Math.max(0, -s + 0.4);
-  p.hips.y = 0.04 * Math.cos(2 * ph) + 0.012;
-  p.hips.ry = 0.12 * s;
-  p.spine.ry = -0.14 * s;
+  p.kneeL.rx = 1.1 * paceScale * Math.max(0, Math.cos(ph)) * Math.max(0, s + 0.4);
+  p.kneeR.rx = 1.1 * paceScale * Math.max(0, -Math.cos(ph)) * Math.max(0, -s + 0.4);
+  p.hips.y = 0.04 * paceScale * Math.cos(2 * ph) + 0.012;
+  p.hips.ry = 0.12 * paceScale * s;
+  p.spine.ry = -0.14 * paceScale * s;
   p.spine.rx = 0.2;
   p.head.rx = -0.12;
   p.head.ry = 0.03 * s;
-  const arm = style.armSwing ?? 0.8;
+  const arm = (style.armSwing ?? 0.8) * paceScale;
   p.shoulderL.rx = arm * s - 0.1;
   p.shoulderR.rx = -arm * s - 0.1;
   p.elbowL.rx = -1.45; p.elbowR.rx = -1.45;
@@ -826,11 +841,295 @@ function deliver(t, style) {
   return p;
 }
 
+/** 城墙士兵远程攻击：左手持弓前伸瞄准，右手拉弦至颊边，放箭后短暂停顿回正。 */
+function rangedAttack(t, style = {}) {
+  const p = restPose();
+  const P = style.period ?? 1800;
+  const f = (t % P) / P;
+  const aim = keyed([[0, 0], [0.18, 1], [0.76, 1], [1, 0.2]], f);
+  const draw = keyed([[0, 0], [0.22, 0.25], [0.58, 1], [0.68, 1], [0.73, 0.1], [1, 0]], f);
+  // 侧身拉弓：左肩朝前对准目标
+  p.hips.ry = -0.58 * aim;
+  p.spine.ry = -0.22 * aim;
+  p.spine.rx = -0.04 * draw;
+  p.head.ry = 0.68 * aim;
+  p.head.rx = -0.05 * aim;
+  p.legL.rx = -0.18 * aim; p.legR.rx = 0.2 * aim;
+  p.kneeL.rx = 0.14 * aim; p.kneeR.rx = 0.12 * aim;
+  // 左臂前举持弓
+  p.shoulderL.rx = -1.48 * aim;
+  p.shoulderL.ry = 0.45 * aim;
+  p.shoulderL.rz = 0.06 + 0.18 * aim;
+  p.elbowL.rx = -0.16;
+  p.handL.rx = 0.15 * aim;
+  // 右臂拉弦至颊边，放箭后略向后弹
+  p.shoulderR.rx = -1.42 * aim + 0.15 * (1 - draw);
+  p.shoulderR.ry = -0.25 * aim - 0.35 * draw;
+  p.shoulderR.rz = -0.06 - 0.55 * draw;
+  p.elbowR.rx = -0.6 - 1.55 * draw;
+  p.handR.rx = 0.25 * draw;
+  p.propL = 'bow';
+  p.propR = f < 0.72 ? 'arrow' : null;
+  return p;
+}
+
+/** 士兵/袭击者近战攻击：左手举盾护身，右手持矛突刺或持剑挥砍。 */
+function meleeAttack(t, style = {}) {
+  const p = restPose();
+  const P = style.period ?? 1250;
+  const f = (t % P) / P;
+  const wind = keyed([[0, 0], [0.28, 1], [0.42, 0], [1, 0]], f);
+  const strike = keyed([[0, 0], [0.28, 0], [0.46, 1], [0.64, 0.85], [1, 0]], f);
+  p.hips.y = -0.04 * strike;
+  p.hips.ry = 0.22 * wind - 0.36 * strike;
+  p.spine.ry = 0.18 * wind - 0.28 * strike;
+  p.spine.rx = 0.08 + 0.18 * strike;
+  p.head.ry = -0.12 * wind + 0.22 * strike;
+  p.legL.rx = -0.28 - 0.16 * strike;
+  p.legR.rx = 0.24 + 0.14 * strike;
+  p.kneeL.rx = 0.34 + 0.22 * strike;
+  p.kneeR.rx = 0.22;
+  // 左手持盾护胸前
+  p.shoulderL.rx = -0.82 - 0.15 * strike;
+  p.shoulderL.ry = -0.35;
+  p.shoulderL.rz = 0.28;
+  p.elbowL.rx = -1.35;
+  p.handL.ry = 0.4;
+  // 右手蓄力突刺/劈砍
+  p.shoulderR.rx = -0.55 + 0.72 * wind - 1.38 * strike;
+  p.shoulderR.ry = -0.25 * wind + 0.18 * strike;
+  p.shoulderR.rz = -0.22 - 0.35 * wind + 0.16 * strike;
+  p.elbowR.rx = -1.25 - 0.45 * wind + 0.92 * strike;
+  p.handR.rx = 0.35 * strike;
+  p.handR.ry = NEUTRAL.R;
+  p.propL = style.shield === false ? null : 'shield';
+  p.propR = style.weapon ?? 'spear';
+  return p;
+}
+
+/** 受伤受击（一次性）：上身后仰震退、双臂本能护胸、屈膝失衡。 */
+function hurt(t) {
+  const p = restPose();
+  const f = clamp01(t / ONE_SHOT_MS.hurt);
+  const hit = keyed([[0, 0], [0.18, 1], [0.55, 0.75], [1, 0]], f);
+  p.hips.z = -0.14 * hit;
+  p.hips.y = -0.05 * hit;
+  p.spine.rx = -0.44 * hit;
+  p.spine.rz = 0.14 * hit;
+  p.head.rx = -0.38 * hit;
+  p.head.rz = -0.12 * hit;
+  p.shoulderL.rx = -0.75 * hit; p.shoulderL.rz = 0.45 * hit; p.elbowL.rx = -1.35 * hit;
+  p.shoulderR.rx = -0.85 * hit; p.shoulderR.rz = -0.52 * hit; p.elbowR.rx = -1.2 * hit;
+  p.legL.rx = 0.18 * hit; p.legR.rx = -0.22 * hit;
+  p.kneeL.rx = 0.42 * hit; p.kneeR.rx = 0.26 * hit;
+  return p;
+}
+
+/** 倒下（一次性并保持倒地）：双膝软倒、躯干向前倾倒扑地。 */
+function fall(t) {
+  const p = restPose();
+  const f = clamp01(t / ONE_SHOT_MS.fall);
+  const buckle = keyed([[0, 0], [0.35, 1], [1, 1]], f);
+  const prone = keyed([[0, 0], [0.25, 0.15], [0.78, 1], [1, 1]], f);
+  // 注：倒地时骨盆下沉并绕 X/Z 倾倒贴地
+  p.hips.y = -0.76 * prone - 0.12 * buckle * (1 - prone);
+  p.hips.z = 0.16 * prone;
+  p.hips.rx = 1.48 * prone;
+  p.hips.rz = 0.24 * prone;
+  p.spine.rx = 0.22 * buckle - 0.14 * prone;
+  p.head.rx = -0.35 * prone;
+  p.head.ry = 0.45 * prone;
+  p.legL.rx = -0.42 * buckle * (1 - prone) + 0.12 * prone;
+  p.legR.rx = -0.25 * buckle * (1 - prone) - 0.08 * prone;
+  p.kneeL.rx = 1.05 * buckle * (1 - prone) + 0.35 * prone;
+  p.kneeR.rx = 0.85 * buckle * (1 - prone) + 0.18 * prone;
+  p.shoulderL.rx = -1.25 * prone; p.shoulderL.rz = 0.65 * prone; p.elbowL.rx = -0.65 * prone;
+  p.shoulderR.rx = -0.85 * prone; p.shoulderR.rz = -0.55 * prone; p.elbowR.rx = -0.95 * prone;
+  return p;
+}
+
+/** 敌对推搡（一次性）：身体前倾跨步，双手同时用力向前猛推。 */
+function shove(t) {
+  const p = restPose();
+  const f = clamp01(t / ONE_SHOT_MS.shove);
+  const gather = keyed([[0, 0], [0.22, 1], [0.36, 0], [1, 0]], f);
+  const push = keyed([[0, 0], [0.24, 0], [0.46, 1], [0.68, 0.85], [1, 0]], f);
+  p.hips.z = 0.12 * push - 0.04 * gather;
+  p.spine.rx = -0.08 * gather + 0.34 * push;
+  p.head.rx = -0.1 * push;
+  p.legL.rx = -0.32 * push; p.legR.rx = 0.28 * push;
+  p.kneeL.rx = 0.42 * push; p.kneeR.rx = 0.15 * push;
+  p.shoulderL.rx = -0.45 * gather - 1.48 * push;
+  p.shoulderR.rx = -0.45 * gather - 1.48 * push;
+  p.shoulderL.rz = 0.06 + 0.18 * gather + 0.04 * push;
+  p.shoulderR.rz = -0.06 - 0.18 * gather - 0.04 * push;
+  p.elbowL.rx = -1.65 * gather - 0.12 * push;
+  p.elbowR.rx = -1.65 * gather - 0.12 * push;
+  p.handL.rx = -0.65 * push; p.handR.rx = -0.65 * push;
+  return p;
+}
+
+/** 街头斗殴（循环）：左右交替挥拳、闪身屈膝、架势紧绷。 */
+function brawl(t, style = {}) {
+  const p = restPose();
+  const seed = Math.abs(Math.floor(style.seed ?? 0));
+  const P = 1100;
+  const f = ((t + seed * 193) % P) / P;
+  const punchR = keyed([[0, 0], [0.16, 1], [0.32, 0], [1, 0]], f);
+  const punchL = keyed([[0, 0], [0.48, 0], [0.66, 1], [0.84, 0], [1, 0]], f);
+  const bob = Math.sin(f * TAU * 2);
+  p.hips.y = -0.05 + 0.025 * bob;
+  p.hips.ry = -0.36 * punchR + 0.36 * punchL;
+  p.spine.rx = 0.18 + 0.1 * Math.max(punchR, punchL);
+  p.spine.ry = -0.28 * punchR + 0.28 * punchL;
+  p.head.ry = 0.18 * punchR - 0.18 * punchL;
+  p.head.rx = -0.08;
+  p.legL.rx = -0.24 - 0.1 * punchL; p.legR.rx = 0.24 + 0.1 * punchR;
+  p.kneeL.rx = 0.36; p.kneeR.rx = 0.36;
+  // 防守架势 → 交替出拳（保持肩部外展正余量，防止前臂穿进胸口）
+  p.shoulderL.rx = -0.95 - 0.58 * punchL; p.shoulderL.rz = 0.28 - 0.06 * punchL;
+  p.elbowL.rx = -1.65 + 1.42 * punchL;
+  p.shoulderR.rx = -0.95 - 0.58 * punchR; p.shoulderR.rz = -0.28 + 0.06 * punchR;
+  p.elbowR.rx = -1.65 + 1.42 * punchR;
+  return p;
+}
+
+/** 劝架（循环）：张开双臂拦在两人之间、手掌向外安抚、焦急地左右顾盼。 */
+function mediate(t, style = {}) {
+  const p = restPose();
+  const w = (period) => (t / period) * TAU;
+  const waveArms = 0.5 + 0.5 * Math.sin(w(1400));
+  p.spine.rx = 0.1 + 0.04 * waveArms;
+  p.head.ry = 0.52 * Math.sin(w(2200));
+  p.head.rx = 0.04;
+  p.legL.rx = -0.14; p.legR.rx = 0.14;
+  p.kneeL.rx = 0.18; p.kneeR.rx = 0.18;
+  p.shoulderL.rx = -1.05 - 0.16 * waveArms; p.shoulderL.rz = 0.72 + 0.16 * waveArms;
+  p.elbowL.rx = -0.35 - 0.15 * waveArms; p.handL.rx = -0.55;
+  p.shoulderR.rx = -1.05 - 0.16 * waveArms; p.shoulderR.rz = -0.72 - 0.16 * waveArms;
+  p.elbowR.rx = -0.35 - 0.15 * waveArms; p.handR.rx = -0.55;
+  return p;
+}
+
+/** 围观起哄（循环）：伸长脖子探身看热闹，时而指点、时而抬手惊呼。 */
+function gawk(t, style = {}) {
+  const p = restPose();
+  const seed = Math.abs(Math.floor(style.seed ?? 0));
+  const w = (period) => ((t + seed * 131) / period) * TAU;
+  const point = Math.max(0, Math.sin(w(3400)));
+  p.spine.rx = 0.14 + 0.05 * Math.sin(w(1800));
+  p.head.rx = -0.06;
+  p.head.ry = 0.18 * Math.sin(w(2600));
+  p.shoulderR.rx = -0.45 - 0.85 * point;
+  p.shoulderR.rz = -0.12 - 0.1 * point;
+  p.elbowR.rx = -1.1 + 0.78 * point;
+  p.shoulderL.rx = -0.38; p.shoulderL.rz = 0.14; p.elbowL.rx = -1.45;
+  return p;
+}
+
+/** 巡逻卫兵警告（循环）：挺身立定，右手持矛顿地/举起示警，左手前指呵斥住手。 */
+function warn(t) {
+  const p = restPose();
+  const w = (period) => (t / period) * TAU;
+  const pulse = 0.5 + 0.5 * Math.sin(w(1300));
+  p.spine.rx = -0.04;
+  p.head.ry = 0.15 * Math.sin(w(2400));
+  // 右手竖持长矛顿地威慑
+  p.shoulderR.rx = -0.45 - 0.22 * pulse;
+  p.shoulderR.rz = -0.18;
+  p.elbowR.rx = -1.15 + 0.18 * pulse;
+  p.handR.rx = upright(p, 'R');
+  // 左手前伸示意停止
+  p.shoulderL.rx = -1.32 - 0.12 * pulse;
+  p.shoulderL.rz = 0.18;
+  p.elbowL.rx = -0.25;
+  p.handL.rx = -0.65;
+  p.propR = 'spear';
+  return p;
+}
+
+/** 逮捕与押送：卫兵持矛并伸左手压制押行；若 style.restrained 为真则是被捕者低头束手前行。 */
+function arrest(t, style = {}) {
+  const p = style.moving ? walk(t, style) : restPose();
+  if (style.restrained) {
+    // 被捕者：双手在身前轻束，低头垂肩（双臂留出体前净距避免穿入胸腹）
+    p.spine.rx = 0.16;
+    p.head.rx = 0.3;
+    p.shoulderL.rx = -0.64; p.shoulderL.rz = 0.04; p.elbowL.rx = -1.02;
+    p.shoulderR.rx = -0.64; p.shoulderR.rz = -0.04; p.elbowR.rx = -1.02;
+    return p;
+  }
+  // 押送卫兵：右手稳握长矛，左臂前伸控制嫌犯
+  p.spine.rx = 0.08;
+  p.shoulderR.rx = -0.42; p.shoulderR.rz = -0.16; p.elbowR.rx = -1.15;
+  p.handR.rx = upright(p, 'R');
+  p.shoulderL.rx = -0.98; p.shoulderL.rz = 0.12; p.elbowL.rx = -0.55;
+  p.propR = 'spear';
+  return p;
+}
+
+/** 修建敲打：挥锤建造脚手架。 */
+function buildPose(t) {
+  return work(t, { variant: 'hammer' });
+}
+
+/** 神庙祈祷：古希腊站立祈祷礼（双前臂抬举、掌心朝天）。 */
+function pray(t) {
+  const p = restPose();
+  const sway = Math.sin((t / 3800) * TAU);
+  p.spine.rx = -0.05 + 0.02 * sway;
+  p.head.rx = -0.18;
+  p.shoulderL.rx = -1.05; p.shoulderL.rz = 0.42; p.elbowL.rx = -0.85; p.handL.rx = -0.45;
+  p.shoulderR.rx = -1.05; p.shoulderR.rz = -0.42; p.elbowR.rx = -0.85; p.handR.rx = -0.45;
+  return p;
+}
+
+/** 欢呼庆贺：高举右臂挥舞欢呼，身体轻快起伏。 */
+function cheer(t, style = {}) {
+  const p = restPose();
+  const seed = Math.abs(Math.floor(style.seed ?? 0));
+  const ph = ((t + seed * 173) / 950) * TAU;
+  const pump = 0.5 + 0.5 * Math.sin(ph);
+  p.hips.y = 0.04 * pump;
+  p.spine.rx = -0.06 * pump;
+  p.head.rx = -0.14 * pump;
+  p.shoulderR.rx = -2.15 - 0.32 * pump; p.shoulderR.rz = -0.35;
+  p.elbowR.rx = -0.45 + 0.25 * pump;
+  p.shoulderL.rx = -1.65 - 0.25 * pump; p.shoulderL.rz = 0.35;
+  p.elbowL.rx = -0.75;
+  return p;
+}
+
+/** 抗议示威：单拳高举反复向前挥动，躯干紧绷。 */
+function protest(t, style = {}) {
+  const p = restPose();
+  const seed = Math.abs(Math.floor(style.seed ?? 0));
+  const ph = ((t + seed * 107) / 880) * TAU;
+  const thrust = 0.5 + 0.5 * Math.sin(ph);
+  p.spine.rx = 0.1 + 0.08 * thrust;
+  p.head.rx = -0.06;
+  p.shoulderR.rx = -1.55 - 0.45 * thrust; p.shoulderR.rz = -0.18;
+  p.elbowR.rx = -1.15 + 0.55 * thrust;
+  p.shoulderL.rx = -0.45; p.shoulderL.rz = 0.22; p.elbowL.rx = -1.2;
+  return p;
+}
+
+/** 雨中避雨：缩肩低头，右臂横举过额遮挡雨水。 */
+function shelter(t, style = {}) {
+  const p = style.moving ? walk(t, style) : restPose();
+  p.spine.rx = Math.max(p.spine.rx, 0.22);
+  p.head.rx = 0.26;
+  p.shoulderR.rx = -2.05; p.shoulderR.rz = 0.32;
+  p.elbowR.rx = -1.75;
+  p.shoulderL.rx = -0.45; p.shoulderL.rz = -0.15; p.elbowL.rx = -1.25;
+  return p;
+}
+
 /**
  * 某个动作在 t 毫秒时的姿势。
- * @param {'walk'|'run'|'idle'|'work'|'deliver'|'talk'|'wave'|'receive'} action
+ * @param {string} action
  * @param {number} t 动作开始后过了多久（毫秒）
- * @param {{ variant?: string, duration?: number, stride?: number, speed?: number, period?: number, legSwing?: number, armSwing?: number, seed?: number, speaker?: boolean, carry?: { side: 'L'|'R', grip: 'staff'|'hug', prop: string } | null }} [style]
+ * @param {object} [style]
  */
 export function poseAt(action, t, style = {}) {
   if (!Number.isFinite(t)) throw new TypeError('poses: t must be a finite number');
@@ -843,6 +1142,21 @@ export function poseAt(action, t, style = {}) {
     case 'talk': return applyCarry(talk(t, { ...style, gestureSide: style.carry?.side === 'R' ? 'L' : 'R' }), style.carry);
     case 'wave': return wave(t, style);
     case 'receive': return receive(t, style);
+    case 'rangedAttack': return rangedAttack(t, style);
+    case 'meleeAttack': return meleeAttack(t, style);
+    case 'hurt': return hurt(t, style);
+    case 'fall': return fall(t, style);
+    case 'shove': return shove(t, style);
+    case 'brawl': return brawl(t, style);
+    case 'mediate': return mediate(t, style);
+    case 'gawk': return gawk(t, style);
+    case 'warn': return warn(t, style);
+    case 'arrest': return arrest(t, style);
+    case 'build': return buildPose(t, style);
+    case 'pray': return pray(t, style);
+    case 'cheer': return cheer(t, style);
+    case 'protest': return protest(t, style);
+    case 'shelter': return shelter(t, style);
     default: throw new Error(`poses: unknown action '${action}'`);
   }
 }

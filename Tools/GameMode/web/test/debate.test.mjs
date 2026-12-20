@@ -30,9 +30,8 @@ function buildCity() {
   const M = stubMaterials();
   const assets = createAssetLibrary(M);
   const acc = demoAccumulation(fixture);
-  const layout = createLayout({ ...fixture, groveTrees: acc.trees.length });
+  const layout = createLayout(fixture);
   const world = buildWorld(new THREE.Scene(), fixture, layout, M, { assets });
-  world.setGrove(acc.trees);
   world.setResidents(acc.residents, (k) => k);
   const b = world.agora.userData.bema;
   const o = world.agora.position;

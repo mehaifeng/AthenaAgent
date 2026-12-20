@@ -151,6 +151,9 @@ export function makeMaterials() {
     awning: new THREE.MeshStandardMaterial({ map: clothMap, color: 0xd9c8a2, roughness: 0.9, side: THREE.DoubleSide }),
     // 你的斗篷：靛蓝（黑白时代是偏深的灰——仍比雅典娜的白衣暗得多）
     playerCloth: woven(new THREE.MeshStandardMaterial({ map: clothMap, color: 0x4f6690, roughness: 0.9, side: THREE.DoubleSide })),
+    // 城邦监牢统一粗麻囚衣（暗灰褐色粗布 + 深褐麻绳束腰，与城中多彩市民服饰一眼区分）
+    prisonerCloth: woven(new THREE.MeshStandardMaterial({ map: clothMap, color: 0x6f6a63, roughness: 0.96, side: THREE.DoubleSide })),
+    prisonerTrim: woven(new THREE.MeshStandardMaterial({ map: clothMap, color: 0x45413c, roughness: 0.96, side: THREE.DoubleSide })),
     // 皮肤（决定 5：写实）：晒过的暖色，毛孔的法线和粗糙度的变化让近景里的脸和手是皮肤，不是蜡。
     // 毛孔从 0.45 降到 0.2（2026-10-12）：画上细致的五官以后，0.45 的毛孔在近景里是一层橘皮，脸反而显得粗
     skin: new THREE.MeshStandardMaterial({ color: 0xcfa384, roughness: 0.58, normalMap: skinNormal, normalScale: new THREE.Vector2(0.2, 0.2), roughnessMap: skinRough }),

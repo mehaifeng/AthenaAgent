@@ -229,12 +229,9 @@
     <Compile Include="../Athena.Updater/StagedPayload.cs" Link="Source/Updater/StagedPayload.cs" />
     <Compile Include="../Athena.Updater/UpdateFileCopier.cs" Link="Source/Updater/UpdateFileCopier.cs" />
     <Compile Include="../Athena.Updater/UpdateApplier.cs" Link="Source/Updater/UpdateApplier.cs" />
-    <!-- 游戏模式：城邦扫描、建筑汇总、布局账本、存档、差异、归属、意图校验都是纯函数（M1 起在 Services/GameMode，进应用）；
-         合成夹具只是开发期数据，留在 Tools/GameMode/Polis，不进应用。 -->
+    <!-- 独立城邦游戏模式：世界模拟、多存档、高并发 AI 调度、建造经营、辩论、关系、剧情与意图校验均为纯函数。 -->
     <Compile Include="../Services/GameMode/*.cs" Link="Source/Services/GameMode/%(Filename)%(Extension)" />
-    <Compile Include="../Tools/GameMode/Polis/PolisSyntheticFixture.cs" Link="Source/GameMode/PolisSyntheticFixture.cs" />
-    <!-- 事件推导读的是气泡的渲染模型（Models 已链接），没有 Avalonia 依赖，在这里断言。 -->
-    <Compile Include="../ViewModels/GameMode/PolisDeliveries.cs" Link="Source/ViewModels/GameMode/PolisDeliveries.cs" />
+    <Compile Include="../Services/SubAgents/SubAgentZones.cs" Link="Source/Services/SubAgents/SubAgentZones.cs" />
     <Compile Include="../ViewModels/GameMode/PolisLocale.cs" Link="Source/ViewModels/GameMode/PolisLocale.cs" />
     <!-- Composer 输入指令与上下文引用纯服务层（零 Avalonia / ViewModel 依赖） -->
     <Compile Include="../Models/Composer/*.cs" Link="Source/Models/Composer/%(Filename)%(Extension)" />

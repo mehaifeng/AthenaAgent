@@ -44,7 +44,12 @@ public static class PolisAssetManifest
     public const int MaxEntries = 256;
 
     /// <summary>动作名：与页面的姿势表一致。</summary>
-    public static IReadOnlyList<string> Actions { get; } = new[] { "walk", "run", "idle", "work", "deliver", "talk", "wave", "receive" };
+    public static IReadOnlyList<string> Actions { get; } = new[]
+    {
+        "walk", "run", "idle", "work", "deliver", "talk", "wave", "receive",
+        "rangedAttack", "meleeAttack", "hurt", "fall", "shove", "brawl",
+        "mediate", "gawk", "warn", "arrest", "build", "pray", "cheer", "protest", "shelter"
+    };
 
     /// <summary><c>rig</c> 能写的值：<c>procedural</c> = 蒙在程序化骨架上（页面 <c>art/asset-manifest.mjs</c> 的 RIGS）。</summary>
     public static IReadOnlyList<string> Rigs { get; } = new[] { "procedural" };

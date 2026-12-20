@@ -71,9 +71,6 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     /// <summary>单会话纯内存后台任务状态栏（展示运行中任务、被动唤醒等待态与停止控制）。</summary>
     public BackgroundJobBarViewModel BackgroundJobs { get; }
 
-    /// <summary>当前会话是否处于城邦游戏模式展示（由视图同步，用于命令边界判断）。</summary>
-    public bool IsGameModeActive { get; set; }
-
     /// <summary>当前会话是否正挂起等待工具审批或结构化澄清（由窗口 ViewModel 同步，用于 Steer 提示）。</summary>
     public bool IsWaitingForUserInteraction { get; set; }
 
@@ -1564,15 +1561,9 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             return;
         }
 
-        // 1) 通过统一解析管线处理隐藏本地指令（#GAMEMODE#）、10 个内置命令、$ Skills、@ 引用与 MCP Prompt/Resource。
-        //    隔离单测未注入解析器时仍保留隐藏游戏模式命令兼容。
+        // 1) 通过统一解析管线处理内置命令、$ Skills、@ 引用与 MCP Prompt/Resource。
         if (_composerTurnResolver is null)
         {
-            if (ComposerBuiltInCommands.TryMatchHiddenGameModeCommand(InputText, out var legacyEnabled))
-            {
-                await ExecuteGameModeToggleAsync(legacyEnabled);
-                return;
-            }
             await SendResolvedTurnAsync(InputText, InputText, null, TurnToolPolicy.Default, Array.Empty<string>(), null);
             return;
         }
@@ -1830,7 +1821,6 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             CaretIndex: caretIndex,
             WorkspaceDirectoryPath: CurrentWorkspace?.DirectoryPath,
             IsSending: IsSending,
-            IsGameModeActive: IsGameModeActive,
             IsEffortAvailable: ReasoningEffortPicker.IsAvailable,
             EffortOptions: effortOptions,
             ApprovalOptions: approvalOptions,
@@ -1851,7 +1841,6 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             WorkspaceDirectoryPath: CurrentWorkspace?.DirectoryPath,
             IsSending: IsSending,
             IsCompressing: IsCompressing,
-            IsGameModeActive: IsGameModeActive,
             IsEffortAvailable: ReasoningEffortPicker.IsAvailable,
             EffortOptions: effortOptions,
             MountedDirectories: GetMountedDirectoryPaths());
@@ -1871,7 +1860,6 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             WorkspaceDirectoryPath: CurrentWorkspace?.DirectoryPath,
             IsSending: false,
             IsCompressing: IsCompressing,
-            IsGameModeActive: IsGameModeActive,
             IsEffortAvailable: ReasoningEffortPicker.IsAvailable,
             EffortOptions: effortOptions,
             MountedDirectories: GetMountedDirectoryPaths());
@@ -1903,10 +1891,6 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     {
         switch (action.Kind)
         {
-            case ComposerLocalActionKind.GameModeToggle:
-                await ExecuteGameModeToggleAsync(action.Flag == true);
-                return;
-
             case ComposerLocalActionKind.CompactNow:
                 if (!CanCompactNow())
                 {
@@ -1953,11 +1937,6 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
                 return;
 
             case ComposerLocalActionKind.OpenInspector:
-                if (IsGameModeActive)
-                {
-                    ComposerCommands.ShowFeedback(GetString("Composer.Disabled.InGameMode", "城邦模式下不打开上下文检查器。"), isError: true);
-                    return;
-                }
                 if (clearInputOnSuccess) InputText = string.Empty;
                 ComposerCommands.DismissPopup();
                 if (int.TryParse(action.Argument, NumberStyles.Integer, CultureInfo.InvariantCulture, out var tabIndex)
@@ -2006,29 +1985,6 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
                         isError: true);
                 }
                 return;
-        }
-    }
-
-    private async Task ExecuteGameModeToggleAsync(bool enabled)
-    {
-        var commandText = InputText;
-        InputText = string.Empty;
-        ComposerCommands.DismissPopup();
-        try
-        {
-            if (_configService == null)
-                throw new InvalidOperationException("Local game-mode commands require a configuration service.");
-            var config = _configService.Load();
-            config.MainLayout.GameModeEnabled = enabled;
-            if (!enabled) config.MainLayout.GameMode = false;
-            await _configService.SaveAsync(config);
-            AttachmentStatusMessage = string.Empty;
-        }
-        catch (Exception ex)
-        {
-            _logger.Warning(ex, "Saving the local game-mode command failed");
-            if (InputText.Length == 0) InputText = commandText;
-            AttachmentStatusMessage = GetString("GameMode.Failure.SaveSetting", "游戏模式设置未能保存，请重试。");
         }
     }
 
@@ -2151,14 +2107,6 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         if (!CanEnqueuePrompt()) return;
 
         var rawInput = InputText ?? string.Empty;
-        if (ComposerBuiltInCommands.TryMatchHiddenGameModeCommand(rawInput, out var legacyEnabled))
-        {
-            InputText = string.Empty;
-            ComposerCommands.DismissPopup();
-            await ExecuteGameModeToggleAsync(legacyEnabled);
-            return;
-        }
-
         if (ComposerTurnResolver.TryExtractLeadingSlashCommand(rawInput.Trim(), out var cmdToken, out _)
             && ComposerBuiltInCommands.FindByToken(cmdToken) is { IsTurnMode: false } builtIn)
         {
@@ -2309,12 +2257,6 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     {
         if (_composerTurnResolver is null)
         {
-            if (ComposerBuiltInCommands.TryMatchHiddenGameModeCommand(snapshot.RawInputText, out var legacyEnabled))
-            {
-                await ExecuteGameModeToggleAsync(legacyEnabled);
-                return;
-            }
-
             await SendResolvedTurnAsync(
                 snapshot.RawInputText,
                 snapshot.RawInputText,

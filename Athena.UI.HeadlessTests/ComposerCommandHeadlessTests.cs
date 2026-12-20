@@ -169,25 +169,12 @@ internal static class ComposerCommandHeadlessTests
             Check(provider.GetRequiredService<AppConfigurationSession>().Current.ToolApprovalMode == ToolApprovalMode.Off,
                 "用户确认后审批模式应切换为 Off");
 
-            // 4) /inspector raw 打开检查器并定位 Raw 标签；游戏模式下拒绝
+            // 4) /inspector raw 打开检查器并定位 Raw 标签
             ExecuteSend(vm, "/inspector raw");
             Dispatcher.UIThread.RunJobs();
             Check(vm.IsContextInspectorOpen && vm.SelectedContextInspectorTab == 3, "/inspector raw 应打开检查器第 4 个标签页");
             vm.CloseContextInspectorCommand.Execute(null);
-
-            vm.IsGameModeActive = true;
-            ExecuteSend(vm, "/inspector raw");
-            Dispatcher.UIThread.RunJobs();
-            Check(!vm.IsContextInspectorOpen && vm.ComposerCommands.CommandFeedbackIsError, "城邦模式下 /inspector 应被拒绝并提示");
-            vm.IsGameModeActive = false;
-
-            // 5) #GAMEMODE ON# / #GAMEMDOE OFF# 兼容回归
-            var configService = provider.GetRequiredService<IConfigService>();
-            ExecuteSend(vm, "#GAMEMODE ON#");
-            Check(configService.Load().MainLayout.GameModeEnabled, "#GAMEMODE ON# 应开启 GameModeEnabled");
-            ExecuteSend(vm, "#GAMEMDOE OFF#");
-            Check(!configService.Load().MainLayout.GameModeEnabled, "#GAMEMDOE OFF# 应关闭 GameModeEnabled");
-            Check(vm.Messages.Count == 0, "隐藏本地指令不得写入消息列表");
+            Check(vm.Messages.Count == 0, "本地指令不得写入消息列表");
         }
         finally
         {

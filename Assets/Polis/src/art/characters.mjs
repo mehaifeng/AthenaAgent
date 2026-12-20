@@ -15,14 +15,14 @@ export const RESIDENTS = Object.freeze([
  */
 export const RESIDENT_ROLES = Object.freeze({
   surveyor: { work: 'survey', site: 'agora', spot: [3.2, 3.6], facing: -0.6 },
-  scribe: { work: 'write', site: 'archive', spot: [-3.2, 3.4], facing: 0.3 },
-  accountant: { work: 'count', site: 'vault', spot: [3.0, 3.4], facing: -0.4 },
-  smith: { work: 'forge', site: 'forge', spot: [1.6, 1.6], facing: -1.2, station: { in: 'forge', key: 'forge' } },   // 隔着铁砧面朝南（M3 第三轮：第一版背对铁砧朝空气抡锤）
-  sailor: { work: 'haul', site: 'harbor', spot: [0.98, 19], facing: Math.PI / 2, station: { in: 'harbor', key: 'haul' } },   // 栈桥东沿、面朝泊着的船收缆（第一版站在港前广场上，缆绳拴在空气里）
-  librarian: { work: 'shelve', site: 'library', spot: [2.2, 6.1], facing: 0.2 },   // 圆形图书馆最下一级台阶（半径 6.0、高 0.25）外面半米：第一版离圆心 6.02，脚陷在台阶边上
-  herald: { work: 'announce', site: 'agora', spot: [-4.4, -2.05], facing: 0.6, fixed: true },   // 站在讲台上（你站不上去，M3）
-  painter: { work: 'paint', site: 'paintedStoa', spot: [-3.2, 0.3], facing: 0.4 + Math.PI, station: { in: 'paintedStoa', key: 'paint' } },   // 西边那架画架前
-  artisan: { work: 'carve', site: 'forge', spot: [-2.4, 2.4], facing: 0.8, station: { in: 'forge', key: 'carve' } },   // 锻炉里那块石料前
+  scribe: { work: 'write', site: 'library', spot: [-2.8, 6.2], facing: 0.3 },
+  accountant: { work: 'count', site: 'market', spot: [4.2, 5.4], facing: -0.4 },
+  smith: { work: 'forge', site: 'forge', spot: [1.6, 1.6], facing: -1.2, station: { in: 'forge', key: 'forge' } },
+  sailor: { work: 'haul', site: 'harbor', spot: [0.98, 19], facing: Math.PI / 2, station: { in: 'harbor', key: 'haul' } },
+  librarian: { work: 'shelve', site: 'library', spot: [2.2, 6.1], facing: 0.2 },
+  herald: { work: 'announce', site: 'agora', spot: [-4.4, -2.05], facing: 0.6, fixed: true },
+  painter: { work: 'paint', site: 'agora', spot: [-4.8, 4.1], facing: 0.65, station: { in: 'agora', key: 'paint' } },
+  artisan: { work: 'carve', site: 'forge', spot: [-2.4, 2.4], facing: 0.8, station: { in: 'forge', key: 'carve' } },
   priestess: { work: 'tend', site: 'temple', spot: [2.0, 6.6], facing: -0.3 },
 });
 
@@ -47,6 +47,10 @@ export const CHARACTER_SPECS = Object.freeze({
   painter: { height: 1.65, garment: 'chiton', cloth: 1, hair: 'painter', headgear: 'sakkos', face: { female: true, age: 'young', jaw: 0.3, nose: 0.9 }, props: ['brush', 'palette'], carry: { side: 'L', grip: 'hug', prop: 'palette' } },
   artisan: { height: 1.73, garment: 'exomis', cloth: 3, hair: 'artisan', beard: 'full', headgear: 'headband', build: 1.08, apron: true, face: { age: 'adult', jaw: 0.7, nose: 1.05 }, props: ['chisel', 'mallet'] },
   priestess: { height: 1.72, garment: 'peplos', cloth: 0, hair: 'priestess', headgear: 'veil', face: { female: true, age: 'adult', jaw: 0.3, nose: 0.95 }, props: ['phiale'] },
+  // 城防与战斗角色（巡逻卫兵、城墙弓兵、劫掠者）
+  guard: { height: 1.79, garment: 'exomis', cloth: 4, hair: 'guard', beard: 'short', headgear: 'helmet', cuirass: 'bronze', build: 1.1, face: { age: 'adult', jaw: 0.72, nose: 1.06 }, props: ['spear', 'shield', 'sword'], carry: { side: 'R', grip: 'staff', prop: 'spear' } },
+  archer: { height: 1.75, garment: 'exomis', cloth: 3, hair: 'archer', beard: 'stubble', headgear: 'helmet', cuirass: 'leather', build: 1.02, face: { age: 'young', jaw: 0.52, nose: 1.0 }, props: ['bow', 'arrow', 'sword'] },
+  raider: { height: 1.76, garment: 'exomis', cloth: 4, hair: 'raider', beard: 'full', headgear: 'hood', build: 1.08, face: { age: 'adult', jaw: 0.78, nose: 1.1 }, props: ['sword', 'shield'] },
 });
 
 export const CHARACTER_IDS = Object.freeze(Object.keys(CHARACTER_SPECS));

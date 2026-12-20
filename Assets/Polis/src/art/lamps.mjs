@@ -189,10 +189,10 @@ export function patchLampGlass(shader, kind) {
       float hot = exp( -( ( g.x - 0.5 ) * ( g.x - 0.5 ) * 6.0 + ( g.y - 0.3 ) * ( g.y - 0.3 ) * 4.0 ) );
       float k = mix( 0.22, 1.0, edge ) * ( 0.4 + 0.95 * hot );
       if ( isDoor ) {
-        // 门半掩着：左边四成是背光的门扇，门缝和门槛那一道最亮
-        float leaf = 1.0 - smoothstep( 0.37, 0.41, g.x );
-        float sill = 1.0 - smoothstep( 0.0, 0.07, g.y );
-        k = k * mix( 1.0, 0.12, leaf ) + 0.35 * sill * ( 1.0 - leaf );
+        // 对称温暖门洞辉光：移除生硬的左暗右亮半掩切分，呈现均匀柔和的室内暖灯、细微中缝与门槛溢光
+        float seam = 1.0 - smoothstep( 0.012, 0.032, abs( g.x - 0.5 ) );
+        float sill = 1.0 - smoothstep( 0.0, 0.08, g.y );
+        k = k * ( 1.0 - 0.24 * seam ) + 0.22 * sill * edge;
       } else {
         // 窗上一道十字木格
         float bar = max( 1.0 - smoothstep( 0.025, 0.05, abs( g.x - 0.5 ) ), 1.0 - smoothstep( 0.025, 0.05, abs( g.y - 0.56 ) ) );

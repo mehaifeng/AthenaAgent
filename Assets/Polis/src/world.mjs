@@ -1,48 +1,28 @@
-// 把城邦文档（C# 组装的 PolisFixtureDocument：建筑、地块、空地、市集）和布局变成一座城：地面、海、街道、公共建筑、
-// 按文件夹类型生成的建筑、树、人物。整座城挂在一个根节点下，换城时整体拆掉；同一座城里的建筑变化（文件增减、
-// 新建或删除文件夹）按座替换，不重建整座城——外部改动只让建筑轻微变化（设计稿 11.2）。
-//
-// M2：每一件东西都经资产库（art/assets.mjs）按 Id 造出来——缺省程序化，清单可以把任何一件换成外部模型。
-// M3：挡路的不再是整块地块，而是每件东西自己的足迹（footprint.mjs）：建好之后把每件可见资产的足迹按摆放矩阵盖到
-// 一张全城的占用栅格上（rebuildOccupancy），layout.walkable 查它；城里有东西增减（换建筑、空地、橄榄林、神谕）就重盖一遍。
-// 港前第 z = 2 行加了三处场馆（彩绘柱廊、书库、金库，每处 12 个底座）和橄榄林的台地；广场上加了日晷与传令官的讲台，
-// 委托板上钉着建议的纸条；居民站在各自能力的建筑旁；设立了神谕，神庙前立起三足鼎。
+// 独立古希腊城邦的 3D 世界构建器：地面、爱琴海、街道、卫城神庙、公共地标、北城墙与箭塔、
+// 港口灯塔、异邦商船、可交互环境物件、事件线索标、16 块可动态清理/建造/升级/修复的城邦地块、居民与羊群。
+// 彻底移除会话展馆（彩绘柱廊/书库/金库）、会话橄榄林与工作区文件夹绑定。
 import * as THREE from '../vendor/three.bundle.mjs';
 import { groundPlane, Kit, m4, lampPost } from './art/kit.mjs';
 import { rng, hashSeed } from './art/noise.mjs';
-import { oliveGeometries, OLIVE_STAGES } from './art/plants.mjs';
-import { buildSlotMarker } from './art/items.mjs';
 import { RESIDENT_ROLES, buildCitizen } from './art/characters.mjs';
 import { citizenLook } from './art/citizens.mjs';
 import { BOAT_MOORING, BOAT_CLEAT } from './art/civic.mjs';
-import { BLOCK, STREET, PLOT } from './layout.mjs';
-import { venueSlotLocal, groveSpot, VENUES, SLOTS_PER_VENUE } from './civic-layout.mjs';
+import { BLOCK, STREET, PLOT, normalizeCityPlots } from './layout.mjs';
 import { buildSheep, sheepAt, FIELD_CROPS } from './art/countryside.mjs';
-import { createOccupancy, footprintOf, footprintOfGeometry, BLOCKING_HEIGHT } from './footprint.mjs';
+import { createOccupancy, footprintOf } from './footprint.mjs';
+import { createNavigator } from './pathfinding.mjs';
+import { oliveGeometries } from './art/plants.mjs';
 import { lampField, setLampField } from './art/lamps.mjs';
 import { DOOR, usableSill, findDoorstep, planApproach, insidePoint } from './doors.mjs';
 
-/** 公共建筑的名字。实时模式里由 C# 按界面语言推来（locale 文件），这里是独立打开页面时的默认值。 */
 export const PUBLIC_NAMES = Object.freeze({
-  agora: '广场', temple: '神庙', library: '图书馆', forge: '锻炉', harbor: '港口', market: '市集', gate: '城门',
-  sanctuary: '雅典娜的神殿', paintedStoa: '彩绘柱廊', archive: '书库', vault: '金库', grove: '橄榄林',
+  agora: '公民广场', temple: '雅典娜神庙', library: '智慧图书馆', forge: '赫菲斯托斯锻炉',
+  harbor: '爱琴海港', market: '市集', gate: '城门', lighthouse: '港口灯塔', prison: '城邦监牢',
 });
 
-/** 地图边缘切下去的底座有多深（米）。 */
 export const PLINTH_DEPTH = 2.4;
+export const TEMPLE_SCALE = Object.freeze({ city: 0.66, sanctuary: 0.9 });
 
-const shadowed = (o) => { o.castShadow = true; o.receiveShadow = true; return o; };
-
-/** 神庙的缩放：普通城邦里 0.62；神殿（全局对话，没有文件夹的城）里神庙是主角，0.95。居民站的地方按 city 的那一档给。 */
-export const TEMPLE_SCALE = Object.freeze({ city: 0.62, sanctuary: 0.95 });
-
-/**
- * @param {THREE.Scene} scene
- * @param {object} city 城邦文档（buildings / vacant / market / publicSites / seaStartsAtZ）
- * @param {object} layout createLayout(city)
- * @param {object} M 材质
- * @param {{ names?: object, sanctuary?: boolean, assets: object }} options assets 是资产库（createAssetLibrary）
- */
 export function buildWorld(scene, city, layout, M, options) {
   const assets = options.assets;
   if (!assets) throw new Error('world: an asset library is required');
@@ -50,29 +30,38 @@ export function buildWorld(scene, city, layout, M, options) {
   const root = new THREE.Group();
   root.name = 'polis-world';
   scene.add(root);
+
   const world = {
-    root, layout, buildings: new Map(), vacant: new Map(), labels: [], sanctuary: !!options.sanctuary,
-    venues: new Map(), residents: new Map(), groveTrees: [], assets,
+    root,
+    layout,
+    buildings: new Map(),
+    vacant: new Map(),
+    labels: [],
+    residents: new Map(),
+    wallTowers: [],
+    interactiveProps: [],
+    clueProps: new Map(),
+    assets,
   };
   const add = (o) => { root.add(o); return o; };
 
-  // —— 占用栅格（M3 决定 1）：城的范围再往外留一圈（城门在最北一条街之外、码头大街向西接长到橄榄林） ——
-  const ob = layout.bounds, qr = layout.quayRange;
+  // —— 占用栅格与全图碰撞感知 A* 寻路器（覆盖整张地图含环城城墙、城北监牢与牧场） ——
+  const mapBounds = layout.mapRect;
   const occupancy = createOccupancy({
-    minX: Math.min(ob.minX, qr.minX - BLOCK / 2) - 12, maxX: Math.max(ob.maxX, qr.maxX + BLOCK / 2) + 12,
-    minZ: ob.minZ - 12, maxZ: ob.maxZ + 12,
+    minX: mapBounds.minX,
+    maxX: mapBounds.maxX,
+    minZ: mapBounds.minZ,
+    maxZ: mapBounds.maxZ,
   });
   world.occupancy = occupancy;
+  const navigator = createNavigator({ occupancy, floor: layout.floor, bounds: mapBounds });
+  world.navigator = navigator;
 
-  /**
-   * 把每件可见资产的足迹重新盖到占用栅格上。资产的足迹按它自己的网格算一次（assets.footprint）；嵌在别的资产里的资产
-   * （民居旁的柏树、场馆台地上的器物与底座）各自盖；空地的地基石与橄榄林的实例化树干另记在 userData 上。
-   * 隐藏的东西（没设立的神谕、停工的脚手架、空位的白环、消散的侍女）不算。
-   */
   world.rebuildOccupancy = () => {
     root.updateMatrixWorld(true);
     occupancy.clear();
-    const inst = new THREE.Matrix4(), m = new THREE.Matrix4();
+    const inst = new THREE.Matrix4();
+    const m = new THREE.Matrix4();
     const walk = (o) => {
       if (o.visible === false) return;
       if (o.userData.asset) occupancy.stamp(assets.footprint(o), o.matrixWorld);
@@ -87,21 +76,28 @@ export function buildWorld(scene, city, layout, M, options) {
     };
     walk(root);
     layout.setObstacles(obstacles);
-    // 门阶与门前的路按新的栅格重新算（第一次用到时）
+    navigator.rebuild();
+    layout.setNavigator(navigator);
     for (const d of world.doors?.values() ?? []) d.plan = undefined;
-    // 城里的东西变了，居民站的地方和出门的那段路也要重新挑（神谕的月桂可能正落在侍女出门的路上）
     for (const resident of world.residents.values()) settleResident(resident);
     return occupancy.stamped;
   };
-  const obstacles = (p) => occupancy.blocked(p.x, p.z);
+  world.cityGates = new Map();
+  const isClosedGateAt = (x, z) => {
+    for (const g of world.cityGates.values()) {
+      if (!g.manualClosed && !g.raidLocked) continue;
+      if (g.axis === 'x') {
+        if (Math.abs(x - g.x) <= 2.15 && Math.abs(z - g.z) <= 0.95) return true;
+      } else if (Math.abs(z - g.z) <= 2.15 && Math.abs(x - g.x) <= 0.95) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const obstacles = (p) => occupancy.blocked(p.x, p.z) || isClosedGateAt(p.x, p.z);
 
-  /**
-   * 居民站在哪：设定点（他那项能力的建筑旁）附近最近的能站的地方——器物挡路之后，设定点可能正压在货堆或铁砧的边上；
-   * 站在讲台上的传令官例外（role.fixed）。出门走一小段的落脚点也在这里挑（findOuting：一路上没有东西挡着）。
-   */
   function settleResident(resident) {
     const { role, spot } = resident;
-    // 有工位的（铁匠的铁砧、工匠的石料、画师的画架）：站在工位上、面朝活儿，不出门闲逛——手上的活儿是按这个站位解出来的
     const station = stationFor(role);
     if (station) {
       resident.figure.root.position.set(station.stand.x, station.stand.y + 0.012, station.stand.z);
@@ -117,35 +113,40 @@ export function buildWorld(scene, city, layout, M, options) {
     resident.label.anchor.x = at.x;
     resident.label.anchor.z = at.z;
     resident.home = { x: at.x, z: at.z, y, yaw: role.facing };
-    // 站在讲台上的传令官不出门：走路的人一路按家门口的高度摆（不会上下台阶），他从 0.44 米的台面走下去，就是一路穿过讲台
-    // （M3 第四轮，用户实测）。别的居民挑一条平地上、没东西挡着的路
     resident.out = role.fixed ? { x: at.x, z: at.z } : findOuting(resident.home, layout.walkable, 2.4, world.groundAt);
   }
 
-  /**
-   * 工位（RESIDENT_ROLES[kind].station = { in: 'forge' | 场馆名, key }）：宿主（锻炉、场馆的那一组）userData.stations 里的一项，
-   * 按宿主的摆放矩阵换到世界里——stand 是人站的地方（含地坪的高度），at 是活儿落下的那一点，yaw 是他面朝的方向。
-   */
   function stationFor(role) {
     if (!role?.station) return null;
-    const host = role.station.in === 'forge' ? world.forge : role.station.in === 'harbor' ? world.harbor : world.venues.get(role.station.in)?.group;
+    const host = role.station.in === 'forge'
+      ? world.forge
+      : role.station.in === 'harbor'
+        ? world.harbor
+        : role.station.in === 'agora'
+          ? world.agora
+          : null;
     const st = host?.userData.stations?.[role.station.key];
     if (!st) return null;
     host.updateMatrixWorld(true);
-    return { stand: st.stand.clone().applyMatrix4(host.matrixWorld), at: st.at.clone().applyMatrix4(host.matrixWorld), yaw: (st.yaw ?? 0) + host.rotation.y, rope: st.rope ?? null };
+    return {
+      stand: st.stand.clone().applyMatrix4(host.matrixWorld),
+      at: st.at.clone().applyMatrix4(host.matrixWorld),
+      yaw: (st.yaw ?? 0) + host.rotation.y,
+      rope: st.rope ?? null,
+    };
   }
   world.stationFor = stationFor;
 
-  /**
-   * 脚下的地面有多高：锻炉的地坪比街面高 0.2 米（userData.floors，宿主的局部坐标里的矩形）；别处都是 0。
-   * 你、雅典娜、居民走上去，脚落在地坪上（第一版人一律 y = 0，铁匠和工匠的脚陷在地坪里 19 厘米）。
-   */
   const floors = [];
   world.addFloors = (host) => {
     host.updateMatrixWorld(true);
     for (const f of host.userData.floors ?? []) {
       const box = new THREE.Box3();
-      for (const x of [f.minX, f.maxX]) for (const z of [f.minZ, f.maxZ]) box.expandByPoint(new THREE.Vector3(x, 0, z).applyMatrix4(host.matrixWorld));
+      for (const x of [f.minX, f.maxX]) {
+        for (const z of [f.minZ, f.maxZ]) {
+          box.expandByPoint(new THREE.Vector3(x, 0, z).applyMatrix4(host.matrixWorld));
+        }
+      }
       floors.push({ minX: box.min.x, maxX: box.max.x, minZ: box.min.z, maxZ: box.max.z, y: f.y });
     }
   };
@@ -155,38 +156,46 @@ export function buildWorld(scene, city, layout, M, options) {
     return y;
   };
 
-  /** 布局重建了（橄榄林长出新台地）：新布局接上同一张栅格。 */
   world.setLayout = (next) => {
     layout = next;
     world.layout = next;
     layout.setObstacles(obstacles);
+    layout.setNavigator(navigator);
   };
 
-  // —— 地面与海：整张地图是一块有限的矩形（layout.mapRect，随城的圈数变大），南边带一片海；矩形外是跟着主题的纯色
-  // （render.mjs 的 uFill）。边缘切下去一层底座，陆地下是土、海下是深蓝，读起来是一块沙盘 ——
-  const shoreZ = layout.shoreZ;   // 与键盘走路的边界（layout.walkable）是同一条岸线
+  // —— 地面、爱琴海与沙盘底座 ——
+  const shoreZ = layout.shoreZ;
   const map = layout.mapRect;
-  const mapW = map.maxX - map.minX, mapCX = (map.minX + map.maxX) / 2;
-  const landD = shoreZ - map.minZ, seaD = map.maxZ - shoreZ;
+  const mapW = map.maxX - map.minX;
+  const mapCX = (map.minX + map.maxX) / 2;
+  const landD = shoreZ - map.minZ;
+  const seaD = map.maxZ - shoreZ;
   world.mapRect = map;
+
   const land = new THREE.Mesh(groundPlane(mapW, landD, 15), M.earth);
   land.position.set(mapCX, 0, map.minZ + landD / 2);
   land.receiveShadow = true;
   add(land);
-  // 海面细分过（约 1.7 米一格）：顶点上叠着涌浪（art/water.mjs）。法线在片元里按同一组波算，格子粗一点看不出来
-  const sea = new THREE.Mesh(new THREE.PlaneGeometry(mapW, seaD, Math.ceil(mapW / 1.7), Math.ceil(seaD / 1.7)).rotateX(-Math.PI / 2), M.water);
+
+  const sea = new THREE.Mesh(
+    new THREE.PlaneGeometry(mapW, seaD, Math.ceil(mapW / 1.7), Math.ceil(seaD / 1.7)).rotateX(-Math.PI / 2),
+    M.water,
+  );
   sea.position.set(mapCX, -0.7, shoreZ + seaD / 2);
   sea.receiveShadow = true;
   add(sea);
+
   const quay = new Kit();
   quay.box(M.stone, mapW, 1.2, 1.6, mapCX, -0.55, shoreZ + 0.6);
   add(quay.build());
+
   const plinth = new Kit();
   const base = PLINTH_DEPTH;
   plinth.box(M.plinthEarth, mapW, base, landD, mapCX, -0.02 - base / 2, map.minZ + landD / 2);
-  // 海底那一块的顶面在涌浪的波谷之下；三面的边沿高出它，一直到平均水面略下，侧面看不到水和底座之间的缝
   plinth.box(M.plinthSea, mapW, base - 0.8, seaD, mapCX, -0.82 - (base - 0.8) / 2, shoreZ + seaD / 2);
-  const rim = base - 0.68, rimY = -0.68 - rim / 2, t = 0.06;
+  const rim = base - 0.68;
+  const rimY = -0.68 - rim / 2;
+  const t = 0.06;
   plinth.box(M.plinthSea, t, rim, seaD, map.minX + t / 2, rimY, shoreZ + seaD / 2);
   plinth.box(M.plinthSea, t, rim, seaD, map.maxX - t / 2, rimY, shoreZ + seaD / 2);
   plinth.box(M.plinthSea, mapW, rim, t, mapCX, rimY, map.maxZ - t / 2);
@@ -195,29 +204,28 @@ export function buildWorld(scene, city, layout, M, options) {
   add(plinthGroup);
   const insideMap = (x, z, pad = 0) => x >= map.minX + pad && x <= map.maxX - pad && z >= map.minZ + pad && z <= map.maxZ - pad;
 
-  // —— 街道：横街、竖街铺石板，广场整块铺地；码头大街接长到港前的石台 ——
+  // —— 街道与中心广场铺地 ——
   const b = layout.bounds;
   const streets = new Kit();
-  const iMin = Math.round(b.minX / BLOCK), iMax = Math.round(b.maxX / BLOCK);
+  const iMin = Math.round(b.minX / BLOCK);
+  const iMax = Math.round(b.maxX / BLOCK);
   for (let j = Math.round(b.minZ / BLOCK); (j + 0.5) * BLOCK <= layout.quayZ + 0.01; j++) {
     const z = (j + 0.5) * BLOCK;
     const isQuay = Math.abs(z - layout.quayZ) < 0.01;
-    const width = isQuay ? STREET + 1.5 : STREET;   // 码头那条宽一些
-    const x0 = isQuay ? Math.min(b.minX, layout.quayRange.minX - BLOCK / 2) : b.minX;
-    const x1 = isQuay ? Math.max(b.maxX, layout.quayRange.maxX + BLOCK / 2) : b.maxX;
-    streets.add(M.street, groundPlane(x1 - x0, width, 4), m4((x1 + x0) / 2, 0.012, z));
+    const width = isQuay ? STREET + 1.6 : STREET;
+    streets.add(M.street, groundPlane(b.maxX - b.minX, width, 4), m4((b.minX + b.maxX) / 2, 0.012, z));
   }
   for (let i = iMin; i < iMax; i++) {
     const x = (i + 0.5) * BLOCK;
     streets.add(M.street, groundPlane(STREET, layout.quayZ - b.minZ, 4), m4(x, 0.013, (layout.quayZ + b.minZ) / 2));
   }
-  streets.add(M.pave, groundPlane(BLOCK - 0.2, BLOCK - 0.2, 4), m4(0, 0.016, 0));   // 广场
+  streets.add(M.pave, groundPlane(BLOCK - 0.2, BLOCK - 0.2, 4), m4(0, 0.016, 0));
   const streetGroup = streets.build();
   streetGroup.traverse((o) => { o.castShadow = false; });
   add(streetGroup);
 
-  const placeAt = (group, plot) => {
-    group.position.set(plot.cx, 0, plot.cz);
+  const placeAt = (group, plot, yOffset = 0) => {
+    group.position.set(plot.cx, yOffset, plot.cz);
     group.rotation.y = plot.yaw;
     return add(group);
   };
@@ -228,45 +236,27 @@ export function buildWorld(scene, city, layout, M, options) {
   };
   const pub = (name) => layout.plots.get(name);
 
-  // —— 公共建筑 ——
+  // —— 卫城台基 + 雅典娜神庙 ——
+  const acropolisBase = placeAt(assets.object('civic.acropolisBase'), pub('temple'));
+  world.addFloors(acropolisBase);
   const temple = assets.object('civic.temple', { nx: 6, nz: 7 });
-  // 神殿（全局对话）：没有文件夹的城，神庙就是主角，盖得更大
-  const templeScale = world.sanctuary ? TEMPLE_SCALE.sanctuary : TEMPLE_SCALE.city;
+  const templeScale = TEMPLE_SCALE.city;
   temple.scale.setScalar(templeScale);
-  placeAt(temple, pub('temple'));
-  labelAt(world.sanctuary ? names.sanctuary : names.temple, pub('temple'), (temple.userData.height ?? 9) * templeScale, 'public', 'temple');
+  placeAt(temple, pub('temple'), 1.3);
+  labelAt(names.temple, pub('temple'), 1.3 + (temple.userData.height ?? 9) * templeScale, 'public', 'temple');
   world.temple = temple;
-  // 神谕的三足鼎与两丛月桂：设立了每日神谕才出现（setOracle）
-  const oracle = new THREE.Group();
-  const tripod = assets.object('prop.tripod');
-  tripod.position.set(0, 0, 0);
-  oracle.add(tripod);
-  for (const sx of [-1, 1]) {
-    const laurel = assets.object('plant.laurel', { seed: 7 + sx });
-    laurel.position.set(sx * 1.3, 0, -0.3);
-    oracle.add(laurel);
-  }
-  oracle.position.set(pub('temple').cx, 0, pub('temple').cz + PLOT / 2 - 0.4);
-  oracle.visible = false;
-  add(oracle);
-  world.oracle = oracle;
 
+  // —— 圆形图书馆、锻炉、市集、广场 ——
   const tholos = placeAt(assets.object('civic.tholos'), pub('library'));
   labelAt(names.library, pub('library'), tholos.userData.height, 'public', 'library');
+
   const forge = placeAt(assets.object('civic.forge'), pub('forge'));
   labelAt(names.forge, pub('forge'), forge.userData.height, 'public', 'forge');
   world.forge = forge;
   world.addFloors(forge);
-  const marketKeys = city.market ?? [];
-  const market = placeAt(assets.object('civic.market', { stalls: marketKeys.length }), pub('market'));
+
+  const market = placeAt(assets.object('civic.market', { stalls: 10 }), pub('market'));
   labelAt(names.market, pub('market'), market.userData.height, 'public', 'market');
-  marketKeys.forEach((key, k) => {
-    const spots = market.userData.stallSpots ?? [[0, 0]];
-    const spot = spots[k % spots.length];
-    const local = new THREE.Vector3(spot[0], 3.0, spot[1]).applyAxisAngle(new THREE.Vector3(0, 1, 0), pub('market').yaw);
-    world.labels.push({ text: key, kind: 'stall', key: `stall:${key}`, anchor: new THREE.Vector3(pub('market').cx + local.x, local.y, pub('market').cz + local.z) });
-  });
-  // 市集的摊（2026-10-15）：开市、摊主在时摆货，否则柜台上盖着布（market.mjs 规则 3）。开着的那几个记在 world.stallsOpen
   world.market = market;
   world.stallsOpen = new Set();
   world.setStallOpen = (index, open) => {
@@ -276,134 +266,348 @@ export function buildWorld(scene, city, layout, M, options) {
     st.cover.visible = !open;
     if (open) world.stallsOpen.add(index); else world.stallsOpen.delete(index);
   };
+
   const agora = placeAt(assets.object('civic.agora'), pub('agora'));
   agora.rotation.y = 0;
+  // 广场画师的写生画架（位于广场西南侧，避让双讲台辩论台与围观陪审团）
+  const easel = assets.object('prop.easel');
+  easel.position.set(-4.8, 0, 4.1);
+  easel.rotation.y = 0.65;
+  agora.add(easel);
+  if (easel.userData.panel) {
+    const c = easel.userData.panel.centre;
+    const at = new THREE.Vector3(c[0], c[1], c[2]).applyAxisAngle(new THREE.Vector3(0, 1, 0), easel.rotation.y).add(easel.position);
+    const face = easel.rotation.y + Math.PI;
+    const fwd = new THREE.Vector3(Math.sin(face), 0, Math.cos(face));
+    const right = new THREE.Vector3(-Math.cos(face), 0, Math.sin(face));
+    const stand = at.clone().addScaledVector(fwd, -0.53).addScaledVector(right, -0.08);
+    stand.y = 0;
+    agora.userData.stations = { ...(agora.userData.stations ?? {}), paint: { at, stand, yaw: face } };
+  }
   labelAt(names.agora, { cx: 0, cz: -4.2 }, 3.4, 'public', 'agora');
   world.agora = agora;
-  world.addFloors(agora);   // 传令官的讲台
+  world.addFloors(agora);
 
+  // —— 港口、本土商船、法罗斯灯塔与动态异邦商船 ——
   const harbor = assets.object('civic.harbor', { quayLocalZ: layout.quayZ, pierLength: 14, plotCenterZ: pub('harbor').cz });
   add(harbor);
   world.harbor = harbor;
-  world.addFloors(harbor);   // 栈桥的桥面
+  world.addFloors(harbor);
   world.labels.push({ text: names.harbor, kind: 'public', key: 'harbor', anchor: new THREE.Vector3(0, 2.6, layout.quayZ + 6) });
+
   const boat = assets.object('civic.boat');
   world.boatHome = new THREE.Vector3(BOAT_MOORING[0], BOAT_MOORING[1], layout.quayZ + BOAT_MOORING[2]);
   boat.position.copy(world.boatHome);
   add(boat);
   world.boat = boat;
-  // 船上拴缆的那一点（世界坐标，跟着船起伏、出海）与船是不是泊在家里：水手只在船泊着的时候收缆
   const cleat = new THREE.Vector3(...BOAT_CLEAT);
   world.boatCleat = (out) => { boat.updateMatrixWorld(); return out.copy(cleat).applyMatrix4(boat.matrixWorld); };
   world.boatMoored = () => Math.hypot(boat.position.x - world.boatHome.x, boat.position.z - world.boatHome.z) < 0.3;
 
-  const gate = assets.object('civic.gate');
-  gate.position.set(layout.gate.x, 0, layout.gate.z - 1.5);
-  add(gate);
-  world.labels.push({ text: names.gate, kind: 'public', key: 'gate', anchor: new THREE.Vector3(layout.gate.x, (gate.userData.height ?? 7) + 0.6, layout.gate.z - 1.5) });
+  // 港口灯塔（西侧海岬）与连陆石砌引桥（直通海岸码头石岸，玩家可沿引桥走到灯塔脚下）
+  const lighthouse = assets.object('civic.lighthouse');
+  lighthouse.position.set(layout.lighthousePoint.x, -0.4, layout.lighthousePoint.z);
+  add(lighthouse);
+  world.lighthouse = lighthouse;
+  world.labels.push({ text: names.lighthouse, kind: 'public', key: 'lighthouse', anchor: new THREE.Vector3(layout.lighthousePoint.x, 14.2, layout.lighthousePoint.z) });
 
-  // —— M2：港前的三处场馆 ——
-  const venueBuilders = { paintedStoa: 'civic.paintedStoa', archive: 'civic.archive', vault: 'civic.vault' };
-  // 场馆门前的陈设贴着台基的正面摆（M3：器物挡路了，第一版摆在 ±5.4 正好压在两侧的步道上）
-  const venueDecor = {
-    paintedStoa: [['prop.easel', -3.4, -0.3, 0.4], ['prop.easel', 3.4, -0.3, -0.4]],
-    archive: [['prop.scrollCase', -3.4, -0.1, 0], ['prop.scrollCase', 3.4, -0.1, 0], ['prop.lekythos', -5.7, 5.9, 0]],
-    vault: [['prop.chest', -3.2, 0.2, 0.2], ['prop.chest', 3.2, 0.2, -0.2]],
-  };
-  const seaTerraces = [];   // 伸进海里的台地：海面的白沫绕着它们（world.waterShores）
-  for (const [venue, site] of Object.entries(VENUES)) {
-    const plot = pub(site);
-    if (!plot) continue;
-    const group = new THREE.Group();
-    const terraceObj = assets.object('civic.terrace');
-    group.add(terraceObj);
-    seaTerraces.push(terraceObj);
-    const building = assets.object(venueBuilders[venue]);
-    group.add(building);
-    for (const [id, x, z, yaw] of venueDecor[venue] ?? []) {
-      const o = assets.object(id);
-      o.position.set(x, 0, z);
-      o.rotation.y = yaw;
-      group.add(o);
-      // 画师的工位：西边那架画架前。她面朝画面，笔尖落在画面上——poses.ARMS 是用她自己的骨架解的"身前 0.53 米、偏右 0.08 米"
-      if (venue === 'paintedStoa' && id === 'prop.easel' && x < 0 && o.userData.panel) {
-        const c = o.userData.panel.centre;
-        const at = new THREE.Vector3(c[0], c[1], c[2]).applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw).add(o.position);
-        const face = yaw + Math.PI;   // 面朝画架（画面朝 +z 转过 yaw）
-        const fwd = new THREE.Vector3(Math.sin(face), 0, Math.cos(face)), right = new THREE.Vector3(-Math.cos(face), 0, Math.sin(face));
-        const stand = at.clone().addScaledVector(fwd, -0.53).addScaledVector(right, -0.08);
-        stand.y = 0;
-        group.userData.stations = { paint: { at, stand, yaw: face } };
+  if (layout.lighthouseCauseway) {
+    const cw = layout.lighthouseCauseway;
+    const len = Math.max(2, cw.maxZ - cw.minZ);
+    const midZ = (cw.minZ + cw.maxZ) / 2;
+    const bridgeKit = new Kit();
+    // 桥身石墩基础（伸入海底）、铺石桥面（y = 0.1m 与栈桥齐平）与矮石路缘（高 0.24m 不挡行走）
+    bridgeKit.box(M.stone, cw.halfWidth * 2 + 0.2, 1.25, len + 0.8, cw.x, -0.52, midZ);
+    bridgeKit.add(M.pave, groundPlane(cw.halfWidth * 2 - 0.16, len + 0.4, 3), m4(cw.x, cw.y + 0.012, midZ));
+    for (const sx of [-1, 1]) {
+      bridgeKit.box(M.marble, 0.22, 0.24, len + 0.4, cw.x + sx * (cw.halfWidth - 0.08), cw.y + 0.12, midZ);
+      for (let bz = cw.minZ + 1.0; bz <= cw.maxZ - 0.4; bz += 2.6) {
+        bridgeKit.cylinder(M.stone, 0.13, 0.16, 0.34, cw.x + sx * (cw.halfWidth - 0.06), cw.y + 0.17, bz, 8);
       }
     }
-    placeAt(group, plot);
-    const slots = [];
-    for (let i = 0; i < SLOTS_PER_VENUE; i++) {
-      const local = venueSlotLocal(i);
-      const pedestal = assets.object('prop.pedestal');
-      pedestal.position.set(local.x, 0, local.z);
-      group.add(pedestal);
-      const marker = buildSlotMarker();
-      marker.position.set(local.x, 0.86, local.z);
-      marker.visible = false;
-      group.add(marker);
-      slots.push({ index: i, local, world: new THREE.Vector3(plot.cx + local.x, 0.8, plot.cz + local.z), pedestal, marker, item: null, display: null });
-    }
-    const label = labelAt(names[venue], plot, building.userData.height ?? 5, 'public', venue);
-    label.anchor.z = plot.cz - 2.5;
-    world.venues.set(venue, { venue, site, plot, group, building, slots, label });
+    const bridgeGroup = bridgeKit.build();
+    bridgeGroup.userData.floors = [
+      { minX: cw.x - cw.halfWidth, maxX: cw.x + cw.halfWidth, minZ: cw.minZ - 0.5, maxZ: cw.maxZ + 0.8, y: cw.y },
+    ];
+    add(bridgeGroup);
+    world.addFloors(bridgeGroup);
+    world.lighthouseCauseway = bridgeGroup;
   }
 
-  // —— M2：橄榄林的台地（树由 setGrove 按委托种） ——
-  const groveRoot = new THREE.Group();
-  groveRoot.name = 'grove';
-  add(groveRoot);
-  const groveTerraces = [];
-  for (const [key, plot] of layout.plots) {
-    if (plot.grove == null) continue;
-    const terrace = assets.object('civic.terrace', { surface: 'earth' });
-    placeAt(terrace, plot);
-    groveTerraces.push({ key, plot, object: terrace });
-    if (plot.grove === 0) {
-      const marker = assets.object('civic.groveMarker');
-      marker.position.set(plot.cx + PLOT / 2 - 1.0, 0, plot.cz - PLOT / 2 + 1.0);
-      add(marker);
-      world.labels.push({ text: names.grove, kind: 'public', key: 'grove', anchor: new THREE.Vector3(plot.cx, 3.6, plot.cz - 3.5) });
-    }
-  }
-  world.groveTerraces = groveTerraces;
+  // 异邦商船（栈桥西侧，随 world.merchantShip.docked 动态停靠/离港）
+  const merchantShip = assets.object('civic.merchantShip');
+  world.merchantShipHome = new THREE.Vector3(layout.merchantShipPoint.x, -0.05, layout.merchantShipPoint.z);
+  merchantShip.position.copy(world.merchantShipHome);
+  merchantShip.visible = false;
+  add(merchantShip);
+  world.merchantShip = merchantShip;
+  const shipLabel = { text: '异邦商船', kind: 'public', key: 'merchantShip', anchor: new THREE.Vector3(layout.merchantShipPoint.x, 7.6, layout.merchantShipPoint.z), hidden: true };
+  world.labels.push(shipLabel);
+  world.setMerchantShipDocked = (docked, shipName = '异邦商船') => {
+    merchantShip.visible = !!docked;
+    shipLabel.hidden = !docked;
+    shipLabel.text = shipName || '异邦商船';
+  };
 
-  // —— 文件夹的建筑：一座一座放，之后可以按座替换 ——
-  function placeBuilding(bld) {
-    const plot = layout.plots.get(`b:${bld.key}`);
-    if (!plot) return null;
-    const r = rng(hashSeed(bld.key));
-    const group = placeAt(assets.object(`building.${bld.kind}`, { building: bld, rand: r }), plot);
-    for (const [tx, tz] of group.userData.trees ?? []) {
-      const tree = assets.object('plant.cypress', { height: 5 + r() * 2, seed: hashSeed(bld.key) % 97 });
-      tree.position.set(tx, 0, tz);
-      group.add(tree);
+  // —— 闭合环城城墙（除南侧沿海码头外西/北/东三面全封闭无缝衔接）+ 北/西/东三座可开关城门 + 无外梯底部门箭塔与角楼 ——
+  const wp = layout.wallPerimeter;
+  const gateDefs = layout.gates ?? [{ id: 'north', x: layout.gate.x, z: wp.northZ, yaw: 0, axis: 'x', label: names.gate }];
+  for (const gd of gateDefs) {
+    const wallGate = assets.object('civic.wallGate');
+    wallGate.position.set(gd.x, 0, gd.z);
+    wallGate.rotation.y = gd.yaw ?? 0;
+    add(wallGate);
+    const labelText = gd.id === 'north' ? names.gate : gd.label;
+    world.labels.push({
+      text: labelText,
+      kind: 'public',
+      key: gd.id === 'north' ? 'gate' : `gate_${gd.id}`,
+      anchor: new THREE.Vector3(gd.x, (wallGate.userData.height ?? 6.3) + 0.6, gd.z),
+    });
+    const entry = {
+      id: gd.id,
+      label: labelText,
+      x: gd.x,
+      z: gd.z,
+      yaw: gd.yaw ?? 0,
+      axis: gd.axis ?? 'x',
+      object: wallGate,
+      open: 1,
+      targetOpen: 1,
+      manualClosed: false,
+      raidLocked: false,
+      setOpen: (k) => {
+        const clamped = Math.max(0, Math.min(1, Number(k) || 0));
+        entry.open = clamped;
+        wallGate.userData.setOpen?.(clamped);
+      },
+    };
+    world.cityGates.set(gd.id, entry);
+  }
+  world.setCityGateOpen = (id, k) => {
+    const g = world.cityGates.get(id);
+    if (!g) return false;
+    g.targetOpen = Math.max(0, Math.min(1, Number(k) || 0));
+    g.setOpen(g.targetOpen);
+    return true;
+  };
+  world.toggleCityGate = (id) => {
+    const g = world.cityGates.get(id);
+    if (!g) return null;
+    g.manualClosed = !g.manualClosed;
+    g.targetOpen = g.manualClosed ? 0 : 1;
+    navigator.rebuild();
+    return g.manualClosed;
+  };
+  world.stepCityGates = (dt, actors = [], raidActive = false) => {
+    let lockChanged = false;
+    for (const g of world.cityGates.values()) {
+      const nextRaidLock = !!raidActive;
+      if (g.raidLocked !== nextRaidLock) {
+        g.raidLocked = nextRaidLock;
+        lockChanged = true;
+      }
+      if (g.manualClosed || g.raidLocked) {
+        g.targetOpen = 0;
+      } else {
+        // 和平模式下城门在人物靠近 7.0m 时自动平滑敞开，无人经过后自动缓缓闭合
+        let near = false;
+        for (const a of actors) {
+          if (Math.hypot(a.x - g.x, a.z - g.z) <= 7.0) { near = true; break; }
+        }
+        g.targetOpen = near ? 1 : 0;
+      }
+      const speed = 1.45;
+      const diff = g.targetOpen - g.open;
+      if (Math.abs(diff) > 0.002) {
+        const step = Math.sign(diff) * Math.min(Math.abs(diff), speed * dt);
+        g.setOpen(g.open + step);
+      }
     }
-    const height = group.userData.height ?? 5;
-    // 户的民居（M-D）名牌写户名（"整理合同一家"）；文件夹的建筑写文件夹名
-    const label = labelAt(bld.label ?? bld.key, plot, height, 'building', `b:${bld.key}`);
-    const entry = { group, height, kind: bld.kind, building: bld, label, doors: [] };
-    world.buildings.set(`b:${bld.key}`, entry);
-    addDoors(entry, bld, plot);
-    return entry;
+    if (lockChanged) navigator.rebuild();
+  };
+
+  world.allWallTowers = [];
+  const registerTower = (tw, isPrimary) => {
+    const tower = assets.object('civic.wallTower');
+    tower.position.set(tw.x, 0, tw.z);
+    tower.rotation.y = tw.yaw ?? 0;
+    add(tower);
+    const doorOff = tower.userData.doorOffset ?? [0, 0, 3.3];
+    const yaw = tw.yaw ?? 0;
+    const doorPoint = {
+      x: tw.x + doorOff[0] * Math.cos(yaw) + doorOff[2] * Math.sin(yaw),
+      z: tw.z - doorOff[0] * Math.sin(yaw) + doorOff[2] * Math.cos(yaw),
+    };
+    const rec = { id: tw.id, x: tw.x, z: tw.z, yaw, deckY: tower.userData.deckY ?? 3.84, doorPoint, object: tower };
+    world.allWallTowers.push(rec);
+    if (isPrimary) {
+      world.wallTowers.push(rec);
+      world.labels.push({
+        text: tw.id === 'wall_west' ? '西城箭塔' : '东城箭塔',
+        kind: 'public',
+        key: tw.id,
+        anchor: new THREE.Vector3(tw.x, (tower.userData.height ?? 7) + 0.5, tw.z),
+      });
+    }
+  };
+  for (const tw of layout.wallTowers ?? []) registerTower(tw, true);
+  for (const ct of layout.cornerTowers ?? []) registerTower(ct, false);
+
+  // 北墙：分左右两段，伸入城角塔与北城门实心墩体内 0.8m，顶部巡逻走道完全连续
+  const northLeftStart = wp.minX - 0.8;
+  const northLeftEnd = wp.gateX - wp.gateHalfWidth - 0.6;
+  const northRightStart = wp.gateX + wp.gateHalfWidth + 0.6;
+  const northRightEnd = wp.maxX + 0.8;
+  if (northLeftEnd > northLeftStart + 1) {
+    const seg = assets.object('civic.wallSegment', { length: northLeftEnd - northLeftStart });
+    seg.position.set((northLeftStart + northLeftEnd) / 2, 0, wp.northZ);
+    add(seg);
+  }
+  if (northRightEnd > northRightStart + 1) {
+    const seg = assets.object('civic.wallSegment', { length: northRightEnd - northRightStart });
+    seg.position.set((northRightStart + northRightEnd) / 2, 0, wp.northZ);
+    add(seg);
+  }
+  // 西墙与东墙：以西城门/东城门为界各自拆为南北两段，无缝闭合衔接城角塔、城门墩与海港护岸
+  const placeSideWall = (xPos, gateZ, rotY) => {
+    const segs = [
+      [wp.northZ - 0.8, gateZ - wp.gateHalfWidth - 0.6],
+      [gateZ + wp.gateHalfWidth + 0.6, wp.southZ],
+    ];
+    for (const [z0, z1] of segs) {
+      if (z1 <= z0 + 1) continue;
+      const seg = assets.object('civic.wallSegment', { length: z1 - z0 });
+      seg.position.set(xPos, 0, (z0 + z1) / 2);
+      seg.rotation.y = rotY;
+      add(seg);
+    }
+  };
+  placeSideWall(wp.minX, wp.westGateZ ?? -9, Math.PI / 2);
+  placeSideWall(wp.maxX, wp.eastGateZ ?? -9, -Math.PI / 2);
+
+  // 出城乡道（分别自北/西/东三座城门向外延伸至农田、牧场与树林外缘）
+  const outRoadKit = new Kit();
+  outRoadKit.add(M.street, groundPlane(3.4, 22, 4), m4(wp.gateX, 0.011, wp.northZ - 11.5));
+  outRoadKit.add(M.street, groundPlane(24, 3.4, 4), m4(wp.minX - 12.5, 0.011, wp.westGateZ ?? -9));
+  outRoadKit.add(M.street, groundPlane(24, 3.4, 4), m4(wp.maxX + 12.5, 0.011, wp.eastGateZ ?? -9));
+  const outRoads = outRoadKit.build();
+  outRoads.traverse((o) => { o.castShadow = false; });
+  add(outRoads);
+
+  // —— 北城防务区：城邦监牢（独立于居民区之外，拘留违纪/滋事者并公开可见） ——
+  if (layout.prisonPoint) {
+    const pp = layout.prisonPoint;
+    const prisonObj = assets.object('civic.prison');
+    prisonObj.position.set(pp.x, 0, pp.z);
+    add(prisonObj);
+    // 铺一条从北城门外接往监牢大门的石板押送道
+    const roadKit = new Kit();
+    const gateOutZ = layout.gate.z - 2.2;
+    const prisonGateX = pp.x + (prisonObj.userData.gateOffset?.[0] ?? 1.4);
+    const prisonGateZ = pp.z + (prisonObj.userData.gateOffset?.[2] ?? 4.6);
+    roadKit.add(M.street, groundPlane(Math.abs(prisonGateX - layout.gate.x) + 3.2, 2.8, 3), m4((layout.gate.x + prisonGateX) / 2, 0.012, Math.max(gateOutZ, prisonGateZ + 0.6)));
+    roadKit.add(M.street, groundPlane(2.8, Math.abs(gateOutZ - prisonGateZ) + 2.4, 3), m4(prisonGateX, 0.013, (gateOutZ + prisonGateZ) / 2));
+    const prisonRoad = roadKit.build();
+    prisonRoad.traverse((o) => { o.castShadow = false; });
+    add(prisonRoad);
+    world.labels.push({
+      text: names.prison,
+      kind: 'public',
+      key: 'prison',
+      anchor: new THREE.Vector3(pp.x, (prisonObj.userData.height ?? 5.1) + 0.6, pp.z),
+    });
+    const yardOffsets = prisonObj.userData.yardOffsets ?? [[0.2, 0, 0.4], [2.3, 0, 0.5], [0.35, 0, -1.4], [2.35, 0, -1.3]];
+    world.prison = {
+      x: pp.x,
+      z: pp.z,
+      gatePoint: { x: prisonGateX, z: prisonGateZ + 0.5 },
+      yardPoints: yardOffsets.map(([ox, oy, oz]) => ({ x: pp.x + ox, y: (oy ?? 0) + 0.28, z: pp.z + oz })),
+      object: prisonObj,
+    };
   }
 
-  // —— 门（第三轮需求 2，2026-10-13）：建筑登记的门（kit.door），地面上的那几扇（doors.usableSill）挂会转的门扇，
-  // 向屋里开（扇板转进墙里，看得见的是门洞里的暗处，夜里是灯光）；关着时四边留一道缝。宽过 1.4 米的是两扇对开。
-  // 门扇不进占用栅格（它在墙面上，足迹不变——你照旧进不去）。门阶与走到街上的路第一次用到时才算（doorPlan）。 ——
-  world.doors = new Map();   // id（"<文件夹>#<第几扇>"）→ { id, building, x, z, y, w, h, nx, nz, leaves, open, plan }
+  // —— 4 处固定可交互环境物件（喷泉、橄榄榨油篮、神庙香炉、港口物资箱） ——
+  const addInteractiveProp = (id, labelText, assetId, x, z, y = 0) => {
+    const obj = assets.object(assetId);
+    obj.position.set(x, y, z);
+    add(obj);
+    const label = { text: labelText, kind: 'prop', key: `prop:${id}`, anchor: new THREE.Vector3(x, y + (obj.userData.height ?? 1.8) + 0.4, z) };
+    world.labels.push(label);
+    world.interactiveProps.push({ id, labelText, x, y, z, object: obj, label });
+  };
+  // 城邦喷泉置于公民广场 (0,0) 与南侧海港大理石立像 (0,15.5) 中间，双讲台辩论台 (0,3.6) 居于广场与喷泉之间
+  addInteractiveProp('world:well', '城邦喷泉', 'prop.fountain', 0, 8.6);
+  addInteractiveProp('world:temple_brazier', '神庙圣火盆', 'prop.brazier', pub('temple').cx - 3.6, pub('temple').cz + PLOT / 2 - 1.0);
+  addInteractiveProp('world:olive_basket', '橄榄丰收篮', 'prop.basket', -13.2, layout.northWallZ + 3.2);
+  addInteractiveProp('world:harbor_crates', '港口补给箱', 'prop.crate', -4.2, layout.quayZ - 2.2);
+  world.stepFountains = (wall) => {
+    for (const prop of world.interactiveProps) {
+      prop.object?.userData?.animateFountain?.(wall);
+    }
+  };
+
+  /** 动态投放/回收 AI 导演事件调查线索物件（prop.clueMarker）。 */
+  world.syncClues = (events) => {
+    const want = new Map();
+    for (const ev of events ?? []) {
+      if (ev.resolved) continue;
+      for (const clue of ev.clues ?? []) {
+        const cid = clue.id ?? clue.propId;
+        if (!clue.found && cid) want.set(cid, { ev, clue });
+      }
+    }
+    for (const [pid, entry] of world.clueProps) {
+      if (want.has(pid)) continue;
+      disposeGroup(entry.object);
+      const idx = world.labels.indexOf(entry.label);
+      if (idx >= 0) world.labels.splice(idx, 1);
+      world.clueProps.delete(pid);
+    }
+    let idx = 0;
+    const spots = [
+      { x: -7.5, z: 3.8 },
+      { x: 7.2, z: -6.4 },
+      { x: -4.2, z: layout.quayZ - 2.6 },
+      { x: 6.4, z: -22.0 },
+    ];
+    for (const [pid, { ev, clue }] of want) {
+      if (world.clueProps.has(pid)) continue;
+      const fallback = spots[(hashSeed(pid) + idx++) % spots.length];
+      const spot = Number.isFinite(clue.x) && Number.isFinite(clue.z) ? { x: clue.x, z: clue.z } : fallback;
+      const obj = assets.object('prop.clueMarker');
+      obj.position.set(spot.x, 0, spot.z);
+      add(obj);
+      const label = { text: `线索：${clue.title ?? ev.title ?? '异常卷轴'}`, kind: 'clue', key: `clue:${pid}`, anchor: new THREE.Vector3(spot.x, 2.1, spot.z) };
+      world.labels.push(label);
+      world.clueProps.set(pid, { id: pid, eventId: ev.id, title: clue.title ?? ev.title, x: spot.x, z: spot.z, object: obj, label });
+    }
+  };
+
+  // —— 新手引导金色光环地标（指向雅典娜 / 废墟 / 市民 / 辩论讲台） ——
+  const beaconMat = new THREE.MeshBasicMaterial({ color: 0xf6c959, transparent: true, opacity: 0.85, side: THREE.DoubleSide });
+  const beacon = new THREE.Mesh(new THREE.RingGeometry(0.85, 1.22, 32).rotateX(-Math.PI / 2), beaconMat);
+  beacon.position.y = 0.08;
+  beacon.visible = false;
+  add(beacon);
+  world.beacon = beacon;
+  world.setBeacon = (x, z, visible, wall = 0) => {
+    beacon.visible = !!visible;
+    if (!visible) return;
+    const pulse = 1 + 0.14 * Math.sin(wall / 280);
+    beacon.position.set(x, world.groundAt(x, z) + 0.08, z);
+    beacon.scale.setScalar(pulse);
+    beaconMat.opacity = 0.62 + 0.28 * Math.sin(wall / 280);
+  };
+
+  // —— 门扇系统 ——
+  world.doors = new Map();
   function buildLeaf(lw, lh, side) {
     const kit = new Kit();
     const cx = -side * lw / 2;
     kit.box(M.wood, lw, lh, 0.05, cx, lh / 2, 0);
     for (const fy of [0.2, 0.78]) kit.box(M.darkWood, lw - 0.08, 0.09, 0.02, cx, lh * fy, 0.034);
-    kit.box(M.darkWood, 0.05, lh - 0.04, 0.02, cx + side * (lw / 2 - 0.05), lh / 2, 0.034);   // 合页那一侧的竖档
-    // 铁环门环：在靠中缝那一侧、齐胸高
+    kit.box(M.darkWood, 0.05, lh - 0.04, 0.02, cx + side * (lw / 2 - 0.05), lh / 2, 0.034);
     kit.add(M.bronze, new THREE.TorusGeometry(0.055, 0.009, 6, 16), m4(cx - side * (lw / 2 - 0.16), Math.min(1.25, lh * 0.58), 0.05));
     const g = kit.build();
     g.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
@@ -413,15 +617,15 @@ export function buildWorld(scene, city, layout, M, options) {
     (entry.group.userData.doors ?? []).forEach((d, i) => {
       if (!usableSill(d)) return;
       const id = `${bld.key}#${i}`;
-      // 建筑一律朝南（layout.facingFor）：门的本地坐标直接加到地块中心上
-      const x = plot.cx + d.x, z = plot.cz + d.z;
+      const x = plot.cx + d.x;
+      const z = plot.cz + d.z;
       const two = d.w > 1.4;
-      const lw = (two ? d.w / 2 : d.w) - 0.04, lh = d.h - 0.05;
+      const lw = (two ? d.w / 2 : d.w) - 0.04;
+      const lh = d.h - 0.05;
       const leaves = [];
       for (const side of two ? [-1, 1] : [-1]) {
         const pivot = new THREE.Group();
         pivot.name = `door:${id}`;
-        // 合页在门洞的边上，扇板贴在发光的门洞前面（门洞的盒子前面在墙面外 6 厘米）
         pivot.position.set(x + side * (d.w / 2 - 0.02), d.y + 0.02, z + 0.09);
         pivot.add(buildLeaf(lw, lh, side));
         add(pivot);
@@ -439,7 +643,6 @@ export function buildWorld(scene, city, layout, M, options) {
       world.doors.delete(id);
     }
   }
-  /** 一扇门的门阶、门里那一点、门阶到街上的路（第一次用到时算，之后记着；走不到街上为 null）。 */
   world.doorPlan = (id) => {
     const d = world.doors.get(id);
     if (!d) return null;
@@ -455,12 +658,10 @@ export function buildWorld(scene, city, layout, M, options) {
     d.plan = step && approach ? { id, step, inside: insidePoint(d), approach, sill: d.y, nx: d.nx, nz: d.nz, x: d.x, z: d.z, w: d.w, h: d.h } : null;
     return d.plan;
   };
-  /** 一个家（站点名）用哪扇门：这座楼能走到街上的门里按种子挑一扇（两户并排的民居有两扇）；没有为 null。 */
   world.doorFor = (site, seed) => {
     const ids = (world.buildings.get(site)?.doors ?? []).filter((id) => world.doorPlan(id));
     return ids.length ? world.doorPlan(ids[(seed >>> 0) % ids.length]) : null;
   };
-  /** 门开几分（0 关、1 开到 92°）：两扇对开的反着转，都向屋里。 */
   world.setDoorOpen = (id, k) => {
     const d = world.doors.get(id);
     if (!d || d.open === k) return;
@@ -468,49 +669,268 @@ export function buildWorld(scene, city, layout, M, options) {
     for (const { pivot, side } of d.leaves) pivot.rotation.y = -side * k * DOOR.openAngle;
   };
 
-  // 被删掉的文件夹留下的空地：一圈残存的地基石
-  function placeVacant(v) {
-    const kit = new Kit();
-    const r = rng(hashSeed(v.key));
-    for (let i = 0; i < 9; i++) {
-      const a = (i / 9) * Math.PI * 2;
-      kit.box(M.stone, 1.2 + r(), 0.4 + r() * 0.3, 0.7, Math.cos(a) * 4, 0.2, Math.sin(a) * 3.5, a);
-    }
-    const g = kit.build();
-    g.position.set(v.plot.x * BLOCK, 0, v.plot.z * BLOCK);
-    g.userData.footprint = footprintOf(g);   // 地基石齐膝高，挡路（M3）
-    add(g);
-    world.vacant.set(v.key, g);
-  }
-
   function disposeGroup(group) {
     root.remove(group);
     group.traverse((o) => { if (o.isMesh && o.geometry && !o.geometry.userData?.shared) o.geometry.dispose(); });
   }
 
-  for (const bld of city.buildings ?? []) placeBuilding(bld);
-  for (const v of city.vacant ?? []) placeVacant(v);
+  // —— 16 块可规划建筑地块（废墟 / 空地 / 施工脚手架 / 14 类建筑 Lv1-3 / 受损） ——
+  function isPlotUpgrading(bld) {
+    return bld.condition === 'underconstruction'
+      && (bld.kind === 'upgrading' || (bld.baseKind && bld.baseKind !== 'empty' && bld.baseKind !== 'ruin'))
+      && (bld.level ?? 0) >= 1;
+  }
 
-  // —— 树：没盖房子的地块种橄榄，神庙和城门边种柏树 ——
+  function assetKindForPlot(bld) {
+    if (bld.condition === 'ruin' || bld.kind === 'ruin') return 'ruin';
+    if (bld.condition === 'empty' || bld.kind === 'empty' || !bld.kind) return 'empty';
+    if (isPlotUpgrading(bld)) return 'upgrading';
+    if (bld.condition === 'underconstruction' || bld.state === 'underconstruction') return 'underconstruction';
+    return assets.registry.has(`building.${bld.kind}`) ? bld.kind : 'house';
+  }
+
+  function plotProgressPct(bld) {
+    const raw = Number(bld.progress ?? 0);
+    return Math.max(0, Math.min(100, Math.round(raw <= 1 ? raw * 100 : raw)));
+  }
+
+  function plotLabelText(bld) {
+    if (bld.condition === 'ruin') return `${bld.label || '废墟'}（待清理）`;
+    if (bld.condition === 'empty') return '待建空地';
+    if (isPlotUpgrading(bld)) return `${bld.label || '建筑'}（扩建至 Lv.${(bld.level ?? 1) + 1} · ${plotProgressPct(bld)}%）`;
+    if (bld.condition === 'underconstruction') return `${bld.label || '施工中'}（新建 ${plotProgressPct(bld)}%）`;
+    if (bld.condition === 'damaged') return `${bld.label || '建筑'}（受损）`;
+    return `${bld.label || bld.key}${bld.level > 1 ? ` Lv.${bld.level}` : ''}`;
+  }
+
+  function placeBuilding(bld) {
+    const plot = layout.plots.get(`b:${bld.key}`);
+    if (!plot) return null;
+    const r = rng(hashSeed(bld.key));
+    const kind = assetKindForPlot(bld);
+    const group = placeAt(assets.object(`building.${kind}`, { building: bld, rand: r }), plot);
+    for (const [tx, tz] of group.userData.trees ?? []) {
+      const tree = assets.object('plant.cypress', { height: 5 + r() * 2, seed: hashSeed(bld.key) % 97 });
+      tree.position.set(tx, 0, tz);
+      group.add(tree);
+    }
+    const height = group.userData.height ?? 4;
+    const label = labelAt(plotLabelText(bld), plot, height, 'building', `b:${bld.key}`);
+    const entry = {
+      group,
+      height,
+      kind,
+      building: bld,
+      label,
+      doors: [],
+      signature: `${kind}:${bld.baseKind ?? ''}:${bld.condition}:${bld.level}:${Math.floor(plotProgressPct(bld) / 25)}:${bld.health < 70}`,
+    };
+    world.buildings.set(`b:${bld.key}`, entry);
+    if (kind !== 'ruin' && kind !== 'empty' && kind !== 'underconstruction' && kind !== 'upgrading') addDoors(entry, bld, plot);
+    return entry;
+  }
+
+  const initialPlots = normalizeCityPlots(city);
+  for (const bld of initialPlots) placeBuilding(bld);
+
+  /** 按地块签名增量替换变动过的地块（清废墟、动工、完工、升级、受损、修复）。 */
+  world.syncPlots = (rawPlots) => {
+    const normalized = normalizeCityPlots({ plots: rawPlots });
+    let changed = false;
+    for (const bld of normalized) {
+      const id = `b:${bld.key}`;
+      const existing = world.buildings.get(id);
+      const nextKind = assetKindForPlot(bld);
+      const nextSig = `${nextKind}:${bld.baseKind ?? ''}:${bld.condition}:${bld.level}:${Math.floor(plotProgressPct(bld) / 25)}:${bld.health < 70}`;
+      if (existing && existing.signature === nextSig) {
+        existing.building = bld;
+        existing.label.text = plotLabelText(bld);
+        continue;
+      }
+      if (existing) {
+        removeDoors(existing);
+        disposeGroup(existing.group);
+        const li = world.labels.indexOf(existing.label);
+        if (li >= 0) world.labels.splice(li, 1);
+        world.buildings.delete(id);
+      }
+      if (!layout.plots.has(id)) layout.addBuildingPlot(bld);
+      else layout.plots.get(id).building = bld;
+      placeBuilding(bld);
+      changed = true;
+    }
+    if (changed) {
+      world.rebuildOccupancy();
+      world.refreshLamps();
+    }
+    return changed;
+  };
+
+  world.replaceBuilding = (bld) => {
+    const id = `b:${bld.key}`;
+    const old = world.buildings.get(id);
+    if (old) {
+      removeDoors(old);
+      disposeGroup(old.group);
+      const li = world.labels.indexOf(old.label);
+      if (li >= 0) world.labels.splice(li, 1);
+      world.buildings.delete(id);
+    }
+    if (!layout.plots.has(id)) return false;
+    layout.plots.get(id).building = bld;
+    const placed = placeBuilding(bld) != null;
+    world.rebuildOccupancy();
+    world.refreshLamps();
+    return placed;
+  };
+
+  // —— 城外自然橄榄树、柏树（按树种合并为 InstancedMesh，约 6 个 draw call 渲染整片城郊林地）与北郊农田牧场 ——
+  // —— 外圈连续成片城郊农田、西郊牧场与务农/畜牧配套建筑 ——
+  world.extraFields = [];
+  world.extraPastures = [];
+  world.extraSheep = [];
+  world.farmBuildings = [];
+  const outerClearZones = [];
+  for (const site of layout.country ?? []) {
+    outerClearZones.push({ minX: site.cx - 7.0, maxX: site.cx + 7.0, minZ: site.cz - 7.0, maxZ: site.cz + 7.0 });
+  }
+  for (let i = 0; i < (layout.outerFields ?? []).length; i++) {
+    const f = layout.outerFields[i];
+    if (!insideMap(f.cx, f.cz, 6.2)) continue;
+    if (layout.prisonPoint && Math.hypot(f.cx - layout.prisonPoint.x, f.cz - layout.prisonPoint.z) < 11.5) continue;
+    const crop = f.crop ?? FIELD_CROPS[i % FIELD_CROPS.length];
+    const obj = assets.object(`civic.field-${crop}`, { seed: 41 + i * 7, scarecrow: i % 4 === 0 });
+    obj.position.set(f.cx, 0, f.cz);
+    add(obj);
+    world.extraFields.push({ x: f.cx, z: f.cz, crop, object: obj });
+    outerClearZones.push({ minX: f.cx - 6.8, maxX: f.cx + 6.8, minZ: f.cz - 6.8, maxZ: f.cz + 6.8 });
+  }
+  for (let i = 0; i < (layout.outerPastures ?? []).length; i++) {
+    const p = layout.outerPastures[i];
+    if (!insideMap(p.cx, p.cz, 6.5)) continue;
+    const pen = assets.object('civic.pasture');
+    pen.position.set(p.cx, 0, p.cz);
+    add(pen);
+    world.extraPastures.push({ x: p.cx, z: p.cz, object: pen });
+    outerClearZones.push({ minX: p.cx - 7.2, maxX: p.cx + 7.2, minZ: p.cz - 7.2, maxZ: p.cz + 7.2 });
+    for (let k = 0; k < 4; k++) {
+      const sheep = buildSheep(M, 201 + i * 17 + k);
+      sheep.root.name = `outer-sheep:${i}:${k}`;
+      add(sheep.root);
+      world.extraSheep.push({ ...sheep, seed: 201 + i * 17 + k, cx: p.cx, cz: p.cz });
+    }
+  }
+  for (const fb of layout.farmBuildings ?? []) {
+    if (!insideMap(fb.x, fb.z, 5.0)) continue;
+    if (layout.prisonPoint && Math.hypot(fb.x - layout.prisonPoint.x, fb.z - layout.prisonPoint.z) < 10.5) continue;
+    const obj = assets.object(`civic.${fb.kind}`);
+    obj.position.set(fb.x, 0, fb.z);
+    obj.rotation.y = fb.yaw ?? 0;
+    add(obj);
+    world.farmBuildings.push({ kind: fb.kind, x: fb.x, z: fb.z, label: fb.label, object: obj });
+    outerClearZones.push({ minX: fb.x - 5.2, maxX: fb.x + 5.2, minZ: fb.z - 5.2, maxZ: fb.z + 5.2 });
+  }
+
+  // —— 城内零星橄榄/柏树 + 城门外外缘茂密树林（从地图边缘延伸至距城门约一半距离，全量合批为 InstancedMesh 保持高帧率） ——
   const occupied = new Set([...layout.plots.values()].map((p) => `${p.x},${p.z}`));
-  for (const v of city.vacant ?? []) occupied.add(`${v.plot.x},${v.plot.z}`);
-  const tr = rng(20261011);
-  for (let x = -layout.ring - 1; x <= layout.ring + 1; x++) {
-    for (let z = -layout.ring - 1; z <= layout.seaZ - 1; z++) {
+  const tr = rng(20261219);
+  const wildBuckets = {
+    oliveGrown: [],
+    oliveYoung: [],
+    cypress: [],
+  };
+  const blocksOuterTree = (px, pz) => {
+    if (!insideMap(px, pz, 2.2)) return true;
+    if (pz > shoreZ - 2.4) return true;
+    if (Math.abs(pz - wp.northZ) < 4.4 && px >= wp.minX - 4.4 && px <= wp.maxX + 4.4) return true;
+    if ((Math.abs(px - wp.minX) < 4.2 || Math.abs(px - wp.maxX) < 4.2) && pz >= wp.northZ - 4.2) return true;
+    if (layout.prisonPoint && Math.hypot(px - layout.prisonPoint.x, pz - layout.prisonPoint.z) < 9.5) return true;
+    // 为三条出城乡道留出畅通林间通道
+    if (pz < wp.northZ && Math.abs(px - wp.gateX) < 4.4) return true;
+    if (px < wp.minX && Math.abs(pz - (wp.westGateZ ?? -9)) < 4.4) return true;
+    if (px > wp.maxX && Math.abs(pz - (wp.eastGateZ ?? -9)) < 4.4) return true;
+    for (const zBox of outerClearZones) {
+      if (px >= zBox.minX && px <= zBox.maxX && pz >= zBox.minZ && pz <= zBox.maxZ) return true;
+    }
+    return false;
+  };
+  // 城内空闲格点缀少量橄榄与柏树
+  for (let x = -layout.ring; x <= layout.ring; x++) {
+    for (let z = -layout.ring; z <= layout.seaZ - 1; z++) {
       if (occupied.has(`${x},${z}`)) continue;
-      const n = 1 + Math.floor(tr() * 3);
+      const n = 1 + Math.floor(tr() * 2);
       for (let k = 0; k < n; k++) {
-        const tree = tr() < 0.75
-          ? assets.object('plant.olive', { stage: tr() < 0.6 ? 'grown' : 'young', seed: 31 + k + x * 7 + z * 13 })
-          : assets.object('plant.cypress', { height: 6 + tr() * 3, seed: 3 + k });
-        tree.position.set(x * BLOCK + (tr() - 0.5) * PLOT * 0.7, 0, z * BLOCK + (tr() - 0.5) * PLOT * 0.7);
-        tree.rotation.y = tr() * 6;
-        if (!insideMap(tree.position.x, tree.position.z, 1.5)) continue;   // 树干落在地图边上就不种（树冠探出切面像是悬空）
-        add(tree);
+        const isOlive = tr() < 0.72;
+        const isGrown = isOlive ? tr() < 0.6 : false;
+        const height = isOlive ? 1 : 6 + tr() * 3;
+        const px = x * BLOCK + (tr() - 0.5) * PLOT * 0.7;
+        const pz = z * BLOCK + (tr() - 0.5) * PLOT * 0.7;
+        const ry = tr() * 6;
+        if (blocksOuterTree(px, pz)) continue;
+        if (isOlive) (isGrown ? wildBuckets.oliveGrown : wildBuckets.oliveYoung).push({ x: px, z: pz, ry, s: 1 });
+        else wildBuckets.cypress.push({ x: px, z: pz, ry, s: height / 7 });
       }
     }
   }
-  // —— 城郊（第四轮需求 5）：最北一排地块西头的牧场与往东的农田（layout.country）；圈里几只羊，game 每帧按墙钟摆（stepSheep） ——
+  // 城墙外围茂密树林带：从北/西/东三面地图边缘向内延伸至距离城门约一半的位置（北/西带避开农田与牧场，东侧更茂密）
+  const outerHalfN = (map.minZ + wp.northZ) * 0.5;
+  const outerHalfW = (map.minX + wp.minX) * 0.5;
+  const outerHalfE = (map.maxX + wp.maxX) * 0.5;
+  const forestSpacing = 5.4;
+  for (let fx = map.minX + 3.2; fx <= map.maxX - 3.2; fx += forestSpacing) {
+    for (let fz = map.minZ + 3.2; fz <= shoreZ - 3.4; fz += forestSpacing) {
+      const inNorthForest = fz <= outerHalfN;
+      const inWestForest = fx <= outerHalfW;
+      const inEastForest = fx >= outerHalfE - 4.0;
+      if (!inNorthForest && !inWestForest && !inEastForest) continue;
+      if (tr() > 0.74) continue;
+      const px = fx + (tr() - 0.5) * 3.8;
+      const pz = fz + (tr() - 0.5) * 3.8;
+      if (blocksOuterTree(px, pz)) continue;
+      const isOlive = tr() < 0.64;
+      const isGrown = isOlive ? tr() < 0.68 : false;
+      const height = isOlive ? 1 : 6.2 + tr() * 3.6;
+      const ry = tr() * 6.28;
+      if (isOlive) (isGrown ? wildBuckets.oliveGrown : wildBuckets.oliveYoung).push({ x: px, z: pz, ry, s: 0.92 + tr() * 0.25 });
+      else wildBuckets.cypress.push({ x: px, z: pz, ry, s: height / 7 });
+    }
+  }
+  const addInstancedTrees = (name, parts, items, hasCollision) => {
+    if (items.length === 0) return;
+    const dummy = new THREE.Object3D();
+    const fp = hasCollision && parts[0] ? footprintOf(new THREE.Mesh(parts[0][0], parts[0][1]), { coverReach: null }) : null;
+    parts.forEach(([geo, mat], idx) => {
+      const im = new THREE.InstancedMesh(geo, mat, items.length);
+      im.name = `${name}:${idx}`;
+      im.castShadow = true;
+      im.receiveShadow = true;
+      if (idx === 0 && fp) im.userData.instancedFootprint = fp;
+      items.forEach((it, i) => {
+        dummy.position.set(it.x, 0, it.z);
+        dummy.rotation.set(0, it.ry, 0);
+        dummy.scale.setScalar(it.s);
+        dummy.updateMatrix();
+        im.setMatrixAt(i, dummy.matrix);
+      });
+      im.instanceMatrix.needsUpdate = true;
+      add(im);
+    });
+  };
+  if (wildBuckets.oliveGrown.length) {
+    const g = oliveGeometries('grown', 37);
+    addInstancedTrees('wild-olive-grown', [[g.bark, M.bark], [g.leaves, M.olive]], wildBuckets.oliveGrown, true);
+  }
+  if (wildBuckets.oliveYoung.length) {
+    const g = oliveGeometries('young', 53);
+    addInstancedTrees('wild-olive-young', [[g.bark, M.bark], [g.leaves, M.olive]], wildBuckets.oliveYoung, true);
+  }
+  if (wildBuckets.cypress.length) {
+    const proto = assets.object('plant.cypress', { height: 7, seed: 5 });
+    const parts = [];
+    proto.traverse((o) => { if (o.isMesh) parts.push([o.geometry, o.material]); });
+    addInstancedTrees('wild-cypress', parts, wildBuckets.cypress, true);
+  }
+
   world.sheep = [];
   world.fields = [];
   for (const site of layout.country ?? []) {
@@ -519,8 +939,7 @@ export function buildWorld(scene, city, layout, M, options) {
       pen.position.set(site.cx, 0, site.cz);
       add(pen);
       world.pasture = { x: site.cx, z: site.cz, object: pen };
-      const n = 5 + (hashSeed(`sheep:${city.workspaceName ?? ''}`) % 3);
-      for (let k = 0; k < n; k++) {
+      for (let k = 0; k < 6; k++) {
         const sheep = buildSheep(M, 101 + k);
         sheep.root.name = `sheep:${k}`;
         add(sheep.root);
@@ -534,9 +953,16 @@ export function buildWorld(scene, city, layout, M, options) {
       world.fields.push({ x: site.cx, z: site.cz, crop, index: site.field, object: field });
     }
   }
-  /** 羊此刻在哪（countryside.sheepAt：同一刻永远同一个样子）。 */
-  world.stepSheep = (wall) => {
+  world.stepSheep = (wall, visible = true) => {
     for (const s of world.sheep) {
+      s.root.visible = !!visible;
+      if (!visible) continue;
+      const a = sheepAt(s.seed, wall);
+      s.root.position.set(s.cx + a.x, 0.03, s.cz + a.z);
+      s.root.rotation.y = a.yaw;
+      s.pose(a.phase, a.walking, a.graze);
+    }
+    for (const s of world.extraSheep ?? []) {
       const a = sheepAt(s.seed, wall);
       s.root.position.set(s.cx + a.x, 0.03, s.cz + a.z);
       s.root.rotation.y = a.yaw;
@@ -546,12 +972,12 @@ export function buildWorld(scene, city, layout, M, options) {
 
   const tp = pub('temple');
   for (const sx of [-1, 1]) {
-    const c = assets.object('plant.cypress', { height: 8, seed: 5 + sx });
-    c.position.set(tp.cx + sx * 7.4, 0, tp.cz - 3);
+    const c = assets.object('plant.cypress', { height: 8.5, seed: 5 + sx });
+    c.position.set(tp.cx + sx * 8.0, 0, tp.cz - 3);
     add(c);
   }
 
-  // —— 人物 ——
+  // —— 主角：雅典娜（神圣顾问/辩论对手，不再执行 Agent 任务）与玩家执政官 ——
   const athena = assets.figure('figure.athena');
   add(athena.root);
   world.athenaFigure = athena;
@@ -560,16 +986,14 @@ export function buildWorld(scene, city, layout, M, options) {
   add(player.root);
   world.playerFigure = player;
   world.player = player.root;
-  // 派发子代理时飞出去的六位黄金侍女（M1–M3）随直播一起拿掉了（2026-10-13）：她们只为镜像那一次工具调用而建、平时藏着。
-  // 黄金侍女这位居民也随后拿掉了（2026-10-13，职业居民不再和工具挂钩）
 
-  /** 职业居民：每位站在他那门行当的建筑旁（characters.RESIDENT_ROLES）；十位每座城都在（C# 推来的名单，2026-10-13）。 */
   world.setResidents = (list, nameOf = (kind) => kind) => {
     const want = new Map((list ?? []).map((r) => [r.kind, r]));
     for (const [kind, resident] of world.residents) {
       if (want.has(kind)) continue;
       root.remove(resident.figure.root);
-      world.labels.splice(world.labels.indexOf(resident.label), 1);
+      const li = world.labels.indexOf(resident.label);
+      if (li >= 0) world.labels.splice(li, 1);
       world.residents.delete(kind);
     }
     for (const [kind, info] of want) {
@@ -579,10 +1003,8 @@ export function buildWorld(scene, city, layout, M, options) {
       let resident = world.residents.get(kind);
       if (!resident) {
         const figure = assets.figure(`figure.${kind}`);
-        // 站在神庙前的（侍女、女祭司）按神庙真正的正面站：神殿里的神庙放大到 0.95，台基一直伸到街上，
-        // 按普通城邦的米数站，两个人整个陷在 0.94 米高的台基里（M3 第四轮，按人站的地方往下照出来的）
-        const front = role.site === 'temple' ? (temple.userData.front ?? 0) * (templeScale - TEMPLE_SCALE.city) : 0;
-        const x = plot.cx + role.spot[0], z = plot.cz + role.spot[1] + front;
+        const x = plot.cx + role.spot[0];
+        const z = plot.cz + role.spot[1];
         figure.root.position.set(x, 0.012, z);
         figure.root.rotation.y = role.facing;
         add(figure.root);
@@ -598,110 +1020,12 @@ export function buildWorld(scene, city, layout, M, options) {
     }
   };
 
-  /**
-   * 橄榄林：每份完成的委托一棵树（C# 从会话推导），按树龄（四档）实例化——几百棵也只有八个绘制调用。
-   * 第 n 棵树的位置只由 n 决定（civic-layout.groveSpot）。返回每棵树的树梢位置，给点击与名牌用。
-   */
-  const groveMeshes = [];
-  world.setGrove = (trees) => {
-    for (const m of groveMeshes) { groveRoot.remove(m); m.geometry.dispose(); }
-    groveMeshes.length = 0;
-    world.groveTrees = [];
-    const origin = layout.groveOrigin;
-    if (!origin) return world.groveTrees;
-    const byStage = new Map(OLIVE_STAGES.map((s) => [s, []]));
-    for (const tree of trees ?? []) {
-      const spot = groveSpot(tree.index, origin);
-      const terrace = layout.plots.get(`grove:${spot.terrace}`);
-      if (!terrace) continue;   // 林子长出了这座城画出来的台地（下次换城时补上）
-      const x = terrace.cx + spot.local.x, z = terrace.cz + spot.local.z;
-      const stage = OLIVE_STAGES[tree.stage] ?? tree.stage ?? 'grown';
-      byStage.get(stage)?.push({ x, z, yaw: (hashSeed(tree.conversationId) % 628) / 100 });
-      const height = { sapling: 1.3, young: 2.3, grown: 3.2, ancient: 3.7 }[stage] ?? 3;
-      world.groveTrees.push({ ...tree, x, z, top: new THREE.Vector3(x, height + 0.4, z), base: new THREE.Vector3(x, 0.6, z) });
-    }
-    for (const [stage, spots] of byStage) {
-      if (spots.length === 0) continue;
-      const variants = [1, 2, 3].map((seed) => oliveGeometries(stage, seed + OLIVE_STAGES.indexOf(stage) * 10));
-      for (const [k, geo] of variants.entries()) {
-        const mine = spots.filter((_, i) => i % variants.length === k);
-        if (mine.length === 0) continue;
-        for (const [part, mat] of [[geo.bark, M.bark], [geo.leaves, M.olive]]) {
-          const inst = shadowed(new THREE.InstancedMesh(part, mat, mine.length));
-          mine.forEach((s, i) => inst.setMatrixAt(i, m4(s.x, 0, s.z, s.yaw)));
-          inst.instanceMatrix.needsUpdate = true;
-          inst.computeBoundingSphere();
-          // 树干挡路、树冠不挡（人身高度带）：足迹按这一份几何算一次，每棵按实例矩阵盖（M3）
-          if (part === geo.bark) inst.userData.instancedFootprint = footprintOfGeometry(part, { minHeight: BLOCKING_HEIGHT });
-          groveRoot.add(inst);
-          groveMeshes.push(inst);
-        }
-      }
-    }
-    world.rebuildOccupancy();
-    return world.groveTrees;
-  };
-
-  /** 委托板上钉几张纸条（有几条建议钉几张）。 */
   world.setBoard = (count) => {
     (agora.userData.notices ?? []).forEach((sheet, i) => { sheet.visible = i < count; });
   };
 
-  /** 设立了每日神谕：神庙前立起三足鼎与月桂（它们从此挡路）。 */
-  world.setOracle = (on) => {
-    const next = !!on;
-    if (oracle.visible === next) return;
-    oracle.visible = next;
-    world.rebuildOccupancy();
-  };
-
-  /** 摆放时空位上的白环：只给空着的位次（filter(venue, slot) 为 true 的那些）。 */
-  world.showSlotMarkers = (on, filter = () => true) => {
-    for (const v of world.venues.values()) for (const s of v.slots) s.marker.visible = !!on && !s.item && filter(v.venue, s.index);
-  };
-
-  /**
-   * 换掉一座建筑（文件增减让类型、体量、状态变了）：拆掉旧的那一座，按同一块地重新盖。
-   * 地块不在这座城的布局里（新文件夹占了更外一圈）时返回 false，调用方整城重建。
-   */
-  world.replaceBuilding = (bld) => {
-    const id = `b:${bld.key}`;
-    const old = world.buildings.get(id);
-    if (old) {
-      removeDoors(old);
-      disposeGroup(old.group);
-      world.labels.splice(world.labels.indexOf(old.label), 1);
-      world.buildings.delete(id);
-    }
-    const vacant = world.vacant.get(bld.key);
-    if (vacant) {
-      disposeGroup(vacant);
-      world.vacant.delete(bld.key);
-    }
-    if (!layout.plots.has(id)) return false;
-    layout.plots.get(id).building = bld;
-    const placed = placeBuilding(bld) != null;
-    world.rebuildOccupancy();
-    return placed;
-  };
-
-  /** 文件夹被删：拆掉建筑，留下一圈地基石（空地记在账本里，永不回收）。 */
-  world.vacate = (v) => {
-    const id = `b:${v.key}`;
-    const old = world.buildings.get(id);
-    if (old) {
-      removeDoors(old);
-      disposeGroup(old.group);
-      world.labels.splice(world.labels.indexOf(old.label), 1);
-      world.buildings.delete(id);
-    }
-    if (!world.vacant.has(v.key)) placeVacant(v);
-    world.rebuildOccupancy();
-  };
-
-  // —— 居民即会话（M-B，2026-10-13）：一场会话一位居民，长相由种子定（art/citizens.mjs）。人物一位建一次要几十毫秒，
-  // 几十位一起建会卡住一帧，所以 setCitizens 只记下名单，人物由 buildNextCitizen 一位一位建（game 每帧建几位）。 ——
-  world.citizens = new Map();   // id → { id, data, look, figure|null, label, plan|null, nudge, tier, ... }
+  // —— 城邦市民（来自 14 类建筑与住宅） ——
+  world.citizens = new Map();
   world.setCitizens = (list) => {
     const want = new Map((list ?? []).map((c) => [c.id, c]));
     for (const [id, c] of world.citizens) {
@@ -710,7 +1034,7 @@ export function buildWorld(scene, city, layout, M, options) {
         root.remove(c.figure.root);
         c.figure.root.traverse((o) => {
           if (o.isMesh && o.geometry && !o.geometry.userData?.shared) o.geometry.dispose();
-          if (o.isSkinnedMesh) o.skeleton?.dispose();   // 骨骼纹理（每个蒙皮网格一张），不释放就留在显存里
+          if (o.isSkinnedMesh) o.skeleton?.dispose();
         });
       }
       const i = world.labels.indexOf(c.label);
@@ -724,20 +1048,17 @@ export function buildWorld(scene, city, layout, M, options) {
         const moved = existing.data.home !== data.home;
         existing.data = data;
         existing.label.text = data.name ?? '';
-        if (moved) existing.plan = null;   // 搬了家（最常碰的文件夹换了）：日程重算
+        if (moved) existing.plan = null;
         continue;
       }
       const look = citizenLook(data.seed, { age: data.age ?? 'adult', trade: data.trade ?? null });
       const label = { text: data.name ?? '', kind: 'citizen', key: `citizen:${id}`, anchor: new THREE.Vector3() };
       world.labels.push(label);
-      world.citizens.set(id, { id, data, look, figure: null, label, plan: null, nudge: { x: 0, z: 0 }, tier: 'C', yawNow: null });
+      world.citizens.set(id, { id, data, look, figure: null, label, plan: null, nudge: { x: 0, z: 0 }, tier: 'C', yawNow: null, aiTarget: null, aiMood: data.mood ?? 'calm' });
     }
   };
-  /**
-   * 门前干活的工位（第三轮需求 4，citizens 规则 7）：一位居民一件，摆在他门前干活的地方的前面、正面朝着他；station 为 null 是收掉。
-   * 不挡路（资产登记为不参与碰撞），所以摆、挪、收都不用重盖占用栅格。
-   */
-  world.stations = new Map();   // 居民 id → { kind, x, z, yaw, object }
+
+  world.stations = new Map();
   world.setStation = (id, station) => {
     const old = world.stations.get(id);
     if (old && (!station || old.kind !== station.kind)) {
@@ -750,11 +1071,10 @@ export function buildWorld(scene, city, layout, M, options) {
     entry.object.name = `station:${id}`;
     entry.object.position.set(station.x, world.groundAt(station.x, station.z), station.z);
     entry.object.rotation.y = station.yaw;
-    entry.object.scale.setScalar(station.scale ?? 1);   // 按干活的人的身高（姿势是拿参照人解的，crafts 规则 4）
+    entry.object.scale.setScalar(station.scale ?? 1);
     world.stations.set(id, entry);
   };
 
-  /** 建下一位还没有人物的居民；建了返回 true。 */
   world.buildNextCitizen = () => {
     for (const c of world.citizens.values()) {
       if (c.figure) continue;
@@ -767,12 +1087,7 @@ export function buildWorld(scene, city, layout, M, options) {
     return false;
   };
 
-  /**
-   * 街灯（art/kit.mjs 的 lampPost；2026-10-13，用户：外面的街道没有被打亮）：每个十字街口立一根，在四个街角里
-   * 按位置挑一个空着的（地块边上往里 0.45 米，不占街面），灯臂伸向街口。门窗的光只够照到门前，地块 12.5 米、门离街边
-   * 还有 3 米，街口和广场四角要靠它们。码头那一排只立在北边的角上（南边是海）。挑角的时候先看占用栅格：
-   * 柱子周围 0.9 米之内有东西挡着（建筑、树、院墙）就换一个角，四个都不行就不立。
-   */
+  // —— 街灯 ——
   function placeLampPosts() {
     world.lampPosts = [];
     const geo = new Kit();
@@ -784,17 +1099,19 @@ export function buildWorld(scene, city, layout, M, options) {
       && insideMap(x, z, 2);
     for (let i = iMin; i < iMax; i++) {
       for (let j = Math.round(b.minZ / BLOCK); (j + 0.5) * BLOCK <= layout.quayZ + 0.01; j++) {
-        const X = (i + 0.5) * BLOCK, Z = (j + 0.5) * BLOCK;
-        const quay = Math.abs(Z - layout.quayZ) < 0.01;
-        const corners = [[1, -1], [-1, -1], [1, 1], [-1, 1]].filter(([, sz]) => !quay || sz < 0);
+        const X = (i + 0.5) * BLOCK;
+        const Z = (j + 0.5) * BLOCK;
+        const quaySide = Math.abs(Z - layout.quayZ) < 0.01;
+        const corners = [[1, -1], [-1, -1], [1, 1], [-1, 1]].filter(([, sz]) => !quaySide || sz < 0);
         const start = hashSeed(`lamp:${i},${j}`) % corners.length;
         for (let k = 0; k < corners.length; k++) {
           const [sx, sz] = corners[(start + k) % corners.length];
-          const x = X + sx * inset, z = Z + sz * inset;
+          const x = X + sx * inset;
+          const z = Z + sz * inset;
           if (!clear(x, z)) continue;
           const post = proto.clone();
           post.position.set(x, 0, z);
-          post.rotation.y = Math.atan2(-sx, -sz);   // 灯臂（+z）伸向街口
+          post.rotation.y = Math.atan2(-sx, -sz);
           post.userData.footprint = footprint;
           post.userData.lights = proto.userData.lights;
           add(post);
@@ -806,12 +1123,10 @@ export function buildWorld(scene, city, layout, M, options) {
     if (world.lampPosts.length) world.rebuildOccupancy();
   }
 
-  /** 整座城拆掉（换城、或者城长出了新的一圈）。共享的材质留着，几何体（包括这座城共用的那几份）全部释放。 */
   world.dispose = () => {
     scene.remove(root);
     const seen = new Set();
     root.traverse((o) => {
-      // 蒙皮人物的骨骼纹理：只释放几何体时，每换一次城留下一张（实测 Chromium 里 renderer.info.memory.textures 每次 +1）
       if (o.isSkinnedMesh) o.skeleton?.dispose();
       if (!o.isMesh || !o.geometry || seen.has(o.geometry) || o.geometry.userData?.shared) return;
       seen.add(o.geometry);
@@ -822,25 +1137,22 @@ export function buildWorld(scene, city, layout, M, options) {
   world.rebuildOccupancy();
   placeLampPosts();
 
-  // 海的岸（art/water.mjs）：码头石岸、栈桥、三处场馆的台地、橄榄林的台地（几块连成一排，并成一个矩形）——
-  // 世界坐标里的矩形 [minX, minZ, maxX, maxZ]。白沫贴着它们，离它们越近水越浅；game 每帧连同时间、船一起交给海的材质
   root.updateMatrixWorld(true);
-  const rectOf = (objects) => {
-    const box = new THREE.Box3();
-    for (const o of objects) box.expandByObject(o);
-    return [box.min.x, box.min.z, box.max.x, box.max.z];
-  };
+  // 水岸白沫精准贴合实际建筑/地形轮廓：石岸、栈桥、灯塔连陆石引桥用矩形，灯塔圆形礁石台用真实圆形 SDF（绝不再出现方形海浪框）
   world.waterShores = [
-    [map.minX, shoreZ - 0.2, map.maxX, shoreZ + 1.4],           // 码头石岸（上面 quay.box 的范围）
-    [-1.6, layout.quayZ, 1.6, layout.quayZ + 14],               // 栈桥（civic.buildHarbor 的石台）
-    ...seaTerraces.map((t) => rectOf([t])),
-    ...(groveTerraces.length ? [rectOf(groveTerraces.map((g) => g.object))] : []),
+    [map.minX, shoreZ - 0.2, map.maxX, shoreZ + 1.4],
+    [-1.6, layout.quayZ, 1.6, layout.quayZ + 14],
+    [layout.lighthousePoint.x - 1.55, shoreZ - 0.2, layout.lighthousePoint.x + 1.55, layout.lighthousePoint.z - 2.1],
+  ];
+  world.waterCircles = [
+    [layout.lighthousePoint.x, layout.lighthousePoint.z, 4.18],
   ];
 
-  // —— 夜里的灯火照到外面（art/lamps.mjs）：每座建筑登记的灯（kit.light，建筑本地坐标）换成世界坐标，烘成一张光照图 ——
   world.lights = () => {
     root.updateMatrixWorld(true);
-    const out = [], p = new THREE.Vector3(), n = new THREE.Vector3();
+    const out = [];
+    const p = new THREE.Vector3();
+    const n = new THREE.Vector3();
     root.traverse((o) => {
       if (!o.userData.lights || !o.visible) return;
       for (const l of o.userData.lights) {
@@ -856,15 +1168,10 @@ export function buildWorld(scene, city, layout, M, options) {
     world.lampField = lampField(world.lights(), map);
     setLampField(world.lampField);
   };
-  for (const name of ['replaceBuilding', 'vacate']) {
-    const inner = world[name];
-    world[name] = (...args) => { const result = inner(...args); world.refreshLamps(); return result; };
-  }
   world.refreshLamps();
   return world;
 }
 
-/** 离 p 最近的能站的点（0.1 米一圈向外找，最远 maxR）；找不到就原地。 */
 export function nearestWalkable(p, walkable, maxR = 1.5) {
   if (walkable(p)) return { x: p.x, z: p.z };
   for (let r = 0.1; r <= maxR + 1e-9; r += 0.1) {
@@ -878,11 +1185,6 @@ export function nearestWalkable(p, walkable, maxR = 1.5) {
   return { x: p.x, z: p.z };
 }
 
-/**
- * 居民出门走一小段的落脚点：从家门口按他的朝向偏一点走 2.4 米；撞上东西就换个方向试，八个方向都不通就待在家里不出门。
- * 一路上每 0.2 米都要能站（家门口本身被占着时，头 0.8 米不算）；给了 groundAt 的话，一路上的地面还要和家门口一样高——
- * 走路的人按家门口的高度摆、不会上下台阶，走到讲台下一级那样 0.22 米高的台面上，脚就陷在石头里。
- */
 export function findOuting(home, walkable, distance = 2.4, groundAt = null) {
   const base = home.yaw + 1.2;
   const homeClear = walkable(home);

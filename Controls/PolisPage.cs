@@ -1,4 +1,3 @@
-using Athena.UI.ViewModels.GameMode;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Serilog;
@@ -7,9 +6,14 @@ using System.Threading.Tasks;
 
 namespace Athena.UI.Controls;
 
+/// <summary>视图交给 ViewModel 的推送通道：ViewModel 不认识 NativeWebView。</summary>
+public interface IPolisPageChannel
+{
+    Task InvokeScriptAsync(string script);
+}
+
 /// <summary>
 /// 承载游戏页面的那一块：真实环境是 <see cref="NativeWebView"/>，无头测试里是一个假页面（不实例化任何平台 WebView）。
-/// 视图只认这个接口；ViewModel 只认更窄的 <see cref="IPolisPageChannel"/>。
 /// </summary>
 internal interface IPolisPage : IPolisPageChannel, IDisposable
 {

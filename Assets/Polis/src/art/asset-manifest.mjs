@@ -8,9 +8,19 @@
 //   2. 条目形状不对 → 忽略，记一笔；
 //   3. 模型加载失败（404、解析错误、没有网格）→ 回退，记一笔（status.assets.fallbacks）。
 
-export const MODEL_ACTIONS = Object.freeze(['walk', 'run', 'idle', 'work', 'deliver', 'talk', 'wave', 'receive']);
-/** 模型里没有某个动作的片段时退到哪一个（M3 加了跑、说话、挥手、接过）。 */
-const ACTION_FALLBACK = Object.freeze({ run: 'walk', talk: 'idle', wave: 'idle', receive: 'idle', work: 'idle', deliver: 'idle', walk: 'idle' });
+export const MODEL_ACTIONS = Object.freeze([
+  'walk', 'run', 'idle', 'work', 'deliver', 'talk', 'wave', 'receive',
+  'rangedAttack', 'meleeAttack', 'hurt', 'fall',
+  'shove', 'brawl', 'mediate', 'gawk', 'warn', 'arrest',
+  'build', 'pray', 'cheer', 'protest', 'shelter',
+]);
+/** 模型里没有某个动作的片段时退到哪一个。 */
+const ACTION_FALLBACK = Object.freeze({
+  run: 'walk', talk: 'idle', wave: 'idle', receive: 'idle', work: 'idle', deliver: 'idle', walk: 'idle',
+  rangedAttack: 'work', meleeAttack: 'work', hurt: 'idle', fall: 'idle',
+  shove: 'work', brawl: 'meleeAttack', mediate: 'talk', gawk: 'idle', warn: 'talk', arrest: 'walk',
+  build: 'work', pray: 'idle', cheer: 'wave', protest: 'talk', shelter: 'idle',
+});
 const ID = /^(building|prop|plant|figure|civic)(\.[a-z][a-zA-Z0-9-]{0,31}){1,3}$/;
 const MODEL = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/;
 

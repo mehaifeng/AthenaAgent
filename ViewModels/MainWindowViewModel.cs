@@ -25,7 +25,7 @@ using System.Threading.Tasks;
 
 namespace Athena.UI.ViewModels;
 
-public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSessionHost, IConversationNavigationTarget, IPolisShell
+public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSessionHost, IConversationNavigationTarget
 {
     private readonly ILogger _logger = Log.ForContext<MainWindowViewModel>();
     private readonly IChatService? _chatService;
@@ -63,10 +63,14 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsPeripatosMode))]
     [NotifyPropertyChangedFor(nameof(IsErgasterionMode))]
+    [NotifyPropertyChangedFor(nameof(IsPolisMode))]
+    [NotifyPropertyChangedFor(nameof(IsGameModeActive))]
+    [NotifyPropertyChangedFor(nameof(ShowTopRightChatControls))]
     private AppMode _activeAppMode = AppMode.Ergasterion;
 
     public bool IsPeripatosMode => ActiveAppMode == AppMode.Peripatos;
     public bool IsErgasterionMode => ActiveAppMode == AppMode.Ergasterion;
+    public bool IsPolisMode => ActiveAppMode == AppMode.Polis;
 
     /// <summary>启动模式选择门廊是否可见（默认关闭，仅在桌面启动门禁命中时开启，避免干扰无头测试）。</summary>
     [ObservableProperty]
@@ -75,7 +79,12 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     [NotifyPropertyChangedFor(nameof(IsNativeOfficePreviewSuppressed))]
     private bool _isModePortalVisible;
 
-    public bool ShowTopRightChatControls => IsConversationPageActive && !IsModePortalVisible;
+    partial void OnIsModePortalVisibleChanged(bool value)
+    {
+        SyncPolisHostSuppression();
+    }
+
+    public bool ShowTopRightChatControls => IsConversationPageActive && !IsModePortalVisible && !IsPolisMode;
 
     private ConversationSessionItemViewModel? _lastSelectedPeripatosConversation;
     private ConversationSessionItemViewModel? _lastSelectedErgasterionConversation;
@@ -184,17 +193,19 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         RaiseShellLayoutPropertiesChanged();
     }
 
-    /// <summary>
-    /// 游戏模式（中间区域的另一种呈现）。设计器与单独挂载的测试外壳里为空：标题栏不出现切换按钮。
-    /// </summary>
+    /// <summary>独立城邦游戏模式 ViewModel。</summary>
     public GameModeViewModel? GameMode { get; }
 
-    /// <summary>中间区域此刻是不是游戏：中间面板据此摘掉气泡树、收起宠物。</summary>
-    public bool IsGameModeActive => GameMode?.IsGameMode == true;
+    public bool IsGameModeActive => IsPolisMode;
 
-    private void OnGameModePropertyChanged(object? sender, PropertyChangedEventArgs e)
+    private void OnPolisModelReadinessChanged(object? sender, bool ready)
     {
-        if (e.PropertyName == nameof(GameModeViewModel.IsGameMode)) OnPropertyChanged(nameof(IsGameModeActive));
+        ModePortal.IsPolisModelReady = ready;
+    }
+
+    private void SyncPolisHostSuppression()
+    {
+        GameMode?.SetHostOverlaySuppressed(IsModePortalVisible || !IsConversationPageActive);
     }
 
     public AppConfig? Config => _configurationSession?.Current;
@@ -435,7 +446,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             _lastSelectedErgasterionConversation = newValue;
         // 连切时会攒下多个待退场会话（A→B→C 要各自结算 A 和 B），所以是队列而不是单个字段。
         if (oldValue != null && !ReferenceEquals(oldValue, newValue)) _pendingRetirement.Add(oldValue);
-        GameMode?.OnSelectionChanged(newValue);
         if (oldValue == null && IsConversationTreeLoading && !IsGameModeActive &&
             (newValue.LoadedChat == null || ReferenceEquals(newValue.LoadedChat, DisplayedConversation)))
         {
@@ -605,8 +615,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             }
             ActivateConversationScope(target);
             RightPane.AttachConversation(target.Chat);
-            // 游戏模式的第二拍：换城（同城不换）、雅典娜转向这份委托。气泡树在游戏模式里根本不建，所以这一拍不冻。
-            GameMode?.OnSurfaceSwapDue(target);
         }
         // ContextIdle(3) 比 ScrollToBottom 用的 Loaded/Background 还低，
         // 保证落幕排在「布局 → 滚到底」之后，幕布不会比内容先掀开。
@@ -774,12 +782,10 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         GameMode = gameMode;
         if (GameMode != null)
         {
-            GameMode.PropertyChanged += OnGameModePropertyChanged;
-            GameMode.AttachShell(this);
-        }
-        else
-        {
-            _logger.Debug("MainWindowViewModel composed without game mode (designer or test shell); the mode toggle stays hidden");
+            GameMode.ModelReadinessChanged += OnPolisModelReadinessChanged;
+            GameMode.AttachHostCallbacks(
+                openModePortal: () => OpenModePortalFromShell(new Avalonia.Point(0.08, 0.04)),
+                openAppProviders: () => OpenProviderModelsCommand.Execute(null));
         }
         _notifications = notifications;
         _foregroundProbe = foregroundProbe;
@@ -806,6 +812,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         _clarificationQueue = clarificationQueue;
         ApprovalModePicker = approvalModePicker;
         ModePortal = new ModePortalViewModel();
+        ModePortal.IsPolisModelReady = GameMode?.IsModelReady == true;
         ModePortal.ModeEntering += OnModePortalEntering;
         ModePortal.ModeEntered += OnModePortalEntered;
         ModePortal.DismissRequested += OnModePortalDismissed;
@@ -813,7 +820,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
                           ?? configService?.Load().ActiveAppMode
                           ?? AppMode.Ergasterion;
         _activeAppMode = initialMode;
-        GameMode?.SetModeAllowed(_activeAppMode == AppMode.Ergasterion);
+        GameMode?.SetActive(_activeAppMode == AppMode.Polis);
         _logService = logService;
         _skillsConnectorsFactory = skillsConnectorsFactory;
         _appSettingsFactory = appSettingsFactory;
@@ -912,6 +919,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     {
         OnPropertyChanged(nameof(IsBrowserPreviewActive));
         OnPropertyChanged(nameof(IsNativeOfficePreviewSuppressed));
+        SyncPolisHostSuppression();
         OnPropertyChanged(nameof(IsPetSuppressedByExpandedRight));
     }
 
@@ -941,6 +949,11 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     public void OpenModePortalFromShell(Avalonia.Point? entranceOriginNormalized = null)
     {
         if (IsModePortalVisible) return;
+        if (GameMode != null)
+        {
+            GameMode.RefreshProvidersAndSettings();
+            ModePortal.IsPolisModelReady = GameMode.IsModelReady;
+        }
         SyncModePortalTheme();
         ModePortal.ResetForPresentation(
             canDismiss: true,
@@ -1012,6 +1025,10 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     [RelayCommand]
     private Task SwitchToErgasterionAsync() => SwitchAppModeCoreAsync(AppMode.Ergasterion, persistConfig: true);
 
+    /// <summary>在主界面内直接切换到城邦游戏模式（Polis），不播放门廊过渡动画。</summary>
+    [RelayCommand]
+    private Task SwitchToPolisAsync() => SwitchAppModeCoreAsync(AppMode.Polis, persistConfig: true);
+
     public Task SwitchAppModeAsync(AppMode targetMode) => SwitchAppModeCoreAsync(targetMode, persistConfig: true);
 
     private async Task SwitchAppModeCoreAsync(AppMode targetMode, bool persistConfig)
@@ -1025,7 +1042,17 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         if (modeChanged)
         {
             ActiveAppMode = targetMode;
-            GameMode?.SetModeAllowed(targetMode == AppMode.Ergasterion);
+            GameMode?.SetActive(targetMode == AppMode.Polis);
+            SyncPolisHostSuppression();
+            if (targetMode != AppMode.Ergasterion)
+            {
+                _workspaceService?.SetActiveWorkspace(null);
+                if (Workbench != null && _workbenchHasActiveWorkspace)
+                {
+                    _workbenchHasActiveWorkspace = false;
+                    _ = Workbench.SetWorkspaceAsync(null);
+                }
+            }
         }
 
         if (persistConfig)
@@ -1033,14 +1060,17 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             await PersistAppModeSelectionAsync(targetMode);
         }
 
-        if (modeChanged)
+        if (modeChanged && targetMode.IsConversationMode())
         {
             RaiseShellLayoutPropertiesChanged();
             RefreshPinnedConversations();
             OnConversationSearchTextChanged(ConversationSearchText);
         }
 
-        EnsureSelectedConversationMatchesMode(targetMode);
+        if (targetMode.IsConversationMode())
+        {
+            EnsureSelectedConversationMatchesMode(targetMode);
+        }
     }
 
     private async Task PersistAppModeSelectionAsync(AppMode mode)
@@ -1265,7 +1295,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         if (session.SessionMode != ActiveAppMode)
         {
             ActiveAppMode = session.SessionMode;
-            GameMode?.SetModeAllowed(ActiveAppMode == AppMode.Ergasterion);
+            GameMode?.SetActive(false);
             RaiseShellLayoutPropertiesChanged();
             RefreshPinnedConversations();
             _ = PersistAppModeSelectionAsync(ActiveAppMode);
@@ -1844,6 +1874,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         OnPropertyChanged(nameof(ShowTopRightChatControls));
         OnPropertyChanged(nameof(IsBrowserPreviewActive));
         OnPropertyChanged(nameof(IsNativeOfficePreviewSuppressed));
+        SyncPolisHostSuppression();
 
         if (previousPage is IDisposable disposable
             && !ReferenceEquals(previousPage, TasksViewModel)
@@ -1936,6 +1967,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         OnPropertyChanged(nameof(RightPanelExpandTip));
         OnPropertyChanged(nameof(IsBrowserPreviewActive));
         OnPropertyChanged(nameof(IsNativeOfficePreviewSuppressed));
+        SyncPolisHostSuppression();
         OnPropertyChanged(nameof(IsPetSuppressedByExpandedRight));
     }
 
@@ -2242,80 +2274,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         return true;
     }
 
-    /// <summary>重新定位成功之后发布；游戏模式据此丢掉雾、按新目录重新测绘这座城。</summary>
+    /// <summary>工作区目录重新定位成功后发布。</summary>
     public event EventHandler<WorkspaceProfile>? WorkspaceRelocated;
-
-    // —— 游戏模式能请外壳做的事（IPolisShell）。都走对话模式已有的那一条路径：会话树是唯一的选择来源。 ——
-
-    ConversationSessionItemViewModel? IPolisShell.SelectedSession => SelectedConversation;
-
-    IEnumerable<ConversationSessionItemViewModel> IPolisShell.AllSessions => ConversationGroups.SelectMany(group => group.Conversations);
-
-    IReadOnlyList<WorkspaceProfile> IPolisShell.Workspaces
-        => ConversationGroups.Select(group => group.Workspace).OfType<WorkspaceProfile>().ToList();
-
-    bool IPolisShell.SelectConversation(string conversationId) => TryNavigateToConversationCore(null, conversationId);
-
-    Task<ConversationSessionItemViewModel?> IPolisShell.CreateCommissionAsync(WorkspaceProfile? workspace)
-    {
-        var group = workspace == null
-            ? GlobalConversationGroup
-            : ConversationGroups.FirstOrDefault(candidate => candidate.Workspace?.Id == workspace.Id);
-        if (group == null) return Task.FromResult<ConversationSessionItemViewModel?>(null);
-        var created = CreateConversationCore(group);
-        SelectedConversation = created;
-        return Task.FromResult<ConversationSessionItemViewModel?>(created);
-    }
-
-    Task IPolisShell.OpenFileAsync(string fullPath) => Workbench?.OpenFileByPathAsync(fullPath) ?? Task.CompletedTask;
-
-    async Task IPolisShell.AttachFileAsync(string fullPath)
-    {
-        var storage = MainOwner?.StorageProvider;
-        if (storage == null) return;
-        var file = await storage.TryGetFileFromPathAsync(new Uri(fullPath));
-        if (file != null) await MainConversationViewModel.AddStorageFilesAsync(new[] { file });
-    }
-
-    void IPolisShell.PrefillInput(string conversationId, string text)
-    {
-        var session = ConversationGroups.SelectMany(group => group.Conversations).FirstOrDefault(s => s.ConversationId == conversationId);
-        if (session == null)
-        {
-            Log.Warning("Polis asked to prefill conversation {ConversationId}, which is not in the tree", conversationId);
-            return;
-        }
-        session.Chat.PrefillInput(text);
-    }
-
-    bool IPolisShell.SubmitInput(string conversationId, string text)
-    {
-        // 只认会话树上选中的那一个：游戏只替"此刻显示的这份委托"说话（会话树是唯一的选择来源）
-        var session = SelectedConversation;
-        if (session == null || session.ConversationId != conversationId)
-        {
-            Log.Warning("Polis asked to send to conversation {ConversationId}, which is not the selected one", conversationId);
-            return false;
-        }
-        var chat = session.Chat;
-        chat.InputText = text;
-        if (!chat.SendMessageCommand.CanExecute(null)) return false;
-        chat.SendMessageCommand.Execute(null);
-        return true;
-    }
-
-    void IPolisShell.StopCurrentTurn()
-    {
-        if (MainConversationViewModel.StopResponseCommand.CanExecute(null)) MainConversationViewModel.StopResponseCommand.Execute(null);
-    }
-
-    async Task<bool> IPolisShell.PickAndRelocateWorkspaceAsync(WorkspaceProfile workspace)
-    {
-        if (_userInteractionService == null) return false;
-        var path = await _userInteractionService.PickFolderAsync(
-            L("MainWindow.Workspace.RelocatePick", "Choose the folder this workspace now lives in"));
-        return !string.IsNullOrWhiteSpace(path) && await RelocateWorkspaceAsync(workspace, path);
-    }
 
     private void RefreshPinnedConversations()
     {
@@ -2479,7 +2439,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         if (_clarificationQueue != null)
             _clarificationQueue.Pending.CollectionChanged -= OnClarificationQueueChanged;
         if (GameMode != null)
-            GameMode.PropertyChanged -= OnGameModePropertyChanged;
+            GameMode.ModelReadinessChanged -= OnPolisModelReadinessChanged;
         if (_conversationArchiveService != null)
         {
             _conversationArchiveService.ArchiveStaged -= OnArchiveStaged;
