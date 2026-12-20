@@ -209,6 +209,17 @@ export function makeMaterials() {
     crust: new THREE.MeshStandardMaterial({ color: 0xb98a52, roughness: 0.78 }),
     fish: new THREE.MeshStandardMaterial({ color: 0x9aa5ab, roughness: 0.4, metalness: 0.3 }),
     grape: new THREE.MeshStandardMaterial({ color: 0x5b4163, roughness: 0.55 }),
+
+    // Phase 3 V2 精制材质扩展（雕琢石砌、木纹、焦黑焦木、烟熏残石、湿苔古石、铜绿青铜、余烬火光、浴场碧水）
+    ashlar: new THREE.MeshStandardMaterial({ map: paveMap, bumpMap: paveBump, bumpScale: 0.85, color: 0xddd4c2, roughness: 0.84 }),
+    charredWood: new THREE.MeshStandardMaterial({ color: 0x241e1b, roughness: 0.96, metalness: 0.04 }),
+    sootStone: new THREE.MeshStandardMaterial({ map: paveMap, bumpMap: paveBump, bumpScale: 0.7, color: 0x453e38, roughness: 0.95 }),
+    mossStone: new THREE.MeshStandardMaterial({ map: paveMap, bumpMap: paveBump, bumpScale: 0.65, color: 0x7d846c, roughness: 0.94 }),
+    bronzePatina: new THREE.MeshStandardMaterial({ color: 0x5e8b7a, roughness: 0.52, metalness: 0.42 }),
+    emberGlow: new THREE.MeshStandardMaterial({ color: 0x6b2612, emissive: new THREE.Color(0xff5a18), emissiveIntensity: 1.45, roughness: 0.65 }),
+    poolWater: new THREE.MeshStandardMaterial({ color: 0x3ba6b4, roughness: 0.14, metalness: 0.1, transparent: true, opacity: 0.86 }),
+    sailCloth: new THREE.MeshStandardMaterial({ map: clothMap, color: 0xf0e8d4, roughness: 0.88, side: THREE.DoubleSide }),
+    pirateSail: new THREE.MeshStandardMaterial({ map: clothMap, color: 0x2a2422, roughness: 0.92, side: THREE.DoubleSide }),
   };
   // 夜里街上的灯照到的一切（lamps.mjs 的 patchLampLit）：除了灯火本身和水（水有自己的着色器），每一份受光材质都读光照图
   for (const value of Object.values(M)) {

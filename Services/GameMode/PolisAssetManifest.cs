@@ -54,7 +54,7 @@ public static class PolisAssetManifest
     /// <summary><c>rig</c> 能写的值：<c>procedural</c> = 蒙在程序化骨架上（页面 <c>art/asset-manifest.mjs</c> 的 RIGS）。</summary>
     public static IReadOnlyList<string> Rigs { get; } = new[] { "procedural" };
 
-    private static readonly Regex AssetId = new(@"^(building|prop|plant|figure|civic)(\.[a-z][a-zA-Z0-9-]{0,31}){1,3}$", RegexOptions.CultureInvariant);
+    private static readonly Regex AssetId = new(@"^(building|prop|plant|figure|civic|fortification|ship|siege)(\.[a-z][a-zA-Z0-9_-]{0,31}){1,3}$", RegexOptions.CultureInvariant);
 
     /// <summary>模型文件的扩展名。glTF 的外部缓冲与贴图另见 <see cref="IsServableFileName"/>。</summary>
     private static readonly HashSet<string> ModelExtensions = new(StringComparer.OrdinalIgnoreCase) { ".glb", ".gltf" };
