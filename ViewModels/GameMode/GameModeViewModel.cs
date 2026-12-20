@@ -95,6 +95,9 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
     private int _plannerRunning;
     private int _directorRunning;
     private int _chronicleRunning;
+    private int _commanderRunning;
+    private int _battleReportRunning;
+    private int _lastCommanderRaidDay = -99;
     private int _lastStreetConflictDay = -99;
     private DateTimeOffset _lastStreetConflictUtc = DateTimeOffset.MinValue;
     private double _timeScale = 1.0;
@@ -901,10 +904,28 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
         UpdateTelemetryBadge();
         if (_timeScale <= 0) return;
 
+        var prevSiege = _activeSave.ActiveSiege;
         var step = PolisWorldSimulation.AdvanceTime(_activeSave, realSeconds: 1.0, timeScale: _timeScale);
         _activeSave = step.Doc;
         _dirty = true;
         ActiveCityBanner = BuildBannerText(_activeSave);
+
+        if (prevSiege is { Resolved: false } && _activeSave.ActiveSiege is { Resolved: true } endedBattle)
+            _ = RunBattleReportAsync(_activeSave, endedBattle);
+
+        if (step.DayRolled)
+        {
+            var cfg = _settingsStore.Load();
+            var raidInterval = cfg.Difficulty == "siege" ? 3 : cfg.Difficulty == "gentle" ? 7 : 5;
+            if (_activeSave.Day >= 4
+                && _activeSave.Day - _lastCommanderRaidDay >= raidInterval
+                && (_activeSave.ActiveSiege == null || _activeSave.ActiveSiege.Resolved)
+                && !_activeSave.Fleet.Any(s => string.Equals(s.Side, "pirate", StringComparison.OrdinalIgnoreCase)))
+            {
+                _lastCommanderRaidDay = _activeSave.Day;
+                _ = RunAiEnemyCommanderAsync();
+            }
+        }
 
         if (step.CompletedPlots.Count > 0 || step.DayRolled)
         {
@@ -956,14 +977,51 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
             var doc = _activeSave;
             if (doc == null) return;
             var ct = _sessionCts?.Token ?? CancellationToken.None;
+            var cfg = _settingsStore.Load();
+            var maxLivingBatch = cfg.AiAutonomyLevel == "high" ? 12 : cfg.AiAutonomyLevel == "low" ? 4 : 8;
+            var lang = _localization.CurrentLanguage;
+
+            // V2 活体市民心智并发规划（直接驱动 3D 行为并写入 PolisLivingCitizen.Memories）
+            var livingSample = doc.Map.LivingCitizens.OrderBy(_ => Random.Shared.Next()).Take(maxLivingBatch).ToList();
+            if (livingSample.Count > 0)
+            {
+                var livingIds = livingSample.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+                var mindPrompt = PolisStoryAndChronicleService.BuildLivingCitizenMindPrompt(doc, livingSample, lang);
+                var mindReply = await _aiEngine.CompleteAsync(PolisAiTier.Fast, mindPrompt, null, ct).ConfigureAwait(false);
+                var mindActions = mindReply.Status == PolisTalkStatus.Ok
+                    ? PolisStoryAndChronicleService.ParseLivingCitizenMind(mindReply.Text, livingIds)
+                    : Array.Empty<PolisLivingMindAction>();
+
+                if (mindActions.Count > 0)
+                {
+                    var actionById = mindActions.ToDictionary(a => a.CitizenId, StringComparer.Ordinal);
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (_activeSave == null || _activeSave.SlotId != doc.SlotId) return;
+                        var updatedLiving = _activeSave.Map.LivingCitizens.Select(c =>
+                        {
+                            if (!actionById.TryGetValue(c.Id, out var act)) return c;
+                            var mems = (c.Memories ?? Array.Empty<string>()).Append($"第{_activeSave.Day}日：{act.Thought}").TakeLast(5).ToList();
+                            return c with { Mood = act.Mood, Memories = mems };
+                        }).ToList();
+                        _activeSave = _activeSave with { Map = _activeSave.Map with { LivingCitizens = updatedLiving } };
+                        _dirty = true;
+                        Enqueue(new
+                        {
+                            type = "npc-plans",
+                            plans = mindActions.Select(a => new { id = a.CitizenId, goal = a.Goal, site = "agora", mood = a.Mood, line = a.Thought }).ToList()
+                        });
+                    });
+                }
+            }
+
             var street = _citizens.Where(c => c.OnStreet && !doc.DetainedUntilDay.ContainsKey(c.Id)).ToList();
             if (street.Count == 0) return;
 
             var world = BuildWorldFacts(doc);
-            var lang = _localization.CurrentLanguage;
             var now = DateTimeOffset.UtcNow;
             var rng = Random.Shared;
-            var picked = street.OrderBy(_ => rng.Next()).Take(12).ToList();
+            var picked = street.OrderBy(_ => rng.Next()).Take(maxLivingBatch).ToList();
             var validIds = picked.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
             var personMap = street.ToDictionary(c => c.Id, c => ToRelationPerson(c, doc), StringComparer.Ordinal);
 
@@ -1104,12 +1162,13 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
             var doc = _activeSave;
             if (doc == null || doc.Events.Count(e => !e.Resolved) >= 2) return;
             var ct = _sessionCts?.Token ?? CancellationToken.None;
-            var sample = _citizens.Where(c => c.OnStreet).Take(8)
-                .Select(c => (c.Id, _citizenNamesById.GetValueOrDefault(c.Id, c.Id), PolisTrades.ByKey(c.Trade).Zh)).ToList();
-            var prompt = PolisAiDirector.BuildDirectorEventPrompt(BuildWorldFacts(doc), sample, _localization.CurrentLanguage);
+            var prompt = PolisStoryAndChronicleService.BuildV2CrisisPrompt(doc, _localization.CurrentLanguage);
             var reply = await _aiEngine.CompleteAsync(PolisAiTier.Fast, prompt, null, ct).ConfigureAwait(false);
             if (reply.Status != PolisTalkStatus.Ok) return;
-            var ev = PolisAiDirector.ParseDirectorEvent(reply.Text, doc.Day, _citizensById.Keys.ToHashSet(StringComparer.Ordinal));
+            var validIds = doc.Map.LivingCitizens.Select(c => c.Id)
+                .Concat(_citizensById.Keys)
+                .ToHashSet(StringComparer.Ordinal);
+            var ev = PolisStoryAndChronicleService.ParseV2Crisis(reply.Text, doc.Day, validIds);
             if (ev == null) return;
 
             Dispatcher.UIThread.Post(() =>
@@ -1118,11 +1177,70 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
                 _activeSave = _activeSave with { Events = _activeSave.Events.Append(ev).TakeLast(12).ToList() };
                 _dirty = true;
                 PushWorldToPage();
-                Enqueue(new { type = "toast", text = $"城邦新事件：【{ev.Title}】——可前往广场布告栏或寻找现场线索处置！" });
+                Enqueue(new { type = "toast", text = $"城邦风波：【{ev.Title}】——点击顶部「政务法典」查看与决策！" });
             });
         }
         catch (OperationCanceledException) { }
         finally { Interlocked.Exchange(ref _directorRunning, 0); }
+    }
+
+    private async Task RunAiEnemyCommanderAsync()
+    {
+        if (Interlocked.CompareExchange(ref _commanderRunning, 1, 0) != 0) return;
+        try
+        {
+            var doc = _activeSave;
+            if (doc == null) return;
+            var ct = _sessionCts?.Token ?? CancellationToken.None;
+            var cfg = _settingsStore.Load();
+            var prompt = PolisEnemyCommanderService.BuildTacticalPlanPrompt(doc, cfg.Difficulty, _localization.CurrentLanguage);
+            var reply = await _aiEngine.CompleteAsync(PolisAiTier.Fast, prompt, null, ct).ConfigureAwait(false);
+            var plan = PolisEnemyCommanderService.ParseTacticalPlan(
+                reply.Status == PolisTalkStatus.Ok ? reply.Text : null,
+                doc.Map, cfg.Difficulty, doc.Day);
+
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_activeSave == null || _activeSave.SlotId != doc.SlotId) return;
+                var (next, summary) = PolisEnemyCommanderService.ExecuteTacticalPlan(_activeSave, plan);
+                _activeSave = next;
+                _dirty = true;
+                PushWorldToPage();
+                Enqueue(new { type = "toast", warn = true, text = $"敌军动向：{summary}" });
+            });
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { _logger.Debug(ex, "AI enemy commander cycle failed"); }
+        finally { Interlocked.Exchange(ref _commanderRunning, 0); }
+    }
+
+    private async Task RunBattleReportAsync(PolisSaveDocument doc, PolisSiegeBattle battle)
+    {
+        if (Interlocked.CompareExchange(ref _battleReportRunning, 1, 0) != 0) return;
+        try
+        {
+            var ct = _sessionCts?.Token ?? CancellationToken.None;
+            var prompt = PolisStoryAndChronicleService.BuildBattleReportPrompt(doc, battle, _localization.CurrentLanguage);
+            var reply = await _aiEngine.CompleteAsync(PolisAiTier.Narrative, prompt, null, ct).ConfigureAwait(false);
+            var won = string.Equals(battle.Phase, "victory", StringComparison.OrdinalIgnoreCase);
+            var dispatch = reply.Status == PolisTalkStatus.Ok && !string.IsNullOrWhiteSpace(reply.Text)
+                ? reply.Text.Trim()
+                : won
+                    ? $"「{battle.Title}」告捷，城墙守军与全城居民合力击退了来犯之敌。"
+                    : $"「{battle.Title}」战罢，城防受创，急需修补城墙与安抚民心。";
+
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_activeSave == null || _activeSave.SlotId != doc.SlotId) return;
+                var entry = new PolisChronicleEntry(_activeSave.Day, _activeSave.Season, won ? $"守城大捷：{battle.Title}" : $"城防血战：{battle.Title}", dispatch);
+                _activeSave = _activeSave with { Story = _activeSave.Story with { Chronicle = _activeSave.Story.Entries.Append(entry).TakeLast(24).ToList() } };
+                _dirty = true;
+                PushWorldToPage();
+                Enqueue(new { type = "toast", text = $"史官战报：{dispatch}" });
+            });
+        }
+        catch (OperationCanceledException) { }
+        finally { Interlocked.Exchange(ref _battleReportRunning, 0); }
     }
 
     private async Task SpawnRumorFromFactAsync(string factTopic)
@@ -1157,8 +1275,7 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
         var ct = _sessionCts?.Token ?? CancellationToken.None;
         var lang = _localization.CurrentLanguage;
         var hist = _talkHistory.GetValueOrDefault(PolisRelations.AthenaId, Array.Empty<PolisTalkTurn>());
-        var hint = BuildOnboardingOrActHint(doc);
-        var prompt = PolisTalk.BuildAthenaChat(BuildWorldFacts(doc), L("Polis.Ui.AthenaName", "雅典娜"), hist, text, hint, lang);
+        var prompt = PolisAdvisorService.BuildStrategicAdvicePrompt(doc, L("Polis.Ui.AthenaName", "雅典娜"), hist, text, lang);
 
         Enqueue(new { type = "talk", who = PolisRelations.AthenaId, text = "", done = false });
         var reply = await _aiEngine.CompleteAsync(PolisAiTier.Narrative, prompt, visible =>
@@ -1431,7 +1548,7 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
         {
             var doc = _activeSave;
             var ct = _sessionCts?.Token ?? CancellationToken.None;
-            var prompt = PolisAiDirector.BuildChroniclePrompt(doc, _localization.CurrentLanguage);
+            var prompt = PolisStoryAndChronicleService.BuildV2ChroniclePrompt(doc, _localization.CurrentLanguage);
             var reply = await _aiEngine.CompleteAsync(PolisAiTier.Narrative, prompt, null, ct).ConfigureAwait(false);
             var text = reply.Status == PolisTalkStatus.Ok
                 ? reply.Text!

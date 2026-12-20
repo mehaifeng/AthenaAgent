@@ -5,8 +5,8 @@
 
 ## 1. 当前状态快照
 - **当前分支**：`feat/standalone-polis-game`（严禁触碰仓库既有无关未提交文件：`Tools/AgentBench/*`、`terminal-bench-sample/`）
-- **当前阶段**：`P8`（进行中 — 六大 LLM 智能中枢深度接入 & 四层终验/实拍打磨）
-- **下一里程碑**：全量 9 阶段完结交付
+- **当前阶段**：`P0–P8 全部完成 ✅`（Athena's Polis V2 重构 9 阶段全量交付并通过四重门禁与 6 幕真实 WebGL2 实拍终验）
+- **下一里程碑**：可随时按需迭代或合并发布
 
 ## 2. 九阶段里程碑总表
 
@@ -19,8 +19,8 @@
 | **P4** | 严格守恒资源账本、物理仓库、人口雇佣与实体施工 | ✅ 完成 | `d011266` | Build 0/0, C# 10/10 (30d error=0), Headless PASS, Node 161/161 | `phases/P4_economy_labor_logistics.md` |
 | **P5** | 无辩论政治点数法典、派系民意、治安内乱与近距名牌 | ✅ 完成 | `f39ad41` | Build 0/0, C# 11/11, Headless PASS, Node 161/161 | `phases/P5_politics_order_labels.md` |
 | **P6** | 全自动陆地城防攻城战、三列桨海战与两栖登陆 | ✅ 完成 | `b3cce99` | Build 0/0, C# 12/12, Headless PASS, Node 163/163, WebGL 2 shots PASS | `phases/P6_siege_naval_combat.md` |
-| **P7** | 战略地图（经济/资源/政治视角）、小地图与现代 UI/设置 | ✅ 完成 | *(本阶段提交)* | Build 0/0, C# 12/12, Headless PASS, Node 166/166, WebGL 4 shots PASS | `phases/P7_map_lenses_ui_settings.md` |
-| **P8** | 六大 LLM 智能中枢深度接入 & 四层验收/实拍打磨 | 🔄 进行中 | — | — | `phases/P8_llm_hub_final_acceptance.md` |
+| **P7** | 战略地图（经济/资源/政治视角）、小地图与现代 UI/设置 | ✅ 完成 | `17eae1f` | Build 0/0, C# 12/12, Headless PASS, Node 166/166, WebGL 4 shots PASS | `phases/P7_map_lenses_ui_settings.md` |
+| **P8** | 六大 LLM 智能中枢深度接入 & 四层验收/实拍打磨 | ✅ 完成 | *(本阶段提交)* | Build 0/0, C# 13/13, Headless PASS, Node 166/166, WebGL 6 final shots PASS | `phases/P8_llm_hub_final_acceptance.md` |
 
 ## 3. 全局硬不变量（任何阶段都不可破坏！）
 1. **完整替代、零兼容残留**：已彻底移除辩论（Debate）、广场讲台（Bema/Dais）、30 秒开场播片（Intro）与旧工作区耦合词条；严禁回流或留死代码。
@@ -37,4 +37,4 @@
 - **C# 仿真/守恒/AI 单测**：`ATHENA_ARCHIVE_ONLY=polis dotnet run --project Athena.Archive.Tests`
 - **Avalonia 宿主无头测试**：`ATHENA_HEADLESS_ONLY=game-mode dotnet run --project Athena.UI.HeadlessTests`
 - **前端 Node 几何/寻路/协议单测**：`node --test Tools/GameMode/web/test/*.test.mjs`
-- **Playwright WebGL 实拍巡检**：`node Tools/GameMode/web/test/v2-smoke.mjs` / `v2-visual-audit.mjs`（P8 补齐，期间按阶段截图归档于 `Tools/GameMode/.local/v2-shots/P<N>/`）
+- **Playwright WebGL 实拍巡检**：`node Tools/GameMode/web/test/v2-visual-audit.mjs`（终验 6 幕截图归档于 `Tools/GameMode/.local/v2-shots/P8_final/`，各阶段截图归档于 `P1/`–`P7/`）

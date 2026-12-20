@@ -774,4 +774,67 @@ internal static class StandalonePolisTests
         AssertTrue(parsedManifest.Rejections.Count >= 1, "路径逃逸覆盖被拒绝");
         return Task.CompletedTask;
     }
+
+    public static Task TestPolisV2AiHubsAsync()
+    {
+        var doc = PolisSaveDocument.CreateNew("ai-hub-slot", "雅典新邦", 88, DateTimeOffset.UtcNow);
+
+        // 1. AI 敌军战术指挥官（侦察真实城墙缺口 + 过滤幻觉墙段 ID + 真实落地启动海陆战事）
+        var cmdPrompt = PolisEnemyCommanderService.BuildTacticalPlanPrompt(doc, "standard", "zh-CN");
+        AssertTrue(cmdPrompt.System.Contains("attackMode", StringComparison.Ordinal) && cmdPrompt.Messages[0].Text.Contains("城墙缺口数=3", StringComparison.Ordinal),
+            "敌军指挥官提示词包含真实城墙缺口侦察数据");
+        var hallucinatedJson = """{"attackMode":"combined","title":"破口海陆夹击","targetWallId":"nonexistent_wall","raiders":99,"archers":2,"rams":5,"arsonists":1,"galleys":9,"transports":1,"tacticalBrief":"趁洪灾缺口未修海陆并进！"}""";
+        var plan = PolisEnemyCommanderService.ParseTacticalPlan(hallucinatedJson, doc.Map, "standard", doc.Day);
+        AssertEqual("combined", plan.AttackMode, "解析海陆夹击模式");
+        AssertTrue(doc.Map.Walls.Any(w => w.Id == plan.TargetWallId), "幻觉墙段 ID 被强制纠偏为真实存在的墙段");
+        AssertTrue(plan.Raiders <= 10 && plan.Rams <= 2 && plan.Galleys <= 3, "敌军兵力被安全钳位在平衡上限内");
+
+        var (afterRaid, raidSummary) = PolisEnemyCommanderService.ExecuteTacticalPlan(doc, plan);
+        AssertTrue(afterRaid.ActiveSiege is { Resolved: false }, "AI 指挥官方案真实触发陆地攻城战");
+        AssertTrue(afterRaid.Fleet.Any(s => s.Side == "pirate"), "AI 指挥官方案真实派出爱琴海海盗船队");
+        AssertTrue(!string.IsNullOrWhiteSpace(raidSummary), "敌情播报非空");
+
+        // 2. 雅典娜战略顾问 + 政策民意预演（真实仓储/人口/缺口入模 + 零工作区/辩论污染）
+        var econ = LogisticsAndLaborEngine.Summarize(doc.Map);
+        var briefing = PolisAdvisorService.BuildLiveV2Briefing(doc);
+        AssertTrue(briefing.Contains($"{econ.StorageUsed}/{econ.StorageCapacity}", StringComparison.Ordinal), "简报包含真实物理仓容");
+        AssertTrue(briefing.Contains("6/6", StringComparison.Ordinal) && briefing.Contains("未修城墙缺口 3 处", StringComparison.Ordinal),
+            "简报准确反映幸存人口与 3 处洪水缺口");
+        var advicePrompt = PolisAdvisorService.BuildStrategicAdvicePrompt(doc, "雅典娜", Array.Empty<PolisTalkTurn>(), "接下来先修城墙还是先扩粮仓？", "zh-CN");
+        AssertTrue(!advicePrompt.System.Contains("辩论", StringComparison.Ordinal) && !advicePrompt.System.Contains("工作区", StringComparison.Ordinal),
+            "战略顾问提示词严禁含旧辩论或工作区污染词");
+
+        var policy = PolisPolicyCatalog.Find("debt_amnesty_law")!;
+        var previewPrompt = PolisAdvisorService.BuildPolicyPreviewPrompt(doc, policy, "zh-CN");
+        AssertTrue(previewPrompt.Messages[0].Text.Contains("解负安民法", StringComparison.Ordinal), "政策预演包含目标法典");
+        var preview = PolisAdvisorService.ParsePolicyPreview(
+            """{"forecast":"农夫欢呼雀跃，但商人工会与长老会在街巷强烈反对。","petitions":["阿历克：终于能喘口气修屋子了！","尼基亚：这叫我们商铺怎么收账？"]}""",
+            policy);
+        AssertEqual(2, preview.Petitions.Count, "政策预演解析出 2 条具名市民陈情");
+
+        // 3. 动态外交与危机导演 + V2 活体市民心智 + 史诗战报 & 编年史
+        var crisisPrompt = PolisStoryAndChronicleService.BuildV2CrisisPrompt(doc, "zh-CN");
+        AssertTrue(!crisisPrompt.System.Contains("辩论", StringComparison.Ordinal) && crisisPrompt.System.Contains("洪灾", StringComparison.Ordinal),
+            "危机导演紧扣灾后实情且无辩论残留");
+        var crisisJson = """{"category":"crisis","title":"提洛岛难民求庇","summary":"一艘载着四名受灾农夫的渔船靠岸请求安顿。","options":[{"id":"o1","label":"拨粮收留","outcome":"城邦人丁兴旺，民心大涨。","silver":-10,"food":-15,"timber":0,"stone":0,"morale":8,"renown":4,"rumor":"执政官仁厚收留了外乡灾民"},{"id":"o2","label":"赠予干粮婉拒","outcome":"保住了有限房源，但百姓颇感惋惜。","silver":0,"food":-5,"timber":0,"stone":0,"morale":-3,"renown":0,"rumor":"港口外乡灾民被迫扬帆离去"}]}""";
+        var parsedCrisis = PolisStoryAndChronicleService.ParseV2Crisis(crisisJson, doc.Day, doc.Map.LivingCitizens.Select(c => c.Id).ToHashSet(StringComparer.Ordinal));
+        AssertTrue(parsedCrisis != null && parsedCrisis.Options.Count == 2, "动态危机事件 JSON 解析成功");
+
+        var firstCit = doc.Map.LivingCitizens[0];
+        var mindPrompt = PolisStoryAndChronicleService.BuildLivingCitizenMindPrompt(doc, doc.Map.LivingCitizens, "zh-CN");
+        AssertTrue(mindPrompt.Messages[0].Text.Contains(firstCit.Name, StringComparison.Ordinal), "活体市民心智提示词含真实 <=4 字居民名");
+        var mindActions = PolisStoryAndChronicleService.ParseLivingCitizenMind(
+            $$"""{"actions":[{"id":"{{firstCit.Id}}","goal":"douse_fire","mood":"worried","thought":"快提水去救老酒馆！"},{"id":"fake_id","goal":"work","mood":"steady","thought":"忽略"}]}""",
+            doc.Map.LivingCitizens.Select(c => c.Id).ToHashSet(StringComparer.Ordinal));
+        AssertEqual(1, mindActions.Count, "仅保留有效活体市民 ID 的心智行动");
+        AssertEqual("douse_fire", mindActions[0].Goal, "救火目标解析正确");
+
+        var reportPrompt = PolisStoryAndChronicleService.BuildBattleReportPrompt(afterRaid, afterRaid.ActiveSiege! with { Resolved = true, Phase = "victory" }, "zh-CN");
+        var chronPrompt = PolisStoryAndChronicleService.BuildV2ChroniclePrompt(doc, "zh-CN");
+        AssertTrue(reportPrompt.Messages[0].Text.Contains("守城大捷", StringComparison.Ordinal), "战报提示词反映真实胜负");
+        AssertTrue(chronPrompt.System.Contains("大洪水", StringComparison.Ordinal) && !chronPrompt.System.Contains("辩论", StringComparison.Ordinal),
+            "V2 编年史串联洪灾重建起点且无辩论词");
+
+        return Task.CompletedTask;
+    }
 }
