@@ -2,8 +2,7 @@
 // 1) 14 类可建古希腊建筑（Lv 1–3）+ 废墟/空地/施工脚手架/受损态；
 // 2) 连续 24 小时昼夜光照、四季色温、3D 雨滴与灯塔光束（weather.mjs）；
 // 3) 城墙弓兵远程抛物线箭矢、近战/受伤/倒地、街头推搡/斗殴/劝架/围观/卫兵警告与逮捕（combat.mjs）；
-// 4) 30 秒 3D 航海登岸开场镜头曲线（intro.mjs）；
-// 5) 独立地块实时增删重建（syncPlots）、事件线索投放（syncClues）、异邦商船停靠与 4 处标准环境物件 ID。
+// 4) 独立地块实时增删重建（syncPlots）、事件线索投放（syncClues）、异邦商船停靠与 4 处标准环境物件 ID（已彻底移除播片与辩论）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -13,13 +12,11 @@ import { createLayout } from '../../../../Assets/Polis/src/layout.mjs';
 import { buildWorld } from '../../../../Assets/Polis/src/world.mjs';
 import { createWeatherSystem, nightFactorForHour, weatherSunFactor } from '../../../../Assets/Polis/src/weather.mjs';
 import { createCombatDirector, resolveStreetConflictRoles } from '../../../../Assets/Polis/src/combat.mjs';
-import { introCameraAt, INTRO_DURATION_MS, createIntroDirector } from '../../../../Assets/Polis/src/intro.mjs';
 import { createGame } from '../../../../Assets/Polis/src/game.mjs';
 import { createOverlay, layoutBubbles, MAX_AMBIENT_BUBBLES } from '../../../../Assets/Polis/src/overlay.mjs';
 import { createHud } from '../../../../Assets/Polis/src/hud.mjs';
 import { relationsView } from '../../../../Assets/Polis/src/relations.mjs';
 import { poseAt } from '../../../../Assets/Polis/src/art/poses.mjs';
-import { AGORA_DAIS } from '../../../../Assets/Polis/src/art/civic.mjs';
 import { routeClear } from '../../../../Assets/Polis/src/doors.mjs';
 import { createTalk } from '../../../../Assets/Polis/src/talk.mjs';
 
@@ -134,16 +131,7 @@ test('combat & policing: street conflicts assign shove/brawl/mediate/gawk/warn/a
   combat.dispose();
 });
 
-test('intro cutscene & live world sync: 30s sailing arrival glides smoothly and world updates plots, clues, ship, and props', () => {
-  assert.equal(INTRO_DURATION_MS, 30_000, '开场 3D 航海播片时长 30 秒');
-  const start = introCameraAt(0);
-  const mid = introCameraAt(0.5);
-  const end = introCameraAt(1.0);
-  assert.ok(start.target.z > end.target.z + 20, '镜头焦点从南侧爱琴海向北驶入城邦港湾');
-  for (const frame of [start, mid, end]) {
-    assert.ok(Number.isFinite(frame.target.x + frame.target.z + frame.azimuth + frame.elevation + frame.zoom), '镜头参数有限');
-  }
-
+test('live world sync: world updates plots, clues, ship, and props without intro cutscene', () => {
   const M = stubMaterials();
   const assets = createAssetLibrary(M);
   const initialPlots = [
@@ -298,7 +286,7 @@ function createMiniDom() {
   return { doc, win, make2dCanvas, MiniElement };
 }
 
-test('live game frame loop: intro finish -> post-intro stepPlayer idle/WASD/Shift -> camera follow -> citizens/night/rain -> panels & debate', () => {
+test('live game frame loop: immediate start (no intro) -> stepPlayer idle/WASD/Shift -> camera follow -> citizens/night/rain -> panels', () => {
   const { doc, win, make2dCanvas } = createMiniDom();
   const prevWindow = globalThis.window;
   const prevDocument = globalThis.document;
@@ -332,20 +320,13 @@ test('live game frame loop: intro finish -> post-intro stepPlayer idle/WASD/Shif
     M.water.userData.water = { update: (s) => waterUpdates.push(s) };
     const overlay = createOverlay(make2dCanvas());
     const sent = [];
-    const openedDebates = [];
     const openedChats = [];
-
-    const introRoot = doc.createElement('div');
-    introRoot.hidden = true;
-    const intro = createIntroDirector(introRoot, { onComplete: () => sent.push({ type: 'intro-complete' }) });
 
     const game = createGame({
       params: new URLSearchParams('mode=live'),
       status: {},
       send: (type, fields = {}) => sent.push({ type, ...fields }),
-      onDebate: (opts) => openedDebates.push(opts),
       onChat: (target) => openedChats.push(target),
-      introDirector: intro,
       renderer: fakeRenderer,
       materials: M,
       overlay,
@@ -363,7 +344,7 @@ test('live game frame loop: intro finish -> post-intro stepPlayer idle/WASD/Shif
       resources: { silver: 220, food: 140, timber: 65, stone: 55, crafts: 24, morale: 68, renown: 20, defense: 30 },
       factions: { merchants: 50, artisans: 52, elders: 54, farmers: 51 },
       merchantShip: { docked: true, originName: '克里特商船', leavesOnDay: 3, craftBuyPrice: 20 },
-      onboarding: { introCompleted: false, step: 0, completed: false, hint: '去见雅典娜' },
+      onboarding: { step: 0, completed: false, hint: '去见雅典娜' },
       story: { act: 1, ethos: 'Balanced', endingUnlocked: false, endlessMode: false, entries: [] },
       plots: [
         { id: 'p_0_-1', x: 0, z: -1, condition: 'healthy', kind: 'house', level: 1, progress: 100, health: 100, name: '民居' },
@@ -408,14 +389,7 @@ test('live game frame loop: intro finish -> post-intro stepPlayer idle/WASD/Shif
     assert.equal(relVm.residents.length, 1, 'relationsPeople 正确区分职业居民 kind=resident');
     assert.equal(relVm.citizens.length, 6, 'relationsPeople 正确汇总街头与屋内市民');
 
-    // 1. 播片期间与播片结束（精确回归用户报错：播片结束后进入 stepPlayer）
-    intro.start(1000, { cityName: '雅典娜港', lang: 'zh-CN' });
-    game.frame(1000, 16, 1000);
-    game.frame(15000, 16, 15000);
-    intro.skip();
-    assert.equal(intro.active, false);
-
-    // 播片刚结束、无任何按键（dir === null）：绝不能抛错！
+    // 1. 无开场播片，进入即运行（无按键时绝不抛错）
     for (let i = 0; i < 6; i++) {
       game.frame(16000 + i * 32, 32, 16000 + i * 32);
     }
@@ -471,43 +445,23 @@ test('live game frame loop: intro finish -> post-intro stepPlayer idle/WASD/Shif
     for (let i = 0; i < 6; i++) game.frame(40000 + i * 200, 200, 40000 + i * 200);
     game.endAmbient({ a: 'c1', b: 'c2', status: 'ok' });
 
-    // 3b. 按 E 打开居民/市民/讲台面板，并用真实 overlay.draw + overlay.hit 点击对应按钮
+    // 3b. 居民与敲门卡片渲染（辩论卡片与讲台已彻底移除）
     const smith = game.world.residents.get('smith');
     assert.ok(smith, '铁匠职业居民已就位');
-    // 模拟走近铁匠并按 E -> 渲染面板 -> 点击 resident-chat 按钮
     game.loadWorld({ ...worldPayload, slotId: 'slot-1', player: { x: smith.spot.x, z: smith.spot.z } });
-    // 通过将玩家移到各交互点附近测试所有面板按钮渲染与点击
-    const bemaPos = game.world.agora.userData.bema;
-    game.world.player.position.set(bemaPos.x, 0, bemaPos.z);
-    // 直接触发一次敲门面板（2 人）-> 渲染 -> 选人 -> 渲染 -> 隔门说话
+    assert.equal(game.world.agora.userData.bema, undefined, '广场讲台已移除');
+    assert.equal(game.world.agora.userData.dais, undefined, '广场辩论台已移除');
     game.setKnockReply({ who: ['c_in1'] }); // knocking 为 null 时安全忽略
-    // 触发公民大会讲台面板与完整辩论渲染
-    game.setDebate({
-      active: true, id: 'd1', motion: '兴建港口灯塔', phase: 'waitingforyou', round: 1, totalRounds: 1,
-      rounds: [], verdict: null, record: { wins: 1, losses: 0, ties: 0 },
+    const regionsCit = overlay.draw({
+      time: 42100, topInset: 96, ui: game.ui, labels: [], bubbles: [],
+      panel: { type: 'citizen', targetId: 'c1', askable: true, title: '列昂', lines: ['农夫'], bust: game.world.citizens.get('c1')?.look?.bust ?? 'player' },
     });
-    assert.equal(openedDebates.length, 1, 'waitingforyou 正确触发辩论输入栏');
-    game.frame(42100, 32, 42100);
-    const regionsDebate = overlay.draw({
-      time: 42100, topInset: 96, ui: game.ui, labels: [], bubbles: [], edges: [],
-      debate: { title: '兴建港口灯塔', state: '第 1 / 1 轮', lines: [{ who: '执政官', text: '护航' }], verdict: null, record: '1 胜', buttons: [{ id: 'debate-close', label: game.ui.debateClose }] },
-      panel: { type: 'citizen', targetId: 'c1', askable: true, title: '阿基里斯', lines: ['农夫'], bust: game.world.citizens.get('c1')?.look?.bust ?? 'player' },
-    });
-    assert.ok(regionsDebate.some((r) => r.id === 'citizen-chat'), 'overlay 市民卡片按钮 id 为 citizen-chat');
-    assert.ok(regionsDebate.some((r) => r.id === 'debate-close'), 'overlay 辩论卡片按钮 id 为 debate-close');
+    assert.ok(regionsCit.some((r) => r.id === 'citizen-chat'), 'overlay 市民卡片按钮 id 为 citizen-chat');
     const doorRegions = overlay.draw({
-      time: 42150, topInset: 96, ui: game.ui, labels: [], bubbles: [], edges: [],
-      panel: { type: 'door', title: '民居的门', lines: ['屋里有人。'], bust: null, people: [{ id: 'c_in1', line: '索福克勒斯（织工）' }] },
+      time: 42150, topInset: 96, ui: game.ui, labels: [], bubbles: [],
+      panel: { type: 'door', title: '民居的门', lines: ['屋里有人。'], bust: null, people: [{ id: 'c_in1', line: '梭伦（织工）' }] },
     });
     assert.ok(doorRegions.some((r) => r.id === 'door-pick:c_in1'), 'overlay 敲门卡片即使 bust=null 也不抛错且渲染 door-pick 按钮');
-    game.setDebate({
-      active: true, id: 'd1', motion: '兴建港口灯塔', phase: 'finished', round: 1, totalRounds: 1,
-      rounds: [{ you: '灯塔护航商船', athena: '须防国库透支' }],
-      verdict: { you: 7, athena: 3, winner: 'you', reason: '海上贸易关乎立城根基。' },
-      record: { wins: 2, losses: 0, ties: 0 },
-    });
-    game.frame(42200, 32, 42200);
-    game.setDebate({ active: false, record: { wins: 2, losses: 0, ties: 0 } });
     game.frame(42300, 32, 42300);
 
     // 5. HUD 建造目录、tick 施工进度与编年史对象条目验证
@@ -873,13 +827,12 @@ test('10-item overhaul part 1: closed perimeter city wall, smart A* pathfinding,
   assert.equal(world.lighthouse.userData.flame.visible, true, '夜晚灯塔焰心点亮');
   weather.dispose();
 
-  // 5. 广场布局：喷泉位于公民广场(0,0)与海港雕塑(0,15.5)中间，双讲台辩论台位于广场(0,0)与喷泉(0,8.6)之间
+  // 5. 广场布局：喷泉位于公民广场(0,0)与海港雕塑(0,15.5)中间，且彻底无辩论台与讲台阻挡
   const well = world.interactiveProps.find((p) => p.id === 'world:well');
-  const dais = world.agora.userData.dais;
   assert.ok(well && Math.abs(well.x) < 0.05 && Math.abs(well.z - 8.6) < 0.1, `喷泉位于广场与雕塑正中 (0, ${well?.z})`);
-  assert.ok(AGORA_DAIS.z > 0 && AGORA_DAIS.z < well.z, `双讲台辩论台位于广场(0)与喷泉(${well.z})之间 (z=${AGORA_DAIS.z})`);
-  assert.ok(!layout.walkable({ x: -1.02, z: AGORA_DAIS.z }) && !layout.walkable({ x: 1.02, z: AGORA_DAIS.z }), '辩论台左右两座大理石讲台有实体碰撞');
-  assert.ok(layout.walkable(dais.podiumYou) && layout.walkable(dais.podiumAthena), '辩论双讲台后方站位均清晰可站');
+  assert.equal(world.agora.userData.dais, undefined, '广场辩论台已彻底移除');
+  assert.equal(world.agora.userData.bema, undefined, '广场讲台已彻底移除');
+  assert.ok(layout.walkable({ x: 0, z: 3.6 }), '原辩论台位置现在完全开阔可通行');
 
   // 6. 升级建筑视觉样式（building.upgrading）与新建施工（building.underconstruction）明显区分
   world.syncPlots([
@@ -895,11 +848,12 @@ test('10-item overhaul part 1: closed perimeter city wall, smart A* pathfinding,
   assert.ok(newBuildPlot.label.text.includes('新建 30%'), `新建标签显示新建进度 (${newBuildPlot.label.text})`);
 });
 
-test('10-item overhaul part 2: debate auto-walk & lock, autonomous guard arrest, prisoner uniform, locked player camera, direct E chat & bulletproof Esc', () => {
-  // 9. index.html 彻底移除视角切换按钮栏
+test('10-item overhaul part 2: autonomous guard arrest, prisoner uniform, direct E chat & bulletproof Esc (debate removed)', () => {
+  // 9. index.html 彻底移除旧视角栏与开场播片 DOM
   const html = readFileSync(new URL('../../../../Assets/Polis/index.html', import.meta.url), 'utf8');
   assert.equal(html.includes('id="toolbar"'), false, 'index.html 不再包含旧视角切换工具栏 #toolbar');
   assert.equal(html.includes('id="view"'), false, 'index.html 不再包含视角选择器 #view');
+  assert.equal(html.includes('id="polis-intro"'), false, 'index.html 已彻底移除开场播片 #polis-intro');
   assert.equal(html.includes('talk-close'), true, '对话栏带有显式结束/关闭按钮');
 
   const { doc, win, make2dCanvas } = createMiniDom();
@@ -939,7 +893,6 @@ test('10-item overhaul part 2: debate auto-walk & lock, autonomous guard arrest,
       send: (type, fields = {}) => sent.push({ type, ...fields }),
       onTalk: () => openedChats.push({ kind: 'athena' }),
       onChat: (target) => openedChats.push(target),
-      onDebate: () => {},
       onLendEnd: () => {},
       onOpenPlot: () => {},
       onOpenShip: () => {},
@@ -992,26 +945,6 @@ test('10-item overhaul part 2: debate auto-walk & lock, autonomous guard arrest,
     assert.equal(game.follow, 'player', 'setFollow(free) 后视角依然固定在 player');
     game.cycleView();
     assert.equal(game.follow, 'player', 'cycleView() 后视角依然固定在 player');
-
-    // 5b. 辩论自动走上双讲台 + 全程锁定玩家手动移动（即便对方正在发言也不允许操控走开）
-    game.setDebate({
-      active: true, id: 'd-lock', motion: '扩建海港', phase: 'waitingforathena', round: 1, totalRounds: 3,
-      rounds: [{ you: '海贸兴邦', athena: '' }], verdict: null,
-    });
-    for (let i = 0; i < 80; i++) game.frame(2000 + i * 50, 50, 2000 + i * 50);
-    const pAtStage = { x: game.world.player.position.x, z: game.world.player.position.z };
-    const aAtStage = { x: game.world.athena.position.x, z: game.world.athena.position.z };
-    const dais2 = game.world.agora.userData.dais;
-    assert.ok(Math.hypot(pAtStage.x - dais2.podiumYou.x, pAtStage.z - dais2.podiumYou.z) < 0.35, '玩家自动走向右讲台');
-    assert.ok(Math.hypot(aAtStage.x - dais2.podiumAthena.x, aAtStage.z - dais2.podiumAthena.z) < 0.35, '雅典娜自动走向左讲台');
-    // 在雅典娜发言未结束期间按住 W + Shift，玩家绝不能脱离讲台
-    win.dispatch('keydown', { code: 'KeyW', target: doc.body });
-    win.dispatch('keydown', { code: 'ShiftLeft', target: doc.body });
-    for (let i = 0; i < 15; i++) game.frame(7000 + i * 50, 50, 7000 + i * 50);
-    assert.ok(Math.hypot(game.world.player.position.x - pAtStage.x, game.world.player.position.z - pAtStage.z) < 0.05, '辩论发言未结束时方向键无法移动角色离开讲台');
-    win.dispatch('keyup', { code: 'KeyW' });
-    win.dispatch('keyup', { code: 'ShiftLeft' });
-    game.setDebate({ active: false });
 
     // 10a. 走到铁匠/市民身边直接按 E 立刻打开对话栏（无中间卡片多点一步）
     const smith = game.world.residents.get('smith');
@@ -1127,7 +1060,7 @@ test('10-item overhaul part 2: debate auto-walk & lock, autonomous guard arrest,
   }
 });
 
-test('8-item polish: lighthouse causeway, debate multi-round unlock, 3 animated gates & rampart patrols, surging fountain, expanded farms/forests, zero-flicker prison, shape sea foam & symmetric night doors', () => {
+test('8-item polish: lighthouse causeway, 3 animated gates & rampart patrols, surging fountain, expanded farms/forests, zero-flicker prison, shape sea foam & symmetric night doors', () => {
   const M = stubMaterials();
   const assets = createAssetLibrary(M);
   const plots = [
@@ -1217,7 +1150,7 @@ test('8-item polish: lighthouse causeway, debate multi-round unlock, 3 animated 
   assert.equal(lampsSrc.includes('smoothstep( 0.37, 0.41, g.x )'), false, '移除公建大门左黑右亮的半掩切分');
   assert.ok(lampsSrc.includes('abs( g.x - 0.5 )'), '夜晚大门改为对称柔和辉光与细微中缝');
 
-  // 2. 辩论多轮解锁与陪审团裁决提示（确保等待雅典娜后立即解锁下一轮输入，不再卡死）
+  // 9. talk 模块不再暴露 openDebate，雅典娜顾问对话可正常发送与解锁
   const prevPath2D = globalThis.Path2D;
   globalThis.Path2D = class Path2D { constructor() {} };
   try {
@@ -1228,7 +1161,7 @@ test('8-item polish: lighthouse causeway, debate multi-round unlock, 3 animated 
     const portrait = makeEl('talk-bust', 'canvas');
     portrait.getContext = () => ({ setTransform() {}, clearRect() {}, save() {}, restore() {}, beginPath() {}, arc() {}, fill() {}, stroke() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {}, bezierCurveTo() {}, closePath() {}, ellipse() {}, fillRect() {}, translate() {}, rotate() {}, scale() {}, clip() {}, rect() {}, createLinearGradient: () => ({ addColorStop() {} }) });
     makeEl('talk-name');
-    const statusEl = makeEl('talk-status');
+    makeEl('talk-status');
     makeEl('talk-close', 'button');
     const input = makeEl('talk-input', 'textarea');
     input.focus = () => {};
@@ -1237,20 +1170,13 @@ test('8-item polish: lighthouse causeway, debate multi-round unlock, 3 animated 
     makeEl('talk-hint');
     talkRoot.querySelector = (sel) => talkRoot.children.find((c) => c.className === (sel.startsWith('.') ? sel.slice(1) : sel)) ?? null;
     const talk = createTalk(talkRoot, { send: () => {} });
-    talk.openDebate({ stage: 'argue', round: 1, rounds: 3, motion: '兴建灯塔', id: 'd-multi' });
-    input.value = '灯塔能指引商船安全归港';
+    assert.equal(talk.openDebate, undefined, 'createTalk 不再包含 openDebate');
+    talk.openAthena();
+    input.value = '城邦防务下一步怎么规划？';
     input.dispatchEvent('keydown', { key: 'Enter', shiftKey: false, preventDefault() {} });
     assert.equal(talk.mode, 'waiting');
-    assert.equal(input.disabled, true);
-    // 雅典娜回复完毕，后端推进到第 2 轮 waitingforyou -> openDebate 解锁输入
-    talk.openDebate({ stage: 'argue', round: 2, rounds: 3, motion: '兴建灯塔', id: 'd-multi' });
-    assert.equal(talk.mode, 'lent', '雅典娜反驳后立即解锁下一轮输入');
-    assert.equal(input.disabled, false, '输入框解除禁用可继续输入');
-    // 第 3 轮提交后进入陪审团裁决 -> 更新等待状态文案为陪审团裁决而非滞留在等待雅典娜
-    input.value = '贸易税足以覆盖维护开销';
-    input.dispatchEvent('keydown', { key: 'Enter', shiftKey: false, preventDefault() {} });
-    talk.setWaitingStatus('陪审团正在投票裁决……');
-    assert.equal(statusEl.textContent, '陪审团正在投票裁决……', '进入裁决期立即刷新状态文案');
+    talk.resumeLent();
+    assert.equal(talk.mode, 'lent', '雅典娜回复后立即解锁下一轮对话输入');
   } finally {
     globalThis.Path2D = prevPath2D;
   }

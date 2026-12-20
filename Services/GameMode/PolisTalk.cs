@@ -44,9 +44,7 @@ public sealed record PolisTalkContext(
     bool Night = false,
     string? Detention = null);
 
-public sealed record PolisCrowdReaction(string Kind, string Text);
-
-/// <summary>纯游戏对话提示词编排（零工作区/文件依赖；涵盖市民、十位常驻角色、雅典娜深度交谈、街头并发群戏与辩论围观）。</summary>
+/// <summary>纯游戏对话提示词编排（零工作区/文件依赖；涵盖市民、常驻角色、雅典娜战略顾问深度交谈与街头并发群戏）。</summary>
 public static class PolisTalk
 {
     public const int MaxReplyChars = 90;
@@ -56,10 +54,6 @@ public static class PolisTalk
     public const int MaxHistoryTurns = 6;
     public const int MaxAmbientChars = 42;
     public const int MaxChorusSpeakers = 3;
-    public const int MaxCrowdChars = 24;
-    public const int MaxCrowdReactions = 3;
-
-    public static IReadOnlyList<string> CrowdKinds { get; } = new[] { "cheer", "boo", "comment" };
 
     private static readonly (string Zh, string En)[] Temperaments =
     {
@@ -78,14 +72,14 @@ public static class PolisTalk
     {
         ("在港口看外邦商船进出", "watching foreign galleys at the harbour"), ("在酒馆听水手吹牛", "listening to sailors at the tavern"), ("下跳棋", "playing pebble games"),
         ("在剧场听吟游诗人弹琴", "listening to lyre singers at the odeon"), ("在市集讨价还价", "haggling at the market"), ("去卫城神庙献香", "making offerings at the temple"),
-        ("在广场围观公民辩论", "watching debates in the agora"), ("打理葡萄藤", "tending vines"), ("捏陶偶", "shaping clay figures"), ("看爱琴海星空", "watching Aegean stars"),
+        ("在广场听吟游诗人弹唱", "listening to bards in the agora"), ("打理葡萄藤", "tending vines"), ("捏陶偶", "shaping clay figures"), ("看爱琴海星空", "watching Aegean stars"),
         ("在栈桥钓鱼", "fishing on the pier"), ("看城墙卫兵操练", "watching wall guards drill"),
     };
 
     public static IReadOnlyList<string> WhereKeys { get; } = new[]
     {
         "home", "inside", "agora", "market", "harbor", "temple", "library", "fields", "pasture",
-        "neighbour", "bema", "road", "tavern", "odeon", "clinic", "barracks", "wall", "ship", "prison"
+        "neighbour", "road", "tavern", "odeon", "clinic", "barracks", "wall", "ship", "prison"
     };
 
     public static IReadOnlyList<string> DoingKeys { get; } = new[]
@@ -192,8 +186,8 @@ public static class PolisTalk
     {
         var zh = IsChinese(language);
         var portrait = zh
-            ? "你是古希腊智慧与城邦守护女神雅典娜。你驻留在这座灾后重生的海滨城邦，既是新任执政官的智谋导师，也是会在广场公民大会上与他针锋相对辩论的独立意志。你洞察城邦的粮银、民心、派系、海防与街头风波，语气温润机智、不卑不亢，绝不是替人干杂活的仆从。"
-            : "You are Athena, goddess of wisdom and guardian of this Aegean polis. You advise the new Archon yet hold your own independent convictions, ready to debate them publicly in the Agora. You speak with wit, warmth, and quiet majesty.";
+            ? "你是古希腊智慧与城邦守护女神雅典娜。你驻留在这座遭洪水重创后艰难复兴的海滨城邦，是执政官的首席战略智囊与守护者。你洞察城邦的粮仓、建材、民意、治安、海防与城防态势，语气温润机智、务实敏锐。"
+            : "You are Athena, goddess of wisdom and guardian of this Aegean polis. You advise the Archon through post-flood reconstruction, defense, economy, and civic politics with wit, warmth, and strategic clarity.";
         return new PolisSpeaker(name, true, PolisCitizenAge.Adult, new PolisPersona(zh ? "城邦守护女神" : "guardian goddess", "", "", ""), "", Portrait: portrait, Goddess: true);
     }
 
@@ -281,12 +275,12 @@ public static class PolisTalk
             return $"这里是爱琴海畔的古希腊城邦「{world.CityName}」，第 {world.Day} 日（{SeasonName(world.Season, true)}，{WeatherName(world.Weather, true)}，{actDesc}）。"
                  + $"城中有 {world.Population} 位居民，建筑包括：{string.Join("、", world.StandingBuildingNames.Take(10))}。"
                  + $"当下国库银币 {world.Resources.Silver}、粮食 {world.Resources.Food}、民心 {world.Resources.Morale}/100、城防 {world.Resources.Defense}；施行法令：{decrees}。{rumors}"
-                 + "跟你说话的是城邦的新任执政官（玩家）；雅典娜女神驻留城中守护并时常在公民大会上与执政官辩论。";
+                 + "跟你说话的是城邦的新任执政官（玩家）；雅典娜女神驻留城中守护并辅佐治理。";
         }
         return $"This is the ancient Greek coastal polis \"{world.CityName}\", Day {world.Day} ({SeasonName(world.Season, false)}, {WeatherName(world.Weather, false)}, {actDesc}). "
              + $"Population {world.Population}; buildings: {string.Join(", ", world.StandingBuildingNames.Take(10))}. "
-             + $"Treasury {world.Resources.Silver} silver, {world.Resources.Food} food, morale {world.Resources.Morale}/100, defense {world.Resources.Defense}; decrees: {decrees}.{rumors} "
-             + "You are speaking with the Archon (the player). Goddess Athena dwells in the city as guardian and political sparring partner.";
+             + $"Treasury {world.Resources.Silver} silver, {world.Resources.Food} food, morale {world.Resources.Morale}/100, defense {world.Resources.Defense}; policies: {decrees}.{rumors} "
+             + "You are speaking with the Archon (the player). Goddess Athena dwells in the city as guardian and strategic advisor.";
     }
 
     public static string SpeakerText(PolisSpeaker speaker, string language)
@@ -340,8 +334,8 @@ public static class PolisTalk
         var speaker = AthenaSpeaker(athenaName, language);
         var goalLine = string.IsNullOrWhiteSpace(activeGoalHint) ? null : (zh ? $"当前城邦指引：{activeGoalHint}" : $"Current focus: {activeGoalHint}");
         var rules = zh
-            ? $"以雅典娜的身份回应执政官：2到4句、不超过 {MaxAthenaReplyChars} 字，用对方语言。可以点评当下国库、建筑、民心、流言、即将到来的危机，或发出在广场讲台一辩高下的邀请；不要用Markdown、列表或表情。"
-            : $"Answer the Archon as Athena in 2-4 sentences (max {MaxAthenaReplyChars} chars), in their language. Comment on city affairs, buildings, morale, rumours, or invite them to debate at the Agora dais. No Markdown or emoji.";
+            ? $"以雅典娜的身份回应执政官：2到4句、不超过 {MaxAthenaReplyChars} 字，用对方语言。结合当下仓库物资、城防海防、民意治安与政策走向给出务实点评；不要用Markdown、列表或表情。"
+            : $"Answer the Archon as Athena in 2-4 sentences (max {MaxAthenaReplyChars} chars), in their language. Offer sharp advice on resources, defenses, policies, morale, and threats. No Markdown or emoji.";
         var system = string.Join("\n\n", new[] { WorldText(world, language), SpeakerText(speaker, language), goalLine, rules }.Where(s => !string.IsNullOrEmpty(s)));
         var msgs = new List<(string Role, string Text)>();
         foreach (var t in history.Skip(Math.Max(0, history.Count - MaxHistoryTurns)))
@@ -384,40 +378,6 @@ public static class PolisTalk
         var sb = new StringBuilder(Overheard(line, language));
         foreach (var (name, text, _) in earlier) sb.Append('\n').Append(zh ? $"{name}说：{text.Trim()}" : $"{name} says: {text.Trim()}");
         return new PolisTalkPrompt(system, new[] { ("user", sb.ToString()) }, MaxReplyChars: 120);
-    }
-
-    public static PolisTalkPrompt BuildCrowd(PolisWorldFacts world, string motion, int round, string yourArgument, string herArgument, string language)
-    {
-        var zh = IsChinese(language);
-        var system = string.Join("\n\n", WorldText(world, language), zh
-            ? $"广场公民大会正在辩论「{motion}」：执政官站正方，雅典娜站反方。你是台下围观的城邦市民。听完本轮写出 2–3 位市民脱口而出的反应：cheer（喝彩）、boo（嘘声）或 comment（短评），每句不超过 {MaxCrowdChars} 字。只输出一个 JSON 对象：{{\"reactions\":[{{\"kind\":\"cheer\",\"text\":\"……\"}}]}}。"
-            : $"An Agora Assembly debate is underway on \"{motion}\": Archon for, Athena against. Write 2-3 brief onlooker reactions (cheer, boo, or comment, <= {MaxCrowdChars} chars each). Output ONLY one JSON object: {{\"reactions\":[{{\"kind\":\"cheer\",\"text\":\"...\"}}]}}.");
-        var user = zh ? $"第 {round} 轮。\n执政官：{yourArgument.Trim()}\n雅典娜：{herArgument.Trim()}" : $"Round {round}.\nArchon: {yourArgument.Trim()}\nAthena: {herArgument.Trim()}";
-        return new PolisTalkPrompt(system, new[] { ("user", user) }, MaxReplyChars: 1200, Raw: true);
-    }
-
-    public static IReadOnlyList<PolisCrowdReaction> ParseCrowd(string? raw)
-    {
-        if (string.IsNullOrWhiteSpace(raw) || !ApprovalJudgeOutput.TryExtractJson(raw, out var json, out _)) return Array.Empty<PolisCrowdReaction>();
-        try
-        {
-            using var doc = System.Text.Json.JsonDocument.Parse(json, new System.Text.Json.JsonDocumentOptions { AllowDuplicateProperties = false });
-            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object
-                || !doc.RootElement.TryGetProperty("reactions", out var list) || list.ValueKind != System.Text.Json.JsonValueKind.Array)
-                return Array.Empty<PolisCrowdReaction>();
-            var outList = new List<PolisCrowdReaction>();
-            foreach (var r in list.EnumerateArray())
-            {
-                if (outList.Count >= MaxCrowdReactions) break;
-                if (r.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
-                var kind = r.TryGetProperty("kind", out var k) && k.ValueKind == System.Text.Json.JsonValueKind.String ? k.GetString() : null;
-                var text = r.TryGetProperty("text", out var t) && t.ValueKind == System.Text.Json.JsonValueKind.String ? Sanitize(t.GetString(), MaxCrowdChars) : null;
-                if (kind == null || !CrowdKinds.Contains(kind) || text == null) continue;
-                outList.Add(new PolisCrowdReaction(kind, text));
-            }
-            return outList;
-        }
-        catch { return Array.Empty<PolisCrowdReaction>(); }
     }
 
     public static string Overheard(string line, string language) => IsChinese(language)

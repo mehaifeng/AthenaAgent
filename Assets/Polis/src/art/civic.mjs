@@ -530,12 +530,8 @@ export function buildBoat(M) {
 }
 
 // ------------------------------------------------------------------
-// 广场：委托板（一块立着的大理石碑，带小山花，碑面上钉着三张建议）、日晷与传令官的讲台、两条石凳、一尊方柱头像。
-// 委托板的三张纸条在城里不写字（文字画在叠加层上）；有几条建议就钉几张。
+// 市政广场（已彻底移除旧辩论台与讲台）：告示碑、日晷、两条石凳、方柱头像。
 // ------------------------------------------------------------------
-/** 双讲台辩论台（广场局部坐标）：位于公民广场中心 (0,0) 与南侧城邦喷泉 (0,8.6) 之间，平台两侧各立一座独立大理石演讲台。 */
-export const AGORA_DAIS = Object.freeze({ x: 0, z: 3.6, len: 5.0, depth: 2.0, h: 0.24, podiumOffset: 1.02, standOffset: 1.92 });
-
 export function buildAgora(M) {
   const kit = new Kit();
   kit.box(M.marble, 2.2, 0.25, 1.0, 0, 0.125, -4.2);
@@ -548,7 +544,7 @@ export function buildAgora(M) {
   }
   kit.box(M.marble, 0.42, 1.5, 0.42, 4.6, 0.75, -3.6);
   kit.add(M.marble, new THREE.SphereGeometry(0.26, 16, 12), m4(4.6, 1.75, -3.6, 0, 0, 0, 0.9, 1.15, 0.95));
-  // 日晷与传令官讲台（bema）
+  // 日晷
   const dial = new THREE.Vector3(-4.6, 1.08, -3.4);
   kit.cylinder(M.marble, 0.2, 0.26, 0.98, dial.x, 0.49, dial.z, 14);
   kit.cylinder(M.marble, 0.46, 0.42, 0.1, dial.x, dial.y, dial.z, 28);
@@ -559,27 +555,6 @@ export function buildAgora(M) {
   const gnomon = new THREE.Shape();
   gnomon.moveTo(0, 0); gnomon.lineTo(0.38, 0); gnomon.lineTo(0.38, 0.24); gnomon.closePath();
   kit.add(M.bronze, new THREE.ExtrudeGeometry(gnomon, { depth: 0.02, bevelEnabled: false }), m4(dial.x - 0.01, dial.y + 0.05, dial.z + 0.19, Math.PI / 2));
-  kit.box(M.marble, 1.6, 0.22, 1.2, -4.4, 0.11, -1.9);
-  kit.box(M.marble, 1.1, 0.22, 0.8, -4.4, 0.33, -2.05);
-
-  // 双讲台公民大会辩论台：坐落于公民广场中心 (0,0) 与城邦喷泉 (0,8.6) 之间，正反两方各占一座独立演讲台面对面辩论
-  const dx = AGORA_DAIS.x;
-  const dz = AGORA_DAIS.z;
-  const dh = AGORA_DAIS.h;
-  kit.box(M.stone, AGORA_DAIS.len + 0.36, dh * 0.5, AGORA_DAIS.depth + 0.36, dx, dh * 0.25, dz);
-  kit.box(M.marble, AGORA_DAIS.len, dh * 0.5, AGORA_DAIS.depth, dx, dh * 0.75, dz);
-  // 辩台中央镶嵌青铜月桂装饰环（低于 0.35m 不挡路）
-  kit.cylinder(M.bronze, 0.42, 0.44, 0.02, dx, dh + 0.01, dz, 20);
-  // 左右两座独立大理石讲台（podium / lectern，实心带碰撞体积，位于 x = ±podiumOffset，两人各自站在讲台外侧面向对手）
-  for (const sx of [-1, 1]) {
-    const px = dx + sx * AGORA_DAIS.podiumOffset;
-    kit.box(M.marble, 0.56, 0.14, 0.62, px, dh + 0.07, dz);
-    kit.box(M.vaultStone, 0.44, 0.84, 0.5, px, dh + 0.14 + 0.42, dz);
-    kit.box(M.marble, 0.56, 0.1, 0.64, px, dh + 1.03, dz);
-    // 面向各自辩手倾斜的木质演讲书案与青铜徽章（左讲台朝左外侧 -x，右讲台朝右外侧 +x）
-    kit.box(M.wood, 0.46, 0.06, 0.56, px, dh + 1.12, dz, 0, 0, -sx * 0.26);
-    kit.cylinder(M.bronze, 0.14, 0.14, 0.03, px - sx * 0.23, dh + 0.62, dz, 12, 0, Math.PI / 2);
-  }
 
   const notices = [];
   for (let i = 0; i < 3; i++) {
@@ -596,23 +571,7 @@ export function buildAgora(M) {
   group.userData.notices = notices;
   group.userData.board = new THREE.Vector3(0, 1.8, -4.2);
   group.userData.sundial = new THREE.Vector3(-4.6, 1.2, -3.4);
-  group.userData.bema = new THREE.Vector3(-4.4, 0.44, -2.05);
-  group.userData.dais = {
-    x: dx,
-    z: dz,
-    len: AGORA_DAIS.len,
-    depth: AGORA_DAIS.depth,
-    y: dh,
-    podiumOffset: AGORA_DAIS.podiumOffset,
-    standOffset: AGORA_DAIS.standOffset,
-    podiumAthena: { x: dx - AGORA_DAIS.standOffset, z: dz },
-    podiumYou: { x: dx + AGORA_DAIS.standOffset, z: dz },
-  };
-  group.userData.floors = [
-    { minX: -4.4 - 0.8, maxX: -4.4 + 0.8, minZ: -1.9 - 0.6, maxZ: -1.9 + 0.6, y: 0.22 },
-    { minX: -4.4 - 0.55, maxX: -4.4 + 0.55, minZ: -2.05 - 0.4, maxZ: -2.05 + 0.4, y: 0.44 },
-    { minX: dx - AGORA_DAIS.len / 2 - 0.18, maxX: dx + AGORA_DAIS.len / 2 + 0.18, minZ: dz - AGORA_DAIS.depth / 2 - 0.18, maxZ: dz + AGORA_DAIS.depth / 2 + 0.18, y: dh },
-  ];
+  group.userData.floors = [];
   return group;
 }
 

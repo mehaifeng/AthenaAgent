@@ -1,15 +1,12 @@
-// 独立城邦对话栏（彻底解绑主对话输入框、Agent 任务托付、草稿同步与工具审批红封印）。
+// 独立城邦对话栏（彻底解绑主对话输入框、Agent 任务托付、草稿同步与工具审批）。
 // 仅承载纯游戏内交流：
-//   - speak：平时你在街上开口说话，附近多位市民听见后并发依次接话（chorus）；
-//   - athena：走到雅典娜跟前按 E，与作为城邦守护女神兼顾问的雅典娜交谈（athena-chat，由强叙事模型流式回应）；
-//   - chat：与市民/职业居民/门内人闲聊（chat，由高并发快模型流式回应）；
-//   - debate：公民大会讲台辩论（debate-start / debate-say）。
+//   - speak：平时在街上开口说话，附近市民听见后并发依次接话（chorus）；
+//   - athena：向作为城邦守护女神兼战略顾问的雅典娜请教（athena-chat，由强叙事模型流式回应）；
+//   - chat：与市民/贤达/门内人闲聊（chat，由高并发快模型流式回应）。
 // 全程只用 textContent 和 .value，零 HTML 拼接。
 import { drawBust } from './art/busts.mjs';
 
 export const MAX_LINE_CHARS = 300;
-export const MAX_MOTION_CHARS = 200;
-export const MAX_ARGUMENT_CHARS = 600;
 
 const PORTRAIT = Object.freeze({
   collapsed: { w: 36, h: 36, bustH: 80, dx: -16, dy: -13 },
@@ -70,24 +67,6 @@ export function chatLend(target, ui) {
     hint: ui.chatHint ?? 'Enter 说 · Esc 告辞',
     maxChars: MAX_LINE_CHARS,
     intent: (text) => ['chat', door ? { who: id, text, door: true } : { who: id, text }],
-  };
-}
-
-export function debateLend({ stage, round = 1, rounds = 3, motion = '', decreeId = null, id = 'debate' }, ui) {
-  const argue = stage === 'argue';
-  return {
-    kind: 'debate',
-    waitingKind: 'debating',
-    id: String(id),
-    name: ui.debateName ?? '公民大会辩论',
-    bust: 'athena',
-    status: argue ? fill(ui.debateArgueStatus ?? '议题：{motion}', { motion }) : (ui.debateMotionStatus ?? '你站正方，雅典娜站反方，市民陪审团投票表决'),
-    waitingStatus: argue ? (ui.debateAthenaThinking ?? '雅典娜正在准备反驳……') : '公民大会正在召集陪审团……',
-    placeholder: argue ? fill(ui.debateArguePlaceholder ?? '第 {round} / {rounds} 轮：陈述你的论点……', { round, rounds }) : (ui.debateMotionPlaceholder ?? '提出城邦辩论议题……'),
-    sendLabel: ui.debateSend ?? '陈述',
-    hint: ui.debateHint ?? 'Enter 陈述 · Esc 休会',
-    maxChars: argue ? MAX_ARGUMENT_CHARS : MAX_MOTION_CHARS,
-    intent: (text) => (argue ? ['debate-say', { text }] : ['debate-start', decreeId ? { motion: text, decreeId } : { motion: text }]),
   };
 }
 
@@ -324,9 +303,6 @@ export function createTalk(root, { send, onOpen = null, onLent = null, onSpeak =
     },
     openChat(target) {
       return lend(chatLend(target, ui));
-    },
-    openDebate(opts) {
-      return lend(debateLend(opts, ui));
     },
     setWaitingStatus(text) {
       if (!lent || mode !== 'waiting') return false;

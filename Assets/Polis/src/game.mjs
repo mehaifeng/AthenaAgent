@@ -1,6 +1,5 @@
 // 独立古希腊城邦 3D 实时游戏引擎：场景、昼夜四季天气、城防战斗与街头执法、AI 自主市民规划、
-// 多路并发街头闲聊、雅典娜神圣顾问交谈、公民大会辩论、30 秒开场播片与地块建造交互。
-// 彻底脱离工作区文件夹、会话卷轴展馆、橄榄林、群岛海图、Agent 委托与工具审批。
+// 多路并发街头闲聊、雅典娜战略顾问交谈与城邦建造交互（已彻底移除辩论与开场播片）。
 import * as THREE from '../vendor/three.bundle.mjs';
 import { OrbitControls } from '../vendor/three.bundle.mjs';
 import { createLayout, pointAlong, polyLength, PLAYER_SPEED, SPEED, ATHENA_STRIDE } from './layout.mjs';
@@ -10,13 +9,12 @@ import {
 import { createAthena, stepProgress, ATHENA } from './athena.mjs';
 import { planCitizen, citizenAt, newScheduleClock, scheduleClock, holdSchedule, resumeSchedule, separate, assignTiers, pickChat, nextChatAfter, settleStations, TOWN } from './citizens.mjs';
 import { MARKET, marketGeometry, assignVendors } from './market.mjs';
-import { debateStage, assignAudience, supportersCount, DEBATE, bubbleExcerpt } from './debate.mjs';
 import { DOOR } from './doors.mjs';
 import {
   readRelations, EMPTY_RELATIONS, attitudeOf, greetingStyle, canChat, chatPreference, CHORUS, reactionOf, pickResponders, FACING_REACTIONS,
 } from './relations.mjs';
 import { createRenderer } from './render.mjs';
-import { createOverlay } from './overlay.mjs';
+import { createOverlay, bubbleExcerpt } from './overlay.mjs';
 import { makeMaterials, setNightWindows } from './art/materials.mjs';
 import { setLampNight } from './art/lamps.mjs';
 import { swellHeight } from './art/water.mjs';
@@ -59,8 +57,7 @@ export const UI_ZH = Object.freeze({
   interactTalk: '与雅典娜交谈（顾问）',
   interactResident: '和{name}说话',
   interactCitizen: '和{name}说话',
-  interactBema: '登上讲台辩论',
-  interactBoard: '查看布告栏（法令与事件）',
+  interactBoard: '查看布告栏（政策与事件）',
   interactShip: '与异邦商船交易',
   interactProp: '互动：{name}',
   interactClue: '勘查线索：{name}',
@@ -94,27 +91,6 @@ export const UI_ZH = Object.freeze({
   ageYoung: '年轻',
   ageAdult: '壮年',
   ageOld: '年长',
-  bemaTitle: '公民大会讲台',
-  bemaBody: '提出议题，你站正方，雅典娜站反方，辩论三轮，由市民陪审团投票表决。',
-  bemaRecord: '历史战绩：{wins} 胜 {losses} 负 {ties} 平',
-  bemaPropose: '提出辩论议题',
-  debateName: '公民大会辩论',
-  debateMotionStatus: '你站正方，雅典娜站反方',
-  debateMotionPlaceholder: '提出城邦辩论议题……',
-  debateArguePlaceholder: '第 {round} / {rounds} 轮：陈述你的论点……',
-  debateArgueStatus: '议题：{motion}',
-  debateSend: '陈述',
-  debateHint: 'Enter 陈述 · Esc 休会',
-  debateAthenaThinking: '雅典娜正在组织反驳……',
-  debateJudging: '市民陪审团正在商议表决……',
-  debateRound: '第 {round} / {rounds} 轮',
-  debateYou: '执政官',
-  debateAthena: '雅典娜',
-  debateVotes: '陪审团：正方 {you} 票，反方 {athena} 票',
-  debateYouWin: '公民大会通过了你的主张！',
-  debateAthenaWins: '公民大会赞同了雅典娜的观点',
-  debateTie: '双方势均力敌，平局休会',
-  debateClose: '结束辩论',
   doorTitle: '{name}的门',
   doorPickHint: '屋里有人。你要找谁？',
   doorPick: '找这位',
@@ -234,14 +210,11 @@ export function createGame({
   onChat = null,
   onChatReplied = null,
   onLendEnd = null,
-  onDebate = null,
-  onDebateWaiting = null,
   onOpenPlot = null,
   onOpenShip = null,
   onOpenCivic = null,
   onOpenConflict = null,
   onFeedEntry = null,
-  introDirector = null,
   renderer = null,
   materials = null,
   overlay: overlayOverride = null,
@@ -273,7 +246,6 @@ export function createGame({
   let world = null;
   let athenaBrain = null;
   let marketGeo = null;
-  let stageInfo = null;
 
   let residentsData = [];
   let citizensData = { street: [], indoors: [], guards: [], census: null };
@@ -294,12 +266,8 @@ export function createGame({
   const listeners = new Map();
   const doorSayings = new Map();
   let knocking = null;
-  let debate = null;
-  let debateRecord = { wins: 0, losses: 0, ties: 0 };
-  const audienceOf = new Map();
-  let crowdQueue = [];
 
-  // 面板（居民卡片、市民卡片、辩论讲台、敲门面板）
+  // 面板（居民卡片、市民卡片、敲门面板）
   let openPanel = null;
   let nearestTarget = null;
   let lastWall = performance.now();
@@ -325,10 +293,6 @@ export function createGame({
   let playerDirty = false;
   let playerWalkDist = 0;
   let athenaWalkDist = 0;
-  let debatePlayerPath = null;
-  let debatePlayerIdx = 0;
-  let debateAthenaPath = null;
-  let debateAthenaIdx = 0;
   const follow = 'player';
 
   const keys = new Set();
@@ -369,22 +333,13 @@ export function createGame({
 
   window.addEventListener('keydown', (e) => {
     lastInputAt = performance.now();
-    if (introDirector?.active) {
-      if (e.key === 'Escape' || e.code === 'Space') {
-        e.preventDefault();
-        introDirector.skip();
-      }
-      return;
-    }
     if (isTypingTarget(e.target) || e.isComposing) return;
     if (modalOpen()) return;
     if (e.code in MOVE_KEYS || e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
-      if (debate?.active) return; // 辩论进行中禁止玩家用方向键脱离双讲台辩论场景
       keys.add(e.code);
       return;
     }
     if (e.code === INTERACT_KEY && !e.repeat) {
-      if (debate?.active) return; // 辩论进行中屏蔽 E 交互，避免切出辩论场景
       e.preventDefault();
       interactNearest();
     }
@@ -394,7 +349,6 @@ export function createGame({
 
   R.renderer.domElement.addEventListener('pointerdown', (e) => {
     lastInputAt = performance.now();
-    if (introDirector?.active) return;
     const hitId = overlay.hit(e.clientX, e.clientY);
     if (!hitId) return;
     e.stopPropagation();
@@ -403,23 +357,9 @@ export function createGame({
   R.renderer.domElement.addEventListener('wheel', () => { lastInputAt = performance.now(); }, { passive: true });
 
   function handleOverlayClick(id) {
-    if (id === 'panel-close' || id === 'debate-close') {
-      openPanel = null;
-      if (id === 'debate-close' && debate?.active) {
-        send('debate-end');
-        debate = null;
-        audienceOf.clear();
-        debatePlayerPath = null;
-        debateAthenaPath = null;
-        onLendEnd?.('debate');
-      }
-      syncUiBlocked();
-      return;
-    }
-    if (id === 'bema-propose') {
+    if (id === 'panel-close') {
       openPanel = null;
       syncUiBlocked();
-      onDebate?.({ stage: 'motion', round: 1, rounds: 3, id: 'debate' });
       return;
     }
     if (id === 'citizen-chat' && openPanel?.targetId) {
@@ -496,7 +436,7 @@ export function createGame({
   }
 
   function syncUiBlocked() {
-    onUiBlocked?.(!!openPanel || !!introDirector?.active || modalOpen());
+    onUiBlocked?.(!!openPanel || modalOpen());
   }
 
   // —— 加载或更新独立世界 ——
@@ -516,12 +456,6 @@ export function createGame({
       M.water?.userData?.water?.update({ shores: world.waterShores, circles: world.waterCircles });
       const marketPlot = layout.plots.get('market');
       marketGeo = marketPlot ? marketGeometry(marketPlot.cx, marketPlot.cz, marketPlot.yaw ?? 0) : null;
-      stageInfo = debateStage({
-        bema: world.agora.userData.bema,
-        center: { x: 0, z: 0 },
-        walkable: layout.walkable,
-        dais: world.agora.userData.dais,
-      });
       athenaBrain = createAthena({ travelMs: layout.travelMs, home: 'agora:0', startAt: performance.now(), seed: doc.seed ?? 7 });
 
       // 玩家初始位置：存档记录位置或港口栈桥入口
@@ -738,67 +672,6 @@ export function createGame({
     sayings.set(msg.who, { text: '我这就出来！', typing: false, at: now, doneAt: now });
   }
 
-  function setDebate(msg) {
-    if (msg.record) debateRecord = msg.record;
-    if (!msg.active) {
-      debate = null;
-      audienceOf.clear();
-      debatePlayerPath = null;
-      debateAthenaPath = null;
-      onLendEnd?.('debate');
-      return;
-    }
-    const wasActive = !!debate?.active;
-    debate = msg;
-    openPanel = null;
-    syncUiBlocked();
-    keys.clear();
-    if (!wasActive && world && stageInfo) {
-      // 辩论开启时，为玩家与雅典娜分别规划 A* 路线，自动走向双讲台各自位置
-      const nav = world.navigator;
-      debatePlayerPath = nav ? nav.findPath(playerPos, stageInfo.you) : [{ x: playerPos.x, z: playerPos.z }, stageInfo.you];
-      debatePlayerIdx = 1;
-      debateAthenaPath = nav ? nav.findPath(world.athena.position, stageInfo.athena) : [{ x: world.athena.position.x, z: world.athena.position.z }, stageInfo.athena];
-      debateAthenaIdx = 1;
-    }
-    const phase = String(msg.phase ?? '').toLowerCase();
-    if (phase === 'waitingforyou' || phase === 'awaitingyourargument' || phase === 'open') {
-      onDebate?.({
-        stage: 'argue',
-        round: msg.round ?? 1,
-        rounds: msg.totalRounds ?? 3,
-        motion: msg.motion ?? '',
-        decreeId: msg.decreeId ?? null,
-        id: msg.id ?? 'debate',
-      });
-    } else if (phase === 'waitingforjury') {
-      onDebateWaiting?.(ui.debateJudging);
-    } else if (phase === 'finished' || phase === 'verdict' || phase === 'done') {
-      onLendEnd?.('debate');
-    }
-
-    // 召集广场附近市民围观陪审团
-    if (world && stageInfo && audienceOf.size === 0) {
-      const candidates = [];
-      for (const c of world.citizens.values()) {
-        if (!c.figure?.root?.visible || c.data?.detained) continue;
-        candidates.push({ id: c.id, x: c.figure.root.position.x, z: c.figure.root.position.z });
-      }
-      const picked = assignAudience(candidates, stageInfo.audience, layout.walkable, { stage: stageInfo.stage });
-      const now = performance.now();
-      for (const [id, spot] of picked) audienceOf.set(id, { ...spot, start: now, supporter: false });
-    }
-  }
-
-  function setDebateCrowd(msg) {
-    const now = performance.now();
-    const ids = [...audienceOf.keys()];
-    (msg.reactions ?? []).forEach((r, idx) => {
-      const id = ids[idx % Math.max(1, ids.length)];
-      if (id) crowdQueue.push({ id, text: r.text, kind: r.kind, at: now + idx * DEBATE.crowdStaggerMs });
-    });
-  }
-
   // —— 街上自由发言 → 附近市民并发依次接话（chorus） ——
   function speak(parsed) {
     const text = String(parsed?.text ?? '').trim();
@@ -831,13 +704,6 @@ export function createGame({
     if (event === 'cancel') {
       if (info?.id && sayings.get(info.id)?.typing) sayings.delete(info.id);
       if (info?.kind === 'chat' || info?.kind === 'athena') convo = null;
-      if (info?.kind === 'debate' && debate?.active) {
-        send('debate-end');
-        debate = null;
-        audienceOf.clear();
-        debatePlayerPath = null;
-        debateAthenaPath = null;
-      }
     } else if (event === 'sent') {
       const now = performance.now();
       if (info?.text) mine = { text: info.text, at: now, doneAt: now };
@@ -874,15 +740,7 @@ export function createGame({
       kind: 'athena', id: 'athena', label: ui.interactTalk, x: ax, y: world.athena.position.y, z: az,
     });
 
-    // 3. 公民大会讲台
-    if (stageInfo?.interact) {
-      const bx = stageInfo.interact.x, bz = stageInfo.interact.z;
-      consider(3, Math.hypot(bx - px, bz - pz), 3.0, {
-        kind: 'bema', id: 'bema', label: ui.interactBema, x: bx, y: 0.4, z: bz,
-      });
-    }
-
-    // 4. 广场布告石碑（法令与事件）
+    // 3. 广场布告石碑（政策与事件）
     const board = world.agora?.userData?.board;
     if (board) {
       consider(3, Math.hypot(board.x - px, board.z - pz), 3.4, {
@@ -973,17 +831,6 @@ export function createGame({
       onOpenConflict?.(t.id);
     } else if (t.kind === 'athena') {
       onTalk?.();
-    } else if (t.kind === 'bema') {
-      openPanel = {
-        type: 'bema',
-        title: ui.bemaTitle,
-        lines: [
-          ui.bemaBody,
-          fillText(ui.bemaRecord, { wins: debateRecord.wins ?? 0, losses: debateRecord.losses ?? 0, ties: debateRecord.ties ?? 0 }),
-        ],
-        bust: 'herald',
-      };
-      syncUiBlocked();
     } else if (t.kind === 'board') {
       onOpenCivic?.();
     } else if (t.kind === 'ship') {
@@ -1078,29 +925,16 @@ export function createGame({
       }
     }
 
-    // 2. 30 秒开场播片 or 玩家自由操控
-    const inIntro = introDirector?.step(wall, {
-      quayZ: layout.quayZ,
-      playerPos,
-      placeCamera,
-      camera: R.camera,
-      controls,
-    });
-
-    if (!inIntro) {
-      stepPlayer(dt, wall);
-      // 固定跟随角色视角（辩论期间平滑对准双讲台与玩家之间的中点，确保正反两方与讲台完整同框）
-      const k = 1 - Math.exp(-dt * 8);
-      const focusX = debate?.active && stageInfo?.stage ? (playerPos.x * 0.45 + stageInfo.stage.x * 0.55) : playerPos.x;
-      const focusZ = debate?.active && stageInfo?.stage ? (playerPos.z * 0.45 + stageInfo.stage.z * 0.55) : playerPos.z;
-      const dx = (focusX - controls.target.x) * k;
-      const dz = (focusZ - controls.target.z) * k;
-      controls.target.x += dx;
-      controls.target.z += dz;
-      R.camera.position.x += dx;
-      R.camera.position.z += dz;
-      controls.update();
-    }
+    // 2. 玩家与镜头步进（无开场播片，直接实时运行）
+    stepPlayer(dt, wall);
+    const k = 1 - Math.exp(-dt * 8);
+    const dx = (playerPos.x - controls.target.x) * k;
+    const dz = (playerPos.z - controls.target.z) * k;
+    controls.target.x += dx;
+    controls.target.z += dz;
+    R.camera.position.x += dx;
+    R.camera.position.z += dz;
+    controls.update();
 
     // 3. 统一全城人物 A/B/C 分档与完整因果链战斗/街头冲突/押送入狱步进
     const combatState = combat.step({
@@ -1132,209 +966,112 @@ export function createGame({
     updateOnboardingBeacon(wall);
 
     // 4. 定期触发多路并发街头闲聊（最多 MAX_CONCURRENT_AMBIENT 对同时由快模型生成对话）
-    if (!inIntro && wall >= nextChatPickAt && activeAmbients.size < MAX_CONCURRENT_AMBIENT) {
+    if (wall >= nextChatPickAt && activeAmbients.size < MAX_CONCURRENT_AMBIENT) {
       nextChatPickAt = Math.max(nextChatAfter('ok', wall), wall + 5000);
       tryTriggerAmbientChat(wall);
     }
 
-    // 5. 辩论围观人群起哄队列
-    for (let i = crowdQueue.length - 1; i >= 0; i--) {
-      if (wall >= crowdQueue[i].at) {
-        const item = crowdQueue.splice(i, 1)[0];
-        sayings.set(item.id, { text: item.text, typing: false, at: wall, doneAt: wall });
-      }
-    }
-
-    // 6. 阴影对齐、矩阵同步、屏幕投影与 2D 叠加层
+    // 5. 阴影对齐、矩阵同步、屏幕投影与 2D 叠加层
     R.placeSun(controls.target);
     R.syncMatrices();
 
-    nearestTarget = inIntro ? null : findNearestInteractable();
+    nearestTarget = findNearestInteractable();
     const labels = [];
     const bubbles = [];
 
-    if (!inIntro) {
-      for (const lbl of world.labels) {
-        if (lbl.hidden) continue;
-        if (lbl.kind === 'citizen') {
-          const cit = world.citizens.get(lbl.key.slice('citizen:'.length));
-          if (!cit?.figure?.root?.visible) continue;
-          if (Math.hypot(cit.figure.root.position.x - playerPos.x, cit.figure.root.position.z - playerPos.z) > TOWN.labelRadius) continue;
-        } else if (lbl.kind === 'resident') {
-          const rk = lbl.key.slice('resident:'.length);
-          const isNearTarget = nearestTarget?.kind === 'resident' && nearestTarget.id === rk;
-          const dist = Math.hypot(lbl.anchor.x - playerPos.x, lbl.anchor.z - playerPos.z);
-          if (!isNearTarget && dist > 16) continue;
-        } else if (lbl.kind === 'building' && lbl.text === '待建空地') {
-          const distCam = Math.hypot(lbl.anchor.x - controls.target.x, lbl.anchor.z - controls.target.z);
-          const distPlayer = Math.hypot(lbl.anchor.x - playerPos.x, lbl.anchor.z - playerPos.z);
-          if (Math.min(distCam, distPlayer) > 26) continue;
-        }
-        const p = R.projectCss(lbl.anchor);
-        if (p.z > 1) continue;
-        labels.push({ text: lbl.text, x: p.x, y: p.y, kind: lbl.kind, unmet: !!lbl.unmet });
-      }
-
-      if (nearestTarget && !openPanel && !modalOpen()) {
-        const pp = R.projectCss(_anchorTmp.set(nearestTarget.x, nearestTarget.y, nearestTarget.z));
-        if (pp.z <= 1) labels.push({ text: nearestTarget.label, x: pp.x, y: pp.y, kind: 'prompt', keyCap: ui.interactKey });
-      }
-
-      // 头顶气泡分级排版：priority 1（玩家/正在对话/雅典娜/辩论）优先清晰展示；priority 2 紧凑胶囊由防重叠布局裁剪
-      if (mine) {
-        const alpha = speechAlpha(mine, wall, false);
-        if (alpha > 0) {
-          const mp = R.projectCss(_anchorTmp.set(playerPos.x, playerPos.y + 2.05, playerPos.z));
-          bubbles.push({ text: mine.text, x: mp.x, y: mp.y, alpha, priority: 1 });
-        } else {
-          mine = null;
-        }
-      }
-      for (const [who, s] of [...sayings.entries()]) {
-        const isPrimary = who === 'athena' || convo?.id === who || !!debate?.active;
-        const alpha = speechAlpha(s, wall, convo?.id === who);
-        if (alpha <= 0) { sayings.delete(who); continue; }
-        const anchor = speakerAnchor(who);
-        if (!anchor) continue;
-        if (!isPrimary) {
-          const dCam = Math.hypot(anchor.x - controls.target.x, anchor.z - controls.target.z);
-          const dPl = Math.hypot(anchor.x - playerPos.x, anchor.z - playerPos.z);
-          if (Math.min(dCam, dPl) > 24) continue;
-        }
-        const bp = R.projectCss(anchor);
-        if (bp.z <= 1) {
-          bubbles.push({
-            text: s.typing ? thinkingDots(wall) : bubbleExcerpt(s.text, isPrimary ? 52 : 24),
-            x: bp.x,
-            y: bp.y,
-            alpha,
-            typing: !!s.typing,
-            priority: isPrimary ? 1 : 2,
-            compact: !isPrimary,
-          });
-        }
-      }
-      for (const gs of combatState.speechOut) {
-        const bp = R.projectCss(gs.anchor);
-        if (bp.z <= 1) bubbles.push({ text: bubbleExcerpt(gs.text, 24), x: bp.x, y: bp.y, alpha: 0.94, priority: 2, compact: true });
-      }
-      for (const [cid, ov] of streetOverrides) {
-        if (!ov.bubble || sayings.has(cid)) continue;
-        const cit = world.citizens.get(cid);
+    for (const lbl of world.labels) {
+      if (lbl.hidden) continue;
+      if (lbl.kind === 'citizen') {
+        const cit = world.citizens.get(lbl.key.slice('citizen:'.length));
         if (!cit?.figure?.root?.visible) continue;
-        const bp = R.projectCss(_anchorTmp.set(cit.figure.root.position.x, cit.figure.root.position.y + 2.05, cit.figure.root.position.z));
-        if (bp.z <= 1) bubbles.push({ text: bubbleExcerpt(ov.bubble, 24), x: bp.x, y: bp.y, alpha: 0.94, priority: 2, compact: true });
+        if (Math.hypot(cit.figure.root.position.x - playerPos.x, cit.figure.root.position.z - playerPos.z) > TOWN.labelRadius) continue;
+      } else if (lbl.kind === 'resident') {
+        const rk = lbl.key.slice('resident:'.length);
+        const isNearTarget = nearestTarget?.kind === 'resident' && nearestTarget.id === rk;
+        const dist = Math.hypot(lbl.anchor.x - playerPos.x, lbl.anchor.z - playerPos.z);
+        if (!isNearTarget && dist > 16) continue;
+      } else if (lbl.kind === 'building' && lbl.text === '待建空地') {
+        const distCam = Math.hypot(lbl.anchor.x - controls.target.x, lbl.anchor.z - controls.target.z);
+        const distPlayer = Math.hypot(lbl.anchor.x - playerPos.x, lbl.anchor.z - playerPos.z);
+        if (Math.min(distCam, distPlayer) > 26) continue;
       }
-      for (const [did, ds] of [...doorSayings.entries()]) {
-        const alpha = speechAlpha(ds, wall, false);
-        if (alpha <= 0) { doorSayings.delete(did); continue; }
-        const d = world.doors.get(did);
-        if (!d) continue;
-        const bp = R.projectCss(_anchorTmp.set(d.x, d.y + 2.2, d.z));
-        if (bp.z <= 1) bubbles.push({ text: bubbleExcerpt(ds.text, 24), x: bp.x, y: bp.y, alpha, priority: 2, compact: true });
-      }
+      const p = R.projectCss(lbl.anchor);
+      if (p.z > 1) continue;
+      labels.push({ text: lbl.text, x: p.x, y: p.y, kind: lbl.kind, unmet: !!lbl.unmet });
     }
 
-    // 固定跟随角色视角：不再绘制雅典娜边缘跟随按钮
-    const athenaEdge = null;
+    if (nearestTarget && !openPanel && !modalOpen()) {
+      const pp = R.projectCss(_anchorTmp.set(nearestTarget.x, nearestTarget.y, nearestTarget.z));
+      if (pp.z <= 1) labels.push({ text: nearestTarget.label, x: pp.x, y: pp.y, kind: 'prompt', keyCap: ui.interactKey });
+    }
+
+    // 头顶气泡分级排版：priority 1（玩家/正在对话/雅典娜）优先清晰展示；priority 2 紧凑胶囊由防重叠布局裁剪
+    if (mine) {
+      const alpha = speechAlpha(mine, wall, false);
+      if (alpha > 0) {
+        const mp = R.projectCss(_anchorTmp.set(playerPos.x, playerPos.y + 2.05, playerPos.z));
+        bubbles.push({ text: mine.text, x: mp.x, y: mp.y, alpha, priority: 1 });
+      } else {
+        mine = null;
+      }
+    }
+    for (const [who, s] of [...sayings.entries()]) {
+      const isPrimary = who === 'athena' || convo?.id === who;
+      const alpha = speechAlpha(s, wall, convo?.id === who);
+      if (alpha <= 0) { sayings.delete(who); continue; }
+      const anchor = speakerAnchor(who);
+      if (!anchor) continue;
+      if (!isPrimary) {
+        const dCam = Math.hypot(anchor.x - controls.target.x, anchor.z - controls.target.z);
+        const dPl = Math.hypot(anchor.x - playerPos.x, anchor.z - playerPos.z);
+        if (Math.min(dCam, dPl) > 24) continue;
+      }
+      const bp = R.projectCss(anchor);
+      if (bp.z <= 1) {
+        bubbles.push({
+          text: s.typing ? thinkingDots(wall) : bubbleExcerpt(s.text, isPrimary ? 52 : 24),
+          x: bp.x,
+          y: bp.y,
+          alpha,
+          typing: !!s.typing,
+          priority: isPrimary ? 1 : 2,
+          compact: !isPrimary,
+        });
+      }
+    }
+    for (const gs of combatState.speechOut) {
+      const bp = R.projectCss(gs.anchor);
+      if (bp.z <= 1) bubbles.push({ text: bubbleExcerpt(gs.text, 24), x: bp.x, y: bp.y, alpha: 0.94, priority: 2, compact: true });
+    }
+    for (const [cid, ov] of streetOverrides) {
+      if (!ov.bubble || sayings.has(cid)) continue;
+      const cit = world.citizens.get(cid);
+      if (!cit?.figure?.root?.visible) continue;
+      const bp = R.projectCss(_anchorTmp.set(cit.figure.root.position.x, cit.figure.root.position.y + 2.05, cit.figure.root.position.z));
+      if (bp.z <= 1) bubbles.push({ text: bubbleExcerpt(ov.bubble, 24), x: bp.x, y: bp.y, alpha: 0.94, priority: 2, compact: true });
+    }
+    for (const [did, ds] of [...doorSayings.entries()]) {
+      const alpha = speechAlpha(ds, wall, false);
+      if (alpha <= 0) { doorSayings.delete(did); continue; }
+      const d = world.doors.get(did);
+      if (!d) continue;
+      const bp = R.projectCss(_anchorTmp.set(d.x, d.y + 2.2, d.z));
+      if (bp.z <= 1) bubbles.push({ text: bubbleExcerpt(ds.text, 24), x: bp.x, y: bp.y, alpha, priority: 2, compact: true });
+    }
 
     R.render();
-    let debateView = null;
-    if (debate?.active) {
-      const dPhase = String(debate.phase ?? '').toLowerCase();
-      const stateText = dPhase === 'waitingforathena'
-        ? ui.debateAthenaThinking
-        : dPhase === 'waitingforjury'
-          ? ui.debateJudging
-          : dPhase === 'finished'
-            ? ''
-            : fillText(ui.debateRound, { round: debate.round ?? 1, rounds: debate.totalRounds ?? 3 });
-      const lastRound = (debate.rounds ?? []).slice(-1)[0];
-      const lines = [];
-      if (lastRound?.you) lines.push({ who: ui.debateYou, text: lastRound.you });
-      if (lastRound?.athena) lines.push({ who: ui.debateAthena, text: lastRound.athena });
-      const verdict = debate.verdict
-        ? {
-            headline: debate.verdict.winner === 'you' ? ui.debateYouWin : debate.verdict.winner === 'athena' ? ui.debateAthenaWins : ui.debateTie,
-            votes: fillText(ui.debateVotes, { you: debate.verdict.you ?? 0, athena: debate.verdict.athena ?? 0 }),
-            reason: debate.verdict.reason ?? '',
-          }
-        : null;
-      debateView = {
-        title: debate.motion || ui.debateName,
-        state: stateText,
-        lines,
-        verdict,
-        record: fillText(ui.bemaRecord, { wins: debateRecord.wins ?? 0, losses: debateRecord.losses ?? 0, ties: debateRecord.ties ?? 0 }),
-        buttons: [{ id: 'debate-close', label: ui.debateClose }],
-      };
-    }
     overlay.draw({
       time: wall,
       topInset,
       ui,
       labels,
       bubbles,
-      edges: [],
-      athenaEdge,
-      debate: debateView,
       panel: openPanel,
       hud: opts.hud ?? null,
     });
   }
 
   function stepPlayer(dt, wall) {
-    // 辩论期间锁定手动移动：自动沿 A* 路径走上右讲台并面向雅典娜，彻底修复发言未结束即可操控角色走开的 Bug
-    if (debate?.active && stageInfo?.you) {
-      keys.clear();
-      const target = stageInfo.you;
-      const distLeft = Math.hypot(target.x - playerPos.x, target.z - playerPos.z);
-      let moved = 0;
-      if (distLeft > 0.08) {
-        if (!debatePlayerPath || debatePlayerPath.length < 2) {
-          debatePlayerPath = world.navigator ? world.navigator.findPath(playerPos, target) : [{ x: playerPos.x, z: playerPos.z }, target];
-          debatePlayerIdx = 1;
-        }
-        while (debatePlayerIdx < debatePlayerPath.length - 1) {
-          const wp = debatePlayerPath[debatePlayerIdx];
-          if (Math.hypot(wp.x - playerPos.x, wp.z - playerPos.z) < 0.3) debatePlayerIdx++;
-          else break;
-        }
-        const wp = debatePlayerPath[Math.min(debatePlayerIdx, debatePlayerPath.length - 1)];
-        const dx = wp.x - playerPos.x;
-        const dz = wp.z - playerPos.z;
-        const d = Math.hypot(dx, dz);
-        const stepLen = Math.min(d, 3.6 * dt);
-        const next = d > 1e-4 ? slide(playerPos, { x: (dx / d) * stepLen, z: (dz / d) * stepLen }, layout.walkable) : target;
-        moved = Math.hypot(next.x - playerPos.x, next.z - playerPos.z);
-        if (moved < 0.002 && distLeft < 0.45) {
-          playerPos.x = target.x;
-          playerPos.z = target.z;
-        } else {
-          playerPos.x = next.x;
-          playerPos.z = next.z;
-        }
-        playerPos.y = world.groundAt(playerPos.x, playerPos.z) + 0.012;
-        if (moved > 0.002) playerYaw = turnToward(playerYaw, Math.atan2(dx, dz), dt * 12);
-      } else {
-        playerPos.x = target.x;
-        playerPos.z = target.z;
-        playerPos.y = world.groundAt(playerPos.x, playerPos.z) + 0.012;
-        playerYaw = turnToward(playerYaw, target.yaw, dt * 10);
-      }
-      playerMoving = moved > 0.002;
-      if (playerMoving) playerWalkDist += moved;
-      world.player.position.copy(playerPos);
-      world.player.rotation.y = playerYaw;
-      if (playerMoving) {
-        world.playerFigure.pose('walk', wall, { clock: wall, moving: true, distance: playerWalkDist, speed: moved / dt });
-      } else {
-        const speaking = !!mine && speechAlpha(mine, wall, false) > 0.2;
-        world.playerFigure.pose('talk', wall, { clock: wall, speaker: speaking });
-      }
-      return;
-    }
-
     const az = Math.atan2(R.camera.position.x - controls.target.x, R.camera.position.z - controls.target.z);
     const dirs = new Set();
     for (const code of keys) {
@@ -1380,51 +1117,6 @@ export function createGame({
 
   function stepAthena(wall, dt = 1 / 60) {
     if (!athenaBrain) return;
-    if (debate?.active && stageInfo?.athena) {
-      // 辩论开启时雅典娜自动沿 A* 路径走到左讲台并转身面向玩家，绝不瞬移
-      const a = stageInfo.athena;
-      const cur = world.athena.position;
-      const distLeft = Math.hypot(a.x - cur.x, a.z - cur.z);
-      let moved = 0;
-      if (distLeft > 0.08) {
-        if (!debateAthenaPath || debateAthenaPath.length < 2) {
-          debateAthenaPath = world.navigator ? world.navigator.findPath(cur, a) : [{ x: cur.x, z: cur.z }, a];
-          debateAthenaIdx = 1;
-        }
-        while (debateAthenaIdx < debateAthenaPath.length - 1) {
-          const wp = debateAthenaPath[debateAthenaIdx];
-          if (Math.hypot(wp.x - cur.x, wp.z - cur.z) < 0.3) debateAthenaIdx++;
-          else break;
-        }
-        const wp = debateAthenaPath[Math.min(debateAthenaIdx, debateAthenaPath.length - 1)];
-        const dx = wp.x - cur.x;
-        const dz = wp.z - cur.z;
-        const d = Math.hypot(dx, dz);
-        const stepLen = Math.min(d, 3.6 * dt);
-        const next = d > 1e-4 ? slide(cur, { x: (dx / d) * stepLen, z: (dz / d) * stepLen }, layout.walkable) : a;
-        moved = Math.hypot(next.x - cur.x, next.z - cur.z);
-        if (moved < 0.002 && distLeft < 0.45) { cur.x = a.x; cur.z = a.z; }
-        else { cur.x = next.x; cur.z = next.z; }
-        cur.y = world.groundAt(cur.x, cur.z) + 0.012;
-        if (moved > 0.002) world.athena.rotation.y = turnToward(world.athena.rotation.y, Math.atan2(dx, dz), dt * 12);
-      } else {
-        cur.set(a.x, world.groundAt(a.x, a.z) + 0.012, a.z);
-        world.athena.rotation.y = turnToward(world.athena.rotation.y, a.yaw, dt * 10);
-      }
-      if (moved > 0.002) athenaWalkDist += moved;
-      const visible = inView(cur.x, cur.z);
-      world.athena.visible = visible;
-      if (visible) {
-        world.athenaFigure.setDetail?.(true);
-        if (moved > 0.002) {
-          world.athenaFigure.pose('walk', wall, { clock: wall, stride: ATHENA_STRIDE, distance: athenaWalkDist, speed: moved / Math.max(0.001, dt), cloth: true });
-        } else {
-          const speaking = sayings.has('athena') && !sayings.get('athena').typing;
-          world.athenaFigure.pose('talk', wall, { clock: wall, speaker: speaking, cloth: true });
-        }
-      }
-      return;
-    }
     const prevX = world.athena.position.x;
     const prevZ = world.athena.position.z;
     const distToPlayer = Math.hypot(prevX - playerPos.x, prevZ - playerPos.z);
@@ -1507,15 +1199,6 @@ export function createGame({
         tierCandidates.push({ id: c.id, distance: Math.hypot(ov.x - playerPos.x, ov.z - playerPos.z), inView: inView(ov.x, ov.z) });
         continue;
       }
-      const aud = audienceOf.get(c.id);
-      if (debate?.active && aud) {
-        const f = Math.min(1, (wall - aud.start) / Math.max(1, aud.ms));
-        const x = aud.from.x + (aud.to.x - aud.from.x) * f;
-        const z = aud.from.z + (aud.to.z - aud.from.z) * f;
-        prepared.push({ c, kind: 'audience', aud, f, x, z });
-        tierCandidates.push({ id: c.id, distance: Math.hypot(x - playerPos.x, z - playerPos.z), inView: inView(x, z) });
-        continue;
-      }
       if (c.data.detained) {
         // 拘留市民由 combat.mjs 的押送 / 城北监牢院内收容覆盖接管；仅当测试夹具无监牢时隐藏
         if (!world.prison) c.figure.root.visible = false;
@@ -1592,18 +1275,6 @@ export function createGame({
           { clock: wall, ...(ov.style ?? {}), ...(chattingInJail ? { speaker: !sayings.get(c.id)?.typing } : {}), cloth: fullDetail },
         );
         c.label.anchor.set(ov.x, y + 2.05, ov.z);
-        continue;
-      }
-      if (item.kind === 'audience') {
-        const { aud, f } = item;
-        const y = world.groundAt(x, z) + 0.012;
-        const moved = c.prevX != null ? Math.hypot(x - c.prevX, z - c.prevZ) : 0;
-        if (moved > 0.001 && moved < 2.0) c.walkDist = (c.walkDist ?? 0) + moved;
-        c.prevX = x; c.prevZ = z;
-        c.figure.root.position.set(x, y, z);
-        c.figure.root.rotation.y = f < 1 ? Math.atan2(aud.to.x - aud.from.x, aud.to.z - aud.from.z) : aud.to.yaw;
-        c.figure.pose(f < 1 ? 'walk' : 'cheer', wall, { clock: wall, distance: f < 1 ? c.walkDist : undefined, speed: f < 1 ? moved / dt : undefined, seed: c.data.seed, cloth: fullDetail });
-        c.label.anchor.set(x, y + 2.05, z);
         continue;
       }
 
@@ -1700,11 +1371,9 @@ export function createGame({
       if (targetPlot) world.setBeacon(targetPlot.x * 18, targetPlot.z * 18 + 5.0, true, wall);
       else world.setBeacon(0, 0, false, wall);
     } else if (step === 2) {
-      const firstCit = [...world.citizens.values()].find((c) => c.figure?.root?.visible);
-      if (firstCit) world.setBeacon(firstCit.figure.root.position.x, firstCit.figure.root.position.z, true, wall);
+      const board = world.agora?.userData?.board;
+      if (board) world.setBeacon(board.x, board.z, true, wall);
       else world.setBeacon(0, 0, false, wall);
-    } else if (step === 3 && stageInfo?.interact) {
-      world.setBeacon(stageInfo.interact.x, stageInfo.interact.z, true, wall);
     } else {
       world.setBeacon(0, 0, false, wall);
     }
@@ -1733,16 +1402,6 @@ export function createGame({
   function dismiss() {
     if (openPanel) {
       openPanel = null;
-      syncUiBlocked();
-      return true;
-    }
-    if (debate?.active) {
-      send('debate-end');
-      debate = null;
-      audienceOf.clear();
-      debatePlayerPath = null;
-      debateAthenaPath = null;
-      onLendEnd?.('debate');
       syncUiBlocked();
       return true;
     }
@@ -1778,8 +1437,6 @@ export function createGame({
     endChorus,
     setKnockReply,
     setCallOutReply,
-    setDebate,
-    setDebateCrowd,
     speak,
     lentEvent,
     setFollow,
@@ -1802,7 +1459,7 @@ export function createGame({
         visible: isVisible,
         step: athenaBrain?.state?.()?.step?.kind ?? null,
         playerMoving: playerMoving || keys.size > 0,
-        transitioning: !!introDirector?.active,
+        transitioning: false,
         now: performance.now(),
         lastInputAt,
       });

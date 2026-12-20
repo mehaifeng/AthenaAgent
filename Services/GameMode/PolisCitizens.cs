@@ -184,8 +184,8 @@ public static class PolisCitizens
         archers = Math.Min(archers, 6);
 
         var units = new List<PolisGuardUnit>(patrols + archers);
-        string[] patrolNames = { "卫队长列奥尼达", "巡逻兵泰勒马科斯", "巡逻兵尼基亚斯", "巡逻兵狄奥多罗斯", "巡逻兵克利俄斯", "巡逻兵菲利波斯" };
-        string[] archerNames = { "城墙弓手菲罗克忒忒斯", "城墙弓手透克罗斯", "城墙弓手欧律托斯", "城墙弓手帕里斯", "城墙弓手梅里俄涅斯", "城墙弓手阿尔喀俄斯" };
+        string[] patrolNames = { "列奥尼", "泰勒马", "尼基亚", "狄奥多", "克利俄", "菲利波" };
+        string[] archerNames = { "菲洛克", "透克罗", "欧律托", "帕里斯", "梅里翁", "阿尔喀" };
 
         for (var i = 0; i < patrols; i++)
         {

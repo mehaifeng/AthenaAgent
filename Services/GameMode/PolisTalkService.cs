@@ -16,9 +16,9 @@ namespace Athena.UI.Services.GameMode;
 
 public enum PolisAiTier
 {
-    /// <summary>高并发快模型池（4–24 路并发）：市民对话、街头群戏、NPC 自主意图规划、流言传播、AI 导演事件、辩论围观与陪审团。</summary>
+    /// <summary>高并发快模型池（4–24 路并发）：市民对话、街头群戏、NPC 自主心智规划、流言传播、政策舆论、智能敌军指挥官。</summary>
     Fast,
-    /// <summary>强叙事与辩论模型池（2 路并发）：雅典娜深度交谈、公民大会反方辩论、三幕终局《城邦编年史》。</summary>
+    /// <summary>强叙事与战略顾问池（2 路并发）：雅典娜战略顾问、外交危机导演与《城邦编年史》史官。</summary>
     Narrative
 }
 

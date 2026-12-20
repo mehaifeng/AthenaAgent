@@ -24,7 +24,7 @@ public interface IPolisSaveStore
 
 /// <summary>
 /// 独立城邦游戏多存档存储（<c>AthenaData/Game/saves/&lt;slotId&gt;/world.json</c> + <c>meta.json</c>）。
-/// 最多支持 6 个独立城邦存档槽；原子写入、轮换 <c>.bak</c>、损坏隔离 <c>.corrupt-*</c>；完全不依赖任何工作区。
+/// 最多支持 6 个独立城邦存档槽；原子写入、轮换 <c>.bak</c>；旧版本（Schema &lt; 5）或损坏存档在大厅明确提示「文件损坏」且只能删除。
 /// </summary>
 public sealed class PolisSaveStore : IPolisSaveStore
 {
@@ -69,25 +69,93 @@ public sealed class PolisSaveStore : IPolisSaveStore
         {
             var slotId = Path.GetFileName(dir);
             if (!IsSafeSlotId(slotId)) continue;
-            var metaPath = Path.Combine(dir, MetaFileName);
-            PolisSaveSlotMeta? meta = null;
-            if (File.Exists(metaPath))
-            {
-                try
-                {
-                    var text = await File.ReadAllTextAsync(metaPath, cancellationToken).ConfigureAwait(false);
-                    meta = JsonSerializer.Deserialize<PolisSaveSlotMeta>(text, PolisSaveFormat.JsonOptions);
-                }
-                catch { meta = null; }
-            }
-            if (meta == null)
-            {
-                var doc = await LoadSlotAsync(slotId, cancellationToken).ConfigureAwait(false);
-                if (doc != null) meta = PolisSaveFormat.BuildMeta(doc, EstimatePopulation(doc));
-            }
-            if (meta != null) list.Add(meta);
+            var meta = await InspectSlotAsync(dir, slotId, cancellationToken).ConfigureAwait(false);
+            list.Add(meta);
         }
-        return list.OrderByDescending(m => m.LastPlayedAt).ToList();
+        return list.OrderBy(m => m.IsCorrupted).ThenByDescending(m => m.LastPlayedAt).ToList();
+    }
+
+    private async Task<PolisSaveSlotMeta> InspectSlotAsync(string dir, string slotId, CancellationToken cancellationToken)
+    {
+        var worldPath = Path.Combine(dir, WorldFileName);
+        var metaPath = Path.Combine(dir, MetaFileName);
+        var dirTime = new DateTimeOffset(Directory.GetLastWriteTimeUtc(dir), TimeSpan.Zero);
+
+        // 先尝试读出可用摘要（仅用于保留旧/损坏存档的城市名与时间）
+        string? hintCity = null;
+        var hintCreated = dirTime;
+        var hintPlayed = dirTime;
+        var detectedVersion = 0;
+
+        if (File.Exists(metaPath))
+        {
+            try
+            {
+                var metaText = await File.ReadAllTextAsync(metaPath, cancellationToken).ConfigureAwait(false);
+                using var jdoc = JsonDocument.Parse(metaText);
+                var root = jdoc.RootElement;
+                if (root.ValueKind == JsonValueKind.Object)
+                {
+                    if (root.TryGetProperty("cityName", out var cn) && cn.ValueKind == JsonValueKind.String)
+                        hintCity = cn.GetString();
+                    if (root.TryGetProperty("createdAt", out var ca) && ca.TryGetDateTimeOffset(out var cdt))
+                        hintCreated = cdt;
+                    if (root.TryGetProperty("lastPlayedAt", out var lp) && lp.TryGetDateTimeOffset(out var ldt))
+                        hintPlayed = ldt;
+                    if (root.TryGetProperty("schemaVersion", out var sv) && sv.TryGetInt32(out var ver))
+                        detectedVersion = ver;
+                }
+            }
+            catch { /* 损坏的 meta.json 不影响后续 world.json 检验 */ }
+        }
+
+        // 只读检查 world.json（必要时检查 .bak）：严禁跳过旧版本或损坏槽位，也绝不在列表扫描时静默修改磁盘
+        PolisSaveDocument? validDoc = null;
+        if (File.Exists(worldPath))
+        {
+            try
+            {
+                var raw = await File.ReadAllTextAsync(worldPath, cancellationToken).ConfigureAwait(false);
+                validDoc = PolisSaveFormat.Parse(raw);
+                if (validDoc == null)
+                    ExtractCorruptHints(raw, ref hintCity, ref detectedVersion);
+            }
+            catch { validDoc = null; }
+        }
+        if (validDoc == null)
+            validDoc = await TryLoadBackupAsync(worldPath, cancellationToken).ConfigureAwait(false);
+
+        if (validDoc == null)
+            return PolisSaveFormat.BuildCorruptedMeta(slotId, hintCity, hintCreated, hintPlayed, detectedVersion);
+
+        // 有效 v5 存档：尽量使用匹配 v5 的 meta.json，否则即时构造
+        if (File.Exists(metaPath))
+        {
+            try
+            {
+                var metaText = await File.ReadAllTextAsync(metaPath, cancellationToken).ConfigureAwait(false);
+                var cached = JsonSerializer.Deserialize<PolisSaveSlotMeta>(metaText, PolisSaveFormat.JsonOptions);
+                if (cached != null && cached.SchemaVersion == PolisSaveDocument.CurrentSchemaVersion && !cached.IsCorrupted)
+                    return cached;
+            }
+            catch { }
+        }
+        return PolisSaveFormat.BuildMeta(validDoc, EstimatePopulation(validDoc));
+    }
+
+    private static void ExtractCorruptHints(string raw, ref string? cityName, ref int detectedVersion)
+    {
+        try
+        {
+            using var jdoc = JsonDocument.Parse(raw);
+            var root = jdoc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return;
+            if (string.IsNullOrWhiteSpace(cityName) && root.TryGetProperty("cityName", out var cn) && cn.ValueKind == JsonValueKind.String)
+                cityName = cn.GetString();
+            if (root.TryGetProperty("schemaVersion", out var sv) && sv.TryGetInt32(out var ver))
+                detectedVersion = ver;
+        }
+        catch { }
     }
 
     public async Task<PolisSaveDocument> CreateSlotAsync(string cityName, int? seed = null, CancellationToken cancellationToken = default)
@@ -118,10 +186,18 @@ public sealed class PolisSaveStore : IPolisSaveStore
             var parsed = PolisSaveFormat.Parse(raw);
             if (parsed != null) return parsed;
 
-            var corrupt = worldPath + $".corrupt-{DateTime.UtcNow:yyyyMMddHHmmss}";
-            File.Move(worldPath, corrupt, overwrite: true);
-            _logger.Warning("Polis save {Path} unreadable; moved to {Corrupt} and trying backup", worldPath, corrupt);
-            return await TryLoadBackupAsync(worldPath, cancellationToken).ConfigureAwait(false);
+            // 若 .bak 是有效的当前 v5 版本则自动回退；否则保持原文件标记为损坏，等待用户在大厅删除
+            var bak = await TryLoadBackupAsync(worldPath, cancellationToken).ConfigureAwait(false);
+            if (bak != null)
+            {
+                var corrupt = worldPath + $".corrupt-{DateTime.UtcNow:yyyyMMddHHmmss}";
+                File.Move(worldPath, corrupt, overwrite: true);
+                _logger.Warning("Polis save {Path} corrupted; moved to {Corrupt} and restored from valid v5 backup", worldPath, corrupt);
+                return bak;
+            }
+
+            _logger.Warning("Polis save {Path} is corrupted or incompatible with schema v{Version}", worldPath, PolisSaveDocument.CurrentSchemaVersion);
+            return null;
         }
         finally
         {
@@ -146,7 +222,7 @@ public sealed class PolisSaveStore : IPolisSaveStore
                 if (PolisSaveFormat.Parse(current) != null)
                     File.Copy(worldPath, worldPath + ".bak", overwrite: true);
             }
-            var stamped = document with { LastPlayedAt = DateTimeOffset.UtcNow };
+            var stamped = document with { SchemaVersion = PolisSaveDocument.CurrentSchemaVersion, LastPlayedAt = DateTimeOffset.UtcNow };
             await WriteAtomicAsync(worldPath, PolisSaveFormat.Serialize(stamped), cancellationToken).ConfigureAwait(false);
             await WriteAtomicAsync(metaPath, PolisSaveFormat.SerializeMeta(PolisSaveFormat.BuildMeta(stamped, population)), cancellationToken).ConfigureAwait(false);
         }

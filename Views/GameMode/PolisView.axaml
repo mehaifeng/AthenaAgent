@@ -101,7 +101,7 @@
                                    FontSize="28"
                                    FontWeight="Bold"
                                    Foreground="{DynamicResource App.TextPrimary}"/>
-                        <TextBlock Text="以执政官身份治理灾后重生的古希腊海滨城邦：建造经营、颁布法令、与雅典娜辩论、应对海盗袭城与高并发 AI 驱动的鲜活市民生态。"
+                        <TextBlock Text="以执政官身份从洪灾废墟重建古希腊海滨城邦：自由选址建造与铺路、物理仓储与雇佣经济、政治点数法典、全自动海陆城防与治安内乱、高并发多智能体 AI 驱动的鲜活城邦。"
                                    TextWrapping="Wrap"
                                    FontSize="13.5"
                                    Foreground="{DynamicResource App.TextSecondary}"/>
@@ -120,7 +120,7 @@
                                            FontSize="14.5"
                                            FontWeight="Bold"
                                            Foreground="{DynamicResource App.WarningForeground}"/>
-                                <TextBlock Text="城邦市民的自主行为规划、多点街头群戏、流言演变、AI 叙事导演、雅典娜交谈与公民大会辩论均依赖高并发 AI 实时驱动（不提供离线或节能模式）。"
+                                <TextBlock Text="城邦市民的自主心智、多点街头群戏、流言演变、AI 智能敌军指挥官、外交危机导演与战略顾问均依赖高并发 AI 实时驱动（不提供离线或节能模式）。"
                                            TextWrapping="Wrap"
                                            FontSize="12.5"
                                            Foreground="{DynamicResource App.TextSecondary}"/>
@@ -207,8 +207,23 @@
                                             BorderThickness="1">
                                         <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
                                             <StackPanel Grid.Column="0" Spacing="3">
-                                                <TextBlock Text="{Binding CityName}" FontSize="15" FontWeight="Bold"/>
-                                                <TextBlock FontSize="12" Foreground="{DynamicResource App.TextSecondary}">
+                                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding CityName}" FontSize="15" FontWeight="Bold"/>
+                                                    <Border Padding="6,1"
+                                                            CornerRadius="4"
+                                                            Background="{DynamicResource SemiRed1}"
+                                                            BorderBrush="{DynamicResource SemiRed5}"
+                                                            BorderThickness="1"
+                                                            IsVisible="{Binding IsCorrupted}">
+                                                        <TextBlock Text="文件损坏"
+                                                                   FontSize="11"
+                                                                   FontWeight="SemiBold"
+                                                                   Foreground="{DynamicResource SemiRed6}"/>
+                                                    </Border>
+                                                </StackPanel>
+                                                <TextBlock FontSize="12"
+                                                           Foreground="{DynamicResource App.TextSecondary}"
+                                                           IsVisible="{Binding CanLoad}">
                                                     <Run Text="第 "/>
                                                     <Run Text="{Binding Day}"/>
                                                     <Run Text=" 日 · 第 "/>
@@ -220,10 +235,15 @@
                                                     <Run Text=" · 民心 "/>
                                                     <Run Text="{Binding Morale}"/>
                                                 </TextBlock>
+                                                <TextBlock Text="{Binding CorruptReason}"
+                                                           FontSize="12"
+                                                           Foreground="{DynamicResource SemiRed5}"
+                                                           IsVisible="{Binding IsCorrupted}"/>
                                             </StackPanel>
                                             <Button Grid.Column="1"
                                                     Classes="btn-primary compact"
                                                     VerticalAlignment="Center"
+                                                    IsVisible="{Binding CanLoad}"
                                                     IsEnabled="{Binding $parent[UserControl].((vm:GameModeViewModel)DataContext).CanPlay}"
                                                     Command="{Binding $parent[UserControl].((vm:GameModeViewModel)DataContext).LoadAndPlaySlotCommand}"
                                                     CommandParameter="{Binding SlotId}"
@@ -254,7 +274,7 @@
                     <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
                         <StackPanel Grid.Column="0" Spacing="4">
                             <TextBlock Text="城邦游戏设置 · 供应商模型配置" FontSize="22" FontWeight="Bold"/>
-                            <TextBlock Text="为城邦选择高并发快模型与强叙事模型。所有 NPC 行为、流言、事件与辩论均保持高度活跃（无离线或节能模式）。"
+                            <TextBlock Text="为城邦选择高并发快模型与强叙事模型。所有市民心智、舆论、战术指挥与政务顾问均保持实时活跃（无离线或节能模式）。"
                                        TextWrapping="Wrap"
                                        FontSize="12.5"
                                        Foreground="{DynamicResource App.TextSecondary}"/>
@@ -278,7 +298,7 @@
                             BorderBrush="{DynamicResource App.SurfaceBorder}"
                             BorderThickness="1">
                         <StackPanel Spacing="10">
-                            <TextBlock Text="① 高并发快模型（NPC 自主规划 · 街头并发群戏 · 流言演化 · AI 导演 · 陪审团）"
+                            <TextBlock Text="① 高并发快模型（市民心智 · 街头群戏 · 流言舆论 · 敌军战术指挥官 · 政策预演）"
                                        FontSize="14" FontWeight="SemiBold"/>
                             <Grid ColumnDefinitions="120,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="10" ColumnSpacing="10">
                                 <TextBlock Grid.Row="0" Grid.Column="0" Text="供应商" VerticalAlignment="Center"/>
@@ -325,7 +345,7 @@
                             BorderBrush="{DynamicResource App.SurfaceBorder}"
                             BorderThickness="1">
                         <StackPanel Spacing="10">
-                            <TextBlock Text="② 强叙事与辩论模型（雅典娜深度交谈 · 公民大会反方辩论 · 终局《城邦编年史》）"
+                            <TextBlock Text="② 强叙事与战略顾问模型（雅典娜战略顾问 · 外交危机导演 · 史诗战报与《城邦编年史》）"
                                        FontSize="14" FontWeight="SemiBold"/>
                             <Grid ColumnDefinitions="120,*" RowDefinitions="Auto,Auto" RowSpacing="10" ColumnSpacing="10">
                                 <TextBlock Grid.Row="0" Grid.Column="0" Text="供应商" VerticalAlignment="Center"/>

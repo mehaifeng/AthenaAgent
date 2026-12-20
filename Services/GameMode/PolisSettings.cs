@@ -40,6 +40,10 @@ public sealed record PolisGameSettings
     public double DefaultTimeScale { get; init; } = 1.0;
     public bool ShowControlHints { get; init; } = true;
     public string? LastSlotId { get; init; }
+    public string AiAutonomyLevel { get; init; } = "normal";      // low | normal | high
+    public string Difficulty { get; init; } = "standard";         // gentle | standard | siege
+    public string GraphicsQuality { get; init; } = "high";        // medium | high
+    public string DefaultCameraMode { get; init; } = "strategy";  // strategy | avatar
 
     public int EffectiveFastConcurrency => Math.Clamp(FastMaxConcurrency, MinFastConcurrency, MaxFastConcurrency);
     public double EffectiveTimeScale => DefaultTimeScale >= 1.5 ? 2.0 : 1.0;
@@ -66,13 +70,14 @@ public static class PolisModelConfigValidator
         IReadOnlyList<ProviderModelMetadataProfile>? metadataProfiles = null)
     {
         if (settings == null)
-            return new PolisModelValidationResult(false, "未配置高并发快模型", "未配置叙事与辩论模型");
+            return new PolisModelValidationResult(false, "未配置高并发快模型", "未配置强叙事与战略顾问模型");
 
         var list = providers ?? Array.Empty<OpenAiProviderConfiguration>();
         var profiles = metadataProfiles ?? Array.Empty<ProviderModelMetadataProfile>();
 
+        // Fast 与 Narrative 层均不发送 temperature，避免推理模型返回 400 upstream_rejected_request
         var (fastModel, fastErr) = ResolveBinding(settings.FastRole, list, profiles, temperature: null, FastMaxOutputTokens, "高并发快模型");
-        var (narrModel, narrErr) = ResolveBinding(settings.NarrativeRole, list, profiles, temperature: 0.7, NarrativeMaxOutputTokens, "叙事与辩论模型");
+        var (narrModel, narrErr) = ResolveBinding(settings.NarrativeRole, list, profiles, temperature: null, NarrativeMaxOutputTokens, "强叙事与战略顾问模型");
 
         return new PolisModelValidationResult(
             IsReady: fastErr == null && narrErr == null && fastModel.HasValue && narrModel.HasValue,
@@ -212,7 +217,11 @@ public sealed class PolisSettingsStore : IPolisSettingsStore, IDisposable
         FastRole = s.FastRole ?? PolisModelBinding.Empty,
         NarrativeRole = s.NarrativeRole ?? PolisModelBinding.Empty,
         FastMaxConcurrency = Math.Clamp(s.FastMaxConcurrency, PolisGameSettings.MinFastConcurrency, PolisGameSettings.MaxFastConcurrency),
-        DefaultTimeScale = s.DefaultTimeScale >= 1.5 ? 2.0 : 1.0
+        DefaultTimeScale = s.DefaultTimeScale >= 1.5 ? 2.0 : 1.0,
+        AiAutonomyLevel = s.AiAutonomyLevel is "low" or "normal" or "high" ? s.AiAutonomyLevel : "normal",
+        Difficulty = s.Difficulty is "gentle" or "standard" or "siege" ? s.Difficulty : "standard",
+        GraphicsQuality = s.GraphicsQuality is "medium" or "high" ? s.GraphicsQuality : "high",
+        DefaultCameraMode = s.DefaultCameraMode is "strategy" or "avatar" ? s.DefaultCameraMode : "strategy"
     };
 
     public void Dispose() => _gate.Dispose();

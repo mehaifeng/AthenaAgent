@@ -93,10 +93,9 @@ internal static class StandalonePolisHeadlessTests
         using var settingsStore = new PolisSettingsStore(Path.Combine(root, "AthenaData", "Game", "settings.json"), Log.Logger);
         var assetStore = new PolisAssetStore(Path.Combine(root, "AthenaData", "Game", "assets"), Log.Logger);
         var fakeAi = new FakePolisAiEngine(settingsStore, configService);
-        var fakeDebate = new FakePolisDebateService();
 
         using var gameMode = new GameModeViewModel(
-            session, previewHost, saveStore, settingsStore, fakeAi, fakeDebate, localization, assetStore);
+            session, previewHost, saveStore, settingsStore, fakeAi, localization, assetStore);
         using var store = new ConversationArchiveStore(pathService, Log.Logger);
         using var watcher = new WorkspaceWatcherService();
         using var workbench = new WorkspaceWorkbenchViewModel(
@@ -182,15 +181,16 @@ internal static class StandalonePolisHeadlessTests
             page.Send("""{"v":1,"type":"ready"}""");
             PumpUntil(() => gameMode.PageState == PolisPageState.Ready && page.MessageTypes.Contains("world"), 5000, "页面握手后应收到 init 与 world");
 
-            Check(page.MessageTypes.Contains("init"), "推送 init（14类建筑+6法令目录）");
+            Check(page.MessageTypes.Contains("init"), "推送 init（建筑与政策目录）");
             Check(page.MessageTypes.Contains("citizens"), "推送 citizens（含巡逻卫兵与城墙弓兵）");
-            Check(page.MessageTypes.Contains("play-intro"), "新存档首次进入触发 30 秒 3D 开场播片");
+            Check(!page.MessageTypes.Contains("play-intro"), "彻底移除开场播片，新存档进入绝不发送 play-intro");
+            Check(!page.MessageTypes.Contains("debate"), "彻底移除辩论系统，绝不发送 debate 消息");
             Check(gameMode.IsWebViewVisible, "游玩期间 WebView 可见");
 
-            // 5. 纯游戏意图往返：结束开场播片、清理废墟、动工建酒馆、雅典娜纯顾问对话
-            page.Send("""{"v":1,"type":"intro-complete"}""");
+            // 5. 纯游戏意图往返：清理废墟、动工建酒馆、直接颁布政策（无辩论）、雅典娜纯顾问对话
             page.Send("""{"v":1,"type":"clear-ruin","plotId":"p_2_1"}""");
             page.Send("""{"v":1,"type":"build-plot","plotId":"p_2_1","kind":"tavern"}""");
+            page.Send("""{"v":1,"type":"enact-decree","decreeId":"civic_festival"}""");
             page.Send("""{"v":1,"type":"athena-chat","text":"雅典娜，我们该先修剧场还是兵营？"}""");
             PumpUntil(() => page.MessageTypes.Count(t => t == "talk") >= 2, 5000, "雅典娜纯顾问交谈应通过 Narrative 池流式回传 talk");
             Check(fakeAi.Calls.Any(c => c.Tier == PolisAiTier.Narrative), "雅典娜交谈必须走 Narrative 强模型池");
@@ -211,10 +211,21 @@ internal static class StandalonePolisHeadlessTests
             Dispatcher.UIThread.RunJobs();
             Check(gameMode.IsWebViewVisible, "关闭宿主覆盖层后 WebView 恢复可见");
 
-            // 7. 返回存档大厅并验证槽位持久化与第二个独立存档
+            // 7. 返回存档大厅并验证槽位持久化、旧版损坏存档提示与删除、以及第二个独立存档
+            var legacyDir = Path.Combine(root, "AthenaData", "Game", "saves", "polis_legacy_v4");
+            Directory.CreateDirectory(legacyDir);
+            File.WriteAllText(Path.Combine(legacyDir, "world.json"), """{"schemaVersion":4,"slotId":"polis_legacy_v4","cityName":"旧城遗迹"}""");
+
             gameMode.ReturnToLobbyCommand.Execute(null);
             PumpUntil(() => gameMode.ShowLobbyOverlay && !gameMode.IsWebViewVisible, 3000, "打开存档大厅时隐藏 WebView");
-            Check(gameMode.SaveSlots.Count == 1 && gameMode.SaveSlots[0].CityName == "艾吉翁", "大厅列出已保存的 1 号存档");
+            PumpUntil(() => gameMode.SaveSlots.Count == 2, 3000, "大厅同时列出有效 v5 存档与旧版损坏存档");
+            var legacySlot = gameMode.SaveSlots.Single(s => s.SlotId == "polis_legacy_v4");
+            Check(legacySlot.IsCorrupted && !legacySlot.CanLoad, "旧版 v4 存档在大厅标记为文件损坏且禁止载入");
+            gameMode.LoadAndPlaySlotCommand.Execute(legacySlot.SlotId);
+            Dispatcher.UIThread.RunJobs();
+            Check(gameMode.LobbyError.Contains("损坏", StringComparison.Ordinal) && gameMode.ShowLobbyOverlay, "尝试加载损坏存档被拒绝并提示文件损坏");
+            gameMode.DeleteSlotCommand.Execute(legacySlot.SlotId);
+            PumpUntil(() => gameMode.SaveSlots.Count == 1 && gameMode.SaveSlots[0].CityName == "艾吉翁", 3000, "删除损坏存档后仅剩有效 1 号存档");
 
             gameMode.NewCityName = "米利都";
             gameMode.CreateAndPlaySlotCommand.Execute(null);
@@ -248,18 +259,5 @@ internal static class StandalonePolisHeadlessTests
             onVisible?.Invoke(text);
             return Task.FromResult(new PolisTalkReply(PolisTalkStatus.Ok, text));
         }
-    }
-
-    private sealed class FakePolisDebateService : IPolisDebateService
-    {
-        public Task<PolisTalkReply> SpeakAsAthenaAsync(PolisDebateState state, PolisWorldFacts world, string language, Action<string>? onVisible = null, CancellationToken cancellationToken = default)
-        {
-            const string reply = "我以为城邦应先固根本，再图奢华。";
-            onVisible?.Invoke(reply);
-            return Task.FromResult(new PolisTalkReply(PolisTalkStatus.Ok, reply));
-        }
-
-        public Task<PolisDebateVerdict> JudgeAsync(PolisDebateState state, PolisWorldFacts world, int avgMorale, string language, string tieReason, CancellationToken cancellationToken = default)
-            => Task.FromResult(new PolisDebateVerdict(7, 3, "you", "执政官的论证切中民心。", false));
     }
 }

@@ -19,7 +19,6 @@ public enum PolisIntentType
     OpenSaves,
     OpenPortal,
     SetTimeScale,
-    IntroComplete,
     OnboardingAdvance,
     Chat,
     AthenaChat,
@@ -28,9 +27,6 @@ public enum PolisIntentType
     Knock,
     CallOut,
     MeetResident,
-    DebateStart,
-    DebateSay,
-    DebateEnd,
     ClearRuin,
     BuildPlot,
     UpgradePlot,
@@ -90,16 +86,13 @@ public static class PolisIntents
 {
     public const string ResidentSpeakerPrefix = "resident:";
     public const int MaxKnockHeard = 12;
-    public const int MaxDebateMotionChars = 200;
-    public const int MaxDebateArgChars = 600;
     public const int MaxChatChars = 300;
 
     public static IReadOnlyList<string> TypeNames { get; } = new[]
     {
         "ready", "failed", "save-player", "open-settings", "save-settings", "open-app-providers", "open-saves", "open-portal",
-        "set-time-scale", "intro-complete", "onboarding-advance",
+        "set-time-scale", "onboarding-advance",
         "chat", "athena-chat", "ambient-chat", "chorus", "knock", "call-out", "meet-resident",
-        "debate-start", "debate-say", "debate-end",
         "clear-ruin", "build-plot", "upgrade-plot", "repair-plot",
         "enact-decree", "trade-ship", "interact-prop", "resolve-event",
         "resolve-conflict", "rally-defense", "enter-endless", "request-chronicle"
@@ -120,8 +113,9 @@ public static class PolisIntents
             var type = Str(root, "type");
             if (string.IsNullOrWhiteSpace(type)) return PolisIntentResult.Reject("missing type");
 
-            // 永远明确拒绝一切残留的工作区/审批/文件意图
-            if (type is "approve" or "say" or "draft" or "open-file" or "attach-file" or "select-island" or "select-conversation")
+            // 永远明确拒绝一切残留的工作区/审批/文件意图及已废除的辩论/播片意图
+            if (type is "approve" or "say" or "draft" or "open-file" or "attach-file" or "select-island" or "select-conversation"
+                or "debate-start" or "debate-say" or "debate-end" or "intro-complete")
                 return PolisIntentResult.Reject($"forbidden legacy intent '{type}'");
 
             return type switch
@@ -133,12 +127,10 @@ public static class PolisIntents
                 "open-app-providers" => Ok(new PolisIntent(PolisIntentType.OpenAppProviders)),
                 "open-saves" => Ok(new PolisIntent(PolisIntentType.OpenSaves)),
                 "open-portal" => Ok(new PolisIntent(PolisIntentType.OpenPortal)),
-                "intro-complete" => Ok(new PolisIntent(PolisIntentType.IntroComplete)),
                 "onboarding-advance" => Ok(new PolisIntent(PolisIntentType.OnboardingAdvance)),
                 "enter-endless" => Ok(new PolisIntent(PolisIntentType.EnterEndless)),
                 "request-chronicle" => Ok(new PolisIntent(PolisIntentType.RequestChronicle)),
                 "rally-defense" => Ok(new PolisIntent(PolisIntentType.RallyDefense)),
-                "debate-end" => Ok(new PolisIntent(PolisIntentType.DebateEnd)),
 
                 "set-time-scale" => Num(root, "scale") is { } sc && sc >= 0 && sc <= 4
                     ? Ok(new PolisIntent(PolisIntentType.SetTimeScale) { TimeScale = sc })
@@ -160,14 +152,6 @@ public static class PolisIntents
                 "meet-resident" => PolisResidents.TryParse(Str(root, "kind"), out var rk)
                     ? Ok(new PolisIntent(PolisIntentType.MeetResident) { Resident = rk })
                     : PolisIntentResult.Reject("unknown resident"),
-
-                "debate-start" => ValidateText(Str(root, "motion"), MaxDebateMotionChars) is { } motion
-                    ? Ok(new PolisIntent(PolisIntentType.DebateStart) { Text = motion, TargetId = Str(root, "decreeId") })
-                    : PolisIntentResult.Reject("invalid debate motion"),
-
-                "debate-say" => ValidateText(Str(root, "text"), MaxDebateArgChars) is { } arg
-                    ? Ok(new PolisIntent(PolisIntentType.DebateSay) { Text = arg })
-                    : PolisIntentResult.Reject("invalid debate argument"),
 
                 "clear-ruin" => ValidatePlot(root, ctx, PolisIntentType.ClearRuin),
                 "upgrade-plot" => ValidatePlot(root, ctx, PolisIntentType.UpgradePlot),

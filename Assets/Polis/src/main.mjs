@@ -4,7 +4,6 @@
 import { createGame } from './game.mjs';
 import { createTalk } from './talk.mjs';
 import { createHud } from './hud.mjs';
-import { createIntroDirector } from './intro.mjs';
 import { isTypingTarget } from './controls.mjs';
 import { connectHost } from './bridge.mjs';
 import { createRelationsView } from './relations-view.mjs';
@@ -39,7 +38,6 @@ function fail(reason, error) {
 let liveGame = null;
 let talk = null;
 let hud = null;
-let intro = null;
 let relationsPanel = null;
 let lang = params.get('lang') ?? 'zh-CN';
 
@@ -71,7 +69,6 @@ function refreshRelations(game) {
 }
 
 function dismissTopmost(game) {
-  if (intro?.active) { intro.skip(); return; }
   if (relationsOpen()) { relationsPanel.close(); return; }
   if (hud?.isDrawerOpen) { hud.closeDrawer(); return; }
   if (talk?.isOpen || talk?.mode !== 'speak') { talk.close(); return; }
@@ -95,7 +92,7 @@ function updateHint() {
   if (!el || !liveGame) return;
   if (liveGame.playerMoving) walkedOnce = true;
   const ui = liveGame.ui;
-  const show = !walkedOnce && !!liveGame.world && !intro?.active && !talk?.isOpen && !hud?.isDrawerOpen && !relationsOpen();
+  const show = !walkedOnce && !!liveGame.world && !talk?.isOpen && !hud?.isDrawerOpen && !relationsOpen();
   const text = show ? (document.hasFocus() ? ui.controlsHint : ui.focusHint) : '';
   if (el.textContent !== text) el.textContent = text;
   if (el.hidden !== !show) el.hidden = !show;
@@ -188,21 +185,8 @@ function liveHandlers() {
       liveGame.setCallOutReply(m);
       wake();
     }),
-    debate: whenReady((m) => {
-      liveGame.setDebate(m);
-      wake();
-    }),
-    'debate-crowd': whenReady((m) => {
-      liveGame.setDebateCrowd(m);
-      wake();
-    }),
     toast: whenReady((m) => {
       hud?.pushToast(m.text, !!m.warn);
-      wake();
-    }),
-    'play-intro': whenReady((m) => {
-      intro?.start(performance.now(), { cityName: m.cityName, lang });
-      talk?.setSuppressed(true);
       wake();
     }),
     chronicle: whenReady((m) => {
@@ -211,7 +195,7 @@ function liveHandlers() {
     }),
     'settings-state': whenReady((m) => {
       hud?.applySettings(m);
-      talk?.setSuppressed(hud?.isDrawerOpen || relationsOpen() || !!intro?.active || !!liveGame?.hasOpenPanel);
+      talk?.setSuppressed(hud?.isDrawerOpen || relationsOpen() || !!liveGame?.hasOpenPanel);
       wake();
     }),
     visibility: (m) => {
@@ -239,14 +223,6 @@ async function main() {
   status.phase = 'build';
   const send = (type, fields = {}) => (host ? host.send(type, fields) : sentLocally(type, fields));
 
-  intro = createIntroDirector(document.getElementById('polis-intro'), {
-    onComplete: () => {
-      talk?.setSuppressed(false);
-      send('intro-complete');
-      wake();
-    },
-  });
-
   talk = createTalk(document.getElementById('talk'), {
     send: (type, fields = {}) => send(type, type === 'chat' && fields.who ? { ...fields, ...(liveGame?.stateOf(fields.who) ?? {}) } : fields),
     onOpen: () => liveGame?.releaseKeys(),
@@ -268,7 +244,7 @@ async function main() {
       wake();
     },
     onCloseDrawer: () => {
-      talk?.setSuppressed(relationsOpen() || !!intro?.active || !!liveGame?.hasOpenPanel);
+      talk?.setSuppressed(relationsOpen() || !!liveGame?.hasOpenPanel);
       wake();
     },
   });
@@ -288,22 +264,19 @@ async function main() {
     onChatReplied: (id) => {
       if ((talk.lentTo?.kind === 'chat' || talk.lentTo?.kind === 'athena') && talk.lentTo.id === id) talk.resumeLent();
     },
-    onDebate: (options) => { talk.openDebate(options); wake(); },
-    onDebateWaiting: (statusText) => { talk.setWaitingStatus(statusText); wake(); },
     onLendEnd: (kind) => { if (talk?.lentTo?.kind === kind) talk.endLent(); },
     onOpenPlot: (plotId) => { hud.openDrawer({ kind: 'plot', plotId }); talk.setSuppressed(true); wake(); },
     onOpenShip: () => { hud.openDrawer({ kind: 'ship' }); talk.setSuppressed(true); wake(); },
     onOpenCivic: () => { hud.openDrawer({ kind: 'civic' }); talk.setSuppressed(true); wake(); },
     onOpenConflict: (incidentId) => { hud.openDrawer({ kind: 'conflict', incidentId }); talk.setSuppressed(true); wake(); },
     onFeedEntry: (text, kind, speaker) => hud?.pushFeed(text, kind, speaker),
-    introDirector: intro,
   });
   liveGame = game;
   window.__polisGame = game;
 
   relationsPanel = createRelationsView(document.getElementById('relations'), {
     onClose: () => {
-      talk?.setSuppressed(hud?.isDrawerOpen || !!intro?.active || !!liveGame?.hasOpenPanel);
+      talk?.setSuppressed(hud?.isDrawerOpen || !!liveGame?.hasOpenPanel);
       wake();
     },
   });
@@ -317,13 +290,13 @@ async function main() {
     if (e.key === 'Escape') {
       e.preventDefault();
       dismissTopmost(game);
-      talk.setSuppressed(hud.isDrawerOpen || relationsOpen() || intro.active);
+      talk.setSuppressed(hud.isDrawerOpen || relationsOpen());
       wake();
       return;
     }
     if (isTypingTarget(e.target)) return;
     if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      if (!intro.active && !hud.isDrawerOpen && !relationsOpen()) {
+      if (!hud.isDrawerOpen && !relationsOpen()) {
         e.preventDefault();
         talk.open({ focus: true });
         wake();
@@ -356,7 +329,7 @@ async function main() {
       resources: { silver: 180, food: 120, timber: 65, stone: 55, crafts: 20, morale: 74, renown: 25, defense: 30 },
       factions: { merchants: 50, artisans: 52, elders: 55 },
       activeDecrees: [], merchantShip: { docked: true, shipName: '罗德岛号', leavesOnDay: 4 },
-      onboarding: { introCompleted: true, step: 0, completed: false, hint: '前往广场与雅典娜交谈' },
+      onboarding: { step: 0, completed: false, hint: '查看城邦现况或向雅典娜请教初期策略' },
       story: { act: 1, ethos: '新兴之邦', endingUnlocked: false, endlessMode: false, entries: [] },
       plots: demoPlots, events: [], rumors: [], conflicts: [],
     });

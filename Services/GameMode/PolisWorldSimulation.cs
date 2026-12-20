@@ -439,34 +439,21 @@ public static class PolisWorldSimulation
             opt.OutcomeSummary, opt.RumorSeed ?? $"关于「{ev.Title}」，执政官选择了{opt.Label}");
     }
 
-    public static PolisActionResult ApplyDecreeResult(PolisSaveDocument doc, string decreeId, bool passed)
+    public static PolisActionResult EnactDecree(PolisSaveDocument doc, string decreeId)
     {
         var spec = PolisDecrees.Find(decreeId);
-        if (spec == null) return new PolisActionResult(false, doc, "未知的城邦法令。");
+        if (spec == null) return new PolisActionResult(false, doc, "未知的城邦政策。");
+        if (doc.ActiveDecrees.Contains(spec.Id, StringComparer.OrdinalIgnoreCase))
+            return new PolisActionResult(false, doc, $"《{spec.ZhTitle}》已在施行中。");
 
-        var decrees = doc.ActiveDecrees.ToList();
+        var decrees = doc.ActiveDecrees.Append(spec.Id).ToList();
         var factions = new Dictionary<PolisFaction, int>(doc.Factions);
-        var resources = doc.Resources;
-        var story = doc.Story;
-
-        if (passed)
-        {
-            if (!decrees.Contains(spec.Id, StringComparer.OrdinalIgnoreCase)) decrees.Add(spec.Id);
-            factions = new Dictionary<PolisFaction, int>(AdjustFaction(factions, spec.FavoredFaction, 10));
-            factions = new Dictionary<PolisFaction, int>(AdjustFaction(factions, spec.OpposedFaction, -6));
-            resources = (resources with { Morale = resources.Morale + spec.MoraleDelta / 2, Renown = resources.Renown + 5 }).Clamp();
-            story = AppendChronicle(story, doc.Day, doc.Season, $"颁布《{spec.ZhTitle}》", "公民大会投票通过，新法令正式在全城施行。");
-            return new PolisActionResult(true, doc with { ActiveDecrees = decrees, Factions = factions, Resources = resources, LastAssemblyDay = doc.Day, Story = story },
-                $"公民大会通过了《{spec.ZhTitle}》！", $"公民大会通过了{spec.ZhTitle}");
-        }
-        else
-        {
-            factions = new Dictionary<PolisFaction, int>(AdjustFaction(factions, spec.OpposedFaction, 6));
-            factions = new Dictionary<PolisFaction, int>(AdjustFaction(factions, spec.FavoredFaction, -5));
-            story = AppendChronicle(story, doc.Day, doc.Season, $"《{spec.ZhTitle}》遭否决", "雅典娜与反对派赢得辩论，该提案暂时搁置。");
-            return new PolisActionResult(true, doc with { Factions = factions, LastAssemblyDay = doc.Day, Story = story },
-                $"公民大会否决了《{spec.ZhTitle}》，城邦维持现状。", $"执政官提议的{spec.ZhTitle}在广场辩论中被否决");
-        }
+        factions = new Dictionary<PolisFaction, int>(AdjustFaction(factions, spec.FavoredFaction, 10));
+        factions = new Dictionary<PolisFaction, int>(AdjustFaction(factions, spec.OpposedFaction, -6));
+        var resources = (doc.Resources with { Morale = doc.Resources.Morale + spec.MoraleDelta / 2, Renown = doc.Resources.Renown + 5 }).Clamp();
+        var story = AppendChronicle(doc.Story, doc.Day, doc.Season, $"颁布《{spec.ZhTitle}》", "执政官正式颁布新政，各阶层民意随之分化。");
+        return new PolisActionResult(true, doc with { ActiveDecrees = decrees, Factions = factions, Resources = resources, LastPolicyDay = doc.Day, Story = story },
+            $"已颁布《{spec.ZhTitle}》！", $"执政官颁布了新政策《{spec.ZhTitle}》");
     }
 
     public static PolisActionResult ResolveStreetConflict(PolisSaveDocument doc, string incidentId, string action, DateTimeOffset now)
@@ -578,20 +565,20 @@ public static class PolisWorldSimulation
         var endingNow = false;
 
         if (clearedRuins && milestones.Add("m_cleared_ruin"))
-            notices.Add("主线进展：已开始清理震后废墟。");
+            notices.Add("主线进展：已开始清理灾后废墟。");
         if (builtCount >= 8 && milestones.Add("m_eight_buildings"))
             notices.Add("主线进展：城邦建成 8 座功能建筑，初具气象！");
-        if (doc.Debates.Count >= 1 && milestones.Add("m_first_assembly"))
-            notices.Add("主线进展：广场公民大会已首度鸣锣开辩。");
+        if (doc.ActiveDecrees.Count >= 1 && milestones.Add("m_first_policy"))
+            notices.Add("主线进展：城邦颁布了第一项施政政策。");
         if (doc.Resources.Renown >= 60 && milestones.Add("m_high_renown"))
             notices.Add("主线进展：城邦声名远播爱琴海。");
 
         // Act I → Act II
-        if (act == 1 && (doc.Day >= 6 || (builtCount >= 8 && doc.Debates.Count >= 1)))
+        if (act == 1 && (doc.Day >= 6 || (builtCount >= 8 && doc.ActiveDecrees.Count >= 1)))
         {
             act = 2;
             story = AppendChronicle(story, doc.Day, doc.Season, "第二幕·兴邦之路",
-                "城邦走出震后阴霾，但随着商船往来与人口增长，四大派系的利益分歧与外邦觊觎随之而来。");
+                "城邦走出灾后阴霾，但随着商船往来与人口增长，各阶层的利益分歧与外邦觊觎随之而来。");
             notices.Add("进入第二幕【兴邦之路】：商贸扩张与派系博弈全面展开！");
         }
 
@@ -600,12 +587,12 @@ public static class PolisWorldSimulation
         {
             act = 3;
             story = AppendChronicle(story, doc.Day, doc.Season, "第三幕·雅典娜的试炼",
-                "黑帆海盗逼近海湾，城内舆论沸腾——最终的城防考验与公民大会裁决即将到来。");
-            notices.Add("进入第三幕【雅典娜的试炼】：迎战危机并在最终公民大会见证城邦命运！");
+                "黑帆海盗逼近海湾，城内暗流涌动——最终的海陆城防与治理考验即将到来。");
+            notices.Add("进入第三幕【雅典娜的试炼】：迎战危机、守卫城邦并见证命运！");
         }
 
         // Act III → Ending Chronicle Unlocked
-        if (act == 3 && !story.EndingUnlocked && (doc.Day >= 20 || (builtCount >= 13 && doc.Debates.Count >= 3 && doc.Resources.Morale >= 65)))
+        if (act == 3 && !story.EndingUnlocked && (doc.Day >= 20 || (builtCount >= 13 && doc.ActiveDecrees.Count >= 3 && doc.Resources.Morale >= 65)))
         {
             endingNow = true;
             story = story with { EndingUnlocked = true, Ethos = ComputeEthos(doc) };
@@ -624,7 +611,7 @@ public static class PolisWorldSimulation
         var scores = new[]
         {
             ("Maritime", Score(PolisBuildingKind.Warehouse, PolisBuildingKind.Tavern, PolisBuildingKind.Stoa) * 10 + doc.Resources.Silver / 40),
-            ("Wisdom", Score(PolisBuildingKind.Odeon, PolisBuildingKind.Shrine, PolisBuildingKind.SculptureGarden, PolisBuildingKind.Clinic) * 10 + doc.Debates.Count * 8),
+            ("Wisdom", Score(PolisBuildingKind.Odeon, PolisBuildingKind.Shrine, PolisBuildingKind.SculptureGarden, PolisBuildingKind.Clinic) * 10 + doc.ActiveDecrees.Count * 8),
             ("Agrarian", Score(PolisBuildingKind.Bakery, PolisBuildingKind.Granary, PolisBuildingKind.House) * 10 + doc.Resources.Food / 30),
             ("Fortress", Score(PolisBuildingKind.Barracks, PolisBuildingKind.Workshop) * 12 + doc.Resources.Defense / 3)
         };

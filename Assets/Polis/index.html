@@ -187,23 +187,6 @@
   .settings-feedback.error { background: rgba(185, 64, 47, 0.12); color: #9c2b1e; border-color: rgba(185, 64, 47, 0.35); }
   .settings-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 4px; flex-wrap: wrap; }
 
-  /* 30 秒 3D 开场播片字幕层 */
-  #polis-intro {
-    position: absolute; inset: 0; z-index: 22; pointer-events: none;
-    display: flex; flex-direction: column; justify-content: flex-end; align-items: center;
-    padding: 36px 24px 44px; background: linear-gradient(to top, rgba(16, 18, 24, 0.72) 0%, rgba(16, 18, 24, 0.08) 42%, transparent 100%);
-  }
-  #polis-intro[hidden] { display: none; }
-  .intro-box { max-width: 680px; text-align: center; color: #f8f2e6; }
-  .intro-city { font-size: 13px; letter-spacing: 3px; color: #f0c975; margin-bottom: 6px; }
-  .intro-title { font-size: 24px; font-weight: 700; margin: 0 0 8px; }
-  .intro-body { font-size: 15px; line-height: 1.7; color: rgba(248, 242, 230, 0.92); margin: 0 0 16px; }
-  .intro-bar { width: 260px; height: 3px; background: rgba(255, 255, 255, 0.22); border-radius: 2px; margin: 0 auto 14px; overflow: hidden; }
-  .intro-bar-fill { height: 100%; width: 0%; background: #f0c975; }
-  .intro-skip { pointer-events: auto; border: 1px solid rgba(255, 255, 255, 0.35); background: rgba(22, 20, 18, 0.65); color: #f8f2e6;
-    padding: 6px 16px; border-radius: 16px; font: 600 12.5px inherit; cursor: pointer; }
-  .intro-skip:hover { background: rgba(240, 201, 117, 0.9); color: #1b1713; }
-
   /* 人际总览弹窗 */
   #relations { position: absolute; inset: 0; z-index: 19; display: flex; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; background: rgba(40, 37, 34, 0.42); }
   #relations[hidden] { display: none; }
@@ -287,15 +270,6 @@
   </div>
 </div>
 <div id="polis-drawer" hidden></div>
-<div id="polis-intro" hidden>
-  <div class="intro-box">
-    <div class="intro-city"></div>
-    <h1 class="intro-title"></h1>
-    <p class="intro-body"></p>
-    <div class="intro-bar"><div class="intro-bar-fill"></div></div>
-    <button class="intro-skip" type="button">跳过开场（Esc / 空格）</button>
-  </div>
-</div>
 <div id="relations" hidden></div>
 <div id="error" hidden>
   <div class="card">

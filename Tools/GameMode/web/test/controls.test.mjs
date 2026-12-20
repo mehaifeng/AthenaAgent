@@ -144,7 +144,7 @@ test('the page labels the standalone controls in its own table (C# overrides the
   for (const key of ['viewLabel', 'viewFree', 'viewPlayer', 'viewAthena', 'controlsHint', 'focusHint', 'athenaHere',
     'talkName', 'talkPlaceholder', 'talkSend', 'talkHint', 'talkIdle', 'athenaThinking',
     'speakName', 'speakIdle', 'speakPlaceholder', 'speakSend', 'speakHint',
-    'interactKey', 'interactTalk', 'interactResident', 'interactCitizen', 'interactBema', 'interactBoard',
+    'interactKey', 'interactTalk', 'interactResident', 'interactCitizen', 'interactBoard',
     'interactShip', 'interactProp', 'interactClue', 'interactConflict', 'interactRuin', 'interactEmpty', 'interactPlot', 'interactKnock',
     'citizenInfoTrade', 'citizenInfoHome', 'citizenInfoNightOwl', 'ageYoung', 'ageAdult', 'ageOld',
     'citizenChat', 'chatStatus', 'chatPlaceholder', 'chatWaiting', 'chatSend', 'chatHint', 'askTimeout']) {

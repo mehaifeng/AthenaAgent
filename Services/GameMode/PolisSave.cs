@@ -9,26 +9,14 @@ namespace Athena.UI.Services.GameMode;
 /// <summary>玩家在城邦中的位置与镜头缩放。</summary>
 public sealed record PolisPlayerProgress(double X, double Z, double? Zoom);
 
-/// <summary>一场公民大会 / 辩论的战绩记录（按存档槽位独立存储）。</summary>
-public sealed record PolisContestRecord(
-    string Id,
-    DateTimeOffset At,
-    int Day,
-    string Motion,
-    string? DecreeId,
-    int VotesForYou,
-    int VotesForAthena,
-    string Winner,
-    string Reason);
-
 /// <summary>
-/// 独立城邦游戏的完整存档文档（Schema v4，每个存档槽独立一份 <c>world.json</c>）：
-/// 包含城邦名称、种子、历法天气、资源、地块建造、法令、派系、主线/编年史、动态事件、流言、市民记忆、关系账本与辩论战绩。
+/// 独立城邦游戏的完整存档文档（Schema v5，每个存档槽独立一份 <c>world.json</c>）：
+/// 彻底移除辩论与开场播片，旧版（v1–v4）或损坏存档在大厅标记为文件损坏且仅允许删除。
 /// 与工作区及聊天会话彻底零耦合。
 /// </summary>
 public sealed record PolisSaveDocument
 {
-    public const int CurrentSchemaVersion = 4;
+    public const int CurrentSchemaVersion = 5;
 
     public int SchemaVersion { get; init; } = CurrentSchemaVersion;
     public required string SlotId { get; init; }
@@ -42,7 +30,7 @@ public sealed record PolisSaveDocument
     public double HourOfDay { get; init; } = 8.5;
     public PolisSeason Season { get; init; } = PolisSeason.Spring;
     public PolisWeather Weather { get; init; } = PolisWeather.Clear;
-    public int LastAssemblyDay { get; init; } = 0;
+    public int LastPolicyDay { get; init; } = 0;
 
     // 城邦治理与经济状态
     public PolisResources Resources { get; init; } = PolisResources.Starter;
@@ -51,17 +39,16 @@ public sealed record PolisSaveDocument
     public IReadOnlyDictionary<PolisFaction, int> Factions { get; init; } = DefaultFactions();
     public PolisMerchantShip MerchantShip { get; init; } = new(false, "米利都商船", 0, 0, 18, 6, 8, 10);
 
-    // 剧情、新手引导、动态事件、流言与街头冲突
+    // 剧情、引导、动态事件、流言与冲突
     public PolisOnboardingState Onboarding { get; init; } = new();
     public PolisStoryState Story { get; init; } = new();
     public IReadOnlyList<PolisWorldEvent> Events { get; init; } = Array.Empty<PolisWorldEvent>();
     public IReadOnlyList<PolisRumor> Rumors { get; init; } = Array.Empty<PolisRumor>();
     public IReadOnlyList<PolisConflictIncident> Conflicts { get; init; } = Array.Empty<PolisConflictIncident>();
 
-    // NPC 持久记忆、关系账本与辩论战绩（全部按存档独立隔离）
+    // NPC 持久记忆与关系账本（全部按存档独立隔离）
     public IReadOnlyList<PolisCitizenMemory> CitizenMemories { get; init; } = Array.Empty<PolisCitizenMemory>();
     public PolisRelationLedger Relations { get; init; } = PolisRelationLedger.Empty;
-    public IReadOnlyList<PolisContestRecord> Debates { get; init; } = Array.Empty<PolisContestRecord>();
     public IReadOnlyList<string> MetResidents { get; init; } = Array.Empty<string>();
     public IReadOnlyDictionary<string, int> DetainedUntilDay { get; init; } = new Dictionary<string, int>(StringComparer.Ordinal);
     public IReadOnlyDictionary<string, int> PropCooldownDay { get; init; } = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -95,7 +82,7 @@ public sealed record PolisSaveDocument
             Plots = PolisBuildings.CreateStarterPlots(),
             ActiveDecrees = Array.Empty<string>(),
             Factions = DefaultFactions(),
-            Onboarding = new PolisOnboardingState(IntroCompleted: false, Step: 0, Completed: false),
+            Onboarding = new PolisOnboardingState(Step: 0, Completed: false),
             Story = new PolisStoryState(
                 Act: 1,
                 CompletedMilestones: Array.Empty<string>(),
@@ -104,14 +91,14 @@ public sealed record PolisSaveDocument
                 Ethos: "Balanced",
                 Chronicle: new[]
                 {
-                    new PolisChronicleEntry(1, PolisSeason.Spring, "登岸立城", $"新任执政官乘船抵达灾后残破的「{cleanName}」，雅典娜在港口灯塔下相迎。")
+                    new PolisChronicleEntry(1, PolisSeason.Spring, "洪灾余生", $"洪水退去后的「{cleanName}」一片狼藉，唯有残存的幸存者守望着这座滨海古城，等待执政官率众重建。")
                 }),
-            Player = new PolisPlayerProgress(0, 17.5, 1.35)
+            Player = new PolisPlayerProgress(0, 12.0, 1.0)
         };
     }
 }
 
-/// <summary>多存档槽大厅展示用的轻量摘要。</summary>
+/// <summary>多存档槽大厅展示用的轻量摘要（损坏或旧版存档标为 <see cref="IsCorrupted"/> = true，仅允许删除）。</summary>
 public sealed record PolisSaveSlotMeta(
     string SlotId,
     string CityName,
@@ -122,7 +109,14 @@ public sealed record PolisSaveSlotMeta(
     int Silver,
     int Morale,
     DateTimeOffset CreatedAt,
-    DateTimeOffset LastPlayedAt);
+    DateTimeOffset LastPlayedAt,
+    int SchemaVersion = PolisSaveDocument.CurrentSchemaVersion,
+    bool IsCorrupted = false,
+    string? CorruptReason = null)
+{
+    [JsonIgnore]
+    public bool CanLoad => !IsCorrupted;
+}
 
 public static class PolisSaveFormat
 {
@@ -140,14 +134,16 @@ public static class PolisSaveFormat
                .Replace("\r\n", "\n") + "\n";
 
     public static string SerializeMeta(PolisSaveSlotMeta meta)
-        => JsonSerializer.Serialize(meta, JsonOptions).Replace("\r\n", "\n") + "\n";
+        => JsonSerializer.Serialize(meta with { SchemaVersion = PolisSaveDocument.CurrentSchemaVersion, IsCorrupted = false, CorruptReason = null }, JsonOptions)
+               .Replace("\r\n", "\n") + "\n";
 
+    /// <summary>严格校验 Schema v5；凡旧版（&lt;5）、未来版本（&gt;5）或结构损坏均返回 null。</summary>
     public static PolisSaveDocument? Parse(string json)
     {
         try
         {
             var doc = JsonSerializer.Deserialize<PolisSaveDocument>(json, JsonOptions);
-            if (doc == null || string.IsNullOrWhiteSpace(doc.SlotId) || doc.SchemaVersion > PolisSaveDocument.CurrentSchemaVersion)
+            if (doc == null || string.IsNullOrWhiteSpace(doc.SlotId) || doc.SchemaVersion != PolisSaveDocument.CurrentSchemaVersion)
                 return null;
             return doc with
             {
@@ -160,7 +156,6 @@ public static class PolisSaveFormat
                 Conflicts = doc.Conflicts ?? Array.Empty<PolisConflictIncident>(),
                 CitizenMemories = doc.CitizenMemories ?? Array.Empty<PolisCitizenMemory>(),
                 Relations = doc.Relations ?? PolisRelationLedger.Empty,
-                Debates = doc.Debates ?? Array.Empty<PolisContestRecord>(),
                 MetResidents = doc.MetResidents ?? Array.Empty<string>(),
                 DetainedUntilDay = doc.DetainedUntilDay ?? new Dictionary<string, int>(StringComparer.Ordinal),
                 PropCooldownDay = doc.PropCooldownDay ?? new Dictionary<string, int>(StringComparer.Ordinal),
@@ -184,5 +179,23 @@ public static class PolisSaveFormat
         doc.Resources.Silver,
         doc.Resources.Morale,
         doc.CreatedAt,
-        doc.LastPlayedAt);
+        doc.LastPlayedAt,
+        SchemaVersion: PolisSaveDocument.CurrentSchemaVersion,
+        IsCorrupted: false,
+        CorruptReason: null);
+
+    public static PolisSaveSlotMeta BuildCorruptedMeta(string slotId, string? cityName, DateTimeOffset createdAt, DateTimeOffset lastPlayedAt, int detectedVersion = 0) => new(
+        SlotId: slotId,
+        CityName: string.IsNullOrWhiteSpace(cityName) ? slotId : cityName.Trim(),
+        Day: 0,
+        Season: PolisSeason.Spring,
+        Act: 0,
+        Population: 0,
+        Silver: 0,
+        Morale: 0,
+        CreatedAt: createdAt,
+        LastPlayedAt: lastPlayedAt,
+        SchemaVersion: detectedVersion,
+        IsCorrupted: true,
+        CorruptReason: "存档文件已损坏，无法载入，只能删除。");
 }

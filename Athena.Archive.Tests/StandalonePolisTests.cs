@@ -105,6 +105,7 @@ internal static class StandalonePolisTests
             AssertEqual("sk-fast", r2.FastEffective!.Value.ApiKey, "返回真实快模型供应商配置");
             AssertEqual("sk-narr", r2.NarrativeEffective!.Value.ApiKey, "返回真实叙事供应商配置");
             AssertTrue(r2.FastEffective.Value.Temperature == null, "快模型角色不发送 temperature 以兼容推理模型");
+            AssertTrue(r2.NarrativeEffective.Value.Temperature == null, "叙事模型角色不发送 temperature 以兼容推理模型");
         }
         finally
         {
@@ -150,7 +151,7 @@ internal static class StandalonePolisTests
             s1 = s1 with
             {
                 Resources = s1.Resources with { Silver = 999 },
-                Debates = new[] { new PolisContestRecord("c1", DateTimeOffset.UtcNow, 1, "修筑灯塔", null, 7, 3, "you", "说服力强") }
+                ActiveDecrees = new[] { "militia_watch" }
             };
             await store.SaveSlotAsync(s1, population: 18);
 
@@ -161,9 +162,27 @@ internal static class StandalonePolisTests
             var l2 = await store.LoadSlotAsync(s2.SlotId);
             AssertTrue(l1 != null && l2 != null, "两个存档均可独立读回");
             AssertEqual(999, l1!.Resources.Silver, "槽位 1 银币隔离保存");
-            AssertEqual(1, l1.Debates.Count, "槽位 1 辩论记录隔离保存");
+            AssertEqual(1, l1.ActiveDecrees.Count, "槽位 1 政策记录隔离保存");
             AssertEqual(123, l2!.Resources.Silver, "槽位 2 银币不受槽位 1 影响");
-            AssertEqual(0, l2.Debates.Count, "槽位 2 辩论记录不受影响");
+            AssertEqual(0, l2.ActiveDecrees.Count, "槽位 2 政策记录不受影响");
+
+            // 模拟旧版 v4 存档与结构损坏存档：大厅必须提示文件损坏、禁止载入、仅允许删除
+            var legacyDir = Path.Combine(root, "polis_legacy_v4");
+            Directory.CreateDirectory(legacyDir);
+            await File.WriteAllTextAsync(Path.Combine(legacyDir, "world.json"), """{"schemaVersion":4,"slotId":"polis_legacy_v4","cityName":"旧版城邦"}""");
+            var brokenDir = Path.Combine(root, "polis_broken");
+            Directory.CreateDirectory(brokenDir);
+            await File.WriteAllTextAsync(Path.Combine(brokenDir, "world.json"), "{ not valid json");
+
+            var listedWithBad = await store.ListSlotsAsync();
+            var legacyMeta = listedWithBad.FirstOrDefault(m => m.SlotId == "polis_legacy_v4");
+            var brokenMeta = listedWithBad.FirstOrDefault(m => m.SlotId == "polis_broken");
+            AssertTrue(legacyMeta != null && legacyMeta.IsCorrupted && !legacyMeta.CanLoad && legacyMeta.CityName == "旧版城邦", "旧版 v4 存档标记为文件损坏且禁止载入");
+            AssertTrue(brokenMeta != null && brokenMeta.IsCorrupted && !brokenMeta.CanLoad && (brokenMeta.CorruptReason?.Contains("损坏", StringComparison.Ordinal) ?? false), "坏 JSON 存档标记为文件损坏且提示原因");
+            AssertTrue(await store.LoadSlotAsync("polis_legacy_v4") == null, "旧版 v4 存档拒绝加载");
+            AssertTrue(await store.LoadSlotAsync("polis_broken") == null, "损坏存档拒绝加载");
+            AssertTrue(await store.DeleteSlotAsync("polis_legacy_v4"), "旧版损坏存档支持直接删除");
+            AssertTrue(await store.DeleteSlotAsync("polis_broken"), "坏 JSON 存档支持直接删除");
 
             for (var i = 3; i <= PolisSaveStore.MaxSlots; i++)
                 await store.CreateSlotAsync($"城邦{i}");
@@ -235,11 +254,11 @@ internal static class StandalonePolisTests
         doc = sellRes.Doc;
         AssertTrue(doc.Resources.Crafts < 20 && doc.Resources.Silver > 100, "出售后工艺品减少、银币增加");
 
-        // 颁布法令
-        var decRes = PolisWorldSimulation.ApplyDecreeResult(doc, "militia_watch", passed: true);
-        AssertTrue(decRes.Ok, "颁布城邦民兵联防令成功");
+        // 颁布政策（无需辩论）
+        var decRes = PolisWorldSimulation.EnactDecree(doc, "militia_watch");
+        AssertTrue(decRes.Ok, "无需辩论直接颁布城邦政策成功");
         doc = decRes.Doc;
-        AssertTrue(doc.ActiveDecrees.Contains("militia_watch"), "生效法令列表包含 militia_watch");
+        AssertTrue(doc.ActiveDecrees.Contains("militia_watch"), "生效政策列表包含 militia_watch");
 
         // 街头冲突（劝架 & 逮捕）与海盗劫掠（督战击退）
         doc = doc with
@@ -263,7 +282,7 @@ internal static class StandalonePolisTests
         AssertTrue(arrRes.Message.Contains("城邦监牢", StringComparison.Ordinal), "逮捕通告明确指向城北城邦监牢");
 
         // 街头冲突因果与冷却约束：引导未完、开局前2日、冷却不足或和平无诱因一律禁止
-        var peacefulDay2 = doc with { Day = 2, Onboarding = new PolisOnboardingState(true, 4, true), Conflicts = Array.Empty<PolisConflictIncident>(), Resources = doc.Resources with { Morale = 78, Food = 90 } };
+        var peacefulDay2 = doc with { Day = 2, Onboarding = new PolisOnboardingState(Step: 3, Completed: true), Conflicts = Array.Empty<PolisConflictIncident>(), Resources = doc.Resources with { Morale = 78, Food = 90 } };
         AssertTrue(!PolisWorldSimulation.IsStreetConflictAllowed(peacefulDay2, -99, TimeSpan.FromMinutes(10)), "开局前 2 日不触发街头斗殴");
         var peacefulDay5 = peacefulDay2 with { Day = 5, Rumors = Array.Empty<PolisRumor>() };
         AssertTrue(PolisWorldSimulation.IsStreetConflictAllowed(peacefulDay5, 2, TimeSpan.FromSeconds(180)), "完成引导且满 2 日及 120 秒冷却后允许判定");
@@ -295,7 +314,7 @@ internal static class StandalonePolisTests
             Day = 20,
             Resources = doc.Resources with { Renown = 120, Morale = 85 },
             Story = doc.Story with { Act = 3 },
-            Debates = new[] { new PolisContestRecord("c-end", now, 20, "自由宪章", null, 8, 2, "you", "全城拥护") }
+            ActiveDecrees = new[] { "militia_watch", "civic_festival", "artisan_guild" }
         };
         var endStep = PolisWorldSimulation.AdvanceTime(doc, realSeconds: 5, timeScale: 4.0);
         AssertTrue(!string.IsNullOrWhiteSpace(PolisWorldSimulation.ComputeEthos(endStep.Doc)), "应生成城邦精神定评");
@@ -311,15 +330,19 @@ internal static class StandalonePolisTests
         AssertTrue(citizens.All(c => c.Home.StartsWith("b:p_", StringComparison.Ordinal)), "市民住址绑定独立地块，不含任何文件夹路径");
         var uniqueKeys = citizens.Select(c => (c.Female, c.NameIndex, c.NameRound)).Distinct().Count();
         AssertEqual(citizens.Count, uniqueKeys, "全城希腊人名索引唯一");
-        var maleNames = "德米特里俄斯|阿里斯通|克里同|斐德若|吕西斯|卡尔米德|欧绪弗洛|美诺|泰阿泰德|色诺芬";
-        var femaleNames = "菲莉丝|达芙妮|克莱奥|海伦娜|伊瑞涅|塔伊丝|狄俄提玛|阿斯帕西娅|墨利萨|卡丽丝";
-        var resolvedNames = citizens.Select(c => PolisCitizens.NameFor(c, maleNames, femaleNames, "{0}（{1}）")).ToList();
-        AssertTrue(resolvedNames.All(n => !n.Contains('|') && !n.Contains('｜') && n.Length <= 12), "竖线分隔的希腊名表必须拆分为单人短名，不得把整张表拼成昵称");
-        AssertTrue(resolvedNames.Distinct(StringComparer.Ordinal).Count() >= Math.Min(4, citizens.Count), "不同市民应获得各自独立的希腊名字");
+        var maleNames = Athena.UI.ViewModels.GameMode.PolisLocale.Citizen.First(c => c.JsKey == "namesMale").Fallback;
+        var femaleNames = Athena.UI.ViewModels.GameMode.PolisLocale.Citizen.First(c => c.JsKey == "namesFemale").Fallback;
+        var allCatalogNames = maleNames.Split('|').Concat(femaleNames.Split('|')).ToList();
+        AssertTrue(allCatalogNames.All(n => n.Length is >= 1 and <= 4), "所有市民中文名严格不超过 4 个字");
+        AssertTrue(Athena.UI.ViewModels.GameMode.PolisLocale.Residents.All(r => r.GreekFallback.Length is >= 1 and <= 4), "所有常驻贤达中文名严格不超过 4 个字");
+        var resolvedNames = citizens.Select(c => PolisCitizens.NameFor(c, maleNames, femaleNames, "{0}{1}")).ToList();
+        AssertTrue(resolvedNames.All(n => !n.Contains('|') && !n.Contains('｜') && n.Length <= 4), "运行期派生的市民名严格不超过 4 字且无竖线");
+        AssertTrue(resolvedNames.Distinct(StringComparer.Ordinal).Count() >= Math.Min(4, citizens.Count), "不同市民应获得各自独立名字");
 
         var guardsBefore = PolisCitizens.DeriveGuards(doc);
         AssertTrue(guardsBefore.Any(g => g.Role == "patrol"), "包含街头巡逻卫兵");
         AssertTrue(guardsBefore.Any(g => g.Role == "wall_archer"), "包含城墙弓箭手");
+        AssertTrue(guardsBefore.All(g => g.Name.Length is >= 1 and <= 4), "所有守卫与弓手中文名严格不超过 4 个字（不硬拼职业前缀）");
 
         doc = doc with { ActiveDecrees = doc.ActiveDecrees.Append("militia_watch").ToList() };
         var guardsAfter = PolisCitizens.DeriveGuards(doc);
@@ -335,7 +358,7 @@ internal static class StandalonePolisTests
 
     public static Task TestPolisIntentsClosedSetAsync()
     {
-        AssertEqual(33, PolisIntents.TypeNames.Count, "纯游戏意图封闭集合共 33 条");
+        AssertEqual(29, PolisIntents.TypeNames.Count, "纯游戏意图封闭集合共 29 条（已彻底清除辩论与开场播片意图）");
         var ctx = new PolisIntentContext(
             KnownCitizenIds: new HashSet<string>(StringComparer.Ordinal) { "n:a1", "n:b2" },
             KnownResidentIds: new HashSet<string>(StringComparer.Ordinal) { "herald", "smith" },
@@ -343,10 +366,10 @@ internal static class StandalonePolisTests
             KnownEventIds: new HashSet<string>(StringComparer.Ordinal) { "ev-1" },
             KnownConflictIds: new HashSet<string>(StringComparer.Ordinal) { "inc-1" });
 
-        foreach (var forbidden in new[] { "approve", "say", "draft", "open-file", "attach-file", "select-island", "select-conversation" })
+        foreach (var forbidden in new[] { "approve", "say", "draft", "open-file", "attach-file", "select-island", "select-conversation", "debate-start", "debate-say", "debate-end", "intro-complete" })
         {
             var r = PolisIntents.Validate($$"""{"v":1,"type":"{{forbidden}}"}""", ctx);
-            AssertFalse(r.Accepted, $"旧工作区/审批意图 {forbidden} 必须被硬拒绝");
+            AssertFalse(r.Accepted, $"旧工作区/辩论/播片意图 {forbidden} 必须被硬拒绝");
         }
 
         AssertTrue(PolisIntents.Validate("""{"v":1,"type":"clear-ruin","plotId":"p_2_1"}""", ctx).Accepted, "clear-ruin 放行");
@@ -357,14 +380,13 @@ internal static class StandalonePolisTests
         AssertTrue(PolisIntents.Validate("""{"v":1,"type":"trade-ship","action":"sell_crafts"}""", ctx).Accepted, "trade-ship 放行");
         AssertTrue(PolisIntents.Validate("""{"v":1,"type":"enact-decree","decreeId":"civic_festival"}""", ctx).Accepted, "enact-decree 放行");
         AssertTrue(PolisIntents.Validate("""{"v":1,"type":"interact-prop","propId":"world:well"}""", ctx).Accepted, "interact-prop 放行");
-        AssertTrue(PolisIntents.Validate("""{"v":1,"type":"intro-complete"}""", ctx).Accepted, "intro-complete 放行");
         var saveSettings = PolisIntents.Validate("""{"v":1,"type":"save-settings","fastProviderId":"prov-fast","fastModel":"flash-pro","fastMaxConcurrency":14,"narrativeProviderId":"prov-narr","narrativeModel":"story-pro","defaultTimeScale":2}""", ctx);
         AssertTrue(saveSettings.Accepted && saveSettings.Intent?.Settings?.FastMaxConcurrency == 14 && saveSettings.Intent.Settings.DefaultTimeScale == 2.0, "save-settings 校验放行");
         AssertTrue(PolisIntents.Validate("""{"v":1,"type":"open-app-providers"}""", ctx).Accepted, "open-app-providers 放行");
         return Task.CompletedTask;
     }
 
-    public static Task TestPolisTalkAiDirectorAndDebateAsync()
+    public static Task TestPolisTalkAiDirectorAndAssetsAsync()
     {
         var doc = PolisSaveDocument.CreateNew("ai-slot", "米利都", seed: 42, now: DateTimeOffset.UtcNow);
         var facts = new PolisWorldFacts(
@@ -373,11 +395,11 @@ internal static class StandalonePolisTests
 
         var athenaPrompt = PolisTalk.BuildAthenaChat(facts, "雅典娜", Array.Empty<PolisTalkTurn>(), "我们下一步该先建医馆还是兵营？", "清理废墟", "zh-CN");
         AssertTrue(athenaPrompt.System.Contains("米利都", StringComparison.Ordinal), "雅典娜提示词包含城邦名");
-        AssertFalse(athenaPrompt.System.Contains("工作区", StringComparison.Ordinal) || athenaPrompt.System.Contains("文件夹", StringComparison.Ordinal),
-            "雅典娜提示词彻底不含工作区/文件夹概念");
+        AssertFalse(athenaPrompt.System.Contains("工作区", StringComparison.Ordinal) || athenaPrompt.System.Contains("文件夹", StringComparison.Ordinal) || athenaPrompt.System.Contains("辩论", StringComparison.Ordinal),
+            "雅典娜提示词彻底不含工作区/文件夹/辩论概念");
 
         // 监牢囚犯对话提示词：必须明确感知自己正在城邦监牢服刑并穿着囚衣
-        var prisoner = new PolisSpeaker("卡尔米德", false, PolisCitizenAge.Adult, PolisTalk.PersonaFor(77, "baker", "zh-CN"), "你平日住在麦香面包房。");
+        var prisoner = new PolisSpeaker("卡尔米", false, PolisCitizenAge.Adult, PolisTalk.PersonaFor(77, "baker", "zh-CN"), "你平日住在麦香面包房。");
         var prisonMoment = PolisTalk.MomentText(new PolisMoment(14.5, PolisWeather.Clear, "prison", "detained"), "麦香面包房", "zh-CN");
         var prisonCtx = new PolisTalkContext(
             Moment: prisonMoment,
@@ -385,32 +407,14 @@ internal static class StandalonePolisTests
         var prisonPrompt = PolisTalk.BuildChat(facts, prisoner, prisonCtx, Array.Empty<PolisTalkTurn>(), "在里面反省得怎么样了？", "zh-CN");
         AssertTrue(prisonPrompt.System.Contains("城邦监牢", StringComparison.Ordinal) && prisonPrompt.System.Contains("囚衣", StringComparison.Ordinal),
             "监牢囚犯系统提示词明确告知正在坐牢且穿着囚衣");
-        AssertTrue(PolisTalk.WhereKeys.Contains("prison") && PolisTalk.DoingKeys.Contains("detained"),
-            "状态白名单包含 prison 与 detained");
+        AssertTrue(PolisTalk.WhereKeys.Contains("prison") && PolisTalk.DoingKeys.Contains("detained") && !PolisTalk.WhereKeys.Contains("bema"),
+            "状态白名单包含 prison/detained 且已彻底移除 bema");
 
         var samplePlans = """{"plans":[{"id":"n:1","goal":"tavern_drink","site":"tavern","mood":"joyful","line":"今晚去酒馆喝一杯！"}]}""";
         var parsedPlans = PolisAiDirector.ParseNpcBatchPlans(samplePlans, new HashSet<string>(StringComparer.Ordinal) { "n:1" });
         AssertEqual(1, parsedPlans.Count, "批量 NPC 计划解析 1 条");
         AssertEqual("tavern", parsedPlans[0].TargetSite, "目的地解析正确");
         AssertEqual("tavern_drink", parsedPlans[0].Goal, "行为意图解析正确");
-
-        var verdict = PolisDebate.InterpretVerdict("""{"votes_for_you":7,"reason":"正方论据切中民生。"}""", "平局");
-        AssertTrue(verdict.Winner == "you" && verdict.VotesForYou == 7 && verdict.VotesForAthena == 3, "7:3 判正方胜");
-        var tie = PolisDebate.InterpretVerdict("""{"votes_for_you":5,"reason":"势均力敌。"}""", "平局");
-        AssertTrue(tie.Winner == "tie", "5:5 判平局");
-
-        // 辩论单轮教学与三轮正式状态流转（确保 SubmitAthena 确定性推进至 WaitingForYou 或 WaitingForJury）
-        var d1 = PolisDebate.Start("d-onboard", "修筑灯塔", null, totalRounds: 1);
-        d1 = PolisDebate.SubmitYou(d1, "灯塔护航商船");
-        d1 = PolisDebate.SubmitAthena(d1, "维护成本不低");
-        AssertEqual(PolisDebatePhase.WaitingForJury, d1.Phase, "单轮教学辩论在雅典娜反驳后立即进入陪审团裁决");
-        d1 = PolisDebate.SubmitVerdict(d1, verdict);
-        AssertEqual(PolisDebatePhase.Finished, d1.Phase, "裁决后辩论正常完结");
-
-        var d3 = PolisDebate.Start("d-formal", "扩建港口", null, totalRounds: 3);
-        d3 = PolisDebate.SubmitYou(d3, "第一轮论点");
-        d3 = PolisDebate.SubmitAthena(d3, "第一轮反驳");
-        AssertEqual(PolisDebatePhase.WaitingForYou, d3.Phase, "三轮正式辩论第一轮后解锁玩家下一轮输入");
 
         var manifestJson = """
         {

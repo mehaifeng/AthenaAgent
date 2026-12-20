@@ -197,11 +197,11 @@ public static class PolisAiDirector
     {
         var zh = PolisTalk.IsChinese(language);
         var entries = string.Join("\n", doc.Story.Entries.TakeLast(24).Select(e => $"- 第{e.Day}日（{e.Season}）{e.Title}：{e.Detail}"));
-        var debates = string.Join("\n", doc.Debates.TakeLast(8).Select(d => $"- 辩题「{d.Motion}」：{d.VotesForYou}:{d.VotesForAthena}（{d.Winner}）"));
+        var policies = string.Join("、", doc.ActiveDecrees.Select(PolisDecrees.Find).Where(d => d != null).Select(d => zh ? d!.ZhTitle : d!.EnTitle));
         var system = zh
-            ? $"你是古希腊史官兼雅典娜的神殿书记，请为刚刚走过三幕历程的城邦「{doc.CityName}」撰写一篇史诗感与人情味兼备的《城邦编年史》终局铭文（350–500字，分三段：立城之艰、兴邦风云、雅典娜的终局评语）。城邦最终品格：{doc.Story.Ethos}，第 {doc.Day} 日，银币 {doc.Resources.Silver}，民心 {doc.Resources.Morale}/100，声望 {doc.Resources.Renown}，城防 {doc.Resources.Defense}。不要使用 Markdown 标题符号。"
-            : $"Write a rich 250-350 word ancient Greek Chronicle summarizing the three-act journey of \"{doc.CityName}\" (Ethos: {doc.Story.Ethos}, Day {doc.Day}, Morale {doc.Resources.Morale}/100, Renown {doc.Resources.Renown}), closing with Athena's personal judgment. Plain prose, no Markdown headers.";
-        var user = $"大事记：\n{entries}\n\n公民大会辩论记录：\n{(string.IsNullOrEmpty(debates) ? "无" : debates)}";
+            ? $"你是古希腊史官兼雅典娜的神殿书记，请为城邦「{doc.CityName}」撰写一篇史诗感与人情味兼备的《城邦编年史》铭文（350–500字，分三段：洪灾余生、兴邦征伐、雅典娜的终局评语）。城邦品格：{doc.Story.Ethos}，第 {doc.Day} 日，银币 {doc.Resources.Silver}，民心 {doc.Resources.Morale}/100，声望 {doc.Resources.Renown}，城防 {doc.Resources.Defense}。不要使用 Markdown 标题符号。"
+            : $"Write a rich 250-350 word ancient Greek Chronicle summarizing the journey of \"{doc.CityName}\" (Ethos: {doc.Story.Ethos}, Day {doc.Day}, Morale {doc.Resources.Morale}/100, Renown {doc.Resources.Renown}), closing with Athena's judgment. Plain prose, no Markdown headers.";
+        var user = $"大事记：\n{entries}\n\n施行政策：{(string.IsNullOrEmpty(policies) ? "无" : policies)}";
         return new PolisTalkPrompt(system, new[] { ("user", user) }, MaxReplyChars: 1400, Raw: true);
     }
 

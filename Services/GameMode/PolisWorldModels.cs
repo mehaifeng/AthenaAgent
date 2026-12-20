@@ -61,8 +61,6 @@ public sealed record PolisDecreeSpec(
     string EnTitle,
     string ZhSummary,
     string EnSummary,
-    string ZhDebateMotion,
-    string EnDebateMotion,
     int DailySilverDelta,
     int DailyFoodDelta,
     int MoraleDelta,
@@ -77,48 +75,36 @@ public static class PolisDecrees
         new PolisDecreeSpec("grain_relief", "平抑粮价令", "Grain Relief Edict",
             "官仓补贴麦饼价格：民心 +8、农牧派好感上升，但每日国库支出 15 银币。",
             "Subsidizes bread prices: +8 morale and pleases farmers, costing 15 silver daily.",
-            "城邦应当动用国库平抑粮价、让穷人吃饱，哪怕因此放缓工程与贸易积累。",
-            "The polis should spend treasury silver to subsidize grain so none go hungry, even if it slows expansion.",
             DailySilverDelta: -15, DailyFoodDelta: 12, MoraleDelta: 8, DefenseDelta: 0,
             PolisFaction.Farmers, PolisFaction.Merchants),
 
         new PolisDecreeSpec("maritime_tariff", "海港通商特许", "Maritime Charter",
             "开放港口减免停泊规费：每日银币 +28、商贩满意，但工匠与长老担忧外货冲击。",
             "Opens the harbor with trade incentives: +28 silver daily and pleases merchants, worrying elders.",
-            "城邦应当大开海港、以商立邦，让外邦船队带来财富与新风尚。",
-            "The polis should throw open the harbor to foreign merchants and build its power upon sea trade.",
             DailySilverDelta: 28, DailyFoodDelta: 0, MoraleDelta: -2, DefenseDelta: -2,
             PolisFaction.Merchants, PolisFaction.Elders),
 
         new PolisDecreeSpec("militia_watch", "全城巡夜征召", "Night Watch Conscription",
             "加强街道巡逻与城墙守备：城防 +20、压制街头斗殴，但每日消耗粮食 10、民心微降。",
             "Strengthens street patrols and wall watch: +20 defense and fewer brawls, costing 10 food daily.",
-            "乱世之中安全高于闲适，城邦应当征召青壮轮值巡夜、严防海盗与街头闹事。",
-            "In uncertain times security outweighs comfort; citizens must serve on the watch to deter raiders and brawls.",
             DailySilverDelta: -6, DailyFoodDelta: -10, MoraleDelta: -4, DefenseDelta: 20,
             PolisFaction.Elders, PolisFaction.Artisans),
 
         new PolisDecreeSpec("civic_festival", "雅典娜节庆令", "Festival of Athena",
             "定期举行竖琴吟唱与橄榄献礼：民心 +12、声望提升，但每日开销 18 银币。",
             "Holds regular lyre recitals and offerings: +12 morale and renown, costing 18 silver daily.",
-            "城邦不该只算账本，定期举办属于全体市民的节庆与辩论盛会才能凝聚人心。",
-            "A city is more than ledgers; regular civic festivals unite citizens and honor Athena.",
             DailySilverDelta: -18, DailyFoodDelta: -4, MoraleDelta: 12, DefenseDelta: 0,
             PolisFaction.Artisans, PolisFaction.Merchants),
 
         new PolisDecreeSpec("artisan_guild", "工坊免税扶持", "Artisan Guild Charter",
             "鼓励陶坊织坊学徒与精工：每日额外工艺产出与声望，小幅增加城邦财政负担。",
             "Supports workshops and apprentices for extra daily crafts and prestige.",
-            "手艺与精工是城邦安身立命之本，应当减免工坊税赋以扶持匠人。",
-            "Fine craft is the true foundation of our polis; workshops deserve tax relief to flourish.",
             DailySilverDelta: -10, DailyFoodDelta: 0, MoraleDelta: 4, DefenseDelta: 2,
             PolisFaction.Artisans, PolisFaction.Farmers),
 
         new PolisDecreeSpec("emergency_levy", "紧急城建税", "Emergency Civic Levy",
             "临时增税充实国库：每日银币 +35，但显著降低民心并易诱发街头争执与抗议。",
             "Raises emergency silver (+35/day) at a sharp morale cost, risking street unrest.",
-            "灾后重建刻不容缓，宁可暂时加税筹款修墙兴建，也不能坐视城邦虚弱。",
-            "Rebuilding cannot wait; a temporary levy is necessary even if citizens grumble.",
             DailySilverDelta: 35, DailyFoodDelta: 0, MoraleDelta: -12, DefenseDelta: 4,
             PolisFaction.Elders, PolisFaction.Farmers),
     };
@@ -201,10 +187,9 @@ public sealed record PolisMerchantShip(
     int TimberSellPrice,  // 商船出售木材单价（银币）
     int StoneSellPrice);
 
-/// <summary>新手序幕与 4 步情境微引导进度。</summary>
+/// <summary>初期城邦建设引导进度（无开场播片，进入即开玩）。</summary>
 public sealed record PolisOnboardingState(
-    bool IntroCompleted = false,
-    int Step = 0,         // 0=FindAthena, 1=ClearAndBuild, 2=TalkCitizen, 3=FirstDebate, 4=Done
+    int Step = 0,         // 0=FindAthena, 1=ClearAndBuild, 2=EnactPolicy, 3=Done
     bool Completed = false);
 
 /// <summary>一条城邦编年史大事记。</summary>

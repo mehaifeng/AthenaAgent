@@ -31,21 +31,21 @@ test('transition arrival: respects min duration and cap', () => {
   assert.deepEqual(transitionArrival(1000, null, 1000 + TRANSITION.capMs), { arriveAt: 1000 + TRANSITION.capMs, partial: true });
 });
 
-test('intents: the closed set has no approval or legacy workspace intents, and unknown types throw before leaving the page', () => {
-  assert.ok(!INTENT_TYPES.some((t) => /approv|allow|grant|deny/i.test(t)), '网页没有"批准"意图');
-  for (const forbidden of ['approve', 'say', 'draft', 'open-file', 'attach-file', 'select-island', 'select-conversation']) {
-    assert.throws(() => intent(forbidden, {}), /not a page intent/, `旧工作区/审批意图 ${forbidden} 必须在页面侧即刻拒绝`);
+test('intents: the closed set has no approval, debate, intro, or legacy workspace intents, and unknown types throw before leaving the page', () => {
+  assert.ok(!INTENT_TYPES.some((t) => /approv|allow|grant|deny|debate|intro/i.test(t)), '网页没有批准/辩论/开场播片意图');
+  for (const forbidden of ['approve', 'say', 'draft', 'open-file', 'attach-file', 'select-island', 'select-conversation', 'debate-start', 'debate-say', 'debate-end', 'intro-complete']) {
+    assert.throws(() => intent(forbidden, {}), /not a page intent/, `旧工作区/辩论/播片意图 ${forbidden} 必须在页面侧即刻拒绝`);
   }
   assert.deepEqual(intent('build-plot', { plotId: 'p_2_1', kind: 'tavern' }), { v: 1, type: 'build-plot', plotId: 'p_2_1', kind: 'tavern' });
 });
 
-test('intents: the page and C# PolisIntents.TypeNames name the exact same 33 pure-game intents', () => {
+test('intents: the page and C# PolisIntents.TypeNames name the exact same 29 pure-game intents', () => {
   const cs = readFileSync(new URL('../../../../Services/GameMode/PolisIntents.cs', import.meta.url), 'utf8');
   const start = cs.indexOf('TypeNames { get; } = new[]');
   assert.ok(start > 0, '找到 C# PolisIntents.TypeNames 定义');
   const block = cs.slice(start, cs.indexOf('};', start));
   const names = [...block.matchAll(/"([a-z-]+)"/g)].map((m) => m[1]).sort();
-  assert.equal(names.length, 33, `读到 C# 的 33 条纯游戏意图（实际 ${names.length}）`);
+  assert.equal(names.length, 29, `读到 C# 的 29 条纯游戏意图（实际 ${names.length}）`);
   assert.deepEqual([...INTENT_TYPES].sort(), names);
 });
 
@@ -73,13 +73,13 @@ test('page source never assigns markup: no innerHTML, outerHTML, insertAdjacentH
   }
 });
 
-test('legacy workspace & live-mirror modules are completely removed', () => {
+test('legacy workspace, debate & intro modules are completely removed', () => {
   const names = new Set(pageSources().map((f) => path.basename(f)));
-  for (const gone of ['orchestrator.mjs', 'replay.mjs', 'narration.mjs', 'live.mjs', 'reader.mjs', 'voyage.mjs', 'civic-layout.mjs']) {
+  for (const gone of ['orchestrator.mjs', 'replay.mjs', 'narration.mjs', 'live.mjs', 'reader.mjs', 'voyage.mjs', 'civic-layout.mjs', 'debate.mjs', 'intro.mjs']) {
     assert.ok(!names.has(gone), `${gone} 已彻底移除`);
   }
   for (const file of pageSources()) {
     const text = readFileSync(file, 'utf8');
-    assert.ok(!/from '\.\/(orchestrator|replay|narration|live|reader|voyage|civic-layout)\.mjs'/.test(text), `${path.basename(file)} 不得引用已移除模块`);
+    assert.ok(!/from '\.\/(orchestrator|replay|narration|live|reader|voyage|civic-layout|debate|intro)\.mjs'/.test(text), `${path.basename(file)} 不得引用已移除模块`);
   }
 });

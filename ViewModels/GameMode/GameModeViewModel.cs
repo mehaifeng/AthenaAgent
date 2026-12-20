@@ -40,9 +40,9 @@ public enum PolisFailureStage
 /// <summary>
 /// 独立城邦游戏模式 ViewModel（彻底解绑工作区、会话树、文件监听、定时任务与 Agent 执行）：
 /// - 严格模型准入门禁：按应用供应商配置 Fast（高并发 4–24 路）+ Narrative 模型，未配置前游戏不可游玩；
-/// - 多存档槽位大厅（最多 6 城邦独立存档，关系/战绩/剧情/编年史各自隔离）；
-/// - 独立城邦时钟、天气、四季、建造经营、外邦商船、法令与公民大会辩论、街头冲突与城防战斗、三幕主线与终局编年史；
-/// - 高并发活跃 AI 编排（并发批量 NPC 意图规划、多点街头群戏、流言演化、AI 导演事件、雅典娜深度交谈）。
+/// - 多存档槽位大厅（最多 6 城邦独立存档，旧版或损坏存档提示文件损坏且仅支持删除）；
+/// - 独立城邦时钟、天气、四季、自由建造经营、物理资源与仓库、政治点数政策、海陆城防、治安内乱与终局编年史；
+/// - 高并发活跃 AI 编排（市民心智、智能敌军指挥官、政务顾问、动态外交危机导演、舆论与史官）。
 /// </summary>
 public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
 {
@@ -66,7 +66,6 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
     private readonly IPolisSaveStore _saveStore;
     private readonly IPolisSettingsStore _settingsStore;
     private readonly IPolisAiEngine _aiEngine;
-    private readonly IPolisDebateService _debateService;
     private readonly ILocalizationService _localization;
     private readonly PolisAssetStore _assetStore;
     private readonly ILogger _logger = Log.ForContext<GameModeViewModel>();
@@ -91,8 +90,6 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
     private readonly Dictionary<string, IReadOnlyList<PolisTalkTurn>> _talkHistory = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _doorRounds = new(StringComparer.Ordinal);
     private readonly HashSet<string> _activeAmbientPairs = new(StringComparer.Ordinal);
-    private PolisDebateState? _debate;
-    private CancellationTokenSource? _debateCts;
     private CancellationTokenSource? _chorusCts;
     private CancellationTokenSource? _sessionCts;
     private int _plannerRunning;
@@ -188,7 +185,6 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
         IPolisSaveStore saveStore,
         IPolisSettingsStore settingsStore,
         IPolisAiEngine aiEngine,
-        IPolisDebateService debateService,
         ILocalizationService localization,
         PolisAssetStore assetStore)
     {
@@ -197,7 +193,6 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
         _saveStore = saveStore ?? throw new ArgumentNullException(nameof(saveStore));
         _settingsStore = settingsStore ?? throw new ArgumentNullException(nameof(settingsStore));
         _aiEngine = aiEngine ?? throw new ArgumentNullException(nameof(aiEngine));
-        _debateService = debateService ?? throw new ArgumentNullException(nameof(debateService));
         _localization = localization ?? throw new ArgumentNullException(nameof(localization));
         _assetStore = assetStore ?? throw new ArgumentNullException(nameof(assetStore));
 
@@ -459,10 +454,17 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
     private async Task LoadAndPlaySlotAsync(string? slotId)
     {
         if (!IsModelReady || string.IsNullOrWhiteSpace(slotId)) return;
+        var slot = SaveSlots.FirstOrDefault(s => string.Equals(s.SlotId, slotId, StringComparison.Ordinal));
+        if (slot is { IsCorrupted: true })
+        {
+            LobbyError = "存档文件已损坏，无法载入，请删除。";
+            return;
+        }
         var doc = await _saveStore.LoadSlotAsync(slotId);
         if (doc == null)
         {
-            LobbyError = "无法读取该存档文件。";
+            LobbyError = "存档文件已损坏，无法载入，请删除。";
+            await RefreshSaveSlotsAsync();
             return;
         }
         await EnterSlotAsync(doc);
@@ -518,7 +520,6 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
         _talkHistory.Clear();
         _doorRounds.Clear();
         _activeAmbientPairs.Clear();
-        _debate = null;
         _lastStreetConflictDay = doc.Conflicts
             .Where(c => c.Kind is "brawl" or "shove")
             .Select(c => c.StartedDay)
@@ -666,15 +667,6 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
                 Enqueue(new { type = "time-scale", scale = _timeScale });
                 break;
 
-            case PolisIntentType.IntroComplete:
-                if (!_activeSave.Onboarding.IntroCompleted)
-                {
-                    _activeSave = _activeSave with { Onboarding = _activeSave.Onboarding with { IntroCompleted = true } };
-                    _dirty = true;
-                    PushWorldToPage();
-                }
-                break;
-
             case PolisIntentType.OnboardingAdvance:
                 AdvanceOnboarding();
                 break;
@@ -720,10 +712,12 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
                 break;
 
             case PolisIntentType.EnactDecree:
-                if (PolisDecrees.Find(intent.TargetId) is { } decree)
+                ApplyWorldAction(PolisWorldSimulation.EnactDecree(_activeSave, intent.TargetId!));
+                if (_activeSave != null && !_activeSave.Onboarding.Completed && _activeSave.Onboarding.Step >= 2)
                 {
-                    var motion = PolisTalk.IsChinese(_localization.CurrentLanguage) ? decree.ZhDebateMotion : decree.EnDebateMotion;
-                    StartDebateCore(motion, decree.Id, totalRounds: 3);
+                    _activeSave = _activeSave with { Onboarding = _activeSave.Onboarding with { Step = 3, Completed = true } };
+                    _dirty = true;
+                    PushWorldToPage();
                 }
                 break;
 
@@ -772,19 +766,6 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
                 HandleCallOut(intent.TargetId!);
                 break;
 
-            case PolisIntentType.DebateStart:
-                var rounds = !_activeSave.Onboarding.Completed && _activeSave.Onboarding.Step == 3 ? 1 : 3;
-                StartDebateCore(intent.Text!, intent.TargetId, rounds);
-                break;
-
-            case PolisIntentType.DebateSay:
-                _ = RunDebateRoundAsync(intent.Text!);
-                break;
-
-            case PolisIntentType.DebateEnd:
-                EndDebate();
-                break;
-
             case PolisIntentType.EnterEndless:
                 _activeSave = _activeSave with { Story = _activeSave.Story with { Act = 4, EndlessMode = true } };
                 _dirty = true;
@@ -821,7 +802,7 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
     {
         if (_activeSave == null || _activeSave.Onboarding.Completed) return;
         var next = _activeSave.Onboarding.Step + 1;
-        _activeSave = _activeSave with { Onboarding = _activeSave.Onboarding with { Step = Math.Min(4, next), Completed = next >= 4 } };
+        _activeSave = _activeSave with { Onboarding = _activeSave.Onboarding with { Step = Math.Min(3, next), Completed = next >= 3 } };
         _dirty = true;
         PushWorldToPage();
     }
@@ -845,7 +826,6 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
     private void OnSimulationTick()
     {
         if (!IsActive || _activeSave == null || !IsModelReady || IsLobbyOpen || IsSettingsOpen) return;
-        if (!_activeSave.Onboarding.IntroCompleted) return; // 开场播片期间暂停时钟
         UpdateTelemetryBadge();
         if (_timeScale <= 0) return;
 
@@ -883,7 +863,7 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
 
     private void TriggerConcurrentNpcPlanning()
     {
-        if (!IsActive || _activeSave == null || !IsModelReady || IsLobbyOpen || IsSettingsOpen || !_activeSave.Onboarding.IntroCompleted)
+        if (!IsActive || _activeSave == null || !IsModelReady || IsLobbyOpen || IsSettingsOpen)
             return;
         if (Interlocked.CompareExchange(ref _plannerRunning, 1, 0) != 0) return;
         _ = RunConcurrentNpcPlanningAsync();
@@ -1364,136 +1344,6 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
         Enqueue(new { type = "call-out-reply", who = id, @out = ok });
     }
 
-    // —— 广场公民大会辩论 ——
-
-    private void StartDebateCore(string motion, string? decreeId, int totalRounds)
-    {
-        _debateCts?.Cancel();
-        _debateCts?.Dispose();
-        _debateCts = CancellationTokenSource.CreateLinkedTokenSource(_sessionCts?.Token ?? CancellationToken.None);
-        _debate = PolisDebate.Start(Guid.NewGuid().ToString("N")[..10], motion, decreeId, totalRounds);
-        PushDebateState();
-    }
-
-    private async Task RunDebateRoundAsync(string argument)
-    {
-        if (_debate == null || _activeSave == null || _debate.Phase != PolisDebatePhase.WaitingForYou) return;
-        var debateId = _debate.Id;
-        var ct = _debateCts?.Token ?? CancellationToken.None;
-        var submittedYou = PolisDebate.SubmitYou(_debate, argument);
-        _debate = submittedYou;
-        PushDebateState();
-
-        var doc = _activeSave;
-        var world = BuildWorldFacts(doc);
-        var lang = _localization.CurrentLanguage;
-
-        try
-        {
-            var reply = await _debateService.SpeakAsAthenaAsync(submittedYou, world, lang, visible =>
-            {
-                Dispatcher.UIThread.Post(() =>
-                {
-                    if (_debate?.Id == debateId) Enqueue(new { type = "talk", who = PolisRelations.AthenaId, text = visible, done = false });
-                });
-            }, ct).ConfigureAwait(false);
-
-            if (ct.IsCancellationRequested || _debate?.Id != debateId) return;
-            var athenaLine = reply.Status == PolisTalkStatus.Ok && !string.IsNullOrWhiteSpace(reply.Text)
-                ? reply.Text!
-                : "这一轮我暂且让予执政官。";
-            // 在后台线程确定性推进不可变辩论状态，彻底避免 Post 异步未执行即判断 WaitingForJury 的竞态卡死
-            var afterAthena = PolisDebate.SubmitAthena(submittedYou, athenaLine);
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (_debate?.Id != debateId) return;
-                Enqueue(new { type = "talk", who = PolisRelations.AthenaId, text = athenaLine, done = true, status = "ok" });
-                _debate = afterAthena;
-                PushDebateState();
-            });
-
-            // 并发请求本轮围观市民喝彩/嘘声/短评（Fast 池）
-            if (reply.Status == PolisTalkStatus.Ok)
-            {
-                _ = Task.Run(async () =>
-                {
-                    try
-                    {
-                        var crowdPrompt = PolisTalk.BuildCrowd(world, afterAthena.Motion, afterAthena.Rounds.Count, argument, athenaLine, lang);
-                        var crowdReply = await _aiEngine.CompleteAsync(PolisAiTier.Fast, crowdPrompt, null, ct).ConfigureAwait(false);
-                        if (crowdReply.Status != PolisTalkStatus.Ok) return;
-                        var reactions = PolisTalk.ParseCrowd(crowdReply.Text);
-                        if (reactions.Count > 0)
-                            Dispatcher.UIThread.Post(() => Enqueue(new { type = "debate-crowd", reactions = reactions.Select(r => new { kind = r.Kind, text = r.Text }).ToList() }));
-                    }
-                    catch (OperationCanceledException) { }
-                    catch (Exception ex) { _logger.Debug(ex, "Debate crowd reaction failed"); }
-                }, ct);
-            }
-
-            // 若三轮（或教学单轮）已结束，立即启动陪审团裁决
-            if (afterAthena.Phase == PolisDebatePhase.WaitingForJury)
-            {
-                var verdict = await _debateService.JudgeAsync(afterAthena, world, doc.Resources.Morale, lang, "陪审团意见相持，记为平局。", ct).ConfigureAwait(false);
-                if (ct.IsCancellationRequested) return;
-                var finishedDebate = PolisDebate.SubmitVerdict(afterAthena, verdict);
-                Dispatcher.UIThread.Post(() =>
-                {
-                    if (_debate?.Id != debateId || _activeSave == null) return;
-                    _debate = finishedDebate;
-                    var rec = new PolisContestRecord(debateId, DateTimeOffset.UtcNow, _activeSave.Day, finishedDebate.Motion, finishedDebate.DecreeId,
-                        verdict.VotesForYou, verdict.VotesForAthena, verdict.Winner, verdict.Reason);
-                    _activeSave = _activeSave with { Debates = _activeSave.Debates.Append(rec).TakeLast(200).ToList() };
-
-                    if (!_activeSave.Onboarding.Completed && _activeSave.Onboarding.Step == 3)
-                    {
-                        _activeSave = _activeSave with { Onboarding = _activeSave.Onboarding with { Step = 4, Completed = true } };
-                        Enqueue(new { type = "toast", text = "立城引导完成！整座城邦的命运已完全交到你手中。" });
-                    }
-
-                    if (!string.IsNullOrEmpty(finishedDebate.DecreeId))
-                    {
-                        var passed = verdict.Winner == "you";
-                        var res = PolisWorldSimulation.ApplyDecreeResult(_activeSave, finishedDebate.DecreeId, passed);
-                        _activeSave = res.Doc;
-                        Enqueue(new { type = "toast", text = res.Message });
-                        if (res.RumorTopic != null) _ = SpawnRumorFromFactAsync(res.RumorTopic);
-                    }
-                    else if (verdict.Winner == "you")
-                    {
-                        _activeSave = _activeSave with { Resources = (_activeSave.Resources with { Renown = _activeSave.Resources.Renown + 5, Morale = _activeSave.Resources.Morale + 3 }).Clamp() };
-                    }
-
-                    _dirty = true;
-                    PushDebateState();
-                    PushWorldToPage();
-                    _ = AutoSaveIfDirtyAsync();
-                });
-            }
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception ex)
-        {
-            _logger.Warning(ex, "Debate round execution failed for {DebateId}", debateId);
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (_debate?.Id != debateId) return;
-                var fallback = PolisDebate.SubmitAthena(submittedYou, "辩论现场一阵喧哗，请执政官继续陈词。");
-                _debate = fallback.Phase == PolisDebatePhase.WaitingForJury
-                    ? PolisDebate.SubmitVerdict(fallback, new PolisDebateVerdict(5, 5, "tie", "场内声浪相持，记为平局。", true))
-                    : fallback;
-                PushDebateState();
-            });
-        }
-    }
-
-    private void EndDebate()
-    {
-        _debateCts?.Cancel();
-        _debate = null;
-        Enqueue(new { type = "debate", active = false, record = DebateRecordSummary() });
-    }
-
     private async Task GenerateChronicleAsync()
     {
         if (_activeSave == null || Interlocked.CompareExchange(ref _chronicleRunning, 1, 0) != 0) return;
@@ -1544,8 +1394,7 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
         {
             id = d.Id,
             title = zh ? d.ZhTitle : d.EnTitle,
-            summary = zh ? d.ZhSummary : d.EnSummary,
-            motion = zh ? d.ZhDebateMotion : d.EnDebateMotion
+            summary = zh ? d.ZhSummary : d.EnSummary
         }).ToList();
 
         var manifest = _assetStore.LoadManifest();
@@ -1611,9 +1460,6 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
         if (_activeSave == null) return;
         PushWorldToPage();
         PushCitizensAndRelationsToPage();
-        Enqueue(new { type = "debate", active = _debate != null, record = DebateRecordSummary() });
-        if (!_activeSave.Onboarding.IntroCompleted)
-            Enqueue(new { type = "play-intro", cityName = _activeSave.CityName });
     }
 
     private void PushWorldToPage()
@@ -1635,7 +1481,7 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
             factions = doc.Factions.ToDictionary(k => k.Key.ToString().ToLowerInvariant(), v => v.Value),
             activeDecrees = doc.ActiveDecrees,
             merchantShip = doc.MerchantShip,
-            onboarding = new { introCompleted = doc.Onboarding.IntroCompleted, step = doc.Onboarding.Step, completed = doc.Onboarding.Completed, hint = BuildOnboardingOrActHint(doc) },
+            onboarding = new { step = doc.Onboarding.Step, completed = doc.Onboarding.Completed, hint = BuildOnboardingOrActHint(doc) },
             story = new { act = doc.Story.Act, ethos = doc.Story.Ethos, endingUnlocked = doc.Story.EndingUnlocked, endlessMode = doc.Story.EndlessMode, hasChronicle = !string.IsNullOrEmpty(doc.Story.FinalChronicleNarrative), entries = doc.Story.Entries.TakeLast(12).ToList() },
             plots = doc.Plots.Select(p => new
             {
@@ -1699,7 +1545,7 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
             return new
             {
                 kind = slug,
-                name = $"{trade}{greek}",
+                name = greek,
                 trade,
                 greekName = greek,
                 met = doc.MetResidents.Contains(slug, StringComparer.Ordinal),
@@ -1761,31 +1607,6 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
             }
         }
         Enqueue(new { type = "relations", you, athena, pairs });
-    }
-
-    private void PushDebateState()
-    {
-        if (_debate == null) return;
-        Enqueue(new
-        {
-            type = "debate",
-            active = true,
-            id = _debate.Id,
-            motion = _debate.Motion,
-            decreeId = _debate.DecreeId,
-            phase = _debate.Phase.ToString().ToLowerInvariant(),
-            round = Math.Min(_debate.Rounds.Count + 1, _debate.TotalRounds),
-            totalRounds = _debate.TotalRounds,
-            rounds = _debate.Rounds.Select(r => new { you = r.You, athena = r.Athena }).ToList(),
-            verdict = _debate.Verdict == null ? null : new { you = _debate.Verdict.VotesForYou, athena = _debate.Verdict.VotesForAthena, winner = _debate.Verdict.Winner, reason = _debate.Verdict.Reason },
-            record = DebateRecordSummary()
-        });
-    }
-
-    private object DebateRecordSummary()
-    {
-        var list = _activeSave?.Debates ?? Array.Empty<PolisContestRecord>();
-        return new { wins = list.Count(d => d.Winner == "you"), losses = list.Count(d => d.Winner == "athena"), ties = list.Count(d => d.Winner == "tie") };
     }
 
     // —— 辅助方法 ——
@@ -1853,18 +1674,17 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
         {
             return doc.Onboarding.Step switch
             {
-                0 => "① 走到港口灯塔或广场边的雅典娜身旁按 E 交谈，听取城邦现状",
-                1 => "② 走近震后废墟按 E 清理建材，并在空地建造第一座建筑",
-                2 => "③ 在街上走近任意市民按 E 聊两句，体察民情与人际关系",
-                _ => "④ 登上中心广场讲台按 E 与雅典娜完成首次公民大会辩论"
+                0 => "① 查看洪灾后的城邦现况，或向雅典娜请教初期复兴策略",
+                1 => "② 清理灾后废墟回收建材，并规划建造第一批民生与仓储设施",
+                _ => "③ 在政务面板中消耗政治点数与物资颁布首项城邦政策"
             };
         }
         return doc.Story.Act switch
         {
-            1 => "第一幕·立城：建造 8 座功能建筑并主持首场公民大会",
-            2 => "第二幕·兴邦：迎接商船、调解派系冲突，提升城邦声望与城防",
-            3 => "第三幕·定鼎：击退黑帆海盗并达成最终繁荣，解锁专属《城邦编年史》",
-            _ => "无尽纪元：自由规划、颁布法令、治理永不落幕的爱琴海城邦"
+            1 => "第一幕·灾后立城：清墟排水、安居垦荒、恢复粮仓与城防",
+            2 => "第二幕·兴邦之路：扩张海贸、平衡民意政策、防范内外袭扰",
+            3 => "第三幕·定鼎纪元：击退海陆强敌，铸就永垂青史的爱琴海强邦",
+            _ => "无尽纪元：自由规划、颁布法典、治理永不落幕的爱琴海城邦"
         };
     }
 
@@ -1943,9 +1763,6 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
 
     private void CancelSessionAi()
     {
-        _debateCts?.Cancel();
-        _debateCts?.Dispose();
-        _debateCts = null;
         _chorusCts?.Cancel();
         _chorusCts?.Dispose();
         _chorusCts = null;

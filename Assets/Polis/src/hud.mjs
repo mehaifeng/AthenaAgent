@@ -529,9 +529,9 @@ export function createHud({ hudEl, objectiveEl, drawerEl, tickerEl, send, onOpen
       }
     }
 
-    // 4. 六项城邦法令（直接颁布 或 发起公民大会辩论）
+    // 4. 城邦政策（无需辩论，直接颁布并引发各阶层民意反应）
     const activeDecrees = new Set(world?.activeDecrees ?? []);
-    body.appendChild(el(doc, 'h3', 'drawer-sub', '城邦法令（可颁布或提交公民大会与雅典娜辩论）'));
+    body.appendChild(el(doc, 'h3', 'drawer-sub', '城邦政策（消耗政治点数与物资颁布，将影响各阶层民意）'));
     const decGrid = el(doc, 'div', 'catalog-grid');
     for (const d of decreeCatalog) {
       const enacted = activeDecrees.has(d.id);
@@ -540,16 +540,10 @@ export function createHud({ hudEl, objectiveEl, drawerEl, tickerEl, send, onOpen
       item.appendChild(el(doc, 'div', 'catalog-summary', d.summary));
       const row = el(doc, 'div', 'drawer-actions');
       if (!enacted) {
-        const b1 = el(doc, 'button', 'drawer-btn compact', '直接颁布');
+        const b1 = el(doc, 'button', 'drawer-btn primary compact', '颁布政策');
         b1.type = 'button';
         b1.addEventListener('click', () => send('enact-decree', { decreeId: d.id }));
-        const b2 = el(doc, 'button', 'drawer-btn primary compact', '提交大会辩论');
-        b2.type = 'button';
-        b2.addEventListener('click', () => {
-          send('debate-start', { motion: d.motion, decreeId: d.id });
-          closeDrawer();
-        });
-        row.append(b1, b2);
+        row.append(b1);
       }
       item.appendChild(row);
       decGrid.appendChild(item);
@@ -589,7 +583,7 @@ export function createHud({ hudEl, objectiveEl, drawerEl, tickerEl, send, onOpen
     if (chronicleData?.ethos) {
       body.appendChild(el(doc, 'div', 'chronicle-ethos', `城邦精神定评：${chronicleData.ethos}`));
     }
-    const narrative = chronicleData?.text || '这座城邦仍在书写自己的篇章——当繁荣、民心与辩论推进至第三幕尾声时，AI 叙事模型将为你执笔专属的《城邦编年史》。';
+    const narrative = chronicleData?.text || '这座城邦仍在书写自己的篇章——随着灾后重建、政策治理与海陆防务推进，AI 史官将为你执笔专属的《城邦编年史》。';
     for (const para of String(narrative).split(/\n+/).filter(Boolean)) {
       body.appendChild(el(doc, 'p', 'chronicle-para', para));
     }
@@ -615,7 +609,7 @@ export function createHud({ hudEl, objectiveEl, drawerEl, tickerEl, send, onOpen
 
   function renderSettingsDrawer(titleEl, body) {
     titleEl.textContent = '城邦游戏设置 · 供应商模型配置';
-    body.appendChild(el(doc, 'p', 'drawer-note', '直接为当前城邦切换高并发快模型与强叙事模型。所有 NPC 行为、街头群戏、流言、事件与辩论均实时活跃，保存后立即生效。'));
+    body.appendChild(el(doc, 'p', 'drawer-note', '直接为当前城邦切换高并发快模型与强叙事模型。所有市民心智、流言舆论、敌军战术指挥与政务顾问均实时活跃，保存后立即生效。'));
 
     if (!settingsState) {
       body.appendChild(el(doc, 'p', 'drawer-note', '正在读取模型与供应商配置……'));
@@ -716,14 +710,14 @@ export function createHud({ hudEl, objectiveEl, drawerEl, tickerEl, send, onOpen
     };
 
     buildModelSection(
-      '① 高并发快模型（NPC 自主规划 · 街头并发群戏 · 流言演化 · AI 导演 · 陪审团）',
+      '① 高并发快模型（市民心智 · 街头群戏 · 流言舆论 · 智能敌军指挥 · 政策预演）',
       'fastProviderId',
       'fastModel',
       '输入或选择快速高并发模型（如 Flash / Mini）',
       true,
     );
     buildModelSection(
-      '② 强叙事与辩论模型（雅典娜深度交谈 · 公民大会反方辩论 · 终局编年史）',
+      '② 强叙事与战略顾问模型（雅典娜顾问 · 外交危机导演 · 史诗战报与编年史）',
       'narrativeProviderId',
       'narrativeModel',
       '输入或选择强写作与推理模型',

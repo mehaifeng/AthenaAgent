@@ -79,9 +79,9 @@ test('city collision: buildings, civic buildings and the agora furniture block b
     assert.ok(W(layout, market.cx + vx, market.cz + vz), `${st.kind} 的柜台后面能站`);
   }
   assert.ok(W(layout, market.cx, market.cz), '市集的摊位之间能走——以前整块市集都封着');
-  // 广场：委托板、讲台、日晷、长凳、方柱头像各挡自己那一块，中间是开阔地
-  assert.ok(!W(layout, 0, -4.2), '委托板');
-  assert.ok(!W(layout, -4.4, -2.05), '讲台');
+  // 广场：布告碑、日晷、长凳、方柱头像各挡自己那一块，旧讲台/辩论台已彻底移除、中间完全开阔
+  assert.ok(!W(layout, 0, -4.2), '布告碑');
+  assert.ok(W(layout, -4.4, -2.05), '原讲台区域已移除并恢复畅通');
   assert.ok(!W(layout, -4.6, -3.4), '日晷');
   assert.ok(!W(layout, 4.2, 1.5), '长凳');
   assert.ok(!W(layout, 4.6, -3.6), '方柱头像');
@@ -228,11 +228,12 @@ test('city collision: every resident stands on what is under his feet, and nothi
   // 最下一级台阶（0.25 米）的边上；神殿（全局对话）里的神庙放大到 0.95、台基伸到街上，侍女和女祭司整个人陷在 0.94 米高的台基里
   const { world } = buildCity();
   assertResidentsClear(world, 'city');
-  // 传令官站在讲台的台面上，不出门
+  // 广场已移除旧讲台，传令官平稳站立在广场地面上，不出门
   const herald = world.residents.get('herald');
-  assert.ok(Math.abs(herald.home.y - (0.44 + 0.012)) < 1e-6, `the herald stands on his bema (${herald.home.y.toFixed(3)})`);
-  assert.equal(Math.hypot(herald.out.x - herald.home.x, herald.out.z - herald.home.z), 0, 'the herald stays on his bema');
-  assert.ok(Math.abs(world.groundAt(-4.4, -1.4) - 0.22) < 1e-6, '讲台下一级的前沿是 0.22 米的台面：你踩上去也落在台面上');
+  assert.ok(Math.abs(herald.home.y - 0.012) < 1e-6, `the herald stands cleanly on the agora floor (${herald.home.y.toFixed(3)})`);
+  assert.equal(Math.hypot(herald.out.x - herald.home.x, herald.out.z - herald.home.z), 0, 'the herald stays at his agora post');
+  assert.equal(world.agora.userData.dais, undefined, 'agora debate dais has been completely removed');
+  assert.equal(world.agora.userData.bema, undefined, 'agora debate bema has been completely removed');
 });
 
 test('city collision: holding a key against a house slides you along its wall, around its corner and never inside', () => {

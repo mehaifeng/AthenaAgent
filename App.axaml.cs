@@ -947,9 +947,6 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetRequiredService<Athena.UI.Services.GameMode.IPolisSettingsStore>(),
                 sp.GetRequiredService<IConfigService>(),
                 Log.Logger));
-        services.AddSingleton<Athena.UI.Services.GameMode.IPolisDebateService>(sp =>
-            new Athena.UI.Services.GameMode.PolisDebateService(
-                sp.GetRequiredService<Athena.UI.Services.GameMode.IPolisAiEngine>()));
         services.AddSingleton<Athena.UI.ViewModels.GameMode.GameModeViewModel>(sp =>
             new Athena.UI.ViewModels.GameMode.GameModeViewModel(
                 sp.GetRequiredService<AppConfigurationSession>(),
@@ -957,7 +954,6 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetRequiredService<Athena.UI.Services.GameMode.IPolisSaveStore>(),
                 sp.GetRequiredService<Athena.UI.Services.GameMode.IPolisSettingsStore>(),
                 sp.GetRequiredService<Athena.UI.Services.GameMode.IPolisAiEngine>(),
-                sp.GetRequiredService<Athena.UI.Services.GameMode.IPolisDebateService>(),
                 sp.GetRequiredService<ILocalizationService>(),
                 sp.GetRequiredService<Athena.UI.Services.GameMode.PolisAssetStore>()));
         services.AddSingleton<AboutViewModel>();

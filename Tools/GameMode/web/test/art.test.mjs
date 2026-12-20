@@ -436,13 +436,13 @@ test('busts: curls sit inside the hair, and nothing but the meander reaches into
   }
 });
 
-test('intents (standalone polis): pure-game intents are in the closed set; legacy workspace and approval intents are rejected', () => {
-  for (const name of ['clear-ruin', 'build-plot', 'upgrade-plot', 'repair-plot', 'athena-chat', 'trade-ship', 'enact-decree', 'interact-prop', 'resolve-conflict', 'intro-complete', 'meet-resident']) {
+test('intents (standalone polis): pure-game intents are in the closed set; legacy workspace, debate and intro intents are rejected', () => {
+  for (const name of ['clear-ruin', 'build-plot', 'upgrade-plot', 'repair-plot', 'athena-chat', 'trade-ship', 'enact-decree', 'interact-prop', 'resolve-conflict', 'meet-resident']) {
     assert.ok(INTENT_TYPES.includes(name), name);
     assert.equal(intent(name, { x: 1 }).type, name);
   }
-  assert.ok(!INTENT_TYPES.some((t) => /approv|allow|grant|consent/i.test(t)));
-  for (const gone of ['select-island', 'open-file', 'attach-file', 'approve', 'say', 'draft', 'try-resident']) {
+  assert.ok(!INTENT_TYPES.some((t) => /approv|allow|grant|consent|debate|intro/i.test(t)));
+  for (const gone of ['select-island', 'open-file', 'attach-file', 'approve', 'say', 'draft', 'try-resident', 'debate-start', 'debate-say', 'debate-end', 'intro-complete']) {
     assert.ok(!INTENT_TYPES.includes(gone), `legacy intent ${gone} must be absent`);
   }
 });
