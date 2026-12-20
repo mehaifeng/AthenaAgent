@@ -268,6 +268,12 @@ public static class PolisWorldSimulation
         if (dayRolled || mapSteppedDoc.Map.Buildings.Any(b => b.OnFire) || mapSteppedDoc.Conflicts.Any(c => !c.Resolved && c.Kind is "riot" or "arson"))
             mapSteppedDoc = DomesticOrderEngine.StepDomesticOrder(mapSteppedDoc, deltaHours, dayRolled, notices);
 
+        // 4) 全自主陆地攻城战与爱琴海三列桨海战/两栖抢滩登陆步进（无需主角介入！）
+        if (mapSteppedDoc.Fleet.Count > 0)
+            mapSteppedDoc = NavalCombatEngine.StepNavalWarfare(mapSteppedDoc, deltaHours, notices);
+        if (mapSteppedDoc.ActiveSiege is { Resolved: false })
+            mapSteppedDoc = LandCombatEngine.StepLandSiege(mapSteppedDoc, deltaHours, notices);
+
         return new PolisSimStepResult(mapSteppedDoc, dayRolled, notices, completedPlots, triggerDirector, triggerEnding);
     }
 

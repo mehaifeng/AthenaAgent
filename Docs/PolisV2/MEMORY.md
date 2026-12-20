@@ -5,8 +5,8 @@
 
 ## 1. 当前状态快照
 - **当前分支**：`feat/standalone-polis-game`（严禁触碰仓库既有无关未提交文件：`Tools/AgentBench/*`、`terminal-bench-sample/`）
-- **当前阶段**：`P5`（进行中 — 无辩论政治点数法典、派系与个体正负民意、全自主治安/暴乱/纵火救火与近距名牌）
-- **下一里程碑**：`P6`（全自动陆地城防攻城战、三列桨海战与两栖登陆）
+- **当前阶段**：`P7`（进行中 — 战略地图经济/资源/政治视角、交互小地图与现代 UI/设置）
+- **下一里程碑**：`P8`（六大 LLM 智能中枢深度接入 & 四层验收/实拍打磨）
 
 ## 2. 九阶段里程碑总表
 
@@ -17,9 +17,9 @@
 | **P2** | 城墙/箭塔/城门/马道重做 & Layer0/1 立体寻路 | ✅ 完成 | `099abb8` | Build 0/0, C# 9/9, Headless PASS, Node 159/159, WebGL 2 shots PASS | `phases/P2_walls_multilayer_nav.md` |
 | **P3** | 程序化高清材质 & 22 类建筑 × 6 状态 + 粒子资产 | ✅ 完成 | `eb6c986` | Build 0/0, C# 9/9, Headless PASS, Node 161/161, WebGL 2 shots PASS | `phases/P3_assets_6states.md` |
 | **P4** | 严格守恒资源账本、物理仓库、人口雇佣与实体施工 | ✅ 完成 | `d011266` | Build 0/0, C# 10/10 (30d error=0), Headless PASS, Node 161/161 | `phases/P4_economy_labor_logistics.md` |
-| **P5** | 无辩论政治点数法典、派系民意、治安内乱与近距名牌 | 🔄 进行中 | — | — | `phases/P5_politics_order_labels.md` |
-| **P6** | 全自动陆地城防攻城战、三列桨海战与两栖登陆 | ⬜ 待开始 | — | — | `phases/P6_siege_naval_combat.md` |
-| **P7** | 战略地图（经济/资源/政治视角）、小地图与现代 UI/设置 | ⬜ 待开始 | — | — | `phases/P7_map_lenses_ui_settings.md` |
+| **P5** | 无辩论政治点数法典、派系民意、治安内乱与近距名牌 | ✅ 完成 | `f39ad41` | Build 0/0, C# 11/11, Headless PASS, Node 161/161 | `phases/P5_politics_order_labels.md` |
+| **P6** | 全自动陆地城防攻城战、三列桨海战与两栖登陆 | ✅ 完成 | *(本阶段提交)* | Build 0/0, C# 12/12, Headless PASS, Node 163/163, WebGL 2 shots PASS | `phases/P6_siege_naval_combat.md` |
+| **P7** | 战略地图（经济/资源/政治视角）、小地图与现代 UI/设置 | 🔄 进行中 | — | — | `phases/P7_map_lenses_ui_settings.md` |
 | **P8** | 六大 LLM 智能中枢深度接入 & 四层验收/实拍打磨 | ⬜ 待开始 | — | — | `phases/P8_llm_hub_final_acceptance.md` |
 
 ## 3. 全局硬不变量（任何阶段都不可破坏！）

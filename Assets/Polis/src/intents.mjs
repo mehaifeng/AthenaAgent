@@ -44,6 +44,8 @@ export const INTENT_TYPES = Object.freeze([
   'toggle-wall-gate',
   'enact-policy',
   'repeal-policy',
+  'build-warship',
+  'set-military-stance',
 ]);
 
 export function intent(type, fields = {}) {

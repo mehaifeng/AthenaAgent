@@ -154,6 +154,8 @@ export function makeMaterials() {
     // 城邦监牢统一粗麻囚衣（暗灰褐色粗布 + 深褐麻绳束腰，与城中多彩市民服饰一眼区分）
     prisonerCloth: woven(new THREE.MeshStandardMaterial({ map: clothMap, color: 0x6f6a63, roughness: 0.96, side: THREE.DoubleSide })),
     prisonerTrim: woven(new THREE.MeshStandardMaterial({ map: clothMap, color: 0x45413c, roughness: 0.96, side: THREE.DoubleSide })),
+    // V2 劫掠者深绯红战袍（与雅典蓝白市民、青铜重甲城防军一眼区分）
+    raiderCloth: woven(new THREE.MeshStandardMaterial({ map: clothMap, color: 0x822822, roughness: 0.9, side: THREE.DoubleSide })),
     // 皮肤（决定 5：写实）：晒过的暖色，毛孔的法线和粗糙度的变化让近景里的脸和手是皮肤，不是蜡。
     // 毛孔从 0.45 降到 0.2（2026-10-12）：画上细致的五官以后，0.45 的毛孔在近景里是一层橘皮，脸反而显得粗
     skin: new THREE.MeshStandardMaterial({ color: 0xcfa384, roughness: 0.58, normalMap: skinNormal, normalScale: new THREE.Vector2(0.2, 0.2), roughnessMap: skinRough }),

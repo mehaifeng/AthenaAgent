@@ -39,13 +39,13 @@ test('intents: the closed set has no approval, debate, intro, or legacy workspac
   assert.deepEqual(intent('build-plot', { plotId: 'p_2_1', kind: 'tavern' }), { v: 1, type: 'build-plot', plotId: 'p_2_1', kind: 'tavern' });
 });
 
-test('intents: the page and C# PolisIntents.TypeNames name the exact same 42 pure-game intents', () => {
+test('intents: the page and C# PolisIntents.TypeNames name the exact same 44 pure-game intents', () => {
   const cs = readFileSync(new URL('../../../../Services/GameMode/PolisIntents.cs', import.meta.url), 'utf8');
   const start = cs.indexOf('TypeNames { get; } = new[]');
   assert.ok(start > 0, '找到 C# PolisIntents.TypeNames 定义');
   const block = cs.slice(start, cs.indexOf('};', start));
   const names = [...block.matchAll(/"([a-z-]+)"/g)].map((m) => m[1]).sort();
-  assert.equal(names.length, 42, `读到 C# 的 42 条纯游戏意图（实际 ${names.length}）`);
+  assert.equal(names.length, 44, `读到 C# 的 44 条纯游戏意图（实际 ${names.length}）`);
   assert.deepEqual([...INTENT_TYPES].sort(), names);
 });
 

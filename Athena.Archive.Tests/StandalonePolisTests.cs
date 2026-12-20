@@ -358,7 +358,7 @@ internal static class StandalonePolisTests
 
     public static Task TestPolisIntentsClosedSetAsync()
     {
-        AssertEqual(42, PolisIntents.TypeNames.Count, "纯游戏意图封闭集合共 42 条（含 V2 无辩论政策颁布/废止意图）");
+        AssertEqual(44, PolisIntents.TypeNames.Count, "纯游戏意图封闭集合共 44 条（含造舰与战备姿态意图）");
         var ctx = new PolisIntentContext(
             KnownCitizenIds: new HashSet<string>(StringComparer.Ordinal) { "n:a1", "n:b2" },
             KnownResidentIds: new HashSet<string>(StringComparer.Ordinal) { "herald", "smith" },
@@ -397,6 +397,68 @@ internal static class StandalonePolisTests
         AssertTrue(PolisIntents.Validate("""{"v":1,"type":"toggle-wall-gate","wallId":"wall_gate_n"}""", ctx).Accepted, "toggle-wall-gate 放行");
         AssertTrue(PolisIntents.Validate("""{"v":1,"type":"enact-policy","policyId":"flood_relief_ration"}""", ctx).Accepted, "enact-policy 放行");
         AssertTrue(PolisIntents.Validate("""{"v":1,"type":"repeal-policy","policyId":"flood_relief_ration"}""", ctx).Accepted, "repeal-policy 放行");
+        AssertTrue(PolisIntents.Validate("""{"v":1,"type":"build-warship","shipyardId":"bld_yard"}""", ctx).Accepted, "build-warship 放行");
+        AssertTrue(PolisIntents.Validate("""{"v":1,"type":"set-military-stance","stance":"alert"}""", ctx).Accepted, "set-military-stance 放行");
+        return Task.CompletedTask;
+    }
+
+    public static Task TestPolisV2SiegeAndNavalWarfareAsync()
+    {
+        var doc = PolisSaveDocument.CreateNew("war-slot", "雅典", seed: 606, now: DateTimeOffset.UtcNow);
+        // 补充仓库物资以便建造海岸船坞与 2 艘三列桨战舰
+        var blds = doc.Map.Buildings.ToList();
+        var depotIdx = blds.FindIndex(b => b.Id == "bld_depot");
+        blds[depotIdx] = blds[depotIdx] with
+        {
+            Level = 2,
+            Condition = PolisBuildingCondition.Standing,
+            Storage = new Dictionary<PolisResourceType, int>
+            {
+                [PolisResourceType.Food] = 120,
+                [PolisResourceType.Timber] = 180,
+                [PolisResourceType.Stone] = 140,
+                [PolisResourceType.Metal] = 60,
+                [PolisResourceType.Silver] = 350
+            }
+        };
+        // 直接放置一座完好海军船坞（Lv.2 可停 2 艘三列桨）与一座海港灯塔
+        var coastZ = Math.Round(PolisTerrain.ShoreZAt(10) - 4.0);
+        blds.Add(new PolisBuildingEntity("bld_yard_1", PolisBuildingType.Shipyard, "雅典海军船坞", 10, coastZ, 0, PolisBuildingCondition.Standing, 2, 2, 1.0, 100));
+        blds.Add(new PolisBuildingEntity("bld_lh_1", PolisBuildingType.Lighthouse, "法洛斯灯塔", -38, Math.Round(PolisTerrain.ShoreZAt(-38) - 4.0), 0, PolisBuildingCondition.Standing, 1, 1, 1.0, 100));
+        doc = doc with { Map = doc.Map with { Buildings = blds } };
+
+        // 1. 打造 2 艘三列桨战舰（严格扣物理木材/铜铁/银币，船名 ≤ 4 字）
+        var s1 = NavalCombatEngine.BuildWarTrireme(doc, "bld_yard_1");
+        AssertTrue(s1.Ok, $"建造第 1 艘三列桨战舰成功：{s1.Message}");
+        doc = s1.Doc;
+        var s2 = NavalCombatEngine.BuildWarTrireme(doc, "bld_yard_1");
+        AssertTrue(s2.Ok, $"建造第 2 艘三列桨战舰成功：{s2.Message}");
+        doc = s2.Doc;
+        AssertEqual(2, doc.Fleet.Count, "爱琴海已有 2 艘城邦三列桨战舰");
+        AssertTrue(doc.Fleet.All(sh => sh.Name.Length is >= 1 and <= 4), "战舰名严格 ≤ 4 字");
+
+        // 2. 海盗舰队来袭 -> 己方战舰全自主迎击并全歼敌舰（无需主角干预，绝不死锁）
+        var notices = new List<string>();
+        var navalDoc = NavalCombatEngine.LaunchPirateFleet(doc, galleyCount: 2, transportCount: 0);
+        AssertEqual(4, navalDoc.Fleet.Count, "海上共 2 己方战舰 vs 2 海盗战船");
+        for (var step = 0; step < 30 && navalDoc.Fleet.Any(sh => sh.Side == "pirate"); step++)
+            navalDoc = NavalCombatEngine.StepNavalWarfare(navalDoc, deltaHours: 0.4, notices);
+        AssertFalse(navalDoc.Fleet.Any(sh => sh.Side == "pirate"), "三列桨舰队自主击沉全部海盗战船");
+        AssertTrue(navalDoc.Fleet.Any(sh => sh.Side == "polis"), "己方至少保留幸存战舰");
+
+        // 3. 无海军守备时，海盗登陆艇自动抢滩登陆并无缝触发陆地城防战！
+        var undefendedDoc = NavalCombatEngine.LaunchPirateFleet(doc with { Fleet = Array.Empty<PolisWarship>() }, galleyCount: 0, transportCount: 1);
+        for (var step = 0; step < 20 && undefendedDoc.ActiveSiege == null; step++)
+            undefendedDoc = NavalCombatEngine.StepNavalWarfare(undefendedDoc, deltaHours: 0.5, notices);
+        AssertTrue(undefendedDoc.ActiveSiege != null && !undefendedDoc.ActiveSiege.Resolved, "失去制海权后海盗登陆艇自动抢滩并触发陆地城防战");
+
+        // 4. 陆地攻城战（攻城锤撞墙 + 城头弓箭/箭塔反击）100% 全自主交战并有限步内自动结算！
+        var siegeDoc = LandCombatEngine.LaunchLandSiege(doc, preferredWallId: "wall_seg_n2", raiders: 6, archers: 2, arsonists: 2, rams: 1);
+        AssertTrue(siegeDoc.ActiveSiege != null && !siegeDoc.ActiveSiege.Resolved, "陆地攻城战已发起");
+        for (var step = 0; step < 30 && !siegeDoc.ActiveSiege!.Resolved; step++)
+            siegeDoc = LandCombatEngine.StepLandSiege(siegeDoc, deltaHours: 0.35, notices);
+        AssertTrue(siegeDoc.ActiveSiege!.Resolved, "陆地攻城战无需主角介入在有限步内自动分出胜负（绝不死锁）");
+        AssertTrue(siegeDoc.ActiveSiege.Phase is "victory" or "defeat", $"攻城战已正常结算：{siegeDoc.ActiveSiege.Phase}");
         return Task.CompletedTask;
     }
 

@@ -18,6 +18,7 @@ import { createRoadLayer } from './roads-v2.mjs';
 import { buildFortificationPiece } from '../art/fortifications.mjs';
 import { buildCatalogBuilding } from '../art/buildings-catalog.mjs';
 import { createParticleSystem } from '../art/particles.mjs';
+import { createBattleLayerV2 } from '../sim/battle-v2.mjs';
 import { createMultiLayerNavigator } from '../nav/pathfinder-3d.mjs';
 import { computeCrowdAvoidance, CROWD_RVO } from '../nav/crowd-rvo.mjs';
 
@@ -55,6 +56,7 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
   root.add(buildingsRoot);
 
   const particles = createParticleSystem(root);
+  const battle = createBattleLayerV2(root, M, particles);
 
   const nav3d = createMultiLayerNavigator(mapV2);
   const grid = nav3d.ground;
@@ -108,6 +110,7 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
     wallsRoot,
     buildingsRoot,
     particles,
+    battle,
     citizensRoot,
     garrisonRoot,
     nav3d,
@@ -141,7 +144,7 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
       maxZ: TERRAIN_V2.WORLD_SEA_MAX_Z,
     },
     groundAt: (x, z) => terrainHeightAt(x, z),
-    pickRoots: () => [buildingsRoot, citizensRoot, garrisonRoot, flood.group, wallsRoot, terrain.nodesRoot],
+    pickRoots: () => [buildingsRoot, citizensRoot, garrisonRoot, battle.group, flood.group, wallsRoot, terrain.nodesRoot],
   };
 
   function homePosFor(homeId) {
@@ -605,11 +608,18 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
   }
 
   let lastParticleWall = null;
+  let currentActiveSiege = null;
   world.syncMapV2 = syncMapV2;
+  world.syncWarfare = (fleet = [], activeSiege = null) => {
+    currentActiveSiege = activeSiege;
+    battle.syncFleet(fleet);
+    battle.syncSiege(activeSiege);
+  };
   world.tick = (nowMs) => {
     flood.tickFlood(nowMs);
     const dtSec = lastParticleWall == null ? 0.016 : Math.min(0.08, Math.max(0.001, (nowMs - lastParticleWall) / 1000));
     lastParticleWall = nowMs;
+    battle.step(nowMs, dtSec, currentActiveSiege, world.wallTowers);
     particles.step(dtSec);
   };
 

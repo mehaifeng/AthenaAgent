@@ -212,6 +212,12 @@ export function createV2Toolbar({ containerEl, send, getGame, onChatCitizen = nu
         rep.addEventListener('click', () => { send('repair-building', { buildingId: b.id }); renderInspector(null); });
         actions.appendChild(rep);
       }
+      if (b.condition === 'standing' && b.type === 'shipyard') {
+        const shipBtn = el(doc, 'button', 'v2-insp-btn primary', '打造三列桨战舰');
+        shipBtn.type = 'button';
+        shipBtn.addEventListener('click', () => { send('build-warship', { shipyardId: b.id }); renderInspector(null); });
+        actions.appendChild(shipBtn);
+      }
       if (b.condition === 'standing' && (b.level ?? 1) < (b.maxLevel ?? 3)) {
         const up = el(doc, 'button', 'v2-insp-btn primary', `扩建至 Lv.${(b.level ?? 1) + 1}`);
         up.type = 'button';
@@ -282,6 +288,11 @@ export function createV2Toolbar({ containerEl, send, getGame, onChatCitizen = nu
         actions.appendChild(gateBtn);
       }
       inspector.appendChild(actions);
+    } else if (hit.kind === 'warship' && hit.data?.warship) {
+      const s = hit.data.warship;
+      title.textContent = `${s.side === 'polis' ? '城邦三列桨战舰' : '海盗敌船'}「${String(s.name ?? '').slice(0, 4)}」`;
+      inspector.appendChild(el(doc, 'div', 'v2-insp-meta', `船体耐久：${Math.round(s.hp ?? 0)} / ${Math.round(s.maxHp ?? 100)} · 状态：${s.state}${s.onFire ? '（船帆着火）' : ''}`));
+      inspector.appendChild(el(doc, 'div', 'v2-insp-stock', s.side === 'polis' ? '自主巡航爱琴海湾，遇敌自动火箭齐射、青铜撞角冲撞并接舷清剿。' : '敌方海上武装，正企图突破海防或抢滩登陆！'));
     } else if (hit.kind === 'garrison' && hit.data?.soldier) {
       const s = hit.data.soldier;
       title.textContent = String(s.name ?? '守卫').slice(0, 4);

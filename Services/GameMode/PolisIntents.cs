@@ -51,7 +51,9 @@ public enum PolisIntentType
     UpgradeWall,
     ToggleWallGate,
     EnactPolicy,
-    RepealPolicy
+    RepealPolicy,
+    BuildWarship,
+    SetMilitaryStance
 }
 
 public sealed record PolisSettingsUpdatePayload(
@@ -120,7 +122,8 @@ public static class PolisIntents
         "place-building", "demolish-building", "upgrade-building", "repair-building",
         "paint-roads", "remove-roads", "drain-flood", "set-camera-mode",
         "repair-wall", "upgrade-wall", "toggle-wall-gate",
-        "enact-policy", "repeal-policy"
+        "enact-policy", "repeal-policy",
+        "build-warship", "set-military-stance"
     };
 
     public static PolisIntentResult Validate(string rawJson, PolisIntentContext ctx)
@@ -226,6 +229,11 @@ public static class PolisIntents
                 "repeal-policy" => Str(root, "policyId") is { Length: > 0 } rpId && PolisPolicyCatalog.Find(rpId) != null
                     ? Ok(new PolisIntent(PolisIntentType.RepealPolicy) { TargetId = rpId })
                     : PolisIntentResult.Reject("unknown policyId"),
+
+                "build-warship" => Ok(new PolisIntent(PolisIntentType.BuildWarship) { TargetId = Clean(Str(root, "shipyardId"), 80) }),
+                "set-military-stance" => Str(root, "stance") is "patrol" or "alert" or "sortie"
+                    ? Ok(new PolisIntent(PolisIntentType.SetMilitaryStance) { TargetId = Str(root, "stance") })
+                    : PolisIntentResult.Reject("invalid military stance"),
 
                 _ => PolisIntentResult.Reject($"unknown intent '{type}'")
             };

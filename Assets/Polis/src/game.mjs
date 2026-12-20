@@ -555,6 +555,7 @@ export function createGame({
         placeCamera(controls.target, 38, 38);
         setCameraMode(doc.cameraMode ?? 'strategy', false);
         placement.setMapState(doc.mapV2, doc.politicalPower ?? 0);
+        world.syncWarfare?.(doc.fleet ?? [], doc.activeSiege ?? null);
         if (Array.isArray(doc.mapV2.livingCitizens) && doc.mapV2.livingCitizens.length > 0 && citizensData.street.length === 0) {
           world.setCitizens(doc.mapV2.livingCitizens.map((c) => ({
             id: c.id,
@@ -593,6 +594,7 @@ export function createGame({
       }
     } else if (world?.isV2 && doc.mapV2) {
       world.syncMapV2(doc.mapV2);
+      world.syncWarfare?.(doc.fleet ?? [], doc.activeSiege ?? null);
       placement.setMapState(doc.mapV2, doc.politicalPower ?? 0);
       if (doc.cameraMode) setCameraMode(doc.cameraMode, false);
       status.city = { key: slotKey, v2: true, buildings: doc.mapV2.buildings?.length ?? 0, roads: doc.mapV2.roads?.length ?? 0 };

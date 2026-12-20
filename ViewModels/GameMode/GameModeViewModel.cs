@@ -744,6 +744,17 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
                 ApplyWorldAction(PoliticsEngine.RepealPolicy(_activeSave, intent.TargetId!));
                 break;
 
+            case PolisIntentType.BuildWarship:
+                ApplyWorldAction(NavalCombatEngine.BuildWarTrireme(_activeSave, intent.TargetId));
+                break;
+
+            case PolisIntentType.SetMilitaryStance:
+                _activeSave = _activeSave with { MilitaryStance = intent.TargetId! };
+                _dirty = true;
+                PushWorldToPage();
+                Enqueue(new { type = "toast", text = intent.TargetId == "alert" ? "全城进入战备戒严状态，守军火力提升！" : intent.TargetId == "sortie" ? "舰队与城防重步兵已领命主动出击！" : "城防部队恢复常规巡防姿态。" });
+                break;
+
             case PolisIntentType.TradeShip:
                 ApplyWorldAction(PolisWorldSimulation.TradeWithMerchantShip(_activeSave, intent.TargetId!));
                 break;
@@ -1586,6 +1597,9 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
             politicalPower = doc.PoliticalPower,
             maxPolicySlots = PoliticsEngine.ComputeMaxPolicySlots(doc.Map),
             domesticOrder = DomesticOrderEngine.Evaluate(doc),
+            militaryStance = doc.MilitaryStance,
+            fleet = doc.Fleet,
+            activeSiege = doc.ActiveSiege,
             cameraMode = doc.CameraMode,
             mapV2 = BuildMapV2Payload(doc),
             factions = doc.Factions.ToDictionary(k => k.Key.ToString().ToLowerInvariant(), v => v.Value),

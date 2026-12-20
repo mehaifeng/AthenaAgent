@@ -36,7 +36,10 @@ public sealed record PolisSaveDocument
     public PolisResources Resources { get; init; } = PolisResources.Starter;
     public int PoliticalPower { get; init; } = 24;
     public string CameraMode { get; init; } = "strategy";
+    public string MilitaryStance { get; init; } = "patrol"; // patrol | alert | sortie
     public PolisWorldMapV2 Map { get; init; } = PolisStarterWorld.CreateFloodedStarter("default", 104729);
+    public IReadOnlyList<PolisWarship> Fleet { get; init; } = Array.Empty<PolisWarship>();
+    public PolisSiegeBattle? ActiveSiege { get; init; }
     public IReadOnlyList<PolisPlotState> Plots { get; init; } = Array.Empty<PolisPlotState>();
     public IReadOnlyList<string> ActiveDecrees { get; init; } = Array.Empty<string>();
     public IReadOnlyDictionary<PolisFaction, int> Factions { get; init; } = DefaultFactions();
@@ -158,6 +161,8 @@ public static class PolisSaveFormat
             {
                 PoliticalPower = Math.Clamp(doc.PoliticalPower, 0, 500),
                 CameraMode = string.Equals(doc.CameraMode, "avatar", StringComparison.OrdinalIgnoreCase) ? "avatar" : "strategy",
+                MilitaryStance = doc.MilitaryStance is "alert" or "sortie" ? doc.MilitaryStance : "patrol",
+                Fleet = doc.Fleet ?? Array.Empty<PolisWarship>(),
                 Plots = doc.Plots is { Count: > 0 } ? doc.Plots : PolisBuildings.CreateStarterPlots(),
                 Resources = (doc.Resources ?? PolisResources.Starter).Clamp(),
                 Factions = doc.Factions is { Count: > 0 } ? doc.Factions : PolisSaveDocument.DefaultFactions(),
