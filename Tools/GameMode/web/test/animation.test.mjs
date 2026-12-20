@@ -35,6 +35,9 @@ test('poses: the new actions are in the closed set and every one stays finite an
     'rangedAttack', 'meleeAttack', 'hurt', 'fall',
     'shove', 'brawl', 'mediate', 'gawk', 'warn', 'arrest',
     'build', 'pray', 'cheer', 'protest', 'shelter',
+    'carryTimber', 'carryStone', 'carrySack', 'pushCart', 'demolish', 'chopWood', 'mineStone', 'repairWall',
+    'douseFire', 'riotSmash', 'patrolTorch', 'carryWounded',
+    'shieldWall', 'ramOperate', 'ballistaOperate', 'throwTorch', 'rowOar', 'boardShip', 'flee', 'rallyHorn',
   ];
   assert.deepEqual([...ACTIONS], expected);
   for (const action of expected.filter((a) => a !== 'work' && a !== 'walk' && a !== 'deliver')) {

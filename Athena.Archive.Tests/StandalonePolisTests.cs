@@ -436,6 +436,61 @@ internal static class StandalonePolisTests
         return Task.CompletedTask;
     }
 
+    public static Task TestPolisV2ConservationEconomyAndLaborAsync()
+    {
+        var doc = PolisSaveDocument.CreateNew("econ-slot", "罗德岛", seed: 404, now: DateTimeOffset.UtcNow);
+
+        // 1. 建造农庄、伐木营、综合仓库与民宅，检验全程 30 游戏日物理守恒误差严格 == 0
+        var farmRes = PolisMapMutations.PlaceBuilding(doc, PolisBuildingType.Farm, 38, -8, 0);
+        AssertTrue(farmRes.Ok, $"肥沃平原建造麦田农庄成功：{farmRes.Message}");
+        doc = farmRes.Doc;
+
+        var lumberRes = PolisMapMutations.PlaceBuilding(doc, PolisBuildingType.LumberCamp, -40, -24, 0);
+        AssertTrue(lumberRes.Ok, $"林地旁建造伐木营成功：{lumberRes.Message}");
+        doc = lumberRes.Doc;
+
+        var houseRes = PolisMapMutations.PlaceBuilding(doc, PolisBuildingType.Cottage, -24, -28, 0);
+        AssertTrue(houseRes.Ok, $"建造新民宅成功：{houseRes.Message}");
+        doc = houseRes.Doc;
+
+        var notices = new List<string>();
+        var totalForestBefore = doc.Map.ResourceNodes.Where(n => n.Kind == PolisResourceNodeKind.Forest).Sum(n => n.Remaining);
+
+        // 连续模拟 30 个游戏日（每天推进 24 小时），每一步硬校验 ResourceLedger.VerifyConservation == true！
+        for (var day = 1; day <= 30; day++)
+        {
+            var before = ResourceLedger.SnapshotTotals(doc.Map);
+            var (nextDoc, netDelta, _) = LogisticsAndLaborEngine.StepSimulation(doc with { Day = day }, deltaHours: 8.0, dayRolled: true, notices);
+            var after = ResourceLedger.SnapshotTotals(nextDoc.Map);
+            AssertTrue(ResourceLedger.VerifyConservation(before, after, netDelta, out var err), err ?? "物理资源守恒校验通过");
+            doc = nextDoc;
+        }
+
+        var econ = LogisticsAndLaborEngine.Summarize(doc.Map);
+        AssertTrue(econ.Population <= econ.HousingCapacity, $"总人口 ({econ.Population}) 绝不超过完好住宅容量 ({econ.HousingCapacity})");
+        AssertTrue(econ.EmployedWorkers > 0 && econ.EmployedWorkers <= econ.Population, "雇佣工人严格源于在城活体居民");
+        var totalForestAfter = doc.Map.ResourceNodes.Where(n => n.Kind == PolisResourceNodeKind.Forest).Sum(n => n.Remaining);
+        AssertTrue(totalForestAfter < totalForestBefore, "伐木营真实消耗了地图森林资源节点储量");
+
+        // 2. 无人到岗的资源建筑产出严格 == 0；满仓建筑自动停产！
+        var noWorkerDoc = doc with { Map = doc.Map with { LivingCitizens = Array.Empty<PolisLivingCitizen>() } };
+        var (_, zeroDelta, _) = LogisticsAndLaborEngine.StepSimulation(noWorkerDoc, deltaHours: 4.0, dayRolled: true, notices);
+        AssertEqual(0, zeroDelta.GetValueOrDefault(PolisResourceType.Food, 0), "无人到岗时农庄粮食产出严格为 0");
+        AssertEqual(0, zeroDelta.GetValueOrDefault(PolisResourceType.Timber, 0), "无人到岗时伐木营木材产出严格为 0");
+
+        // 3. 满仓停产检验：把伐木营本地库存塞满（40/40），应无法再 Harvest
+        var lumberIdx = doc.Map.Buildings.ToList().FindIndex(b => b.Type == PolisBuildingType.LumberCamp);
+        AssertTrue(lumberIdx >= 0, "存在已竣工伐木营");
+        var blds = doc.Map.Buildings.ToList();
+        var cap = PolisBuildingCatalog.SpecOf(PolisBuildingType.LumberCamp).StorageCapacityAtLevel(Math.Max(1, blds[lumberIdx].Level));
+        blds[lumberIdx] = blds[lumberIdx] with { Storage = new Dictionary<PolisResourceType, int> { [PolisResourceType.Timber] = cap } };
+        var nodesList = doc.Map.ResourceNodes.ToList();
+        var fullDelta = new Dictionary<PolisResourceType, int>();
+        var harvestedWhenFull = ResourceLedger.HarvestToBuilding(blds, nodesList, lumberIdx, PolisResourceType.Timber, 10, PolisResourceNodeKind.Forest, fullDelta);
+        AssertEqual(0, harvestedWhenFull, "建筑本地仓满时必须严格停产（产出=0）");
+        return Task.CompletedTask;
+    }
+
     public static Task TestPolisV2FloodStarterAndFreePlacementAsync()
     {
         var doc = PolisSaveDocument.CreateNew("v2-slot", "萨摩斯", seed: 2026, now: DateTimeOffset.UtcNow);

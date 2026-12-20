@@ -261,7 +261,7 @@ public static class PolisWorldSimulation
             DetainedUntilDay = detained
         };
 
-        var (mapSteppedDoc, completedV2) = PolisMapMutations.AdvanceMapConstruction(updated, deltaHours, notices);
+        var (mapSteppedDoc, _, completedV2) = LogisticsAndLaborEngine.StepSimulation(updated, deltaHours, dayRolled, notices);
         if (completedV2.Count > 0)
             completedPlots.AddRange(completedV2);
 

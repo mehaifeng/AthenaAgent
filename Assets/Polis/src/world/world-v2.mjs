@@ -226,11 +226,44 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
       aiMood: data.mood ?? 'calm',
       aiGoal: data.goal ?? 'work',
       aiTarget: 'agora',
+      activeTask: 'work',
       nudge: { x: 0, z: 0 },
+      cargoMesh: null,
+      cargoKind: null,
     };
     citizens.set(data.id, entry);
     return true;
   };
+
+  function syncCitizenCargoVisual(cit, liveData) {
+    const carryKind = liveData?.carryingAmount > 0 ? liveData.carryingResource : null;
+    if (cit.cargoKind === carryKind) return;
+    cit.cargoKind = carryKind;
+    if (cit.cargoMesh) {
+      cit.figure.root.remove(cit.cargoMesh);
+      cit.cargoMesh = null;
+    }
+    if (!carryKind) return;
+    let geo;
+    let mat;
+    if (carryKind === 'timber') {
+      geo = new THREE.CylinderGeometry(0.08, 0.08, 1.05, 6);
+      geo.rotateZ(Math.PI * 0.5);
+      mat = M.wood;
+    } else if (carryKind === 'stone' || carryKind === 'metal') {
+      geo = new THREE.BoxGeometry(0.36, 0.28, 0.36);
+      mat = carryKind === 'metal' ? M.bronze : M.marble;
+    } else {
+      geo = new THREE.SphereGeometry(0.24, 8, 6);
+      geo.scale(1, 1.25, 0.85);
+      mat = M.awning;
+    }
+    const cargo = new THREE.Mesh(geo, mat);
+    cargo.position.set(0, 1.25, 0.38);
+    cargo.castShadow = true;
+    cit.figure.root.add(cargo);
+    cit.cargoMesh = cargo;
+  }
 
   // 初始化城头多兵驻防编队（6 名 ≤4 字守军：北墙 4 名双排来回并排巡防 + 东墙 1 名 + 1 名地面卫兵经登城马道增援北城楼）
   const STARTER_GARRISON = [
@@ -363,18 +396,26 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
   /** V2 活体市民全自主活动步进（不依赖主角，自动沿真实地形与道路寻路前往工地/仓库/广场/民宅）。 */
   world.stepV2Citizens = (wall, dt) => {
     world.stepGarrison(wall, dt);
+    const liveById = new Map((world.mapV2?.livingCitizens ?? []).map((c) => [c.id, c]));
     for (const cit of citizens.values()) {
       const rootObj = cit.figure?.root;
       if (!rootObj) continue;
+      const liveData = liveById.get(cit.id) ?? cit.data;
+      syncCitizenCargoVisual(cit, liveData);
       const pos = rootObj.position;
       if (wall < cit.waitUntil) {
-        cit.figure.pose('idle', wall, { clock: wall, seed: cit.data.seed ?? 1 });
+        const idleAction = cit.activeTask === 'build' ? 'build'
+          : liveData?.role === 'woodcutter' ? 'chopWood'
+          : liveData?.role === 'mason' || liveData?.role === 'miner' ? 'mineStone'
+          : 'idle';
+        cit.figure.pose(idleAction, wall, { clock: wall, seed: cit.data.seed ?? 1 });
         cit.label.anchor.set(pos.x, pos.y + 2.05, pos.z);
         continue;
       }
 
       if (!cit.path || cit.pathIdx >= cit.path.length) {
         const dest = pickAutonomyWaypoint(cit);
+        cit.activeTask = dest.task ?? 'work';
         const found = grid.findPath({ x: pos.x, z: pos.z }, dest, 1800);
         if (found && found.length > 0) {
           cit.path = found;
@@ -411,7 +452,11 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
         rootObj.rotation.y = cit.yawNow;
       }
       pos.y = terrainHeightAt(pos.x, pos.z) + 0.012;
-      cit.figure.pose('walk', wall, { clock: wall, moving: true, distance: cit.walkDist, speed });
+      const walkAction = cit.cargoKind === 'timber' ? 'carryTimber'
+        : cit.cargoKind === 'stone' || cit.cargoKind === 'metal' ? 'carryStone'
+        : cit.cargoKind ? 'carrySack'
+        : 'walk';
+      cit.figure.pose(walkAction, wall, { clock: wall, moving: true, distance: cit.walkDist, speed });
       cit.label.anchor.set(pos.x, pos.y + 2.05, pos.z);
     }
   };

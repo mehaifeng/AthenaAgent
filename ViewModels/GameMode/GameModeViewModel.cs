@@ -1748,11 +1748,24 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
     private static object BuildMapV2Payload(PolisSaveDocument doc)
     {
         var m = doc.Map;
+        var econ = LogisticsAndLaborEngine.Summarize(m);
         return new
         {
             territoryRadiusM = m.TerritoryRadiusM,
             floodLevel = m.FloodLevel,
-            totalStorageCapacity = m.TotalStorageCapacity(),
+            totalStorageCapacity = econ.StorageCapacity,
+            economy = new
+            {
+                population = econ.Population,
+                housingCapacity = econ.HousingCapacity,
+                employed = econ.EmployedWorkers,
+                workerSlots = econ.TotalWorkerSlots,
+                idleLaborers = econ.IdleLaborers,
+                activeHaulers = econ.ActiveHaulers,
+                storageUsed = econ.StorageUsed,
+                storageCapacity = econ.StorageCapacity,
+                pausedFullBuildings = econ.PausedFullBuildings
+            },
             warehouseStock = new
             {
                 food = m.TotalAvailableInWarehouses(PolisResourceType.Food),
@@ -1784,6 +1797,8 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
                     health = b.Health,
                     onFire = b.OnFire,
                     fireIntensity = b.FireIntensity,
+                    workersAssigned = econ.WorkersByBuilding.GetValueOrDefault(b.Id, 0),
+                    workerSlots = spec.WorkerSlotsAtLevel(Math.Max(1, b.Level)),
                     storageCap = spec.StorageCapacityAtLevel(Math.Max(1, b.Level)),
                     storage = b.LocalStorage.ToDictionary(kv => kv.Key.ToString().ToLowerInvariant(), kv => kv.Value),
                     siteMaterials = b.SiteMaterials.ToDictionary(kv => kv.Key.ToString().ToLowerInvariant(), kv => kv.Value)
@@ -1843,7 +1858,9 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
                 hunger = c.Hunger,
                 morale = c.Morale,
                 mood = c.Mood,
-                goal = c.CurrentGoal
+                goal = c.CurrentGoal,
+                carryingResource = c.CarryingResource?.ToString().ToLowerInvariant(),
+                carryingAmount = c.CarryingAmount
             }).ToList()
         };
     }

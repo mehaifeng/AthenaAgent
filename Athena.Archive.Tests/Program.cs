@@ -237,6 +237,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("polis intents: 40 pure-game intents validated and legacy workspace/debate/intro intents hard-rejected", StandalonePolisTests.TestPolisIntentsClosedSetAsync),
     ("polis v2 world: flooded starter invariants, 6-rule free placement, physical conservation, roads & drainage", StandalonePolisTests.TestPolisV2FloodStarterAndFreePlacementAsync),
     ("polis v2 walls: repair flood breaches, upgrade watchtowers Lv2, gate toggle & siege breach damage", StandalonePolisTests.TestPolisV2WallTopologyAsync),
+    ("polis v2 economy: 30-day strict physical conservation (error==0), warehouse caps, housing-bound labor & hauling", StandalonePolisTests.TestPolisV2ConservationEconomyAndLaborAsync),
     ("polis talk/director/assets: workspace-free and debate-free prompts, concurrent NPC batch parsing, and combat manifest", StandalonePolisTests.TestPolisTalkAiDirectorAndAssetsAsync),
     ("clarification: normalization, recommended markers, bounds, duplicates and history formatting", TestClarificationNormalizationAndFormattingAsync),
     ("clarification: ask_user bypasses approval only in interactive mode, denies unattended paths, and stays serial", TestClarificationApprovalAndParallelismBoundariesAsync),

@@ -14,6 +14,10 @@ export const ACTIONS = Object.freeze([
   'shove', 'brawl', 'mediate', 'gawk', 'warn', 'arrest',
   // 城邦日常与天气动作（修建、祈祷、欢呼、抗议、避雨）
   'build', 'pray', 'cheer', 'protest', 'shelter',
+  // V2 扩展劳动/搬运/救火/暴乱/攻城/海战动作（20 种）
+  'carryTimber', 'carryStone', 'carrySack', 'pushCart', 'demolish', 'chopWood', 'mineStone', 'repairWall',
+  'douseFire', 'riotSmash', 'patrolTorch', 'carryWounded',
+  'shieldWall', 'ramOperate', 'ballistaOperate', 'throwTorch', 'rowOar', 'boardShip', 'flee', 'rallyHorn',
 ]);
 
 /** 一次性的动作：从站姿出发、回到站姿（fall 保持倒地），时长固定（毫秒）。 */
@@ -1125,6 +1129,138 @@ function shelter(t, style = {}) {
   return p;
 }
 
+// —— V2 扩展 20 种劳动 / 搬运 / 救火 / 暴乱 / 城防 / 海战动作（全部严格有界，零穿模） ——
+function carryLoad(t, style, shoulderLift, torsoLean) {
+  const p = style.moving !== false ? walk(t, style) : restPose();
+  p.spine.rx = Math.max(p.spine.rx, torsoLean);
+  p.shoulderL.rx = -shoulderLift; p.shoulderL.rz = 0.22; p.elbowL.rx = -1.25;
+  p.shoulderR.rx = -shoulderLift; p.shoulderR.rz = -0.22; p.elbowR.rx = -1.25;
+  return p;
+}
+
+function swingWork(t, style, periodMs, lean, twoHands = true) {
+  const p = restPose();
+  const ph = ((t + Math.abs(Math.floor(style.seed ?? 0)) * 73) / periodMs) * TAU;
+  const sw = 0.5 + 0.5 * Math.sin(ph);
+  p.spine.rx = lean + 0.14 * sw;
+  p.head.rx = 0.12;
+  p.shoulderR.rx = -0.75 - 1.05 * sw; p.shoulderR.rz = -0.18; p.elbowR.rx = -0.95 + 0.45 * sw;
+  if (twoHands) {
+    p.shoulderL.rx = -0.7 - 0.95 * sw; p.shoulderL.rz = 0.18; p.elbowL.rx = -0.95 + 0.42 * sw;
+  } else {
+    p.shoulderL.rx = -0.4; p.shoulderL.rz = 0.24; p.elbowL.rx = -0.8;
+  }
+  p.kneeL.rx = 0.18 * sw; p.kneeR.rx = 0.18 * sw;
+  return p;
+}
+
+function carryTimber(t, style = {}) {
+  const p = style.moving !== false ? walk(t, style) : restPose();
+  p.spine.rx = 0.12; p.spine.rz = -0.06;
+  p.shoulderR.rx = -1.65; p.shoulderR.rz = -0.35; p.elbowR.rx = -1.45;
+  p.shoulderL.rx = -0.65; p.shoulderL.rz = 0.18; p.elbowL.rx = -0.85;
+  return p;
+}
+function carryStone(t, style = {}) { return carryLoad(t, style, 0.95, 0.18); }
+function carrySack(t, style = {}) {
+  const p = style.moving !== false ? walk(t, style) : restPose();
+  p.spine.rx = 0.22;
+  p.shoulderL.rx = -1.75; p.shoulderL.rz = 0.28; p.elbowL.rx = -1.55;
+  p.shoulderR.rx = -1.55; p.shoulderR.rz = -0.24; p.elbowR.rx = -1.4;
+  return p;
+}
+function pushCart(t, style = {}) {
+  const p = style.moving !== false ? walk(t, style) : restPose();
+  p.spine.rx = 0.28;
+  p.shoulderL.rx = -1.15; p.shoulderL.rz = 0.14; p.elbowL.rx = -0.35;
+  p.shoulderR.rx = -1.15; p.shoulderR.rz = -0.14; p.elbowR.rx = -0.35;
+  return p;
+}
+function demolishPose(t, style = {}) { return swingWork(t, style, 920, 0.14, true); }
+function chopWood(t, style = {}) { return swingWork(t, style, 860, 0.12, true); }
+function mineStone(t, style = {}) { return swingWork(t, style, 980, 0.16, true); }
+function repairWall(t, style = {}) { return swingWork(t, style, 780, 0.08, false); }
+function douseFire(t, style = {}) {
+  const p = restPose();
+  const ph = (t / 760) * TAU;
+  const toss = 0.5 + 0.5 * Math.sin(ph);
+  p.spine.rx = 0.2 - 0.18 * toss;
+  p.shoulderL.rx = -0.55 - 0.95 * toss; p.shoulderL.rz = 0.16; p.elbowL.rx = -0.5;
+  p.shoulderR.rx = -0.55 - 0.95 * toss; p.shoulderR.rz = -0.16; p.elbowR.rx = -0.5;
+  return p;
+}
+function riotSmash(t, style = {}) { return swingWork(t, style, 640, 0.18, true); }
+function patrolTorch(t, style = {}) {
+  const p = style.moving !== false ? walk(t, style) : restPose();
+  p.shoulderR.rx = -1.35; p.shoulderR.rz = -0.2; p.elbowR.rx = -0.65;
+  return p;
+}
+function carryWounded(t, style = {}) { return carryLoad(t, style, 1.1, 0.16); }
+function shieldWall(t, style = {}) {
+  const p = restPose();
+  const brace = 0.04 * Math.sin(t / 600);
+  p.spine.rx = 0.14 + brace;
+  p.shoulderL.rx = -1.25; p.shoulderL.rz = 0.12; p.elbowL.rx = -1.35;
+  p.shoulderR.rx = -0.85; p.shoulderR.rz = -0.24; p.elbowR.rx = -0.75;
+  p.legL.rx = -0.22; p.legR.rx = 0.22; p.kneeL.rx = 0.28; p.kneeR.rx = 0.2;
+  return p;
+}
+function ramOperate(t, style = {}) {
+  const p = restPose();
+  const thrust = Math.sin((t / 900) * TAU);
+  p.spine.rx = 0.22 + 0.14 * thrust;
+  p.shoulderL.rx = -0.95 - 0.35 * thrust; p.elbowL.rx = -0.85 + 0.3 * thrust;
+  p.shoulderR.rx = -0.95 - 0.35 * thrust; p.elbowR.rx = -0.85 + 0.3 * thrust;
+  p.legL.rx = -0.25 - 0.18 * thrust; p.legR.rx = 0.25 + 0.18 * thrust;
+  return p;
+}
+function ballistaOperate(t, style = {}) {
+  const p = restPose();
+  const crank = Math.sin((t / 820) * TAU);
+  p.spine.rx = 0.18;
+  p.shoulderR.rx = -0.9 + 0.35 * crank; p.elbowR.rx = -1.1;
+  p.shoulderL.rx = -0.85 - 0.25 * crank; p.elbowL.rx = -1.0;
+  return p;
+}
+function throwTorch(t, style = {}) {
+  const p = restPose();
+  const ph = Math.sin((t / 780) * TAU);
+  p.spine.rx = -0.05 + 0.2 * ph;
+  p.shoulderR.rx = -1.65 + 0.7 * ph; p.shoulderR.rz = -0.22; p.elbowR.rx = -0.55;
+  p.shoulderL.rx = -0.55; p.elbowL.rx = -0.8;
+  return p;
+}
+function rowOar(t, style = {}) {
+  const p = restPose();
+  const pull = Math.sin((t / 1100) * TAU);
+  p.hips.y = -0.14;
+  p.spine.rx = 0.18 - 0.28 * pull;
+  p.shoulderL.rx = -0.95 + 0.45 * pull; p.elbowL.rx = -0.6 - 0.45 * pull;
+  p.shoulderR.rx = -0.95 + 0.45 * pull; p.elbowR.rx = -0.6 - 0.45 * pull;
+  p.legL.rx = -0.85; p.legR.rx = -0.85; p.kneeL.rx = 0.95; p.kneeR.rx = 0.95;
+  return p;
+}
+function boardShip(t, style = {}) {
+  const p = run(t, { ...style, speed: 3.4 });
+  p.shoulderR.rx = -1.6; p.elbowR.rx = -0.7;
+  p.shoulderL.rx = -1.15; p.elbowL.rx = -1.0;
+  return p;
+}
+function fleePose(t, style = {}) {
+  const p = run(t, { ...style, speed: 4.0 });
+  p.spine.rx = 0.26;
+  p.shoulderL.rx = -1.35; p.elbowL.rx = -1.3;
+  p.shoulderR.rx = -1.35; p.elbowR.rx = -1.3;
+  return p;
+}
+function rallyHorn(t, style = {}) {
+  const p = restPose();
+  p.spine.rx = -0.1; p.head.rx = -0.24;
+  p.shoulderR.rx = -1.75; p.shoulderR.rz = -0.22; p.elbowR.rx = -1.6;
+  p.shoulderL.rx = -1.45; p.shoulderL.rz = 0.28; p.elbowL.rx = -0.4;
+  return p;
+}
+
 /**
  * 某个动作在 t 毫秒时的姿势。
  * @param {string} action
@@ -1157,6 +1293,26 @@ export function poseAt(action, t, style = {}) {
     case 'cheer': return cheer(t, style);
     case 'protest': return protest(t, style);
     case 'shelter': return shelter(t, style);
+    case 'carryTimber': return carryTimber(t, style);
+    case 'carryStone': return carryStone(t, style);
+    case 'carrySack': return carrySack(t, style);
+    case 'pushCart': return pushCart(t, style);
+    case 'demolish': return demolishPose(t, style);
+    case 'chopWood': return chopWood(t, style);
+    case 'mineStone': return mineStone(t, style);
+    case 'repairWall': return repairWall(t, style);
+    case 'douseFire': return douseFire(t, style);
+    case 'riotSmash': return riotSmash(t, style);
+    case 'patrolTorch': return patrolTorch(t, style);
+    case 'carryWounded': return carryWounded(t, style);
+    case 'shieldWall': return shieldWall(t, style);
+    case 'ramOperate': return ramOperate(t, style);
+    case 'ballistaOperate': return ballistaOperate(t, style);
+    case 'throwTorch': return throwTorch(t, style);
+    case 'rowOar': return rowOar(t, style);
+    case 'boardShip': return boardShip(t, style);
+    case 'flee': return fleePose(t, style);
+    case 'rallyHorn': return rallyHorn(t, style);
     default: throw new Error(`poses: unknown action '${action}'`);
   }
 }

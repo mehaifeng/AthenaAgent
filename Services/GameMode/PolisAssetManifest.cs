@@ -48,7 +48,11 @@ public static class PolisAssetManifest
     {
         "walk", "run", "idle", "work", "deliver", "talk", "wave", "receive",
         "rangedAttack", "meleeAttack", "hurt", "fall", "shove", "brawl",
-        "mediate", "gawk", "warn", "arrest", "build", "pray", "cheer", "protest", "shelter"
+        "mediate", "gawk", "warn", "arrest", "build", "pray", "cheer", "protest", "shelter",
+        // V2 扩展劳动/搬运/救火/暴乱/攻城/海战动作（20 种）
+        "carryTimber", "carryStone", "carrySack", "pushCart", "demolish", "chopWood", "mineStone", "repairWall",
+        "douseFire", "riotSmash", "patrolTorch", "carryWounded",
+        "shieldWall", "ramOperate", "ballistaOperate", "throwTorch", "rowOar", "boardShip", "flee", "rallyHorn"
     };
 
     /// <summary><c>rig</c> 能写的值：<c>procedural</c> = 蒙在程序化骨架上（页面 <c>art/asset-manifest.mjs</c> 的 RIGS）。</summary>
