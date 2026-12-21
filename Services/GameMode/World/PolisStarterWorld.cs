@@ -95,8 +95,9 @@ public static class PolisStarterWorld
 
         for (var i = 0; i < StarterSurvivorCount; i++)
         {
-            var cSeed = PolisCitizens.SeedOf($"polis-v2-survivor\n{slotId}:{seed}\n{i}");
             var female = i % 2 == 1;
+            var rawSeed = PolisCitizens.SeedOf($"polis-v2-survivor\n{slotId}:{seed}\n{i}");
+            var cSeed = (rawSeed & ~1u) | (female ? 1u : 0u);
             var name = PolisNameCatalog.PickName(cSeed, female, usedNames);
             var age = i switch { 0 or 5 => PolisCitizenAge.Adult, 1 or 3 => PolisCitizenAge.Young, _ => PolisCitizenAge.Old };
             citizens.Add(new PolisLivingCitizen(

@@ -254,14 +254,35 @@
   .v2-tool-banner { pointer-events: auto; padding: 6px 14px; border-radius: 999px; background: rgba(34, 42, 36, 0.92); color: #edf4ec; font-size: 12.5px; box-shadow: 0 4px 14px rgba(0,0,0,0.22); border: 1px solid rgba(114, 214, 152, 0.45); white-space: nowrap; }
   .v2-tool-banner.error { background: rgba(74, 26, 22, 0.94); color: #ffd9d2; border-color: rgba(235, 110, 96, 0.55); }
   .v2-build-palette { pointer-events: auto; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: 780px; padding: 10px 12px; border-radius: 12px; background: rgba(248, 244, 236, 0.96); border: 1px solid rgba(90, 78, 62, 0.22); box-shadow: 0 8px 24px rgba(0,0,0,0.16); backdrop-filter: blur(8px); }
-  .v2-pal-card { width: 142px; padding: 8px 10px; border-radius: 9px; border: 1px solid rgba(90, 78, 62, 0.2); background: rgba(255, 255, 255, 0.78); color: #2b2621; text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 3px; }
+  .v2-pal-card { width: 162px; padding: 8px 10px; border-radius: 9px; border: 1px solid rgba(90, 78, 62, 0.2); background: rgba(255, 255, 255, 0.84); color: #2b2621; text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 4px; }
   .v2-pal-card:hover { background: #fff; border-color: #b9572f; }
   .v2-pal-card.active { background: #2d2822; color: #f6efe2; border-color: #d9a15b; }
-  .v2-pal-name { font-size: 13px; font-weight: 600; }
-  .v2-pal-cost { font-size: 11px; color: #7b6650; }
-  .v2-pal-card.active .v2-pal-cost { color: #e2c28f; }
+  .v2-pal-card.unaffordable { opacity: 0.84; border-color: rgba(186, 62, 46, 0.34); }
+  .v2-pal-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+  .v2-pal-name { font-size: 13px; font-weight: 700; }
+  .v2-pal-scope { font-size: 10px; font-weight: 600; padding: 1px 5px; border-radius: 99px; background: rgba(46, 134, 222, 0.14); color: #225d9a; white-space: nowrap; }
+  .v2-pal-card.active .v2-pal-scope { background: rgba(217, 161, 91, 0.25); color: #f5d89a; }
+  .v2-pal-cost-row { display: flex; flex-wrap: wrap; gap: 4px; }
+  .v2-pal-pill { font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 5px; font-variant-numeric: tabular-nums; }
+  .v2-pal-pill.ok { background: rgba(46, 148, 86, 0.14); color: #1e6b3d; }
+  .v2-pal-pill.lack { background: rgba(196, 56, 42, 0.16); color: #a32318; }
+  .v2-pal-card.active .v2-pal-pill.ok { background: rgba(78, 214, 134, 0.24); color: #9df3bf; }
+  .v2-pal-card.active .v2-pal-pill.lack { background: rgba(235, 92, 76, 0.32); color: #ffb9b0; }
   .v2-pal-desc { font-size: 11px; color: #665d53; line-height: 1.3; }
   .v2-pal-card.active .v2-pal-desc { color: #d4cab8; }
+  .v2-cost-box { padding: 7px 9px; border-radius: 8px; background: rgba(90, 78, 62, 0.08); display: flex; flex-direction: column; gap: 5px; }
+  .v2-cost-label { font-size: 11.5px; font-weight: 700; color: #4e4338; }
+  .v2-cost-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+  .v2-cost-chip { font-size: 11.5px; font-weight: 700; padding: 2px 7px; border-radius: 6px; font-variant-numeric: tabular-nums; }
+  .v2-cost-chip.ok { background: rgba(46, 148, 86, 0.16); color: #1c6539; }
+  .v2-cost-chip.lack { background: rgba(196, 56, 42, 0.16); color: #a52418; }
+  .v2-insp-scope-note { font-size: 11.5px; padding: 5px 8px; border-radius: 7px; background: rgba(46, 134, 222, 0.11); color: #22578f; line-height: 1.4; }
+  .v2-insp-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  body.night .v2-cost-box { background: rgba(255,255,255,0.07); }
+  body.night .v2-cost-label { color: #d9d0be; }
+  body.night .v2-cost-chip.ok { background: rgba(78, 214, 134, 0.22); color: #9df3bf; }
+  body.night .v2-cost-chip.lack { background: rgba(235, 92, 76, 0.28); color: #ffb9b0; }
+  body.night .v2-insp-scope-note { background: rgba(88, 166, 255, 0.16); color: #a7d1ff; }
   .v2-dock { pointer-events: auto; display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 14px; background: rgba(248, 244, 236, 0.94); border: 1px solid rgba(90, 78, 62, 0.22); box-shadow: 0 6px 20px rgba(0,0,0,0.16); backdrop-filter: blur(8px); }
   .v2-dock-group { display: flex; align-items: center; gap: 5px; padding-left: 8px; border-left: 1px solid rgba(90, 78, 62, 0.18); }
   .v2-dock-btn { padding: 6px 11px; border-radius: 8px; border: 1px solid rgba(90, 78, 62, 0.22); background: rgba(255,255,255,0.72); color: #2a2520; font-size: 12.5px; font-weight: 500; cursor: pointer; white-space: nowrap; }

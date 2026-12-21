@@ -159,6 +159,18 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
 
   function pickAutonomyWaypoint(cit) {
     const blds = world.mapV2?.buildings ?? [];
+    // 若市民已受雇于某资源/加工工坊，优先留在自己工坊院前作业，绝不跑去全图找树找矿
+    const workId = cit.data?.workId;
+    if (workId) {
+      const wb = blds.find((x) => x.id === workId && (x.condition === 'standing' || x.condition === 'damaged'));
+      if (wb && Math.random() < 0.78) {
+        return {
+          x: wb.x + (Math.random() - 0.5) * Math.max(2.5, (wb.width ?? 6) * 0.5),
+          z: wb.z + (wb.depth ?? 6) * 0.5 + 1.4 + Math.random() * 1.2,
+          task: 'work',
+        };
+      }
+    }
     const pool = [];
     // 优先前往工地、救灾仓棚、广场或自己住处
     for (const b of blds) {
@@ -195,10 +207,11 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
   world.buildNextCitizen = () => {
     if (pendingCitizens.length === 0) return false;
     const data = pendingCitizens.shift();
-    const look = citizenLook(data);
-    const figure = buildCitizen(M, look);
+    const rawSeed = Number.isFinite(Number(data.seed)) ? (Number(data.seed) >>> 0) : hashSeed(data.id);
+    const seed = data.female != null ? (((rawSeed & ~1) | (data.female ? 1 : 0)) >>> 0) : rawSeed;
+    const look = citizenLook(seed, { age: data.age ?? 'adult', trade: data.trade ?? data.role ?? null });
+    const figure = buildCitizen(M, look.spec);
     const home = homePosFor(data.home);
-    const seed = data.seed ?? hashSeed(data.id);
     const r = rng(seed);
     const idx = citizens.size;
     const ang = (idx * 2.15) + r() * 0.4;
@@ -525,7 +538,8 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
         wallsRoot.add(mesh);
         wallMeshes.set(w.id, { group: mesh, sig });
       }
-      if (w.type === 'watch_tower') {
+      const wt = String(w.type ?? '').toLowerCase().replace(/_/g, '');
+      if (wt === 'watchtower') {
         world.wallTowers.push({ id: w.id, x: w.x, y: terrainHeightAt(w.x, w.z) + TERRAIN_V2.RAMPART_Y, z: w.z });
       }
     }
@@ -624,6 +638,9 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
     lastParticleWall = nowMs;
     battle.step(nowMs, dtSec, currentActiveSiege, world.wallTowers);
     mapLens.step(nowMs);
+    for (const entry of buildingMeshes.values()) {
+      entry.group.userData.stepIndustry?.(nowMs, dtSec, particles, entry.group.position);
+    }
     particles.step(dtSec);
   };
 

@@ -3,6 +3,7 @@
 import * as THREE from '../../vendor/three.bundle.mjs';
 import { Kit } from './kit.mjs';
 import { rng, hashSeed } from './noise.mjs';
+import { buildIndustryAnimation } from './industry-anim.mjs';
 
 export const BUILDING_STATES_V2 = Object.freeze(['ruin', 'construction', 'standing', 'upgrading', 'damaged', 'burned']);
 
@@ -237,9 +238,7 @@ function buildStandingGeometry(kit, b, M, emitters) {
       if (lv >= 2) {
         kit.cylinder(ashlar, 1.05, 1.25, 3.6 + (lv - 2) * 0.9, -w * 0.28, plinthH + 1.8 + (lv - 2) * 0.45, d * 0.24, 12);
         kit.cylinder(tile, 0.1, 1.25, 0.9, -w * 0.28, plinthH + 4.05 + (lv - 2) * 0.9, d * 0.24, 12);
-        // 风车帆叶
-        kit.box(M.sailCloth ?? M.awning, 0.38, 2.6, 0.08, -w * 0.28, plinthH + 3.2, d * 0.24 + 1.25, 0, 0, 0.45);
-        kit.box(M.sailCloth ?? M.awning, 2.6, 0.38, 0.08, -w * 0.28, plinthH + 3.2, d * 0.24 + 1.25, 0, 0, 0.45);
+        // 动态旋转四叶风车翼由 industry-anim.mjs 挂载驱动
       }
       topY = plinthH + (lv >= 2 ? 4.8 : 3.4);
       break;
@@ -256,9 +255,8 @@ function buildStandingGeometry(kit, b, M, emitters) {
           kit.cylinder(M.olive, 0.45, 0.95, 1.25, tx, plinthH + 1.75, tz, 8);
         }
       }
-      // 橄榄榨油石碾
+      // 橄榄榨油石臼/石槽基座（动态石杵 / 杠杆压榨梁 / Trapetum 双轮旋转石碾由 industry-anim.mjs 驱动）
       kit.cylinder(M.stone, 0.95, 1.05, 0.55, 0, plinthH + 0.32, 0, 12);
-      kit.box(M.wood, 2.1, 0.14, 0.14, 0, plinthH + 0.72, 0);
       topY = plinthH + 2.8;
       break;
     }
@@ -718,6 +716,13 @@ export function buildCatalogBuilding(b, M) {
   }
 
   const built = kit.build(g);
+  const plinthH = 0.28 + (Math.max(1, Math.min(3, b.level ?? 1)) - 1) * 0.08;
+  const industry = buildIndustryAnimation(b, M, plinthH);
+  if (industry) {
+    built.add(industry.group);
+    built.userData.industryGroup = industry.group;
+    built.userData.stepIndustry = industry.step;
+  }
   built.userData.pickKind = 'building';
   built.userData.building = b;
   built.userData.height = topY + 0.4;

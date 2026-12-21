@@ -93,8 +93,8 @@ export function validatePlacementClient(mapV2, spec, rawX, rawZ, rotationDeg = 0
     }
   }
 
-  // 3. 自然资源节点邻近规则
-  if (spec.requiresNearNode) {
+  // 3. 军事与资源建筑影响范围全局生效，不再以资源节点距离或服务半径限制自由建造
+  if (spec.requiresNearNode && spec.category !== 'resource' && spec.category !== 'military') {
     const maxRange = Math.max(20, spec.radius ?? 20);
     let best = null;
     let bestDist = Infinity;
@@ -204,6 +204,173 @@ export function createPlacementController(scene, camera, domElement, { send, onS
   const roadPreviewMat = new THREE.MeshBasicMaterial({ color: 0xe8c77b, transparent: true, opacity: 0.58, depthWrite: false });
   const roadRemoveMat = new THREE.MeshBasicMaterial({ color: 0xe05246, transparent: true, opacity: 0.55, depthWrite: false });
 
+  // 3D 实体选中高亮组（明确反馈城墙缺口、积水洼地、灾后废墟、完好建筑、市民与战舰的选中状态！）
+  const selectionGroup = new THREE.Group();
+  selectionGroup.name = 'selection-highlight-v2';
+  selectionGroup.visible = false;
+  scene.add(selectionGroup);
+  let currentSelectedHit = null;
+  let selectionPulseParts = [];
+
+  function clearSelectionVisual() {
+    while (selectionGroup.children.length > 0) {
+      const ch = selectionGroup.children[0];
+      selectionGroup.remove(ch);
+      ch.traverse?.((o) => {
+        o.geometry?.dispose?.();
+        if (o.material) {
+          if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose?.());
+          else o.material.dispose?.();
+        }
+      });
+    }
+    selectionPulseParts = [];
+    selectionGroup.visible = false;
+  }
+
+  function buildRectSelectionFrame(w, d, primaryHex, fillOpacity = 0.2, postH = 1.6) {
+    const bw = 0.32;
+    const hw = w * 0.5;
+    const hd = d * 0.5;
+    const borderMat = new THREE.MeshBasicMaterial({ color: primaryHex, transparent: true, opacity: 0.94, depthWrite: false });
+    const fillMat = new THREE.MeshBasicMaterial({ color: primaryHex, transparent: true, opacity: fillOpacity, depthWrite: false, side: THREE.DoubleSide });
+    const postMat = new THREE.MeshBasicMaterial({ color: primaryHex, transparent: true, opacity: 0.85, depthWrite: false });
+
+    const pad = new THREE.Mesh(new THREE.PlaneGeometry(w, d).rotateX(-Math.PI / 2), fillMat);
+    pad.position.y = 0.14;
+    pad.renderOrder = 10;
+    selectionGroup.add(pad);
+
+    // 四条高亮边框
+    const edges = [
+      [w + bw, bw, 0, -hd],
+      [w + bw, bw, 0, hd],
+      [bw, d + bw, -hw, 0],
+      [bw, d + bw, hw, 0],
+    ];
+    for (const [ew, ed, ex, ez] of edges) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(ew, 0.14, ed), borderMat.clone());
+      m.position.set(ex, 0.22, ez);
+      m.renderOrder = 11;
+      selectionGroup.add(m);
+      selectionPulseParts.push({ mesh: m, kind: 'bar', baseY: 0.22 });
+    }
+
+    // 四角高亮立柱标桩与角括号，俯视与远景均一眼可见选中边界
+    const cornerLen = Math.min(1.6, Math.min(w, d) * 0.28);
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, postH, 8), postMat.clone());
+        post.position.set(sx * hw, postH * 0.5 + 0.16, sz * hd);
+        post.renderOrder = 12;
+        selectionGroup.add(post);
+        selectionPulseParts.push({ mesh: post, kind: 'post', baseY: postH * 0.5 + 0.16 });
+
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(cornerLen, 0.18, 0.42), borderMat.clone());
+        cap.position.set(sx * (hw - cornerLen * 0.5 + 0.16), 0.28, sz * hd);
+        cap.renderOrder = 12;
+        selectionGroup.add(cap);
+      }
+    }
+  }
+
+  function buildEllipseSelectionRing(rx, rz, primaryHex, ringHex) {
+    const innerGeo = new THREE.CircleGeometry(1, 48);
+    innerGeo.rotateX(-Math.PI / 2);
+    const fill = new THREE.Mesh(innerGeo, new THREE.MeshBasicMaterial({
+      color: primaryHex, transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide,
+    }));
+    fill.scale.set(rx, 1, rz);
+    fill.position.y = 0.16;
+    fill.renderOrder = 10;
+    selectionGroup.add(fill);
+
+    const outerGeo = new THREE.RingGeometry(0.92, 1.06, 56);
+    outerGeo.rotateX(-Math.PI / 2);
+    const ring = new THREE.Mesh(outerGeo, new THREE.MeshBasicMaterial({
+      color: ringHex, transparent: true, opacity: 0.95, depthWrite: false, side: THREE.DoubleSide,
+    }));
+    ring.scale.set(rx * 1.08, 1, rz * 1.08);
+    ring.position.y = 0.24;
+    ring.renderOrder = 11;
+    selectionGroup.add(ring);
+    selectionPulseParts.push({ mesh: ring, kind: 'ellipse', baseSx: rx * 1.08, baseSz: rz * 1.08 });
+
+    // 四向亮色标记浮标，明确标出选中的积水范围
+    const markerMat = new THREE.MeshBasicMaterial({ color: ringHex, transparent: true, opacity: 0.92, depthWrite: false });
+    for (const [cx, cz] of [[rx * 1.08, 0], [-rx * 1.08, 0], [0, rz * 1.08], [0, -rz * 1.08]]) {
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.36, 0.95, 4).rotateX(Math.PI), markerMat.clone());
+      cone.position.set(cx, 1.05, cz);
+      cone.renderOrder = 12;
+      selectionGroup.add(cone);
+      selectionPulseParts.push({ mesh: cone, kind: 'bob', baseY: 1.05 });
+    }
+  }
+
+  function setSelectedEntity(hit) {
+    currentSelectedHit = hit ?? null;
+    clearSelectionVisual();
+    if (!hit) return;
+
+    if (hit.kind === 'building' && hit.data?.building) {
+      const b = hit.data.building;
+      const isRuin = b.condition === 'ruin' || b.condition === 'burned';
+      const color = isRuin ? 0xff9f38 : b.condition === 'damaged' ? 0xff7657 : 0xffe066;
+      selectionGroup.position.set(b.x, terrainHeightAt(b.x, b.z), b.z);
+      selectionGroup.rotation.set(0, ((b.rotationDeg ?? 0) * Math.PI) / 180, 0);
+      buildRectSelectionFrame((b.width ?? 6) + 0.9, (b.depth ?? 6) + 0.9, color, isRuin ? 0.26 : 0.18, isRuin ? 1.8 : 1.5);
+      selectionGroup.visible = true;
+    } else if (hit.kind === 'wall' && hit.data?.wall) {
+      const w = hit.data.wall;
+      const isBreach = w.condition === 'breached';
+      const color = isBreach ? 0xff6b3d : w.condition === 'overgrown' ? 0xffcb47 : 0xffe26a;
+      const len = w.length ?? 8;
+      const thick = (w.type === 'watch_tower' ? 6.4 : TERRAIN_V2.WALL_THICKNESS) + 1.4;
+      selectionGroup.position.set(w.x, terrainHeightAt(w.x, w.z), w.z);
+      selectionGroup.rotation.set(0, ((w.rotationDeg ?? 0) * Math.PI) / 180, 0);
+      buildRectSelectionFrame(len + 0.9, thick, color, isBreach ? 0.28 : 0.2, isBreach ? 2.4 : 1.9);
+      selectionGroup.visible = true;
+    } else if (hit.kind === 'flood-puddle' && hit.data?.puddle) {
+      const p = hit.data.puddle;
+      selectionGroup.position.set(p.x, terrainHeightAt(p.x, p.z), p.z);
+      selectionGroup.rotation.set(0, 0, 0);
+      buildEllipseSelectionRing((p.rx ?? 6) * 1.06, (p.rz ?? 5) * 1.06, 0x38e2ff, 0xffe066);
+      selectionGroup.visible = true;
+    } else if (hit.kind === 'resource-node' && hit.data?.resourceNode) {
+      const n = hit.data.resourceNode;
+      const r = Math.max(4, Math.min(14, n.radius ?? 8));
+      const y = n.kind === 'fisheryshoal' ? TERRAIN_V2.SEA_SURFACE_Y + 0.1 : terrainHeightAt(n.x, n.z);
+      selectionGroup.position.set(n.x, y, n.z);
+      selectionGroup.rotation.set(0, 0, 0);
+      buildEllipseSelectionRing(r, r, 0x52e092, 0xffe066);
+      selectionGroup.visible = true;
+    } else if ((hit.kind === 'citizen' || hit.kind === 'garrison' || hit.kind === 'warship') && hit.point) {
+      const r = hit.kind === 'warship' ? 4.8 : 1.15;
+      selectionGroup.position.set(hit.point.x, Math.max(TERRAIN_V2.SEA_SURFACE_Y + 0.15, terrainHeightAt(hit.point.x, hit.point.z)), hit.point.z);
+      selectionGroup.rotation.set(0, 0, 0);
+      buildEllipseSelectionRing(r, r, 0xffe066, 0xfff3a8);
+      selectionGroup.visible = true;
+    }
+  }
+
+  function stepSelection(nowMs) {
+    if (!selectionGroup.visible || selectionPulseParts.length === 0) return;
+    const t = nowMs * 0.0045;
+    const pulse = 0.5 + 0.5 * Math.sin(t);
+    for (const p of selectionPulseParts) {
+      if (p.kind === 'bob') {
+        p.mesh.position.y = p.baseY + Math.sin(t * 1.3) * 0.24;
+      } else if (p.kind === 'ellipse') {
+        const s = 1 + 0.04 * pulse;
+        p.mesh.scale.set(p.baseSx * s, 1, p.baseSz * s);
+      } else if (p.kind === 'post') {
+        p.mesh.material.opacity = 0.58 + 0.36 * pulse;
+      } else if (p.kind === 'bar') {
+        p.mesh.material.opacity = 0.72 + 0.26 * pulse;
+      }
+    }
+  }
+
   function setMapState(nextMap, nextPp) {
     mapV2 = nextMap;
     politicalPower = nextPp ?? 0;
@@ -218,6 +385,7 @@ export function createPlacementController(scene, camera, domElement, { send, onS
       ghostGroup.visible = false;
       lastEval = null;
     }
+    if (tool !== 'select') setSelectedEntity(null);
     onToolChange?.({ tool, spec: activeSpec, rotationDeg, evalResult: lastEval });
   }
 
@@ -279,7 +447,8 @@ export function createPlacementController(scene, camera, domElement, { send, onS
     ghostBox.position.y = h * 0.5;
     ghostBox.material = ev.allowed ? okMat : badMat;
     doorArrow.position.set(0, 0.55, activeSpec.depth * 0.5 + 1.15);
-    if ((activeSpec.radius ?? 0) > 0) {
+    // 军事与资源建筑全局生效，不再绘制误导性的局部限制圆环
+    if (activeSpec.category !== 'resource' && activeSpec.category !== 'military' && (activeSpec.radius ?? 0) > 0) {
       radiusRing.visible = true;
       radiusRing.scale.setScalar(activeSpec.radius);
       radiusRing.position.y = 0.25;
@@ -386,11 +555,13 @@ export function createPlacementController(scene, camera, domElement, { send, onS
       return false;
     }
 
-    // 默认自由点选实体（建筑、废墟、积水洼地、资源点、居民）
+    // 默认自由点选实体（城墙与缺口、建筑、废墟、积水洼地、资源点、居民、战舰）
     if (hit) {
+      setSelectedEntity(hit);
       onSelectEntity?.(hit);
       return true;
     }
+    setSelectedEntity(null);
     onSelectEntity?.(null);
     return false;
   }
@@ -401,9 +572,13 @@ export function createPlacementController(scene, camera, domElement, { send, onS
     get rotationDeg() { return rotationDeg; },
     get lastEval() { return lastEval; },
     get isPaintingRoad() { return paintingRoad; },
+    get selectedEntity() { return currentSelectedHit; },
+    selectionGroup,
     setMapState,
     setTool,
     rotate,
+    setSelectedEntity,
+    stepSelection,
     handlePointerMove,
     handlePointerDown,
     handlePointerUp,

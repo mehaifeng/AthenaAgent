@@ -156,6 +156,18 @@ export function buildWallSegment(w, M) {
   }
 
   const built = kit.build(g);
+  if (cond === 'breached') {
+    // 为整段城墙缺口铺设透明全覆盖拾取盒，确保点击缺口中间任意空隙都能稳定选中并修补！
+    const hitBox = new THREE.Mesh(
+      new THREE.BoxGeometry(len, 2.8, thick + 1.8),
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, colorWrite: false }),
+    );
+    hitBox.name = 'breach-hit-box';
+    hitBox.position.set(0, 1.4, 0);
+    hitBox.userData.pickKind = 'wall';
+    hitBox.userData.wall = w;
+    built.add(hitBox);
+  }
   built.userData.pickKind = 'wall';
   built.userData.wall = w;
   return built;
@@ -249,6 +261,18 @@ export function buildWallGate(w, M) {
   }
 
   const built = kit.build(g);
+  if (cond === 'breached') {
+    // 为整段城墙缺口铺设透明全覆盖拾取盒，确保点击缺口中间任意空隙都能稳定选中并修补！
+    const hitBox = new THREE.Mesh(
+      new THREE.BoxGeometry(len, 2.8, thick + 1.8),
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, colorWrite: false }),
+    );
+    hitBox.name = 'breach-hit-box';
+    hitBox.position.set(0, 1.4, 0);
+    hitBox.userData.pickKind = 'wall';
+    hitBox.userData.wall = w;
+    built.add(hitBox);
+  }
   built.userData.pickKind = 'wall';
   built.userData.wall = w;
   return built;
@@ -324,6 +348,17 @@ export function buildWatchTower(w, M) {
   }
 
   const built = kit.build(g);
+  if (w.condition === 'breached') {
+    const hitBox = new THREE.Mesh(
+      new THREE.BoxGeometry(s + 1.2, 2.8, s + 1.2),
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, colorWrite: false }),
+    );
+    hitBox.name = 'breach-hit-box';
+    hitBox.position.set(0, 1.4, 0);
+    hitBox.userData.pickKind = 'wall';
+    hitBox.userData.wall = w;
+    built.add(hitBox);
+  }
   built.userData.pickKind = 'wall';
   built.userData.wall = w;
   return built;
@@ -363,10 +398,11 @@ export function buildWallStair(w, M) {
   return built;
 }
 
-/** 统一城防构件分派入口（兼容 V2 四种构件与无缝转角修补）。 */
+/** 统一城防构件分派入口（同时兼容 snake_case 与 camelCase 类型标识）。 */
 export function buildFortificationPiece(w, M) {
-  if (w.type === 'wall_stair') return buildWallStair(w, M);
-  if (w.type === 'watch_tower') return buildWatchTower(w, M);
-  if (w.type === 'wall_gate') return buildWallGate(w, M);
+  const wt = String(w?.type ?? '').toLowerCase().replace(/_/g, '');
+  if (wt === 'wallstair') return buildWallStair(w, M);
+  if (wt === 'watchtower') return buildWatchTower(w, M);
+  if (wt === 'wallgate') return buildWallGate(w, M);
   return buildWallSegment(w, M);
 }

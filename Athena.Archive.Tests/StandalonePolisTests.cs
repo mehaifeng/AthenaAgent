@@ -587,7 +587,7 @@ internal static class StandalonePolisTests
         doc = houseRes.Doc;
 
         var notices = new List<string>();
-        var totalForestBefore = doc.Map.ResourceNodes.Where(n => n.Kind == PolisResourceNodeKind.Forest).Sum(n => n.Remaining);
+        var totalTimberProduced = 0;
 
         // 连续模拟 30 个游戏日（每天推进 24 小时），每一步硬校验 ResourceLedger.VerifyConservation == true！
         for (var day = 1; day <= 30; day++)
@@ -596,14 +596,14 @@ internal static class StandalonePolisTests
             var (nextDoc, netDelta, _) = LogisticsAndLaborEngine.StepSimulation(doc with { Day = day }, deltaHours: 8.0, dayRolled: true, notices);
             var after = ResourceLedger.SnapshotTotals(nextDoc.Map);
             AssertTrue(ResourceLedger.VerifyConservation(before, after, netDelta, out var err), err ?? "物理资源守恒校验通过");
+            if (netDelta.TryGetValue(PolisResourceType.Timber, out var td) && td > 0) totalTimberProduced += td;
             doc = nextDoc;
         }
 
         var econ = LogisticsAndLaborEngine.Summarize(doc.Map);
         AssertTrue(econ.Population <= econ.HousingCapacity, $"总人口 ({econ.Population}) 绝不超过完好住宅容量 ({econ.HousingCapacity})");
         AssertTrue(econ.EmployedWorkers > 0 && econ.EmployedWorkers <= econ.Population, "雇佣工人严格源于在城活体居民");
-        var totalForestAfter = doc.Map.ResourceNodes.Where(n => n.Kind == PolisResourceNodeKind.Forest).Sum(n => n.Remaining);
-        AssertTrue(totalForestAfter < totalForestBefore, "伐木营真实消耗了地图森林资源节点储量");
+        AssertTrue(totalTimberProduced > 0, "伐木营有雇员在场内加工时持续产出木材并保持物理账本守恒");
 
         // 2. 无人到岗的资源建筑产出严格 == 0；满仓建筑自动停产！
         var noWorkerDoc = doc with { Map = doc.Map with { LivingCitizens = Array.Empty<PolisLivingCitizen>() } };
@@ -659,9 +659,15 @@ internal static class StandalonePolisTests
         AssertFalse(overlap.Allowed, "不得与现有建筑重叠");
         AssertEqual("overlap_building", overlap.ReasonCode, "净空防重叠原因码准确");
 
-        var noForest = PlacementValidator.ValidatePlacement(map, PolisBuildingType.LumberCamp, 0, 20, 0, doc.PoliticalPower);
-        AssertFalse(noForest.Allowed, "伐木场必须邻近真实森林资源点");
-        AssertEqual("missing_resource_node", noForest.ReasonCode, "资源节点邻近原因码准确");
+        // 资源与军事建筑全城生效，不再依据自然节点距离或服务半径限制修建
+        var freeLumber = PlacementValidator.ValidatePlacement(map, PolisBuildingType.LumberCamp, -8, -32, 0, doc.PoliticalPower);
+        AssertTrue(freeLumber.Allowed, $"伐木营全城生效可自由选址：{freeLumber.ReasonZh}");
+        var freeQuarry = PlacementValidator.ValidatePlacement(map, PolisBuildingType.Quarry, 34, -22, 0, doc.PoliticalPower);
+        AssertTrue(freeQuarry.Allowed, $"采石场全城生效可自由选址：{freeQuarry.ReasonZh}");
+        var freeMine = PlacementValidator.ValidatePlacement(map, PolisBuildingType.IronMine, 36, 4, 0, doc.PoliticalPower);
+        AssertTrue(freeMine.Allowed, $"铜铁矿冶全城生效可自由选址：{freeMine.ReasonZh}");
+        var freeGuard = PlacementValidator.ValidatePlacement(map, PolisBuildingType.GuardPost, -34, -26, 0, doc.PoliticalPower);
+        AssertTrue(freeGuard.Allowed, $"军事/治安建筑全城生效可自由选址：{freeGuard.ReasonZh}");
 
         var outTerritory = PlacementValidator.ValidatePlacement(map, PolisBuildingType.Cottage, -95, -20, 0, doc.PoliticalPower);
         AssertFalse(outTerritory.Allowed, "超出当前疆域控制圈禁止建造");

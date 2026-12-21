@@ -84,7 +84,7 @@ export function computeEconomySnapshot(world) {
   const haulers = citizens.filter((c) => c.role === 'hauler' || (c.carryingAmount ?? 0) > 0).length;
 
   const workplaces = buildings.filter((b) => b.condition === 'standing' && Number(b.workerSlots ?? 0) > 0);
-  const assignedTotal = workplaces.reduce((s, b) => s + Number(b.assignedWorkers ?? 0), 0);
+  const assignedTotal = workplaces.reduce((s, b) => s + Number(b.assignedWorkers ?? b.workersAssigned ?? 0), 0);
   const slotsTotal = workplaces.reduce((s, b) => s + Number(b.workerSlots ?? 0), 0);
 
   return {
@@ -311,7 +311,7 @@ export function renderEconomyV2Drawer(doc, titleEl, body, { world, onJump, onClo
       const row = el(doc, 'div', 'v2-work-row');
       row.append(
         el(doc, 'span', 'v2-work-name', `${b.name}（Lv.${b.level ?? 1}）`),
-        el(doc, 'span', 'v2-work-staff', `在岗 ${b.assignedWorkers ?? 0} / ${b.workerSlots ?? 0} 人`),
+        el(doc, 'span', 'v2-work-staff', `在岗 ${b.assignedWorkers ?? b.workersAssigned ?? 0} / ${b.workerSlots ?? 0} 人`),
       );
       const jumpBtn = el(doc, 'button', 'drawer-btn compact', '定位');
       jumpBtn.type = 'button';

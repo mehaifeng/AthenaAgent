@@ -351,6 +351,18 @@ export function createGame({
     setCameraMode(cameraMode === 'strategy' ? 'avatar' : 'strategy', true);
   }
 
+  function clearSelection() {
+    selectedEntity = null;
+    placement.setSelectedEntity(null);
+    onSelectEntity?.(null);
+  }
+
+  function selectEntity(hit) {
+    selectedEntity = hit ?? null;
+    placement.setSelectedEntity(selectedEntity);
+    onSelectEntity?.(selectedEntity);
+  }
+
   function focusPoint(x, z, zoom = null) {
     const dx = x - controls.target.x;
     const dz = z - controls.target.z;
@@ -629,19 +641,21 @@ export function createGame({
         setCameraMode(doc.cameraMode ?? 'strategy', false);
         placement.setMapState(doc.mapV2, doc.politicalPower ?? 0);
         world.syncWarfare?.(doc.fleet ?? [], doc.activeSiege ?? null);
-        if (Array.isArray(doc.mapV2.livingCitizens) && doc.mapV2.livingCitizens.length > 0 && citizensData.street.length === 0) {
-          world.setCitizens(doc.mapV2.livingCitizens.map((c) => ({
-            id: c.id,
-            seed: c.seed,
-            female: c.female,
-            name: c.name,
-            home: `b:${c.homeId}`,
-            age: c.age,
-            trade: c.role,
-            faction: c.faction,
-            mood: c.mood,
-            goal: c.goal,
-          })));
+        const mapLivingCitizens = (arr) => arr.map((c) => ({
+          id: c.id,
+          seed: c.seed,
+          female: c.female,
+          name: c.name,
+          home: `b:${c.homeId}`,
+          workId: c.workId ?? null,
+          age: c.age,
+          trade: c.role,
+          faction: c.faction,
+          mood: c.mood,
+          goal: c.goal,
+        }));
+        if (Array.isArray(doc.mapV2.livingCitizens) && doc.mapV2.livingCitizens.length > 0) {
+          world.setCitizens(mapLivingCitizens(doc.mapV2.livingCitizens));
         }
         status.city = { key: slotKey, v2: true, buildings: doc.mapV2.buildings?.length ?? 0, roads: doc.mapV2.roads?.length ?? 0 };
       } else {
@@ -669,6 +683,21 @@ export function createGame({
       world.syncMapV2(doc.mapV2);
       world.syncWarfare?.(doc.fleet ?? [], doc.activeSiege ?? null);
       world.mapLens?.syncWorld?.(doc);
+      if (Array.isArray(doc.mapV2.livingCitizens) && doc.mapV2.livingCitizens.length > 0) {
+        world.setCitizens(doc.mapV2.livingCitizens.map((c) => ({
+          id: c.id,
+          seed: c.seed,
+          female: c.female,
+          name: c.name,
+          home: `b:${c.homeId}`,
+          workId: c.workId ?? null,
+          age: c.age,
+          trade: c.role,
+          faction: c.faction,
+          mood: c.mood,
+          goal: c.goal,
+        })));
+      }
       placement.setMapState(doc.mapV2, doc.politicalPower ?? 0);
       if (doc.cameraMode) setCameraMode(doc.cameraMode, false);
       status.city = { key: slotKey, v2: true, buildings: doc.mapV2.buildings?.length ?? 0, roads: doc.mapV2.roads?.length ?? 0 };
@@ -1087,6 +1116,7 @@ export function createGame({
 
     if (world.isV2) {
       world.tick?.(wall);
+      placement.stepSelection?.(wall);
     }
 
     // 1. 推进独立昼夜、四季与天气（完全脱离 OS 主题）
@@ -1702,8 +1732,7 @@ export function createGame({
       return true;
     }
     if (selectedEntity) {
-      selectedEntity = null;
-      onSelectEntity?.(null);
+      clearSelection();
       return true;
     }
     if (openPanel) {
@@ -1733,6 +1762,8 @@ export function createGame({
     placement,
     placeCamera,
     focusPoint,
+    selectEntity,
+    clearSelection,
     setCameraMode,
     toggleCameraMode,
     setMapLens,

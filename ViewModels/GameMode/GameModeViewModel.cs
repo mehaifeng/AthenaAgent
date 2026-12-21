@@ -1966,10 +1966,17 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
                     onFire = b.OnFire,
                     fireIntensity = b.FireIntensity,
                     workersAssigned = econ.WorkersByBuilding.GetValueOrDefault(b.Id, 0),
+                    assignedWorkers = econ.WorkersByBuilding.GetValueOrDefault(b.Id, 0),
                     workerSlots = spec.WorkerSlotsAtLevel(Math.Max(1, b.Level)),
                     storageCap = spec.StorageCapacityAtLevel(Math.Max(1, b.Level)),
                     storage = b.LocalStorage.ToDictionary(kv => kv.Key.ToString().ToLowerInvariant(), kv => kv.Value),
-                    siteMaterials = b.SiteMaterials.ToDictionary(kv => kv.Key.ToString().ToLowerInvariant(), kv => kv.Value)
+                    siteMaterials = b.SiteMaterials.ToDictionary(kv => kv.Key.ToString().ToLowerInvariant(), kv => kv.Value),
+                    repairCost = spec.RepairCostDict(fromBurned: b.Condition is PolisBuildingCondition.Ruin or PolisBuildingCondition.Burned)
+                        .ToDictionary(kv => kv.Key.ToString().ToLowerInvariant(), kv => kv.Value),
+                    upgradeCost = b.Level < PolisBuildingCatalog.MaxLevel
+                        ? spec.UpgradeCostDict(Math.Max(1, b.Level)).ToDictionary(kv => kv.Key.ToString().ToLowerInvariant(), kv => kv.Value)
+                        : new Dictionary<string, int>(),
+                    salvageYield = spec.RuinSalvageDict().ToDictionary(kv => kv.Key.ToString().ToLowerInvariant(), kv => kv.Value)
                 };
             }).ToList(),
             roads = m.Roads.Select(r => new
@@ -1982,7 +1989,13 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
             walls = m.Walls.Select(w => new
             {
                 id = w.Id,
-                type = PolisBuildingCatalog.SpecOf(w.Type).Slug,
+                type = w.Type switch
+                {
+                    PolisBuildingType.WallGate => "wall_gate",
+                    PolisBuildingType.WatchTower => "watch_tower",
+                    PolisBuildingType.WallStair => "wall_stair",
+                    _ => "wall_segment"
+                },
                 x = w.X,
                 z = w.Z,
                 rotationDeg = w.RotationDeg,
@@ -1990,7 +2003,11 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
                 level = w.Level,
                 condition = w.Condition.ToString().ToLowerInvariant(),
                 health = w.Health,
-                gateClosed = w.GateClosed
+                gateClosed = w.GateClosed,
+                repairCost = PolisWallTopology.RepairCostFor(w).ToDictionary(kv => kv.Key.ToString().ToLowerInvariant(), kv => kv.Value),
+                upgradeCost = w.Level < PolisWallTopology.MaxWallLevel
+                    ? PolisWallTopology.UpgradeCostFor(w).ToDictionary(kv => kv.Key.ToString().ToLowerInvariant(), kv => kv.Value)
+                    : new Dictionary<string, int>()
             }).ToList(),
             floodPuddles = m.FloodPuddles.Select(p => new
             {
@@ -1999,7 +2016,8 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
                 z = p.Z,
                 rx = p.RadiusX,
                 rz = p.RadiusZ,
-                waterLevel = p.WaterLevel
+                waterLevel = p.WaterLevel,
+                drainCost = new { timber = 4, stone = 2 }
             }).ToList(),
             resourceNodes = m.ResourceNodes.Select(n => new
             {

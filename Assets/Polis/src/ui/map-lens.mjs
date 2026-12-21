@@ -17,10 +17,10 @@ export const LENS_META = Object.freeze({
     shortcut: '2',
     title: '经济与仓储视角',
     legend: [
-      { color: '#2ecc71', text: '仓储服务覆盖 / 人手齐备' },
+      { color: '#2ecc71', text: '实体仓储枢纽（全城收运生效）' },
       { color: '#f39c12', text: '岗位缺人 / 施工搬料中' },
       { color: '#e74c3c', text: '仓库满载停产 / 受损建筑' },
-      { color: '#f1c40f', text: '产区 → 仓库实体物流线' },
+      { color: '#f1c40f', text: '产区 → 仓库全城物流线' },
     ],
   },
   resource: {
@@ -41,15 +41,15 @@ export const LENS_META = Object.freeze({
     title: '民心与城防治安视角',
     legend: [
       { color: '#27ae60', text: '文化娱乐与地标民心辐射' },
-      { color: '#2e86de', text: '兵营与岗哨治安巡防覆盖' },
+      { color: '#2e86de', text: '军事与岗哨枢纽（全城防卫生效）' },
       { color: '#e74c3c', text: '火警 / 城墙缺口 / 动荡热点' },
     ],
   },
 });
 
-const PRODUCER_TYPES = new Set(['farm', 'fishery', 'lumberCamp', 'quarry', 'mine', 'workshop', 'bakery', 'olivePress']);
+const PRODUCER_TYPES = new Set(['farm', 'orchard', 'fishery', 'lumberCamp', 'quarry', 'ironMine', 'workshop', 'bakery']);
 const STORAGE_TYPES = new Set(['warehouse', 'granary', 'market']);
-const SECURITY_TYPES = new Set(['guardPost', 'barracks', 'prison']);
+const SECURITY_TYPES = new Set(['guardPost', 'barracks', 'archeryRange', 'armory', 'prison', 'shipyard']);
 const MORALE_TYPES = new Set(['tavern', 'theater', 'gymnasium', 'bathhouse', 'councilHall', 'acropolisTemple', 'agora', 'oracleShrine']);
 
 function sumRecordValues(rec) {
@@ -146,21 +146,21 @@ export function createMapLensLayer(parentRoot) {
     const operationalStores = buildings.filter((b) =>
       STORAGE_TYPES.has(b.type) && (b.condition === 'standing' || b.condition === 'damaged'));
 
-    // 1. 仓库与市集服务覆盖圈
+    // 1. 实体仓库枢纽高亮（全城收运生效，不再绘制误导性局部限制圈）
     for (const s of operationalStores) {
       const y = terrainHeightAt(s.x, s.z);
-      const rad = s.type === 'warehouse' ? 36 : s.type === 'granary' ? 34 : 28;
+      const rad = Math.max(s.width ?? 8, s.depth ?? 7) * 0.95;
       const used = sumRecordValues(s.storage);
       const cap = Math.max(1, Number(s.storageCap) || 240);
       const full = used >= cap * 0.92;
       const col = full ? 0xe74c3c : 0x2ecc71;
 
-      const disc = makeFlatDisc(rad, col, full ? 0.14 : 0.08, y + 0.16);
+      const disc = makeFlatDisc(rad, col, full ? 0.24 : 0.16, y + 0.16);
       disc.position.x = s.x;
       disc.position.z = s.z;
       root.add(disc);
 
-      const ring = makeFlatRing(rad - 0.55, rad, col, 0.72, y + 0.22);
+      const ring = makeFlatRing(rad - 0.55, rad, col, 0.85, y + 0.22);
       ring.position.x = s.x;
       ring.position.z = s.z;
       root.add(ring);
@@ -296,11 +296,12 @@ export function createMapLensLayer(parentRoot) {
       if (b.condition !== 'standing') continue;
       const y = terrainHeightAt(b.x, b.z);
       if (SECURITY_TYPES.has(b.type)) {
-        const rad = 32;
-        const disc = makeFlatDisc(rad, 0x2e86de, 0.11, y + 0.16);
+        // 军事与治安建筑全城生效，高亮本体枢纽徽环而非局部半径圈
+        const rad = Math.max(b.width ?? 6, b.depth ?? 6) * 0.9;
+        const disc = makeFlatDisc(rad, 0x2e86de, 0.24, y + 0.16);
         disc.position.set(b.x, y + 0.16, b.z);
         root.add(disc);
-        const ring = makeFlatRing(rad - 0.55, rad, 0x2e86de, 0.76, y + 0.22);
+        const ring = makeFlatRing(rad - 0.55, rad, 0x2e86de, 0.88, y + 0.22);
         ring.position.set(b.x, y + 0.22, b.z);
         root.add(ring);
       } else if (MORALE_TYPES.has(b.type)) {

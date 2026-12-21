@@ -50,7 +50,11 @@ test('validatePlacementClient enforces all 6 free-build placement rules', () => 
   assert.equal(validatePlacementClient(map, byType.fishery, 0, -20, 0, 24).reasonCode, 'requires_coast');
   assert.equal(validatePlacementClient(map, byType.cottage, -24, 22, 0, 24).reasonCode, 'flooded_ground');
   assert.equal(validatePlacementClient(map, byType.cottage, -16, -12, 0, 24).reasonCode, 'overlap_building');
-  assert.equal(validatePlacementClient(map, byType.lumberCamp, 0, 20, 0, 24).reasonCode, 'missing_resource_node');
+  // 资源与军事建筑全局生效，不再以资源节点距离或半径限制修建
+  assert.equal(validatePlacementClient(map, byType.lumberCamp, -8, -32, 0, 24).allowed, true, '伐木营可远离林地自由建造');
+  assert.equal(validatePlacementClient(map, byType.quarry, 34, -22, 0, 24).allowed, true, '采石场可远离石矿自由建造');
+  assert.equal(validatePlacementClient(map, byType.ironMine, 36, 4, 0, 24).allowed, true, '铜铁矿冶可远离矿脉自由建造');
+  assert.equal(validatePlacementClient(map, byType.guardPost, -34, -26, 0, 24).allowed, true, '治安岗哨全局生效可自由建造');
   assert.equal(validatePlacementClient(map, byType.cottage, -95, -20, 0, 24).reasonCode, 'outside_territory');
 
   const okCottage = validatePlacementClient(map, byType.cottage, -24, -28, 90, 24);

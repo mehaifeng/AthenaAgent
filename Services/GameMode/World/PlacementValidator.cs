@@ -81,8 +81,8 @@ public static class PlacementValidator
             }
         }
 
-        // 3. 资源节点邻近规则（伐木/采石/采矿必须贴近对应自然储量）
-        if (spec.RequiresNearNode is { } reqKind)
+        // 3. 军事与资源建筑全城生效，不再依据自然节点距离或服务半径限制修建
+        if (spec.RequiresNearNode is { } reqKind && spec.Category is not (PolisBuildingCategory.Resource or PolisBuildingCategory.Military))
         {
             var maxRange = Math.Max(20.0, spec.ServiceRadiusM);
             var nearNode = map.ResourceNodes
@@ -160,11 +160,13 @@ public static class PlacementValidator
             if (appeal >= 6) bonuses.Add($"周边宜居度优良（+{appeal}）");
             else if (appeal <= -6) bonuses.Add($"注意：周边吵闹/粉尘较多（宜居 {appeal}）");
         }
-        if (spec.Category == PolisBuildingCategory.Resource && spec.PrimaryOutput != null)
+        if (spec.Category == PolisBuildingCategory.Resource)
         {
-            var hasDepot = map.Buildings.Any(b => b.IsOperational && b.Type is PolisBuildingType.Warehouse or PolisBuildingType.Granary
-                && Math.Sqrt((b.X - x) * (b.X - x) + (b.Z - z) * (b.Z - z)) <= PolisBuildingCatalog.SpecOf(b.Type).RadiusAtLevel(Math.Max(1, b.Level)));
-            bonuses.Add(hasDepot ? "位于仓库高效收运半径内" : "提示：距最近仓库较远，搬运耗时较长");
+            bonuses.Add("全城生效：场内加工并自动向仓库转运");
+        }
+        else if (spec.Category == PolisBuildingCategory.Military)
+        {
+            bonuses.Add("全城生效：为整座城邦提供守备与治安防卫");
         }
 
         return new PlacementValidationResult(true, null, "可在此建造", bonuses);
