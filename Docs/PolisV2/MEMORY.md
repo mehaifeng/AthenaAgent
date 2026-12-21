@@ -21,7 +21,8 @@
 | **P6** | 全自动陆地城防攻城战、三列桨海战与两栖登陆 | ✅ 完成 | `b3cce99` | Build 0/0, C# 12/12, Headless PASS, Node 163/163, WebGL 2 shots PASS | `phases/P6_siege_naval_combat.md` |
 | **P7** | 战略地图（经济/资源/政治视角）、小地图与现代 UI/设置 | ✅ 完成 | `17eae1f` | Build 0/0, C# 12/12, Headless PASS, Node 166/166, WebGL 4 shots PASS | `phases/P7_map_lenses_ui_settings.md` |
 | **P8** | 六大 LLM 智能中枢深度接入 & 四层验收/实拍打磨 | ✅ 完成 | `a5151a4` | Build 0/0, C# 13/13, Headless PASS, Node 166/166, WebGL 6 final shots PASS | `phases/P8_llm_hub_final_acceptance.md` |
-| **P8.1** | 首轮实玩 5 项体验精修（居民衣色/3D选中框/消耗明细/全局生效/资源建筑分级产业动画） | ✅ 完成 | *(本轮提交)* | Build 0/0, C# 13/13, Headless PASS, Node 169/169, WebGL 5+6 shots PASS | `Tools/GameMode/web/test/p8-playtest-check.mjs` |
+| **P8.1** | 首轮实玩 5 项体验精修（居民衣色/3D选中框/消耗明细/全局生效/资源建筑分级产业动画） | ✅ 完成 | `f635b07` | Build 0/0, C# 13/13, Headless PASS, Node 169/169, WebGL 5+6 shots PASS | `Tools/GameMode/web/test/p8-playtest-check.mjs` |
+| **P8.2** | 第二轮实玩 5 项体验精修（每15游戏分连续提速产出+等级倍率/简洁建筑说明/零穿模广场楼梯与工坊动画/实时跟随极简选中环/升级实时扣减顶部资源栏） | ✅ 完成 | *(本轮提交)* | Build 0/0, C# 14/14, Headless PASS, Node 172/172, WebGL 6 shots PASS | `Tools/GameMode/web/test/playtest-fixes.test.mjs` |
 
 ## 3. 全局硬不变量（任何阶段都不可破坏！）
 1. **完整替代、零兼容残留**：已彻底移除辩论（Debate）、广场讲台（Bema/Dais）、30 秒开场播片（Intro）与旧工作区耦合词条；严禁回流或留死代码。

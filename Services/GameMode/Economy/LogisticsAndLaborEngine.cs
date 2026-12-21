@@ -29,6 +29,8 @@ public static class LogisticsAndLaborEngine
 {
     public const int CarryCapacityPerHauler = 12;
     public const int DailyFoodPerCitizen = 2;
+    /// <summary>每日划分为 96 个等分生产槽（每 15 游戏分钟 = 1× 流速下约 5 现实秒结算一次，整数无漂移守恒）。</summary>
+    public const int ProductionSlotsPerDay = 96;
 
     public static PolisEconomySummary Summarize(PolisWorldMapV2 map)
     {
@@ -164,7 +166,8 @@ public static class LogisticsAndLaborEngine
         PolisSaveDocument doc,
         double deltaHours,
         bool dayRolled,
-        List<string> notices)
+        List<string> notices,
+        double? prevHourOfDay = null)
     {
         var netDelta = new Dictionary<PolisResourceType, int>();
         var buildings = doc.Map.Buildings.ToList();
@@ -197,8 +200,22 @@ public static class LogisticsAndLaborEngine
                 ResourceLedger.UnloadFromCitizen(citizens, buildings, ci, bestDepot.Index);
         }
 
-        // 2) 资源采集与加工（按实际在岗人数与跨天/小时比例产出；无人到岗 = 0 产出；仓满即停产！）
-        if (dayRolled)
+        // 2) 资源采集与加工（按每 15 游戏分钟整数槽实时连续产出 + 每次升级显著提速；无人到岗 = 0 产出；仓满即停产！）
+        var runFullDayBatch = prevHourOfDay is null && dayRolled;
+        var slotStart = 0;
+        var slotEnd = 0;
+        if (prevHourOfDay is { } prevH && deltaHours > 0)
+        {
+            slotStart = (int)Math.Floor(prevH * (ProductionSlotsPerDay / 24.0) + 1e-9);
+            slotEnd = (int)Math.Floor((prevH + deltaHours) * (ProductionSlotsPerDay / 24.0) + 1e-9);
+        }
+        else if (!dayRolled && deltaHours > 0)
+        {
+            slotStart = 0;
+            slotEnd = Math.Max(0, (int)Math.Floor(deltaHours * (ProductionSlotsPerDay / 24.0) + 1e-9));
+        }
+
+        if (runFullDayBatch || slotEnd > slotStart)
         {
             var seasonFoodMult = doc.Season switch
             {
@@ -218,11 +235,16 @@ public static class LogisticsAndLaborEngine
                 var workers = workerCounts.GetValueOrDefault(b.Id, 0);
                 if (workers <= 0) continue; // 无人雇佣 = 绝对零产出！
 
-                var lvMult = 1.0 + (Math.Max(1, b.Level) - 1) * 0.4;
+                var lvMult = spec.ProductionMultiplierAtLevel(Math.Max(1, b.Level));
                 var dmgMult = b.Condition == PolisBuildingCondition.Damaged ? 0.55 : 1.0;
                 var fertileMult = spec.FertileBonus && PolisTerrain.IsFertileSoil(b.X, b.Z) ? 1.35 : 1.0;
                 var seasonMult = b.Type is PolisBuildingType.Farm or PolisBuildingType.Orchard ? seasonFoodMult : 1.0;
-                var qty = Math.Max(1, (int)Math.Round(workers * spec.OutputPerWorkerPerDay * lvMult * dmgMult * fertileMult * seasonMult));
+                var dailyQty = Math.Max(1, (int)Math.Round(workers * spec.OutputPerWorkerPerDay * lvMult * dmgMult * fertileMult * seasonMult));
+
+                var qty = runFullDayBatch
+                    ? dailyQty
+                    : ((dailyQty * slotEnd) / ProductionSlotsPerDay) - ((dailyQty * slotStart) / ProductionSlotsPerDay);
+                if (qty <= 0) continue;
 
                 if (spec.InputResource is { } inRes && spec.InputPerOutput > 0)
                 {
@@ -231,13 +253,16 @@ public static class LogisticsAndLaborEngine
                 }
                 else
                 {
-                    // 采集型建筑（伐木/采石/采矿消耗真实自然节点储量，农田/果园/渔港依土地与海域产出）
+                    // 采集型建筑（按实际在岗人数与建筑等级持续产出，受本地与仓储物理容量严格限制）
                     var harvested = ResourceLedger.HarvestToBuilding(buildings, nodes, bi, outRes, qty, spec.RequiresNearNode, netDelta);
-                    if (harvested == 0 && ResourceLedger.FreeCargoRoom(buildings[bi], outRes) == 0)
+                    if (harvested == 0 && dayRolled && ResourceLedger.FreeCargoRoom(buildings[bi], outRes) == 0)
                         notices.Add($"「{b.CustomName}」货位已满暂停生产，请增建仓库或安排搬运。");
                 }
             }
+        }
 
+        if (dayRolled)
+        {
             // 雅致府邸与在岗商港产生少量实体银币税收（记入物理仓库/建筑）
             var taxSilver = 0;
             foreach (var b in buildings.Where(x => x.IsOperational))
@@ -280,6 +305,40 @@ public static class LogisticsAndLaborEngine
                 var loaded = ResourceLedger.LoadOntoCitizen(buildings, citizens, bi, ci, res, CarryCapacityPerHauler);
                 if (loaded > 0) break;
             }
+        }
+
+        // 若生产工坊在岗工人已将本地暂存区堆至 50% 以上且全城仓库尚有空位，由工坊在岗人员直接送仓（严格零增减守恒）
+        for (var bi = 0; bi < buildings.Count; bi++)
+        {
+            var b = buildings[bi];
+            if (!b.IsOperational || b.Type is PolisBuildingType.Warehouse or PolisBuildingType.Granary or PolisBuildingType.Cottage or PolisBuildingType.Villa)
+                continue;
+            if (workerCounts.GetValueOrDefault(b.Id, 0) <= 0) continue;
+            var spec = PolisBuildingCatalog.SpecOf(b.Type);
+            if (spec.PrimaryOutput is not { } res) continue;
+            var localQty = b.LocalStorage.GetValueOrDefault(res, 0);
+            var localCap = spec.StorageCapacityAtLevel(Math.Max(1, b.Level));
+            if (localQty <= 0 || localCap <= 0 || localQty * 2 < localCap) continue;
+
+            var bestDepot = depotIndices
+                .Where(d => ResourceLedger.FreeCargoRoom(buildings[d.Index], res) > 0)
+                .OrderByDescending(d => res == PolisResourceType.Food && buildings[d.Index].Type == PolisBuildingType.Granary ? 2 : 1)
+                .FirstOrDefault();
+            if (bestDepot.Building == null) continue;
+
+            var room = ResourceLedger.FreeCargoRoom(buildings[bestDepot.Index], res);
+            var move = Math.Min(localQty, Math.Min(room, CarryCapacityPerHauler));
+            if (move <= 0) continue;
+
+            var srcDict = new Dictionary<PolisResourceType, int>(b.LocalStorage);
+            srcDict[res] = localQty - move;
+            if (srcDict[res] <= 0) srcDict.Remove(res);
+            buildings[bi] = b with { Storage = srcDict };
+
+            var dst = buildings[bestDepot.Index];
+            var dstDict = new Dictionary<PolisResourceType, int>(dst.LocalStorage);
+            dstDict[res] = dstDict.GetValueOrDefault(res, 0) + move;
+            buildings[bestDepot.Index] = dst with { Storage = dstDict };
         }
 
         // 4) 现场建筑工推进工地施工与升级（无建筑工则停工；竣工时物理消耗工地备料并计入 netDelta！）

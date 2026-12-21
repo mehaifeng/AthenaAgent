@@ -166,7 +166,7 @@ export function validatePlacementClient(mapV2, spec, rawX, rawZ, rotationDeg = 0
 }
 
 /** 创建 3D 建造虚影预览、拖拽道路预览与自由拾取控制器。 */
-export function createPlacementController(scene, camera, domElement, { send, onSelectEntity = null, onToolChange = null } = {}) {
+export function createPlacementController(scene, camera, domElement, { send, onSelectEntity = null, onToolChange = null, resolveEntityPosition = null } = {}) {
   const raycaster = new THREE.Raycaster();
   const ndc = new THREE.Vector2();
   const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
@@ -228,20 +228,21 @@ export function createPlacementController(scene, camera, domElement, { send, onS
     selectionGroup.visible = false;
   }
 
-  function buildRectSelectionFrame(w, d, primaryHex, fillOpacity = 0.2, postH = 1.6) {
-    const bw = 0.32;
+  /** 简洁建筑/城墙地面轮廓框（细亮贴地边框 + 极轻角标 + 柔和微透底色，无立柱无杂乱装饰）。 */
+  function buildRectSelectionFrame(w, d, primaryHex, fillOpacity = 0.085) {
+    const bw = 0.14;
+    const bh = 0.045;
     const hw = w * 0.5;
     const hd = d * 0.5;
-    const borderMat = new THREE.MeshBasicMaterial({ color: primaryHex, transparent: true, opacity: 0.94, depthWrite: false });
+    const borderMat = new THREE.MeshBasicMaterial({ color: primaryHex, transparent: true, opacity: 0.9, depthWrite: false });
     const fillMat = new THREE.MeshBasicMaterial({ color: primaryHex, transparent: true, opacity: fillOpacity, depthWrite: false, side: THREE.DoubleSide });
-    const postMat = new THREE.MeshBasicMaterial({ color: primaryHex, transparent: true, opacity: 0.85, depthWrite: false });
 
     const pad = new THREE.Mesh(new THREE.PlaneGeometry(w, d).rotateX(-Math.PI / 2), fillMat);
-    pad.position.y = 0.14;
+    pad.position.y = 0.09;
     pad.renderOrder = 10;
     selectionGroup.add(pad);
 
-    // 四条高亮边框
+    // 四条纤细贴地轮廓边
     const edges = [
       [w + bw, bw, 0, -hd],
       [w + bw, bw, 0, hd],
@@ -249,62 +250,89 @@ export function createPlacementController(scene, camera, domElement, { send, onS
       [bw, d + bw, hw, 0],
     ];
     for (const [ew, ed, ex, ez] of edges) {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(ew, 0.14, ed), borderMat.clone());
-      m.position.set(ex, 0.22, ez);
+      const m = new THREE.Mesh(new THREE.BoxGeometry(ew, bh, ed), borderMat.clone());
+      m.position.set(ex, 0.12, ez);
       m.renderOrder = 11;
       selectionGroup.add(m);
-      selectionPulseParts.push({ mesh: m, kind: 'bar', baseY: 0.22 });
+      selectionPulseParts.push({ mesh: m, kind: 'outline' });
     }
 
-    // 四角高亮立柱标桩与角括号，俯视与远景均一眼可见选中边界
-    const cornerLen = Math.min(1.6, Math.min(w, d) * 0.28);
+    // 四角贴地微亮 L 形直角标线（保持贴地简洁，无竖杆立柱）
+    const cornerLen = Math.min(1.35, Math.min(w, d) * 0.22);
+    const cw = 0.2;
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
-        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, postH, 8), postMat.clone());
-        post.position.set(sx * hw, postH * 0.5 + 0.16, sz * hd);
-        post.renderOrder = 12;
-        selectionGroup.add(post);
-        selectionPulseParts.push({ mesh: post, kind: 'post', baseY: postH * 0.5 + 0.16 });
+        const cxBar = new THREE.Mesh(new THREE.BoxGeometry(cornerLen, bh + 0.015, cw), borderMat.clone());
+        cxBar.position.set(sx * (hw - cornerLen * 0.5 + bw * 0.5), 0.135, sz * hd);
+        cxBar.renderOrder = 12;
+        selectionGroup.add(cxBar);
+        selectionPulseParts.push({ mesh: cxBar, kind: 'outline' });
 
-        const cap = new THREE.Mesh(new THREE.BoxGeometry(cornerLen, 0.18, 0.42), borderMat.clone());
-        cap.position.set(sx * (hw - cornerLen * 0.5 + 0.16), 0.28, sz * hd);
-        cap.renderOrder = 12;
-        selectionGroup.add(cap);
+        const czBar = new THREE.Mesh(new THREE.BoxGeometry(cw, bh + 0.015, cornerLen), borderMat.clone());
+        czBar.position.set(sx * hw, 0.135, sz * (hd - cornerLen * 0.5 + bw * 0.5));
+        czBar.renderOrder = 12;
+        selectionGroup.add(czBar);
+        selectionPulseParts.push({ mesh: czBar, kind: 'outline' });
       }
     }
   }
 
-  function buildEllipseSelectionRing(rx, rz, primaryHex, ringHex) {
+  /** 简洁椭圆地貌/积水轮廓环（单道纤细光环 + 极轻内衬，彻底移除悬浮浮标圆锥）。 */
+  function buildEllipseSelectionRing(rx, rz, primaryHex, ringHex, fillOpacity = 0.08) {
     const innerGeo = new THREE.CircleGeometry(1, 48);
     innerGeo.rotateX(-Math.PI / 2);
     const fill = new THREE.Mesh(innerGeo, new THREE.MeshBasicMaterial({
-      color: primaryHex, transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide,
+      color: primaryHex, transparent: true, opacity: fillOpacity, depthWrite: false, side: THREE.DoubleSide,
     }));
     fill.scale.set(rx, 1, rz);
-    fill.position.y = 0.16;
+    fill.position.y = 0.11;
     fill.renderOrder = 10;
     selectionGroup.add(fill);
 
-    const outerGeo = new THREE.RingGeometry(0.92, 1.06, 56);
+    const outerGeo = new THREE.RingGeometry(0.955, 1.015, 56);
     outerGeo.rotateX(-Math.PI / 2);
     const ring = new THREE.Mesh(outerGeo, new THREE.MeshBasicMaterial({
-      color: ringHex, transparent: true, opacity: 0.95, depthWrite: false, side: THREE.DoubleSide,
+      color: ringHex, transparent: true, opacity: 0.92, depthWrite: false, side: THREE.DoubleSide,
     }));
-    ring.scale.set(rx * 1.08, 1, rz * 1.08);
-    ring.position.y = 0.24;
+    ring.scale.set(rx * 1.02, 1, rz * 1.02);
+    ring.position.y = 0.16;
     ring.renderOrder = 11;
     selectionGroup.add(ring);
-    selectionPulseParts.push({ mesh: ring, kind: 'ellipse', baseSx: rx * 1.08, baseSz: rz * 1.08 });
+    selectionPulseParts.push({ mesh: ring, kind: 'outline' });
+  }
 
-    // 四向亮色标记浮标，明确标出选中的积水范围
-    const markerMat = new THREE.MeshBasicMaterial({ color: ringHex, transparent: true, opacity: 0.92, depthWrite: false });
-    for (const [cx, cz] of [[rx * 1.08, 0], [-rx * 1.08, 0], [0, rz * 1.08], [0, -rz * 1.08]]) {
-      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.36, 0.95, 4).rotateX(Math.PI), markerMat.clone());
-      cone.position.set(cx, 1.05, cz);
-      cone.renderOrder = 12;
-      selectionGroup.add(cone);
-      selectionPulseParts.push({ mesh: cone, kind: 'bob', baseY: 1.05 });
+  /** 极简人物/战舰脚底跟随光环（单道纤细圆环，实时贴地/贴阶/贴船跟随，绝不遮挡人物）。 */
+  function buildActorSelectionRing(innerR, outerR, ringHex) {
+    const ringGeo = new THREE.RingGeometry(innerR, outerR, 40);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({
+      color: ringHex, transparent: true, opacity: 0.94, depthWrite: false, side: THREE.DoubleSide,
+    }));
+    ring.position.y = 0.045;
+    ring.renderOrder = 12;
+    selectionGroup.add(ring);
+    selectionPulseParts.push({ mesh: ring, kind: 'outline' });
+  }
+
+  const MOVING_KINDS = new Set(['citizen', 'garrison', 'athena', 'warship']);
+
+  function resolveLivePosition(hit) {
+    if (!hit) return null;
+    const resolved = resolveEntityPosition?.(hit);
+    if (resolved && Number.isFinite(resolved.x) && Number.isFinite(resolved.z)) {
+      return resolved;
     }
+    const obj = hit.object;
+    if (obj && obj.visible !== false && obj.position) {
+      return { x: obj.position.x, y: obj.position.y, z: obj.position.z };
+    }
+    if (hit.point) {
+      const y = hit.kind === 'warship'
+        ? TERRAIN_V2.SEA_SURFACE_Y + 0.15
+        : terrainHeightAt(hit.point.x, hit.point.z);
+      return { x: hit.point.x, y, z: hit.point.z };
+    }
+    return null;
   }
 
   function setSelectedEntity(hit) {
@@ -318,23 +346,23 @@ export function createPlacementController(scene, camera, domElement, { send, onS
       const color = isRuin ? 0xff9f38 : b.condition === 'damaged' ? 0xff7657 : 0xffe066;
       selectionGroup.position.set(b.x, terrainHeightAt(b.x, b.z), b.z);
       selectionGroup.rotation.set(0, ((b.rotationDeg ?? 0) * Math.PI) / 180, 0);
-      buildRectSelectionFrame((b.width ?? 6) + 0.9, (b.depth ?? 6) + 0.9, color, isRuin ? 0.26 : 0.18, isRuin ? 1.8 : 1.5);
+      buildRectSelectionFrame((b.width ?? 6) + 0.65, (b.depth ?? 6) + 0.65, color, isRuin ? 0.11 : 0.08);
       selectionGroup.visible = true;
     } else if (hit.kind === 'wall' && hit.data?.wall) {
       const w = hit.data.wall;
       const isBreach = w.condition === 'breached';
       const color = isBreach ? 0xff6b3d : w.condition === 'overgrown' ? 0xffcb47 : 0xffe26a;
       const len = w.length ?? 8;
-      const thick = (w.type === 'watch_tower' ? 6.4 : TERRAIN_V2.WALL_THICKNESS) + 1.4;
+      const thick = (w.type === 'watch_tower' ? 6.4 : TERRAIN_V2.WALL_THICKNESS) + 1.0;
       selectionGroup.position.set(w.x, terrainHeightAt(w.x, w.z), w.z);
       selectionGroup.rotation.set(0, ((w.rotationDeg ?? 0) * Math.PI) / 180, 0);
-      buildRectSelectionFrame(len + 0.9, thick, color, isBreach ? 0.28 : 0.2, isBreach ? 2.4 : 1.9);
+      buildRectSelectionFrame(len + 0.6, thick, color, isBreach ? 0.14 : 0.09);
       selectionGroup.visible = true;
     } else if (hit.kind === 'flood-puddle' && hit.data?.puddle) {
       const p = hit.data.puddle;
       selectionGroup.position.set(p.x, terrainHeightAt(p.x, p.z), p.z);
       selectionGroup.rotation.set(0, 0, 0);
-      buildEllipseSelectionRing((p.rx ?? 6) * 1.06, (p.rz ?? 5) * 1.06, 0x38e2ff, 0xffe066);
+      buildEllipseSelectionRing((p.rx ?? 6) * 1.04, (p.rz ?? 5) * 1.04, 0x38e2ff, 0xffe066, 0.09);
       selectionGroup.visible = true;
     } else if (hit.kind === 'resource-node' && hit.data?.resourceNode) {
       const n = hit.data.resourceNode;
@@ -342,31 +370,41 @@ export function createPlacementController(scene, camera, domElement, { send, onS
       const y = n.kind === 'fisheryshoal' ? TERRAIN_V2.SEA_SURFACE_Y + 0.1 : terrainHeightAt(n.x, n.z);
       selectionGroup.position.set(n.x, y, n.z);
       selectionGroup.rotation.set(0, 0, 0);
-      buildEllipseSelectionRing(r, r, 0x52e092, 0xffe066);
+      buildEllipseSelectionRing(r, r, 0x52e092, 0xffe066, 0.07);
       selectionGroup.visible = true;
-    } else if ((hit.kind === 'citizen' || hit.kind === 'garrison' || hit.kind === 'warship') && hit.point) {
-      const r = hit.kind === 'warship' ? 4.8 : 1.15;
-      selectionGroup.position.set(hit.point.x, Math.max(TERRAIN_V2.SEA_SURFACE_Y + 0.15, terrainHeightAt(hit.point.x, hit.point.z)), hit.point.z);
+    } else if (MOVING_KINDS.has(hit.kind)) {
+      const livePos = resolveLivePosition(hit);
+      if (!livePos) return;
+      selectionGroup.position.set(livePos.x, livePos.y, livePos.z);
       selectionGroup.rotation.set(0, 0, 0);
-      buildEllipseSelectionRing(r, r, 0xffe066, 0xfff3a8);
+      if (hit.kind === 'warship') {
+        buildActorSelectionRing(3.9, 4.35, 0xffe680);
+      } else {
+        buildActorSelectionRing(0.42, 0.56, 0xfff08a);
+      }
       selectionGroup.visible = true;
     }
   }
 
   function stepSelection(nowMs) {
+    if (!currentSelectedHit) return;
+    // 人物/守卫/雅典娜/战舰移动时，脚底光环每帧零延迟实时跟随其最新 3D 坐标（含登城楼梯与城头标高！）
+    if (MOVING_KINDS.has(currentSelectedHit.kind)) {
+      const livePos = resolveLivePosition(currentSelectedHit);
+      if (livePos) {
+        selectionGroup.position.set(livePos.x, livePos.y, livePos.z);
+        selectionGroup.visible = true;
+      } else {
+        selectionGroup.visible = false;
+        return;
+      }
+    }
     if (!selectionGroup.visible || selectionPulseParts.length === 0) return;
-    const t = nowMs * 0.0045;
+    const t = nowMs * 0.004;
     const pulse = 0.5 + 0.5 * Math.sin(t);
     for (const p of selectionPulseParts) {
-      if (p.kind === 'bob') {
-        p.mesh.position.y = p.baseY + Math.sin(t * 1.3) * 0.24;
-      } else if (p.kind === 'ellipse') {
-        const s = 1 + 0.04 * pulse;
-        p.mesh.scale.set(p.baseSx * s, 1, p.baseSz * s);
-      } else if (p.kind === 'post') {
-        p.mesh.material.opacity = 0.58 + 0.36 * pulse;
-      } else if (p.kind === 'bar') {
-        p.mesh.material.opacity = 0.72 + 0.26 * pulse;
+      if (p.kind === 'outline') {
+        p.mesh.material.opacity = 0.74 + 0.24 * pulse;
       }
     }
   }
@@ -468,7 +506,7 @@ export function createPlacementController(scene, camera, domElement, { send, onS
       let obj = h.object;
       while (obj) {
         if (obj.userData?.pickKind && obj.userData.pickKind !== 'ground') {
-          return { kind: obj.userData.pickKind, data: obj.userData, point: h.point };
+          return { kind: obj.userData.pickKind, data: obj.userData, point: h.point, object: obj };
         }
         obj = obj.parent;
       }

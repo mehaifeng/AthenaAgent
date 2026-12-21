@@ -148,11 +148,13 @@ function liveHandlers() {
     world: whenReady((m) => {
       liveGame.loadWorld(m);
       hud?.applyWorld(m);
+      v2Toolbar?.refreshOnWorldUpdate?.();
       wake();
     }),
     'world-tick': whenReady((m) => {
       liveGame.applyWorldTick(m);
       hud?.applyTick(m);
+      v2Toolbar?.refreshOnWorldUpdate?.();
       wake();
     }),
     'time-scale': whenReady((m) => {

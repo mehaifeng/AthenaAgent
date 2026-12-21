@@ -152,6 +152,20 @@ public sealed record PolisWorldMapV2(
         return sum;
     }
 
+    public int TotalCarriedByCitizens(PolisResourceType res)
+    {
+        var sum = 0;
+        foreach (var c in LivingCitizens)
+        {
+            if (c.CarryingResource == res) sum += c.CarryingAmount;
+        }
+        return sum;
+    }
+
+    /// <summary>城邦当前可支配实体库存（仓库/工坊实存 + 搬运工途中物资；不含已扣款投入在建/升级工地的备料）。</summary>
+    public int TotalUsableStock(PolisResourceType res)
+        => TotalAvailableInWarehouses(res) + TotalCarriedByCitizens(res);
+
     public int TotalStorageCapacity()
         => Buildings.Where(b => b.IsOperational)
             .Sum(b => PolisBuildingCatalog.SpecOf(b.Type).StorageCapacityAtLevel(Math.Max(1, b.Level)));

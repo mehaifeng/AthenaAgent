@@ -205,6 +205,30 @@ export function createHud({ hudEl, objectiveEl, alertsEl = null, drawerEl, ticke
       const progressById = new Map(tick.plots.map((p) => [p.id, p.progress]));
       plots = world.plots.map((p) => (progressById.has(p.id) ? { ...p, progress: progressById.get(p.id) } : p));
     }
+    let mapV2 = world.mapV2;
+    if (mapV2 && (tick.warehouseStock || tick.economy || Array.isArray(tick.v2BuildingProgress) || Array.isArray(tick.v2BuildingStorage))) {
+      let buildings = mapV2.buildings;
+      if (Array.isArray(buildings) && (Array.isArray(tick.v2BuildingProgress) || Array.isArray(tick.v2BuildingStorage))) {
+        const progById = new Map((tick.v2BuildingProgress ?? []).map((p) => [p.id, p]));
+        const storeById = new Map((tick.v2BuildingStorage ?? []).map((s) => [s.id, s.storage]));
+        buildings = buildings.map((b) => {
+          const p = progById.get(b.id);
+          const st = storeById.get(b.id);
+          if (!p && !st) return b;
+          return {
+            ...b,
+            ...(p ? { progress: p.progress, health: p.health } : null),
+            ...(st ? { storage: st } : null),
+          };
+        });
+      }
+      mapV2 = {
+        ...mapV2,
+        ...(tick.warehouseStock ? { warehouseStock: tick.warehouseStock } : null),
+        ...(tick.economy ? { economy: tick.economy, totalStorageCapacity: tick.economy.storageCapacity ?? mapV2.totalStorageCapacity } : null),
+        buildings,
+      };
+    }
     world = {
       ...world,
       day: tick.day ?? world.day,
@@ -212,6 +236,7 @@ export function createHud({ hudEl, objectiveEl, alertsEl = null, drawerEl, ticke
       season: tick.season ?? world.season,
       weather: tick.weather ?? world.weather,
       plots,
+      mapV2,
       resources: tick.resources ?? world.resources,
       merchantShip: tick.merchantShip ?? world.merchantShip,
       story: tick.story ? { ...world.story, ...tick.story } : world.story,

@@ -12,7 +12,7 @@ import { rng, hashSeed } from '../art/noise.mjs';
 import { lampField, setLampField } from '../art/lamps.mjs';
 import { buildCharacter, buildCitizen } from '../art/characters.mjs';
 import { citizenLook } from '../art/citizens.mjs';
-import { TERRAIN_V2, shoreZAt, terrainHeightAt, buildTerrainV2 } from './terrain-v2.mjs';
+import { TERRAIN_V2, shoreZAt, terrainHeightAt, toRoadTile, buildTerrainV2 } from './terrain-v2.mjs';
 import { createFloodLayer } from './flood-v2.mjs';
 import { createRoadLayer } from './roads-v2.mjs';
 import { buildFortificationPiece } from '../art/fortifications.mjs';
@@ -20,7 +20,7 @@ import { buildCatalogBuilding } from '../art/buildings-catalog.mjs';
 import { createParticleSystem } from '../art/particles.mjs';
 import { createBattleLayerV2 } from '../sim/battle-v2.mjs';
 import { createMapLensLayer } from '../ui/map-lens.mjs';
-import { createMultiLayerNavigator } from '../nav/pathfinder-3d.mjs';
+import { createMultiLayerNavigator, RAMPART_SURFACE_OFFSET } from '../nav/pathfinder-3d.mjs';
 import { computeCrowdAvoidance, CROWD_RVO } from '../nav/crowd-rvo.mjs';
 
 /** 根据建筑类型、6 态与 Lv.1–3 构建专属古希腊程序化建筑（委派给 Phase 3 buildings-catalog.mjs）。 */
@@ -64,6 +64,39 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
   const grid = nav3d.ground;
   const buildingMeshes = new Map(); // id -> { group, sig }
   const wallMeshes = new Map();     // id -> { group, sig }
+  let roadTileMap = new Map();      // "gx,gz" -> road tile
+  let currentMapRef = mapV2;
+
+  /**
+   * 精确地面/台基站立标高：综合自然地形、市政广场石砌台基（0.22m–0.44m）与铺设石板/夯土路面厚度，
+   * 确保市民、雅典娜、执政官与地面守卫在广场及道路上行走时脚底始终稳踩石面，绝不没入地板！
+   */
+  function surfaceHeightAt(x, z) {
+    let h = terrainHeightAt(x, z);
+    const blds = currentMapRef?.buildings ?? [];
+    for (const b of blds) {
+      if (b.type !== 'agora') continue;
+      const hw = (b.width ?? 14) * 0.49;
+      const hd = (b.depth ?? 14) * 0.49;
+      if (Math.abs(x - b.x) <= hw && Math.abs(z - b.z) <= hd) {
+        const cond = b.condition ?? 'ruin';
+        const plinthH = (cond === 'ruin' || cond === 'burned')
+          ? 0.22
+          : cond === 'construction'
+            ? 0.28
+            : 0.28 + (Math.max(1, Math.min(3, b.level ?? 1)) - 1) * 0.08;
+        h = Math.max(h, terrainHeightAt(b.x, b.z) + plinthH);
+      }
+    }
+    if (roadTileMap.size > 0) {
+      const [rgx, rgz] = toRoadTile(x, z);
+      const tile = roadTileMap.get(`${rgx},${rgz}`);
+      if (tile && !tile.wrecked) {
+        h = Math.max(h, terrainHeightAt(x, z) + (tile.kind === 'stone' ? 0.082 : 0.052));
+      }
+    }
+    return h;
+  }
 
   // 城头多兵驻防与登城增援编队（Layer 0 地面 + Layer 1 4.2m 城头双人并排 RVO 巡防）
   const garrisonRoot = new THREE.Group();
@@ -74,13 +107,13 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
   // 角色：雅典娜（战略守护顾问）与执政官化身（avatar 模式可见，strategy 战略镜头模式下默认隐藏）
   const athenaFigure = options.assets?.character ? options.assets.character('athena') : buildCharacter(M, 'athena');
   const athena = athenaFigure.root;
-  athena.position.set(4.5, terrainHeightAt(4.5, 4.5) + 0.012, 4.5);
+  athena.position.set(3.85, surfaceHeightAt(3.85, 0) + 0.015, 0);
   athena.userData.pickKind = 'athena';
   root.add(athena);
 
   const playerFigure = options.assets?.character ? options.assets.character('player') : buildCharacter(M, 'player');
   const player = playerFigure.root;
-  player.position.set(0, terrainHeightAt(0, 14) + 0.012, 14);
+  player.position.set(0, surfaceHeightAt(0, 14) + 0.015, 14);
   player.visible = false; // 默认自由战略镜头，切到漫步模式（Tab）后显现
   root.add(player);
 
@@ -146,7 +179,8 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
       minZ: TERRAIN_V2.WORLD_LAND_MIN_Z,
       maxZ: TERRAIN_V2.WORLD_SEA_MAX_Z,
     },
-    groundAt: (x, z) => terrainHeightAt(x, z),
+    groundAt: (x, z) => surfaceHeightAt(x, z),
+    surfaceHeightAt,
     pickRoots: () => [buildingsRoot, citizensRoot, garrisonRoot, battle.group, flood.group, wallsRoot, terrain.nodesRoot],
   };
 
@@ -218,7 +252,7 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
     const rad = 2.6 + (idx % 3) * 1.4;
     const sx = home.x + Math.cos(ang) * rad;
     const sz = home.z + Math.sin(ang) * rad;
-    const sy = terrainHeightAt(sx, sz) + 0.012;
+    const sy = surfaceHeightAt(sx, sz) + 0.015;
     figure.root.position.set(sx, sy, sz);
     figure.root.userData.pickKind = 'citizen';
     figure.root.userData.citizenId = data.id;
@@ -298,7 +332,9 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
     if (garrison.size > 0) return;
     for (const spec of STARTER_GARRISON) {
       const fig = buildCharacter(M, spec.role === 'archer' ? 'archer' : 'guard');
-      const baseY = terrainHeightAt(spec.x, spec.z) + (spec.layer === 1 ? TERRAIN_V2.RAMPART_Y : 0) + 0.012;
+      const baseY = spec.layer === 1
+        ? terrainHeightAt(spec.x, spec.z) + TERRAIN_V2.RAMPART_Y + RAMPART_SURFACE_OFFSET
+        : surfaceHeightAt(spec.x, spec.z) + 0.015;
       fig.root.position.set(spec.x, baseY, spec.z);
       fig.root.userData.pickKind = 'garrison';
       fig.root.userData.soldier = spec;
@@ -368,7 +404,11 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
       if (dist <= speed * dt + 0.16) {
         pos.x = targetX;
         pos.z = targetZ;
-        pos.y = wp.y + 0.012;
+        pos.y = wp.onStair
+          ? nav3d.elevationAt(pos.x, pos.z, wp.layer, wp.stairId)
+          : wp.layer === 1
+            ? terrainHeightAt(pos.x, pos.z) + TERRAIN_V2.RAMPART_Y + RAMPART_SURFACE_OFFSET
+            : surfaceHeightAt(pos.x, pos.z) + 0.015;
         s.layer = wp.layer;
         s.pathIdx++;
         if (s.pathIdx >= s.path.length) {
@@ -384,9 +424,12 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
         s.vz = vz;
         pos.x += (dx / dist) * step;
         pos.z += (dz / dist) * step;
-        // 登城马道上按进度线性平滑插值高度（零瞬移！）
-        const targetY = wp.y + 0.012;
-        pos.y += (targetY - pos.y) * Math.min(1, dt * 8);
+        // 严格按当前坐标实时求解 18 级石阶踏面 / 4.37m 城头石板 / 广场台基标高（零滞后、零穿模！）
+        pos.y = wp.onStair
+          ? nav3d.elevationAt(pos.x, pos.z, wp.layer, wp.stairId)
+          : wp.layer === 1
+            ? terrainHeightAt(pos.x, pos.z) + TERRAIN_V2.RAMPART_Y + RAMPART_SURFACE_OFFSET
+            : surfaceHeightAt(pos.x, pos.z) + 0.015;
         s.layer = wp.layer;
         s.walkDist += step;
         const targetYaw = Math.atan2(dx, dz);
@@ -397,7 +440,10 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
 
       s.figure.pose('walk', wall, { clock: wall, moving: true, distance: s.walkDist, speed });
       s.label.anchor.set(pos.x, pos.y + 2.1, pos.z);
-      rvoAgents.push({ id: s.id, x: pos.x, z: pos.z, vx: s.vx, vz: s.vz, layer: s.layer, laneSign: s.laneSign });
+      // 登城石马道窄通道内不施加侧向 RVO 推挤，避免贴墙穿入楼梯护墙
+      if (!wp.onStair) {
+        rvoAgents.push({ id: s.id, x: pos.x, z: pos.z, vx: s.vx, vz: s.vz, layer: s.layer, laneSign: s.laneSign });
+      }
     }
 
     // 执行城头与地面双层 RVO 避让，确保并排交汇不穿模且永不跌落城墙
@@ -423,6 +469,7 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
       syncCitizenCargoVisual(cit, liveData);
       const pos = rootObj.position;
       if (wall < cit.waitUntil) {
+        pos.y = surfaceHeightAt(pos.x, pos.z) + 0.015;
         const idleAction = cit.activeTask === 'build' ? 'build'
           : liveData?.role === 'woodcutter' ? 'chopWood'
           : liveData?.role === 'mason' || liveData?.role === 'miner' ? 'mineStone'
@@ -470,7 +517,7 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
         cit.yawNow += dYaw * Math.min(1, dt * 8);
         rootObj.rotation.y = cit.yawNow;
       }
-      pos.y = terrainHeightAt(pos.x, pos.z) + 0.012;
+      pos.y = surfaceHeightAt(pos.x, pos.z) + 0.015;
       const walkAction = cit.cargoKind === 'timber' ? 'carryTimber'
         : cit.cargoKind === 'stone' || cit.cargoKind === 'metal' ? 'carryStone'
         : cit.cargoKind ? 'carrySack'
@@ -517,7 +564,10 @@ export function buildWorldV2(scene, mapV2, M, options = {}) {
 
   function syncMapV2(nextMap) {
     if (!nextMap) return;
+    currentMapRef = nextMap;
     world.mapV2 = nextMap;
+    roadTileMap = new Map();
+    for (const r of nextMap.roads ?? []) roadTileMap.set(`${r.gx},${r.gz}`, r);
     terrain.updateTerritoryRing(nextMap.territoryRadiusM ?? 74);
     flood.syncFlood(nextMap.floodPuddles ?? [], nextMap.floodLevel ?? 0);
     roads.syncRoads(nextMap.roads ?? []);

@@ -317,9 +317,33 @@ export function createGame({
   controls.minPolarAngle = 0.22;
   controls.target.set(0, 0, 0);
 
+  function resolveTrackedEntityPosition(hit) {
+    if (!hit || !world?.isV2) return null;
+    if (hit.kind === 'citizen') {
+      const cid = hit.data?.citizenId ?? hit.data?.citizen?.id;
+      const rootObj = cid ? world.citizens?.get(cid)?.figure?.root : hit.object;
+      return rootObj?.visible !== false && rootObj?.position ? rootObj.position : null;
+    }
+    if (hit.kind === 'garrison') {
+      const sid = hit.data?.soldier?.id;
+      const rootObj = sid ? world.garrison?.get(sid)?.figure?.root : hit.object;
+      return rootObj?.visible !== false && rootObj?.position ? rootObj.position : null;
+    }
+    if (hit.kind === 'athena') {
+      return world.athena?.visible !== false ? world.athena?.position ?? null : null;
+    }
+    if (hit.kind === 'warship') {
+      const wid = hit.data?.warship?.id;
+      const mesh = wid ? world.battle?.shipMeshes?.get(wid)?.mesh : hit.object;
+      return mesh?.visible !== false && mesh?.position ? mesh.position : null;
+    }
+    return null;
+  }
+
   let selectedEntity = null;
   const placement = createPlacementController(R.scene, R.camera, R.renderer.domElement, {
     send,
+    resolveEntityPosition: resolveTrackedEntityPosition,
     onSelectEntity: (hit) => {
       selectedEntity = hit;
       onSelectEntity?.(hit);
@@ -718,6 +742,30 @@ export function createGame({
       const byId = new Map(tick.plots.map((p) => [p.id, p.progress]));
       plots = worldDoc.plots.map((p) => (byId.has(p.id) ? { ...p, progress: byId.get(p.id) } : p));
     }
+    let mapV2 = worldDoc.mapV2;
+    if (mapV2 && (tick.warehouseStock || tick.economy || Array.isArray(tick.v2BuildingProgress) || Array.isArray(tick.v2BuildingStorage))) {
+      let buildings = mapV2.buildings;
+      if (Array.isArray(buildings) && (Array.isArray(tick.v2BuildingProgress) || Array.isArray(tick.v2BuildingStorage))) {
+        const progById = new Map((tick.v2BuildingProgress ?? []).map((p) => [p.id, p]));
+        const storeById = new Map((tick.v2BuildingStorage ?? []).map((s) => [s.id, s.storage]));
+        buildings = buildings.map((b) => {
+          const p = progById.get(b.id);
+          const st = storeById.get(b.id);
+          if (!p && !st) return b;
+          return {
+            ...b,
+            ...(p ? { progress: p.progress, health: p.health } : null),
+            ...(st ? { storage: st } : null),
+          };
+        });
+      }
+      mapV2 = {
+        ...mapV2,
+        ...(tick.warehouseStock ? { warehouseStock: tick.warehouseStock } : null),
+        ...(tick.economy ? { economy: tick.economy, totalStorageCapacity: tick.economy.storageCapacity ?? mapV2.totalStorageCapacity } : null),
+        buildings,
+      };
+    }
     worldDoc = {
       ...worldDoc,
       day: tick.day ?? worldDoc.day,
@@ -725,6 +773,7 @@ export function createGame({
       season: tick.season ?? worldDoc.season,
       weather: tick.weather ?? worldDoc.weather,
       plots,
+      mapV2,
       resources: tick.resources ?? worldDoc.resources,
       merchantShip: tick.merchantShip ?? worldDoc.merchantShip,
       story: tick.story ? { ...worldDoc.story, ...tick.story } : worldDoc.story,
@@ -739,6 +788,10 @@ export function createGame({
     };
     if (world) {
       if (world.isV2) {
+        if (mapV2) {
+          world.mapV2 = mapV2;
+          placement.setMapState(mapV2, worldDoc.politicalPower ?? 0);
+        }
         if (tick.fleet || tick.activeSiege !== undefined) world.syncWarfare?.(worldDoc.fleet ?? [], worldDoc.activeSiege ?? null);
         world.mapLens?.syncWorld?.(worldDoc);
       } else if (Array.isArray(tick.plots) && tick.plots.length) {
@@ -1116,7 +1169,6 @@ export function createGame({
 
     if (world.isV2) {
       world.tick?.(wall);
-      placement.stepSelection?.(wall);
     }
 
     // 1. 推进独立昼夜、四季与天气（完全脱离 OS 主题）
@@ -1190,13 +1242,15 @@ export function createGame({
     let combatState = { streetOverrides: new Map(), speechOut: [] };
     if (world.isV2) {
       world.stepV2Citizens?.(wall, dt);
-      // 雅典娜在破败/修复广场边从容巡行
+      // 雅典娜在广场开阔石地环行（避开中心水井/喷泉与东西柱廊，脚底稳踩广场石板）
       const aAngle = wall * 0.00022;
-      const ax = Math.cos(aAngle) * 5.2;
-      const az = Math.sin(aAngle) * 4.4;
-      world.athena.position.set(ax, world.groundAt(ax, az) + 0.012, az);
-      world.athena.rotation.y = Math.atan2(-Math.sin(aAngle) * 5.2, Math.cos(aAngle) * 4.4);
+      const ax = Math.cos(aAngle) * 3.85;
+      const az = Math.sin(aAngle) * 3.85;
+      world.athena.position.set(ax, world.groundAt(ax, az) + 0.015, az);
+      world.athena.rotation.y = Math.atan2(-Math.sin(aAngle) * 3.85, Math.cos(aAngle) * 3.85);
       world.athenaFigure.pose('walk', wall, { clock: wall, stride: ATHENA_STRIDE, distance: wall * 0.0012, speed: 1.2, cloth: true });
+      // 在所有市民、守卫与雅典娜步进完成后再同步选中光环，确保移动追踪零帧延迟！
+      placement.stepSelection?.(wall);
     } else {
       combatState = combat.step({
         wall,

@@ -843,4 +843,78 @@ internal static class StandalonePolisTests
 
         return Task.CompletedTask;
     }
+
+    public static Task TestPolisV2Round2ProductionDeductionAndDescriptionsAsync()
+    {
+        // 1. 建筑说明简洁明了，不包含画蛇添足的「无需邻近/无需紧贴/不受距离限制/不必靠近/无辩论台」负向措辞
+        string[] bannedPhrases = { "无需邻近", "无需紧贴", "不受距离限制", "不必靠近", "无辩论台" };
+        foreach (var spec in PolisBuildingCatalog.All)
+        {
+            foreach (var phrase in bannedPhrases)
+                AssertFalse(spec.ZhDesc.Contains(phrase, StringComparison.Ordinal), $"建筑「{spec.ZhName}」说明不应含画蛇添足措辞「{phrase}」：{spec.ZhDesc}");
+        }
+
+        var doc = PolisSaveDocument.CreateNew("r2-slot", "科林斯", seed: 707, now: DateTimeOffset.UtcNow);
+        var lumberSpec = PolisBuildingCatalog.SpecOf(PolisBuildingType.LumberCamp);
+
+        // 2. 新建建筑时顶部资源栏（doc.Resources）立即实时扣减，而 TotalStored 严格守恒
+        var hudTimberBefore = doc.Resources.Timber;
+        var hudSilverBefore = doc.Resources.Silver;
+        var totalTimberBefore = doc.Map.TotalStored(PolisResourceType.Timber);
+
+        var buildRes = PolisMapMutations.PlaceBuilding(doc, PolisBuildingType.LumberCamp, -8, -32, 0);
+        AssertTrue(buildRes.Ok, $"建造伐木营成功：{buildRes.Message}");
+        doc = buildRes.Doc;
+        var lumberId = doc.Map.Buildings.Last().Id;
+
+        AssertEqual(hudTimberBefore - lumberSpec.TimberCost, doc.Resources.Timber, "建造动工后顶部资源栏木材必须实时减扣");
+        AssertEqual(hudSilverBefore - lumberSpec.SilverCost, doc.Resources.Silver, "建造动工后顶部资源栏银币必须实时减扣");
+        AssertEqual(totalTimberBefore, doc.Map.TotalStored(PolisResourceType.Timber), "建筑备料仍在工地，全城物理守恒总量不变");
+
+        // 推进竣工
+        for (var i = 0; i < 40 && doc.Map.Buildings.First(b => b.Id == lumberId).Condition == PolisBuildingCondition.Construction; i++)
+            doc = PolisWorldSimulation.AdvanceTime(doc, realSeconds: 5, timeScale: 4.0).Doc;
+        AssertEqual(PolisBuildingCondition.Standing, doc.Map.Buildings.First(b => b.Id == lumberId).Condition, "伐木营竣工启用");
+
+        // 3. 升级建筑时顶部资源栏（doc.Resources）必须立即实时扣减升级花费！
+        var upCost = lumberSpec.UpgradeCostDict(1);
+        var hudTimberPreUp = doc.Resources.Timber;
+        var hudStonePreUp = doc.Resources.Stone;
+        var hudSilverPreUp = doc.Resources.Silver;
+        var totalTimberPreUp = doc.Map.TotalStored(PolisResourceType.Timber);
+
+        var upRes = PolisMapMutations.StartUpgrade(doc, lumberId);
+        AssertTrue(upRes.Ok, $"发起伐木营升级至 Lv.2 应成功：{upRes.Message}");
+        doc = upRes.Doc;
+
+        AssertEqual(hudTimberPreUp - upCost.GetValueOrDefault(PolisResourceType.Timber, 0), doc.Resources.Timber, "点击升级后顶部资源栏木材必须实时扣减");
+        AssertEqual(hudStonePreUp - upCost.GetValueOrDefault(PolisResourceType.Stone, 0), doc.Resources.Stone, "点击升级后顶部资源栏石料必须实时扣减");
+        AssertEqual(hudSilverPreUp - upCost.GetValueOrDefault(PolisResourceType.Silver, 0), doc.Resources.Silver, "点击升级后顶部资源栏银币必须实时扣减");
+        AssertEqual(totalTimberPreUp, doc.Map.TotalStored(PolisResourceType.Timber), "升级备料转入工地期间物理账本总量保持守恒");
+
+        // 4. 实时连续采集增长（非跨天短时间内即看到增长）+ 每次升级采集速度显著提升（Lv.3 > Lv.2 > Lv.1）
+        static int MeasureSubDayTimberOutput(PolisSaveDocument baseDoc, string bldId, int level, double hours)
+        {
+            var blds = baseDoc.Map.Buildings.Select(b =>
+                b.Id == bldId
+                    ? b with { Condition = PolisBuildingCondition.Standing, Level = level, TargetLevel = level, BuildProgress = 1.0, Health = 100, DeliveredMaterials = null, Storage = new Dictionary<PolisResourceType, int>() }
+                    : b).ToList();
+            var testDoc = baseDoc with { HourOfDay = 8.0, Map = baseDoc.Map with { Buildings = blds } };
+            var notices = new List<string>();
+            var before = ResourceLedger.SnapshotTotals(testDoc.Map);
+            var (afterDoc, netDelta, _) = LogisticsAndLaborEngine.StepSimulation(testDoc, deltaHours: hours, dayRolled: false, notices, prevHourOfDay: 8.0);
+            var after = ResourceLedger.SnapshotTotals(afterDoc.Map);
+            AssertTrue(ResourceLedger.VerifyConservation(before, after, netDelta, out var err), err ?? "短时实时产出守恒通过");
+            return netDelta.GetValueOrDefault(PolisResourceType.Timber, 0);
+        }
+
+        var lv1Gain = MeasureSubDayTimberOutput(doc, lumberId, level: 1, hours: 3.0);
+        var lv2Gain = MeasureSubDayTimberOutput(doc, lumberId, level: 2, hours: 3.0);
+        var lv3Gain = MeasureSubDayTimberOutput(doc, lumberId, level: 3, hours: 3.0);
+
+        AssertTrue(lv1Gain >= 3, $"Lv.1 伐木营在日内仅推进 3 游戏小时就应明显产出木材（实际 +{lv1Gain}）");
+        AssertTrue(lv2Gain > lv1Gain, $"升级至 Lv.2 后采集速率必须明显高于 Lv.1（Lv.2=+{lv2Gain} vs Lv.1=+{lv1Gain}）");
+        AssertTrue(lv3Gain > lv2Gain, $"升级至 Lv.3 后采集速率必须明显高于 Lv.2（Lv.3=+{lv3Gain} vs Lv.2=+{lv2Gain}）");
+        return Task.CompletedTask;
+    }
 }

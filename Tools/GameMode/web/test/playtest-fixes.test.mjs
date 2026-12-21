@@ -9,11 +9,15 @@ import assert from 'node:assert/strict';
 import * as THREE from '../../../../Assets/Polis/vendor/three.bundle.mjs';
 import { citizenLook, CLOTH_SHADES_RGB } from '../../../../Assets/Polis/src/art/citizens.mjs';
 import { buildCitizen } from '../../../../Assets/Polis/src/art/characters.mjs';
-import { buildFortificationPiece } from '../../../../Assets/Polis/src/art/fortifications.mjs';
+import { buildFortificationPiece, WALL_STAIR_STEPS } from '../../../../Assets/Polis/src/art/fortifications.mjs';
 import { buildCatalogBuilding } from '../../../../Assets/Polis/src/art/buildings-catalog.mjs';
 import { ANIMATED_INDUSTRY_TYPES } from '../../../../Assets/Polis/src/art/industry-anim.mjs';
 import { computeWallRepairCost, computeWallUpgradeCost } from '../../../../Assets/Polis/src/ui/v2-toolbar.mjs';
-import { createDemoFloodedMapV2 } from '../../../../Assets/Polis/src/world/demo-v2.mjs';
+import { createDemoCatalogV2, createDemoFloodedMapV2 } from '../../../../Assets/Polis/src/world/demo-v2.mjs';
+import { createMultiLayerNavigator, stairSurfaceYAt, RAMPART_SURFACE_OFFSET } from '../../../../Assets/Polis/src/nav/pathfinder-3d.mjs';
+import { TERRAIN_V2, terrainHeightAt } from '../../../../Assets/Polis/src/world/terrain-v2.mjs';
+import { createPlacementController } from '../../../../Assets/Polis/src/sim/picking-placement.mjs';
+import { buildWorldV2 } from '../../../../Assets/Polis/src/world/world-v2.mjs';
 
 function mockMaterials() {
   const mk = (c = 0x888888) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.85 });
@@ -98,4 +102,93 @@ test('playtest #5: all 10 resource/storage buildings build distinct Lv.1-3 anima
       assert.ok(childCounts[0] > 0 && childCounts[1] > 0 && childCounts[2] > 0, `${type} has rich Lv.1-3 animated props`);
     }
   }
+});
+
+test('playtest round2 #2: demo building catalog descriptions omit unnecessary negative proximity text', () => {
+  const catalog = createDemoCatalogV2();
+  const banned = ['无需紧贴', '无需邻近', '不受距离限制', '不必靠近', '自由选址'];
+  for (const spec of catalog) {
+    for (const phrase of banned) {
+      assert.equal(spec.desc.includes(phrase), false, `${spec.name} desc should not contain '${phrase}': ${spec.desc}`);
+    }
+  }
+});
+
+test('playtest round2 #3: stair elevation stays strictly above every stone step and Agora floor raises ground height', () => {
+  const map = createDemoFloodedMapV2();
+  const nav3d = createMultiLayerNavigator(map);
+  assert.ok(nav3d.stairPortals.length >= 3, 'starter map has 3 stair portals');
+
+  for (const portal of nav3d.stairPortals) {
+    const halfLen = portal.length * 0.5;
+    for (let k = 0; k <= 100; k++) {
+      const u = k / 100;
+      const lx = -halfLen + u * portal.length;
+      const wx = portal.originX + lx * portal.cos;
+      const wz = portal.originZ - lx * portal.sin;
+      const y = stairSurfaceYAt(portal, wx, wz);
+      const stepIdx = Math.min(WALL_STAIR_STEPS - 1, Math.floor(Math.min(0.999999, u) * WALL_STAIR_STEPS));
+      const physicalStepTop = portal.originY + TERRAIN_V2.RAMPART_Y * ((stepIdx + 1) / WALL_STAIR_STEPS) + 0.10;
+      assert.ok(y >= physicalStepTop - 1e-6, `stair ${portal.id} at u=${u.toFixed(2)}: y=${y.toFixed(3)} must clear step top ${physicalStepTop.toFixed(3)}`);
+    }
+    const topY = nav3d.elevationAt(portal.landing.x, portal.landing.z, 1, portal.id);
+    assert.ok(topY >= portal.originY + TERRAIN_V2.RAMPART_Y + RAMPART_SURFACE_OFFSET - 1e-6, 'landing elevation matches rampart slab top');
+  }
+
+  // 市政广场石地抬升检测 + 中心干井阻挡防止穿模
+  const scene = new THREE.Scene();
+  const M = mockMaterials();
+  const world = buildWorldV2(scene, map, M);
+  const agoraBase = terrainHeightAt(0, 0);
+  const plazaFloorY = world.surfaceHeightAt(3.5, 0);
+  assert.ok(plazaFloorY >= agoraBase + 0.219, `ruined Agora floor height (${plazaFloorY.toFixed(3)}) must sit on +0.22m plinth`);
+  assert.equal(world.grid.isBlocked(0, 0), true, 'Agora center dry well/fountain must block citizen walk-through');
+  assert.equal(world.grid.isBlocked(3.5, 0), false, 'Agora open stone walkway remains walkable');
+
+  // 升级为 Lv.2 完好广场后踏面自动抬高至 +0.36m
+  const upgradedMap = {
+    ...map,
+    buildings: map.buildings.map((b) => (b.id === 'bld_agora' ? { ...b, condition: 'standing', level: 2 } : b)),
+  };
+  world.syncMapV2(upgradedMap);
+  assert.ok(world.surfaceHeightAt(3.5, 0) >= agoraBase + 0.359, 'Lv.2 standing Agora floor raises to +0.36m plinth');
+});
+
+test('playtest round2 #4: minimalist selection ring tracks moving citizen and garrison soldier live without clutter', () => {
+  const scene = new THREE.Scene();
+  const cam = new THREE.OrthographicCamera(-20, 20, 20, -20, 0.1, 200);
+  const fakeDom = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }) };
+  const actorPos = new THREE.Vector3(2.0, 0.24, 3.0);
+  const actorObj = new THREE.Group();
+  actorObj.position.copy(actorPos);
+
+  const placement = createPlacementController(scene, cam, fakeDom, {
+    send: () => {},
+    resolveEntityPosition: (hit) => (hit.kind === 'citizen' ? actorObj.position : null),
+  });
+
+  placement.setSelectedEntity({ kind: 'citizen', data: { citizenId: 'cit_001' }, object: actorObj, point: actorPos.clone() });
+  assert.equal(placement.selectionGroup.visible, true, 'selection ring visible on citizen pick');
+  assert.equal(placement.selectionGroup.children.length, 1, 'minimalist citizen indicator uses a single clean ring (no cones/posts)');
+  assert.equal(placement.selectionGroup.position.x, 2.0);
+  assert.equal(placement.selectionGroup.position.y, 0.24);
+  assert.equal(placement.selectionGroup.position.z, 3.0);
+
+  // 人物移动至广场或登城阶梯高处，stepSelection 立即实时跟随其 3D 坐标
+  actorObj.position.set(14.5, 4.37, -48.2);
+  placement.stepSelection(2400);
+  assert.equal(placement.selectionGroup.position.x, 14.5);
+  assert.equal(placement.selectionGroup.position.y, 4.37);
+  assert.equal(placement.selectionGroup.position.z, -48.2);
+
+  // 建筑选中框也不含高立柱 CylinderGeometry
+  placement.setSelectedEntity({
+    kind: 'building',
+    data: { building: { id: 'bld_cot_1', x: -16, z: -12, width: 6, depth: 6, rotationDeg: 0, condition: 'standing' } },
+  });
+  let hasTallPost = false;
+  placement.selectionGroup.traverse((o) => {
+    if (o.isMesh && o.geometry?.type === 'CylinderGeometry') hasTallPost = true;
+  });
+  assert.equal(hasTallPost, false, 'minimalist building selection frame has no tall vertical corner posts');
 });

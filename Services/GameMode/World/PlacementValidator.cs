@@ -162,11 +162,11 @@ public static class PlacementValidator
         }
         if (spec.Category == PolisBuildingCategory.Resource)
         {
-            bonuses.Add("全城生效：场内加工并自动向仓库转运");
+            bonuses.Add("全城生效");
         }
         else if (spec.Category == PolisBuildingCategory.Military)
         {
-            bonuses.Add("全城生效：为整座城邦提供守备与治安防卫");
+            bonuses.Add("全城生效");
         }
 
         return new PlacementValidationResult(true, null, "可在此建造", bonuses);

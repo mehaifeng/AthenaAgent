@@ -935,6 +935,8 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
         }
         else
         {
+            var m = _activeSave.Map;
+            var econ = LogisticsAndLaborEngine.Summarize(m);
             Enqueue(new
             {
                 type = "world-tick",
@@ -942,11 +944,40 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
                 hour = _activeSave.HourOfDay,
                 season = _activeSave.Season.ToString().ToLowerInvariant(),
                 weather = _activeSave.Weather.ToString().ToLowerInvariant(),
+                resources = _activeSave.Resources,
+                warehouseStock = new
+                {
+                    food = m.TotalAvailableInWarehouses(PolisResourceType.Food),
+                    timber = m.TotalAvailableInWarehouses(PolisResourceType.Timber),
+                    stone = m.TotalAvailableInWarehouses(PolisResourceType.Stone),
+                    metal = m.TotalAvailableInWarehouses(PolisResourceType.Metal),
+                    crafts = m.TotalAvailableInWarehouses(PolisResourceType.Crafts),
+                    silver = m.TotalAvailableInWarehouses(PolisResourceType.Silver)
+                },
+                economy = new
+                {
+                    population = econ.Population,
+                    housingCapacity = econ.HousingCapacity,
+                    employed = econ.EmployedWorkers,
+                    workerSlots = econ.TotalWorkerSlots,
+                    idleLaborers = econ.IdleLaborers,
+                    activeHaulers = econ.ActiveHaulers,
+                    storageUsed = econ.StorageUsed,
+                    storageCapacity = econ.StorageCapacity,
+                    pausedFullBuildings = econ.PausedFullBuildings
+                },
                 plots = _activeSave.Plots.Where(p => p.Condition == PolisPlotCondition.UnderConstruction)
                     .Select(p => new { id = p.PlotId, progress = p.ConstructionProgress }).ToList(),
-                v2BuildingProgress = _activeSave.Map.Buildings
+                v2BuildingProgress = m.Buildings
                     .Where(b => b.Condition is PolisBuildingCondition.Construction or PolisBuildingCondition.Upgrading)
                     .Select(b => new { id = b.Id, progress = b.BuildProgress, health = b.Health }).ToList(),
+                v2BuildingStorage = m.Buildings
+                    .Where(b => b.IsOperational && b.LocalStorage.Count > 0)
+                    .Select(b => new
+                    {
+                        id = b.Id,
+                        storage = b.LocalStorage.ToDictionary(kv => kv.Key.ToString().ToLowerInvariant(), kv => kv.Value)
+                    }).ToList(),
                 politicalPower = _activeSave.PoliticalPower,
                 domesticOrder = DomesticOrderEngine.Evaluate(_activeSave),
                 militaryStance = _activeSave.MilitaryStance,
@@ -1611,6 +1642,8 @@ public sealed partial class GameModeViewModel : ViewModelBase, IDisposable
             housing = s.HousingLv1,
             workers = s.WorkerSlotsLv1,
             storage = s.StorageCapacityLv1,
+            primaryOutput = s.PrimaryOutput?.ToString().ToLowerInvariant(),
+            outputPerWorkerPerDay = s.OutputPerWorkerPerDay,
             radius = s.ServiceRadiusM,
             appeal = s.AppealImpact,
             defense = s.DefensePower,

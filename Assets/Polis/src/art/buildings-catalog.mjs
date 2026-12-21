@@ -229,8 +229,13 @@ function buildStandingGeometry(kit, b, M, emitters) {
     // —— 2. 资源与仓储（Resource）——
     case 'farm': {
       kit.box(M.soil, w * 0.92, 0.14, d * 0.92, 0, plinthH + 0.06, 0);
-      for (let row = -3; row <= 3; row++) {
-        kit.box(M.wheat, w * 0.54, 0.55 + lv * 0.08, 0.55, w * 0.16, plinthH + 0.36, row * 1.15);
+      // 右半区整齐麦陇（Lv.2+ 在右上角留出石砌打谷圆场供动态打谷扫臂运转，绝不穿模）
+      const minRow = lv >= 2 ? -1 : -3;
+      for (let row = minRow; row <= 2; row++) {
+        kit.box(M.wheat, w * 0.42, 0.55 + lv * 0.08, 0.55, w * 0.205, plinthH + 0.38, row * 1.15);
+      }
+      if (lv >= 2) {
+        kit.cylinder(M.pave, 1.65, 1.72, 0.14, w * 0.195, plinthH + 0.14, -d * 0.305, 16);
       }
       // 农舍与石砌谷筒仓（Lv.2+ 添风车翼）
       kit.box(plaster, w * 0.34, 2.3, d * 0.42, -w * 0.28, plinthH + 1.15, -d * 0.2);
@@ -281,33 +286,36 @@ function buildStandingGeometry(kit, b, M, emitters) {
     }
 
     case 'lumberCamp': {
-      // 伐木锯木棚 + 堆叠圆木垛 + 吊木架
-      kit.box(M.wood, w * 0.68, 0.18, d * 0.46, 0, plinthH + 2.35, -d * 0.18);
+      // 伐木锯木棚（后半区）+ 棚下避雨圆木垛（前院完全留空供 Lv.1–3 锯木机/拉锯台/飞轮车无穿模运转）
+      kit.box(M.wood, w * 0.68, 0.18, d * 0.44, 0, plinthH + 2.35, -d * 0.21);
       for (const px of [-w * 0.3, w * 0.3]) {
-        for (const pz of [-d * 0.36, 0]) {
+        for (const pz of [-d * 0.39, -d * 0.03]) {
           kit.cylinder(M.darkWood, 0.12, 0.14, 2.35, px, plinthH + 1.18, pz, 6);
         }
       }
-      addGableRoof(kit, M.reed ?? tile, M.wood, w * 0.76, d * 0.54, plinthH + 2.4, 0.85, 0, -d * 0.18);
-      // 三层圆木垛
+      addGableRoof(kit, M.reed ?? tile, M.wood, w * 0.76, d * 0.52, plinthH + 2.4, 0.85, 0, -d * 0.21);
+      // 棚内整齐堆放的备料圆木垛（退至 z = -d*0.21，彻底脱离前院动画作业区）
       for (let i = 0; i < 3 + lv; i++) {
-        kit.cylinder(M.bark, 0.22, 0.22, 2.6, -w * 0.12 + (i % 3) * 0.48, plinthH + 0.26 + Math.floor(i / 3) * 0.4, d * 0.26, 8, Math.PI * 0.5, 0, Math.PI * 0.5);
+        kit.cylinder(M.bark, 0.2, 0.2, 2.2, -w * 0.12 + (i % 3) * 0.44, plinthH + 0.22 + Math.floor(i / 3) * 0.36, -d * 0.21, 8, Math.PI * 0.5, 0, Math.PI * 0.5);
       }
       topY = plinthH + 3.5;
       break;
     }
 
     case 'quarry': {
-      // 阶梯采石场 + 重型木质 A 型起重吊架 + 切割大理石块
-      kit.box(M.stone, w * 0.78, 0.9, d * 0.44, 0, plinthH + 0.45, -d * 0.22);
-      kit.box(ashlar, w * 0.52, 0.85, d * 0.28, -w * 0.12, plinthH + 1.32, -d * 0.26);
-      // A 型木吊架
-      kit.cylinder(M.darkWood, 0.14, 0.18, 4.2 + lv * 0.5, 1.2, plinthH + 2.1, 0.2, 6, 0, 0.22);
-      kit.cylinder(M.darkWood, 0.14, 0.18, 4.2 + lv * 0.5, 2.4, plinthH + 2.1, 0.2, 6, 0, -0.22);
-      kit.box(M.wood, 3.2, 0.16, 0.16, 1.3, plinthH + 3.8 + lv * 0.3, 0.2);
-      // 堆放规整石方
-      for (let k = 0; k < 2 + lv; k++) {
-        kit.box(M.marble, 1.05, 0.75, 0.9, -w * 0.26 + k * 0.85, plinthH + 0.38, d * 0.24);
+      // 阶梯采石场（后半区）+ 后移重型 A 型起重吊架（前伸悬臂，与悬吊石块/脚踏轮零碰撞）+ 左侧规整石方堆
+      kit.box(M.stone, w * 0.78, 0.9, d * 0.42, 0, plinthH + 0.45, -d * 0.24);
+      kit.box(ashlar, w * 0.52, 0.85, d * 0.26, -w * 0.12, plinthH + 1.32, -d * 0.28);
+      // A 型木吊架立柱立于后缘 z = -0.25 + 顶部承重横梁 + 前伸吊臂至 z = +1.45，结构稳固无悬空
+      const craneH = 4.2 + lv * 0.45;
+      kit.cylinder(M.darkWood, 0.14, 0.18, craneH, 1.25, plinthH + craneH * 0.5, -0.25, 6);
+      kit.cylinder(M.darkWood, 0.14, 0.18, craneH, 2.55, plinthH + craneH * 0.5, -0.25, 6);
+      kit.box(M.darkWood, 1.7, 0.22, 0.26, 1.9, plinthH + craneH - 0.18, -0.25);
+      kit.box(M.wood, 0.22, 0.22, 2.25, 1.9, plinthH + craneH + 0.04, 0.62);
+      // 堆放规整石方移至最左侧边缘（x = -3.45），完全避开中央与右侧石匠/砂锯/转台作业区
+      const blockCnt = Math.min(3, 1 + lv);
+      for (let k = 0; k < blockCnt; k++) {
+        kit.box(M.marble, 0.92, 0.72, 0.84, -3.45, plinthH + 0.36, 0.75 + k * 0.98);
       }
       emitters.push({ lx: 0, ly: 1.0, lz: 0, kind: 'dust', rate: 1.4, radius: 1.4 });
       topY = plinthH + 4.4;
@@ -315,18 +323,19 @@ function buildStandingGeometry(kit, b, M, emitters) {
     }
 
     case 'ironMine': {
-      // 矿丘坑口木支护 + 青铜冶炼炉 + 矿车与发光炭火
-      kit.box(M.vaultStone ?? M.stone, w * 0.78, 2.8, d * 0.48, 0, plinthH + 1.4, -d * 0.2);
-      kit.box(M.dark, 1.85, 2.0, 0.65, -0.6, plinthH + 1.0, d * 0.04);
-      kit.box(M.darkWood, 2.25, 0.22, 0.26, -0.6, plinthH + 2.05, d * 0.08);
-      kit.box(M.darkWood, 0.22, 2.1, 0.26, -1.6, plinthH + 1.05, d * 0.08);
-      kit.box(M.darkWood, 0.22, 2.1, 0.26, 0.4, plinthH + 1.05, d * 0.08);
-      // 冶炼炉烟囱（Lv.2+ 双炉）
+      // 矿丘坑口木支护（偏左 x = -1.55 与 Lv.3 矿车轨道严格对准）+ 右翼青铜冶炼炉（与鼓风皮囊/坩埚零碰撞）
+      kit.box(M.vaultStone ?? M.stone, w * 0.78, 2.8, d * 0.46, 0, plinthH + 1.4, -d * 0.22);
+      kit.box(M.dark, 1.75, 2.0, 0.65, -1.55, plinthH + 1.0, d * 0.02);
+      kit.box(M.darkWood, 2.15, 0.22, 0.26, -1.55, plinthH + 2.05, d * 0.06);
+      kit.box(M.darkWood, 0.22, 2.1, 0.26, -2.52, plinthH + 1.05, d * 0.06);
+      kit.box(M.darkWood, 0.22, 2.1, 0.26, -0.58, plinthH + 1.05, d * 0.06);
+      // 右翼冶炼炉烟囱（Lv.1 单炉 / Lv.2+ 前后双联高炉，全部置于 x = +2.35，彻底腾空中央作业区）
       for (let f = 0; f < Math.min(2, lv); f++) {
-        const fx = w * 0.24 - f * 1.4;
-        kit.cylinder(M.sootStone ?? M.stone, 0.55, 0.85, 3.4 + lv * 0.4, fx, plinthH + 1.7 + lv * 0.2, d * 0.24, 10);
-        kit.box(M.emberGlow ?? M.accent, 0.52, 0.42, 0.45, fx, plinthH + 0.55, d * 0.24 + 0.58);
-        emitters.push({ lx: fx, ly: plinthH + 3.6 + lv * 0.4, lz: d * 0.24, kind: 'smoke', rate: 2.2, radius: 0.35 });
+        const fx = 2.35;
+        const fz = 1.15 + f * 1.55;
+        kit.cylinder(M.sootStone ?? M.stone, 0.52, 0.76, 3.4 + lv * 0.4, fx, plinthH + 1.7 + lv * 0.2, fz, 10);
+        kit.box(M.emberGlow ?? M.accent, 0.42, 0.42, 0.48, fx - 0.64, plinthH + 0.55, fz);
+        emitters.push({ lx: fx, ly: plinthH + 3.6 + lv * 0.4, lz: fz, kind: 'smoke', rate: 2.2, radius: 0.35 });
       }
       topY = plinthH + 3.8 + lv * 0.4;
       break;
@@ -334,17 +343,19 @@ function buildStandingGeometry(kit, b, M, emitters) {
 
     case 'workshop':
     case 'bakery': {
+      // 主工坊退至后半区（z = -d*0.19），前院腾出宽敞明亮的陶轮/铁砧/面包铲操作区，零穿模！
       const h = 2.8 + (lv - 1) * 0.75;
-      kit.box(plaster, w * 0.62, h, d * 0.74, -w * 0.14, plinthH + h * 0.5, -0.1);
-      addGableRoof(kit, tile, plaster, w * 0.7, d * 0.82, plinthH + h, 1.05, -w * 0.14, -0.1);
-      // 标志性圆顶陶窑 / 烤面包砖炉 + 温暖炊烟
+      kit.box(plaster, w * 0.62, h, d * 0.54, -w * 0.14, plinthH + h * 0.5, -d * 0.19);
+      addGableRoof(kit, tile, plaster, w * 0.7, d * 0.62, plinthH + h, 1.05, -w * 0.14, -d * 0.19);
+      // 标志性圆顶陶窑 / 烤面包砖炉（置于右后方，火口朝 +Z 面向操作区）
       const kilnH = 2.4 + lv * 0.35;
-      kit.cylinder(b.type === 'bakery' ? M.terracotta : ashlar, 0.95, 1.35, kilnH * 0.65, w * 0.28, plinthH + kilnH * 0.32, 0.2, 12);
-      kit.cylinder(M.terracotta, 0.32, 0.95, kilnH * 0.55, w * 0.28, plinthH + kilnH * 0.85, 0.2, 10);
-      kit.box(M.emberGlow ?? M.accent, 0.55, 0.45, 0.25, w * 0.28, plinthH + 0.45, 0.2 + 1.15);
-      kit.box(M.windowLit, 0.8, 0.7, 0.12, -w * 0.14, plinthH + 1.4, d * 0.28);
-      kit.light('window', -w * 0.14, plinthH + 1.4, d * 0.34, { nx: 0, nz: 1 });
-      emitters.push({ lx: w * 0.28, ly: plinthH + kilnH * 1.18, lz: 0.2, kind: 'smoke', rate: 1.8, radius: 0.28 });
+      const kilnZ = -d * 0.12;
+      kit.cylinder(b.type === 'bakery' ? M.terracotta : ashlar, 0.88, 1.22, kilnH * 0.65, w * 0.28, plinthH + kilnH * 0.32, kilnZ, 12);
+      kit.cylinder(M.terracotta, 0.3, 0.88, kilnH * 0.55, w * 0.28, plinthH + kilnH * 0.85, kilnZ, 10);
+      kit.box(M.emberGlow ?? M.accent, 0.55, 0.45, 0.25, w * 0.28, plinthH + 0.48, kilnZ + 1.06);
+      kit.box(M.windowLit, 0.8, 0.7, 0.12, -w * 0.14, plinthH + 1.4, d * 0.09);
+      kit.light('window', -w * 0.14, plinthH + 1.4, d * 0.15, { nx: 0, nz: 1 });
+      emitters.push({ lx: w * 0.28, ly: plinthH + kilnH * 1.18, lz: kilnZ, kind: 'smoke', rate: 1.8, radius: 0.28 });
       topY = plinthH + h + 1.2;
       break;
     }
@@ -360,11 +371,15 @@ function buildStandingGeometry(kit, b, M, emitters) {
       kit.box(M.wood, w * 0.86, 0.2, d * 0.82, 0, plinthH + 0.78, 0);
       kit.box(lv >= 2 ? ashlar : M.wood, w * 0.82, h, d * 0.78, 0, plinthH + 0.88 + h * 0.5, 0);
       addGableRoof(kit, tile, M.wood, w * 0.94, d * 0.9, plinthH + 0.88 + h, 1.35, 0, 0);
-      // 堆放粮袋
+      if (lv >= 2) {
+        // 右侧檐下外挑吊粮木梁（露出墙面外侧，与动态吊袋绳索严格对齐不悬空）
+        kit.box(M.darkWood, 0.22, 0.22, 1.45, 1.05, plinthH + 0.88 + h - 0.18, d * 0.46);
+      }
+      // 堆放粮袋（靠左摆放，避开右侧吊粮区）
       const foodAmt = b.storage?.food ?? 0;
       const sacks = Math.min(6, 2 + Math.floor(foodAmt / 40));
       for (let i = 0; i < sacks; i++) {
-        kit.cylinder(M.awning, 0.28, 0.34, 0.62, -w * 0.25 + (i % 3) * 0.65, plinthH + 0.32 + Math.floor(i / 3) * 0.52, d * 0.44, 8);
+        kit.cylinder(M.awning, 0.28, 0.34, 0.62, -w * 0.28 + (i % 3) * 0.62, plinthH + 0.32 + Math.floor(i / 3) * 0.52, d * 0.44, 8);
       }
       topY = plinthH + 0.88 + h + 1.45;
       break;

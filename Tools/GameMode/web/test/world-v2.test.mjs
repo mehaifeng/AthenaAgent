@@ -72,9 +72,10 @@ test('footprint-v2: arbitrary buildings, wall breaches, open/closed gates, road 
   const map = createDemoFloodedMapV2();
   const grid = createFootprintGridV2(map);
 
-  // 完好民宅内部阻挡，破败广场可步行穿越
+  // 完好民宅内部阻挡，市政广场中心干井阻挡防止穿模，广场开阔石地可步行穿越
   assert.equal(grid.isBlocked(-16, -12), true, '民宅占地阻挡通行');
-  assert.equal(grid.isBlocked(0, 0), false, '破败市政广场可通行');
+  assert.equal(grid.isBlocked(0, 0), true, '广场中心石井阻挡通行防止穿模');
+  assert.equal(grid.isBlocked(3.5, 0), false, '破败市政广场开阔石地可通行');
 
   // 洪水缺口可通行，完整城墙段阻挡，开启的北门中央可通行
   assert.equal(grid.isBlocked(-38, -52), false, '西北城墙洪水缺口完全可通行');
@@ -89,10 +90,10 @@ test('footprint-v2: arbitrary buildings, wall breaches, open/closed gates, road 
   assert.equal(grid.isBlocked(0, -52), true, '关门后门洞即刻阻挡');
 
   // 动态道路速度加权：石板路 < 夯土路 < 裸地 < 狼藉路 < 洪灾洼地
-  const [rgx, rgz] = toRoadTile(0, 0);
+  const [rgx, rgz] = toRoadTile(3.5, 0.5);
   map.roads.push({ gx: rgx, gz: rgz, kind: 'stone', wrecked: false });
-  grid.updateDirtyRect(map, -4, -4, 4, 4);
-  assert.ok(Math.abs(grid.moveCostAt(0.5, 0.5) - SURFACE_COST.stoneRoad) < 1e-4, '石板路代价最低（速度最快）');
+  grid.updateDirtyRect(map, 0, -4, 8, 4);
+  assert.ok(Math.abs(grid.moveCostAt(3.5, 0.5) - SURFACE_COST.stoneRoad) < 1e-4, '石板路代价最低（速度最快）');
   assert.ok(Math.abs(grid.moveCostAt(-24, 22) - SURFACE_COST.puddle) < 1e-4, '未排干积水洼地移动变慢');
 
   // 全图 A* 寻路：从幸存民宅门口绕过障碍走到临时救灾仓棚门口

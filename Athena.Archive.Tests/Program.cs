@@ -241,6 +241,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("polis v2 politics & order: no-debate policies, mixed faction approval, auto-firefighting, burned ruins, wrecked roads & auto-arrest", StandalonePolisTests.TestPolisV2PoliciesAndDomesticOrderAsync),
     ("polis v2 warfare: autonomous trireme naval battles, amphibious landing & land siege auto-resolution", StandalonePolisTests.TestPolisV2SiegeAndNavalWarfareAsync),
     ("polis v2 ai hubs: enemy commander, strategic advisor, policy preview, crisis director, living minds & chronicle", StandalonePolisTests.TestPolisV2AiHubsAsync),
+    ("polis v2 round2: real-time sub-day production scaling, immediate upgrade HUD deduction & clean descriptions", StandalonePolisTests.TestPolisV2Round2ProductionDeductionAndDescriptionsAsync),
     ("polis talk/director/assets: workspace-free and debate-free prompts, concurrent NPC batch parsing, and combat manifest", StandalonePolisTests.TestPolisTalkAiDirectorAndAssetsAsync),
     ("clarification: normalization, recommended markers, bounds, duplicates and history formatting", TestClarificationNormalizationAndFormattingAsync),
     ("clarification: ask_user bypasses approval only in interactive mode, denies unattended paths, and stays serial", TestClarificationApprovalAndParallelismBoundariesAsync),

@@ -14,11 +14,11 @@ public static class PolisMapMutations
 
     public static PolisResources ComputeResourcesFromMap(PolisWorldMapV2 map, int morale = 58, int renown = 10, int defense = 18)
         => new PolisResources(
-            Silver: map.TotalStored(PolisResourceType.Silver),
-            Food: map.TotalStored(PolisResourceType.Food),
-            Timber: map.TotalStored(PolisResourceType.Timber),
-            Stone: map.TotalStored(PolisResourceType.Stone),
-            Crafts: map.TotalStored(PolisResourceType.Crafts),
+            Silver: map.TotalUsableStock(PolisResourceType.Silver),
+            Food: map.TotalUsableStock(PolisResourceType.Food),
+            Timber: map.TotalUsableStock(PolisResourceType.Timber),
+            Stone: map.TotalUsableStock(PolisResourceType.Stone),
+            Crafts: map.TotalUsableStock(PolisResourceType.Crafts),
             Morale: morale,
             Renown: renown,
             Defense: defense).Clamp();

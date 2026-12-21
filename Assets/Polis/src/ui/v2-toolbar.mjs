@@ -378,10 +378,15 @@ export function createV2Toolbar({ containerEl, send, getGame, onChatCitizen = nu
       inspector.appendChild(el(doc, 'div', 'v2-insp-meta', `状态：${CONDITION_ZH[b.condition] ?? b.condition} · 耐久 ${Math.round(b.health ?? 100)}%${staffTxt}`));
 
       if (b.category === 'resource' || b.category === 'military') {
+        const spec = catalogV2.find((s) => s.type === b.type);
+        const lvMult = (b.level ?? 1) <= 1 ? '1.0×' : (b.level ?? 1) === 2 ? '1.8×' : '2.8×';
+        const prodNote = spec?.primaryOutput
+          ? ` · 产出：${RESOURCE_ZH[spec.primaryOutput] ?? spec.primaryOutput}（当前等级效率 ${lvMult}，升级继续提速）`
+          : '';
         inspector.appendChild(el(doc, 'div', 'v2-insp-scope-note',
           b.category === 'resource'
-            ? '作用范围：全城生效（雇员在场内完成原料加工与生产，无需全图奔波寻找资源点）。'
-            : '作用范围：全城生效（为整座城邦提供守备战力与治安防卫）。'));
+            ? `作用范围：全城生效${prodNote}`
+            : '作用范围：全城生效（为整座城邦提供守备与治安防卫）'));
       }
 
       const stockEntries = Object.entries(b.storage ?? {}).filter(([, v]) => v > 0);
@@ -453,7 +458,6 @@ export function createV2Toolbar({ containerEl, send, getGame, onChatCitizen = nu
       const names = { forest: '原生森林', stonedeposit: '山麓石矿脉', metalvein: '铜铁矿脉', fisheryshoal: '近海渔场' };
       title.textContent = names[String(n.kind ?? '').toLowerCase()] ?? '自然地貌资源';
       inspector.appendChild(el(doc, 'div', 'v2-insp-meta', `自然风貌储量：${n.remaining} / ${n.maxCapacity}`));
-      inspector.appendChild(el(doc, 'div', 'v2-insp-stock', '伐木营、采石场与矿冶工坊均全城生效，可在岛内任意平整空地自由建造，无需紧贴此处。'));
     } else if (hit.kind === 'citizen' && hit.data?.citizen) {
       const c = hit.data.citizen;
       title.textContent = String(c.name ?? c.id).slice(0, 4);
@@ -520,11 +524,41 @@ export function createV2Toolbar({ containerEl, send, getGame, onChatCitizen = nu
     inspector.hidden = false;
   }
 
+  function refreshOnWorldUpdate() {
+    if (activeCategory) renderPalette();
+    if (selectedHit && !inspector.hidden) {
+      const g = getGame?.();
+      const mapV2 = g?.worldDoc?.mapV2;
+      if (selectedHit.kind === 'building' && selectedHit.data?.building?.id && mapV2?.buildings) {
+        const fresh = mapV2.buildings.find((x) => x.id === selectedHit.data.building.id);
+        if (fresh) {
+          selectedHit = { ...selectedHit, data: { ...selectedHit.data, building: fresh } };
+          renderInspector(selectedHit);
+        }
+      } else if (selectedHit.kind === 'wall' && selectedHit.data?.wall?.id && mapV2?.walls) {
+        const fresh = mapV2.walls.find((x) => x.id === selectedHit.data.wall.id);
+        if (fresh) {
+          selectedHit = { ...selectedHit, data: { ...selectedHit.data, wall: fresh } };
+          renderInspector(selectedHit);
+        }
+      } else if (selectedHit.kind === 'flood-puddle' && selectedHit.data?.puddle?.id && mapV2?.floodPuddles) {
+        const fresh = mapV2.floodPuddles.find((x) => x.id === selectedHit.data.puddle.id);
+        if (fresh) {
+          selectedHit = { ...selectedHit, data: { ...selectedHit.data, puddle: fresh } };
+          renderInspector(selectedHit);
+        } else {
+          dismissInspector();
+        }
+      }
+    }
+  }
+
   return {
     setCatalog,
     applyToolState,
     applyCameraMode,
     renderInspector,
+    refreshOnWorldUpdate,
     get isPaletteOpen() { return !paletteWrap.hidden; },
     closePalette() {
       activeCategory = null;

@@ -70,9 +70,40 @@ export function createFootprintGridV2(mapV2 = null) {
       return;
     }
 
-    // 2. 建筑实心占地（市政广场保留步行穿越，其他建筑按自由旋转矩形阻挡，门阶前保留通行）
+    // 2. 建筑实心占地（市政广场保留开阔石地步行穿越，但精准阻挡中心喷泉/干井、断柱与柱廊防止穿模！）
     for (const b of map?.buildings ?? []) {
-      if (b.type === 'agora') continue;
+      if (b.type === 'agora') {
+        const pad = Math.max(b.width ?? 14, b.depth ?? 14);
+        const dxA = wx - b.x;
+        const dzA = wz - b.z;
+        // 中心喷泉池 / 干涸石井（半径 2.05m + 0.35m 行人半径）
+        if (dxA * dxA + dzA * dzA <= 2.4 * 2.4) {
+          blocked[i] = 1;
+          cost[i] = 999;
+          return;
+        }
+        // 东西两侧柱廊（废墟态仅西侧断柱 + 倒伏柱鼓）
+        if (b.condition === 'ruin' || b.condition === 'burned') {
+          if (dxA >= -pad * 0.48 && dxA <= -pad * 0.34 && Math.abs(dzA) <= pad * 0.46) {
+            blocked[i] = 1;
+            cost[i] = 999;
+            return;
+          }
+          // 倒伏柱鼓 (-3.2, 1.5)
+          if (Math.hypot(dxA - (-3.2), dzA - 1.5) <= 1.45) {
+            blocked[i] = 1;
+            cost[i] = 999;
+            return;
+          }
+        } else if (b.condition === 'standing' || b.condition === 'upgrading' || b.condition === 'damaged') {
+          if (Math.abs(dxA) >= pad * 0.35 && Math.abs(dxA) <= pad * 0.49 && Math.abs(dzA) <= pad * 0.46) {
+            blocked[i] = 1;
+            cost[i] = 999;
+            return;
+          }
+        }
+        continue;
+      }
       const rot = (((b.rotationDeg ?? 0) % 180) + 180) % 180 === 90;
       const hw = (rot ? b.depth : b.width) * 0.5 - 0.15;
       const hd = (rot ? b.width : b.depth) * 0.5 - 0.15;

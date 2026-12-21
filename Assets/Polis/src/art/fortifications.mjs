@@ -364,7 +364,9 @@ export function buildWatchTower(w, M) {
   return built;
 }
 
-/** 4. 实体登城石马道（宽 2.4m，长 8.0m，14 级实体石阶 + 拱券底座 + 顶层衔接桥，严格 0m → 4.2m 无瞬移） */
+/** 4. 实体登城石马道（宽 2.4m，长 8.0m，18 级实体石阶 + 拱券底座 + 顶层衔接桥，严格 0m → 4.2m 无瞬移零穿模） */
+export const WALL_STAIR_STEPS = 18;
+
 export function buildWallStair(w, M) {
   const g = new THREE.Group();
   g.name = `wall:${w.id}`;
@@ -373,18 +375,18 @@ export function buildWallStair(w, M) {
   const stairW = WALL_SPEC.stairWidth;
   const rampartY = WALL_SPEC.rampartY;
   const wallMat = M.vaultStone ?? M.stone;
-  const steps = 14;
+  const steps = WALL_STAIR_STEPS;
 
   // 本地坐标约定：-X 端为地面入口（y = 0），+X 端为城头入口（y = 4.2m），紧贴 -Z 侧城墙内壁
   for (let i = 0; i < steps; i++) {
     const t = (i + 1) / steps;
     const sh = rampartY * t;
     const sx = -len * 0.5 + (i + 0.5) * (len / steps);
-    kit.box(wallMat, len / steps + 0.06, sh, stairW, sx, sh * 0.5, 0);
-    // 阶面浅色防滑石条
-    kit.box(M.pave, len / steps + 0.04, 0.12, stairW - 0.24, sx, sh + 0.04, 0);
+    kit.box(wallMat, len / steps + 0.05, sh, stairW, sx, sh * 0.5, 0);
+    // 阶面浅色防滑石条（顶面 = sh + 0.10）
+    kit.box(M.pave, len / steps + 0.03, 0.12, stairW - 0.24, sx, sh + 0.04, 0);
     // 外侧阶梯矮护墙（防跌落）
-    kit.box(M.stone, len / steps + 0.05, 0.62, 0.26, sx, sh + 0.31, stairW * 0.5 - 0.13);
+    kit.box(M.stone, len / steps + 0.04, 0.62, 0.26, sx, sh + 0.31, stairW * 0.5 - 0.13);
   }
 
   // 顶部转角衔接桥（从马道顶端平稳并入城墙 4.2m 栈道，杜绝踏空缝隙）

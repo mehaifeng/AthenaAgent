@@ -4,10 +4,14 @@ import { TERRAIN_V2, terrainHeightAt } from '../world/terrain-v2.mjs';
 import { createFootprintGridV2 } from './footprint-v2.mjs';
 
 export const RAMPART_CELL_M = 1.0;
+/** 城墙/城门/箭塔/顶层衔接桥石板铺面实际顶面相对 RAMPART_Y 的厚度（0.16m 铺板 + 0.01m 净余量，杜绝脚踝没入石板）。 */
+export const RAMPART_SURFACE_OFFSET = 0.17;
+export const STAIR_STEPS = 18;
+export const STAIR_TREAD_CAP = 0.108;
 
 /**
  * 计算登城马道的精确几何起终点（与 fortifications.mjs 的局部坐标严格对齐）：
- * 本地 -X 端（-len/2）为地面出口（Layer 0），+X 端（+len/2）连向城墙内侧 -Z 方向接入 4.2m 栈道（Layer 1）。
+ * 本地 -X 端（-len/2）为地面出口（Layer 0），+X 端（+len/2）先踏上顶层衔接桥再转 90° 连向城墙内侧 -Z 方向接入栈道（Layer 1）。
  */
 export function computeStairPortal(stair) {
   const len = stair.length ?? 8.0;
@@ -20,21 +24,69 @@ export function computeStairPortal(stair) {
     z: stair.z - lx * sin + lz * cos,
   });
 
-  const bottom = toWorld(-len * 0.5 - 1.2, 0);
+  const originY = terrainHeightAt(stair.x, stair.z);
+  const bottom = toWorld(-len * 0.5 - 1.1, 0);
   const rampStart = toWorld(-len * 0.5, 0);
   const rampEnd = toWorld(len * 0.5, 0);
-  const top = toWorld(len * 0.5 + 1.0, -3.2); // 汇入紧邻城墙中心线
+  const landing = toWorld(len * 0.5 + 0.9, 0);
+  const top = toWorld(len * 0.5 + 0.9, -3.2); // 经由顶层衔接桥直角汇入紧邻城墙中心线
 
   return {
     id: stair.id,
+    originX: stair.x,
+    originZ: stair.z,
+    originY,
+    cos,
+    sin,
     bottom,
     rampStart,
     rampEnd,
+    landing,
     top,
     length: len,
     bottomY: terrainHeightAt(bottom.x, bottom.z),
-    topY: terrainHeightAt(top.x, top.z) + TERRAIN_V2.RAMPART_Y,
+    topY: originY + TERRAIN_V2.RAMPART_Y + RAMPART_SURFACE_OFFSET,
   };
+}
+
+/**
+ * 精确解析登城石马道任意世界坐标 (worldX, worldZ) 对应的石阶踏面标高（与 buildWallStair 18 级石阶逐级严格吻合）。
+ * 保证士兵在每一级石阶上均双脚稳踏石面、抬脚提前越过下一级阶沿，上下行均绝不腿部穿模！
+ */
+export function stairSurfaceYAt(portal, worldX, worldZ) {
+  const dx = worldX - portal.originX;
+  const dz = worldZ - portal.originZ;
+  // 逆旋转回马道局部坐标系：lx = dx*cos - dz*sin
+  const lx = dx * portal.cos - dz * portal.sin;
+  const halfLen = portal.length * 0.5;
+  const topY = portal.originY + TERRAIN_V2.RAMPART_Y + RAMPART_SURFACE_OFFSET;
+  const gY = terrainHeightAt(worldX, worldZ);
+
+  if (lx >= halfLen) return topY;
+  const leadIn = 0.55;
+  if (lx <= -halfLen - leadIn) return gY;
+
+  const firstStepTop = portal.originY + TERRAIN_V2.RAMPART_Y * (1 / STAIR_STEPS) + STAIR_TREAD_CAP;
+  if (lx < -halfLen) {
+    const k = Math.max(0, Math.min(1, (lx - (-halfLen - leadIn)) / leadIn));
+    const s = k * k * (3 - 2 * k);
+    return gY + (firstStepTop - gY) * s;
+  }
+
+  const u = Math.max(0, Math.min(0.999999, (lx + halfLen) / portal.length));
+  const posInSteps = u * STAIR_STEPS;
+  const idx = Math.min(STAIR_STEPS - 1, Math.floor(posInSteps));
+  const frac = posInSteps - idx;
+  const curTop = portal.originY + TERRAIN_V2.RAMPART_Y * ((idx + 1) / STAIR_STEPS) + STAIR_TREAD_CAP;
+  const nextTop = idx + 1 < STAIR_STEPS
+    ? portal.originY + TERRAIN_V2.RAMPART_Y * ((idx + 2) / STAIR_STEPS) + STAIR_TREAD_CAP
+    : topY;
+
+  // 在石阶前半段稳踩当前石阶顶面，后半段平滑抬步衔接下一级石阶，确保前后脚掌均高于石阶棱角
+  if (frac <= 0.42) return curTop;
+  const t = (frac - 0.42) / 0.58;
+  const smooth = t * t * (3 - 2 * t);
+  return curTop + (nextTop - curTop) * smooth;
 }
 
 /**
@@ -252,32 +304,49 @@ export function createMultiLayerNavigator(mapV2) {
       const cx = cur % cols;
       const cz = (cur - cx) / cols;
       const [wx, wz] = cellCenter(cx, cz);
-      pts.push({ x: wx, z: wz, y: terrainHeightAt(wx, wz) + TERRAIN_V2.RAMPART_Y, layer: 1 });
+      pts.push({ x: wx, z: wz, y: terrainHeightAt(wx, wz) + TERRAIN_V2.RAMPART_Y + RAMPART_SURFACE_OFFSET, layer: 1 });
       cur = parent[cur];
     }
     pts.reverse();
     return pts;
   }
 
-  /** 将登城马道展开为 6 个平滑递升/递降的 3D 航点（彻底消除瞬移，脚踩每级石阶）。 */
+  /** 将登城马道展开为逐级对齐的 3D 航点（含顶层直角转弯衔接桥，彻底消除瞬移与楼梯穿模）。 */
   function expandStairWaypoints(portal, ascending) {
     const pts = [];
-    const segs = 6;
-    const startPt = ascending ? portal.bottom : portal.top;
-    const midA = ascending ? portal.rampStart : portal.rampEnd;
-    const midB = ascending ? portal.rampEnd : portal.rampStart;
-    const endPt = ascending ? portal.top : portal.bottom;
-
-    pts.push({ x: startPt.x, z: startPt.z, y: ascending ? portal.bottomY : portal.topY, layer: ascending ? 0 : 1, onStair: true, stairId: portal.id });
-    for (let i = 0; i <= segs; i++) {
-      const t = i / segs;
-      const x = midA.x + (midB.x - midA.x) * t;
-      const z = midA.z + (midB.z - midA.z) * t;
-      const elev = ascending ? t * TERRAIN_V2.RAMPART_Y : (1 - t) * TERRAIN_V2.RAMPART_Y;
-      pts.push({ x, z, y: terrainHeightAt(x, z) + elev, layer: t >= 0.5 === ascending ? 1 : 0, onStair: true, stairId: portal.id });
+    const segs = STAIR_STEPS;
+    if (ascending) {
+      pts.push({ x: portal.bottom.x, z: portal.bottom.z, y: portal.bottomY, layer: 0, onStair: true, stairId: portal.id });
+      for (let i = 0; i <= segs; i++) {
+        const t = i / segs;
+        const x = portal.rampStart.x + (portal.rampEnd.x - portal.rampStart.x) * t;
+        const z = portal.rampStart.z + (portal.rampEnd.z - portal.rampStart.z) * t;
+        pts.push({ x, z, y: stairSurfaceYAt(portal, x, z), layer: t >= 0.5 ? 1 : 0, onStair: true, stairId: portal.id });
+      }
+      pts.push({ x: portal.landing.x, z: portal.landing.z, y: portal.topY, layer: 1, onStair: true, stairId: portal.id });
+      pts.push({ x: portal.top.x, z: portal.top.z, y: portal.topY, layer: 1, onStair: false });
+    } else {
+      pts.push({ x: portal.top.x, z: portal.top.z, y: portal.topY, layer: 1, onStair: true, stairId: portal.id });
+      pts.push({ x: portal.landing.x, z: portal.landing.z, y: portal.topY, layer: 1, onStair: true, stairId: portal.id });
+      for (let i = segs; i >= 0; i--) {
+        const t = i / segs;
+        const x = portal.rampStart.x + (portal.rampEnd.x - portal.rampStart.x) * t;
+        const z = portal.rampStart.z + (portal.rampEnd.z - portal.rampStart.z) * t;
+        pts.push({ x, z, y: stairSurfaceYAt(portal, x, z), layer: t >= 0.5 ? 1 : 0, onStair: true, stairId: portal.id });
+      }
+      pts.push({ x: portal.bottom.x, z: portal.bottom.z, y: portal.bottomY, layer: 0, onStair: false });
     }
-    pts.push({ x: endPt.x, z: endPt.z, y: ascending ? portal.topY : portal.bottomY, layer: ascending ? 1 : 0, onStair: false });
     return pts;
+  }
+
+  /** 根据世界坐标、层号与可选马道 ID 返回精确站立标高（地面 / 18 级石阶精确踏面 / 4.37m 城头石板面）。 */
+  function elevationAt(x, z, layer = 0, stairId = null) {
+    if (stairId) {
+      const portal = stairPortals.find((p) => p.id === stairId);
+      if (portal) return stairSurfaceYAt(portal, x, z);
+    }
+    if (layer === 1) return terrainHeightAt(x, z) + TERRAIN_V2.RAMPART_Y + RAMPART_SURFACE_OFFSET;
+    return terrainHeightAt(x, z);
   }
 
   function pathLength(pts) {
@@ -378,7 +447,7 @@ export function createMultiLayerNavigator(mapV2) {
     const out = [];
     for (const seg of rampartSegments) {
       if (isRampartWalkable(seg.x, seg.z)) {
-        out.push({ id: seg.id, type: seg.type, x: seg.x, z: seg.z, y: terrainHeightAt(seg.x, seg.z) + TERRAIN_V2.RAMPART_Y, layer: 1 });
+        out.push({ id: seg.id, type: seg.type, x: seg.x, z: seg.z, y: terrainHeightAt(seg.x, seg.z) + TERRAIN_V2.RAMPART_Y + RAMPART_SURFACE_OFFSET, layer: 1 });
       }
     }
     return out;
@@ -396,6 +465,7 @@ export function createMultiLayerNavigator(mapV2) {
     clampToRampart,
     findRampartPath,
     findPath3D,
+    elevationAt,
     getRampartAnchorPoints,
   };
 }
