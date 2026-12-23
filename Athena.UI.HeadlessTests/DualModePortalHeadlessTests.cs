@@ -155,8 +155,8 @@ internal static class DualModePortalHeadlessTests
 
             // Simulate user choosing Peripatos from the portal (immediate completion for deterministic headless verification).
             canvas!.CompleteImmediately(AppMode.Peripatos);
-            PumpUntil(() => !vm.IsModePortalVisible && vm.ActiveAppMode == AppMode.Peripatos, 3000,
-                "从门廊选择 Peripatos 后应切入漫游模式并隐藏门廊");
+            PumpUntil(() => !vm.IsModePortalVisible && vm.ActiveAppMode == AppMode.Peripatos && !vm.IsConversationSwitching && !workbench.HasWorkspace, 3000,
+                "从门廊选择 Peripatos 后应切入漫游模式、隐藏门廊并释放工作台");
 
             Check(configService.Load().ModePortalCompleted, "选择完成后应持久化 ModePortalCompleted=true");
             Check(configService.Load().ActiveAppMode == AppMode.Peripatos, "选择完成后应持久化 ActiveAppMode=Peripatos");

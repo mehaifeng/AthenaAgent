@@ -205,7 +205,7 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "process-runs"
     TestProcessRunFolding(outputPath);
     TestToolCallEditorVisual(outputPath);
     TestComposerReasoningEffortPicker(outputPath);
-    TestReasoningStreamingInBubbleAsync().GetAwaiter().GetResult();
+    TestReasoningStreamingInBubble();
     TestInterleavedReasoningSegmentOrder();
     Environment.Exit(0);
 }
@@ -405,7 +405,7 @@ TestAssistantBubbleLayoutVisual(outputPath);
 TestProcessRunFolding(outputPath);
 TestToolCallEditorVisual(outputPath);
 TestComposerReasoningEffortPicker(outputPath);
-Task.Run(TestReasoningStreamingInBubbleAsync).GetAwaiter().GetResult();
+TestReasoningStreamingInBubble();
 TestInterleavedReasoningSegmentOrder();
 Task.Run(TestResponsesEndpointUnsupportedFallbackAsync).GetAwaiter().GetResult();
 Task.Run(TestImageFallbackChatAsync).GetAwaiter().GetResult();
@@ -2069,6 +2069,7 @@ partial class Program
         {
             Id = controlId,
             ConversationId = "restart-untitled-conversation",
+            SessionMode = AppMode.Ergasterion,
             Summary = "AI 标题",
             UpdatedAt = DateTime.Now.AddMinutes(-1),
             Messages = [new ChatMessage { Role = "user", Content = "对照会话" }]
@@ -12899,7 +12900,7 @@ partial class Program
 
         window.Close();
         viewModel.Dispose();
-        // 下一个用例从线程池调 RunJobs：留在队列里的作业（关窗、配置变更的 Post）会在那里因线程归属炸掉。
+        // 清理关窗与配置变更投递的残留作业，避免影响后续测试。
         Dispatcher.UIThread.RunJobs();
         Console.WriteLine($"[PASS] composer reasoning effort picker syncs bidirectionally with MainConversation role effort, inherits profile fallback, and stays isolated from auxiliary roles: {effortShotPath}");
     }
@@ -13235,18 +13236,18 @@ partial class Program
         }
     }
 
-    static async Task TestReasoningStreamingInBubbleAsync()
+    static void TestReasoningStreamingInBubble()
     {
-        await VerifyReasoningAutoExpandAsync(autoExpand: true, expectedExpandedWhileStreaming: true);
-        await VerifyReasoningAutoExpandAsync(autoExpand: false, expectedExpandedWhileStreaming: false);
+        VerifyReasoningAutoExpand(autoExpand: true, expectedExpandedWhileStreaming: true);
+        VerifyReasoningAutoExpand(autoExpand: false, expectedExpandedWhileStreaming: false);
         Console.WriteLine("[PASS] reasoning streams across rounds, honors auto-expand preference, and auto-collapses");
     }
 
-    static async Task VerifyReasoningAutoExpandAsync(bool autoExpand, bool expectedExpandedWhileStreaming)
+    static void VerifyReasoningAutoExpand(bool autoExpand, bool expectedExpandedWhileStreaming)
     {
         var streamingService = new ReasoningStreamingChatService();
         var configService = new HeadlessConfigService(new AppConfig { AutoExpandReasoning = autoExpand });
-        var chat = new MainConversationViewModel(
+        using var chat = new MainConversationViewModel(
             streamingService, configService, null, null, null, null, null, null);
         var expandedStates = new List<bool>();
         var appendingStates = new List<bool>();
@@ -13262,11 +13263,7 @@ partial class Program
         };
         chat.InputText = "think";
         var task = chat.SendMessageCommand.ExecuteAsync(null);
-        while (!task.IsCompleted)
-        {
-            Dispatcher.UIThread.RunJobs();
-            Thread.Sleep(1);
-        }
+        PumpUntil(() => task.IsCompleted, 10_000, "推理流式回合没有在预期时间内结束");
         task.GetAwaiter().GetResult();
         Dispatcher.UIThread.RunJobs();
 
@@ -13304,7 +13301,6 @@ partial class Program
             throw new InvalidOperationException("Reasoning bulb animation state must stop when the round ends.");
         if (bubble.Segments.Any(segment => segment.IsReasoning && segment.IsExpanded))
             throw new InvalidOperationException("Reasoning segments must auto-collapse when the round ends.");
-        chat.Dispose();
     }
 
     // 供应商在同一回合里交错输出「思考 → 正文 → 思考」时，后半段思考必须另起一段接在正文之后。
@@ -16635,8 +16631,7 @@ sealed class ReasoningStreamingChatService : HeadlessChatService
         ChatTurnSteerHooks? steerHooks = null,
         Action<bool>? onBackgroundJobWaitChanged = null)
     {
-        // 注意：迭代体保持全同步（不 Task.Yield）。夹具在池线程驱动，任何投递到 UI 同步
-        // 上下文的续体都会在测试线程 RunJobs 泵执行时触发 Avalonia 线程所有权校验。
+        // 迭代体保持全同步，确保回调在主线程驱动下可稳定观测流式展开与灯泡状态。
         // 第一轮：推理增量 → 带工具调用的助手消息（回合结束）
         onReasoningDelta?.Invoke("round one reasoning ");
         AfterReasoningDelta?.Invoke();

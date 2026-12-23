@@ -134,6 +134,7 @@ internal static partial class DesktopPerformanceTests
                 await store.SaveAsync(new ConversationHistoryItem
                 {
                     Id = Guid.NewGuid().ToString(), ConversationId = $"chat-{i}", Summary = $"Title {i}",
+                    SessionMode = AppMode.Ergasterion,
                     UpdatedAt = date.AddMinutes(-i), Revision = 1,
                     Messages = [new ChatMessage { Role = "user", Content = i switch
                         { 5 => "档案 Φ%_hi", 6 => "Read **these** notes", _ => $"Body {i}" } }]

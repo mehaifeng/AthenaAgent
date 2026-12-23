@@ -159,7 +159,14 @@ internal static class OnboardingEntranceTests
         var timer = Stopwatch.StartNew();
         while (true)
         {
-            Tick();
+            Dispatcher.UIThread.RunJobs();
+            if (ready()) return;
+            // 在触发渲染帧之后、尾随 RunJobs 之前立即检查条件：
+            // 慢速 CI 机器上单帧渲染可能超过 250–330ms 动效时长，若等尾随 RunJobs 排空，
+            // RestoreOnboardingEntrance 可能已把瞬态 RenderTransform 清回 null，导致误判超时。
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            if (ready()) return;
+            Dispatcher.UIThread.RunJobs();
             if (ready()) return;
             if (timer.ElapsedMilliseconds > 5000) throw new InvalidOperationException("初始化动效未在预期时间内完成。");
             Thread.Sleep(4);

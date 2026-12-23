@@ -1041,6 +1041,18 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         }
 
         EnsureSelectedConversationMatchesMode(targetMode);
+
+        if (targetMode == AppMode.Peripatos)
+        {
+            // 漫游模式零工作区监视开销：切入漫游时立即释放工坊工作台与文件监视器，
+            // 不必等待 380ms 会话表面切换延迟结束。
+            _workspaceService?.SetActiveWorkspace(null);
+            if (Workbench != null && (_workbenchHasActiveWorkspace || Workbench.HasWorkspace))
+            {
+                _workbenchHasActiveWorkspace = false;
+                await Workbench.SetWorkspaceAsync(null);
+            }
+        }
     }
 
     private async Task PersistAppModeSelectionAsync(AppMode mode)

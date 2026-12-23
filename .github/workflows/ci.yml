@@ -10,10 +10,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   build:
     name: Build
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
@@ -39,7 +44,12 @@ jobs:
       - name: Archive tests
         run: dotnet run --project Athena.Archive.Tests --configuration Release --no-build
 
+      - name: Presentation tests
+        run: dotnet run --project Athena.Presentation.Tests --configuration Release --no-build
+
       - name: Headless UI tests
         # 该步骤曾在无头 Linux 渲染下挂起并耗尽 GitHub 6 小时作业上限，
         # 用 timeout 兜底让挂起尽快失败并保留可诊断日志。
-        run: timeout 900 bash Scripts/run-headless-tests.sh
+        # Build and analyze 已在 Release 下编完 Athena.UI.HeadlessTests，直接运行 Release 产物，
+        # 避免 run-headless-tests.sh 回退 Debug 重新编译整套应用与原生 CEF 桥接层。
+        run: timeout 900 dotnet Athena.UI.HeadlessTests/bin/Release/net10.0/Athena.UI.HeadlessTests.dll
