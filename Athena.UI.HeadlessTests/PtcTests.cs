@@ -97,12 +97,13 @@ internal static class PtcTests
         var guessed = await fixture.Registry.ExecuteAsync("execute_program", "{\"code\":\"text(1)\"}");
         Check(!guessed.Success && guessed.ErrorCode == "tool_not_available", "A01 guessed name rejected");
         Check(fixture.Prompter.Calls.Count == 0, "disabled guessed tool does not prompt");
-        var off = new AppConfig();
+        var off = new AppConfig { PtcEnabled = false };
         var on = new AppConfig { PtcEnabled = true };
         Check(!ConfigFieldCatalog.Fields.Any(field => JsonSerializer.Serialize(field.Get(off)) != JsonSerializer.Serialize(field.Get(on))), "switch is not model writable or readable through config catalog");
         var analysisOn = new AppConfig { ExecutionAnalysisEnabled = true };
         Check(!ConfigFieldCatalog.Fields.Any(field => JsonSerializer.Serialize(field.Get(off)) != JsonSerializer.Serialize(field.Get(analysisOn))), "the model cannot turn on local execution analysis");
-        Check(!JsonSerializer.Deserialize<AppConfig>("{}")!.PtcEnabled, "old configs default PTC off");
+        Check(JsonSerializer.Deserialize<AppConfig>("{}")!.PtcEnabled, "configs without PtcEnabled default PTC on");
+        Check(!JsonSerializer.Deserialize<AppConfig>(JsonSerializer.Serialize(off))!.PtcEnabled, "user off toggle survives config serialization");
         Check(JsonSerializer.Deserialize<AppConfig>(JsonSerializer.Serialize(on))!.PtcEnabled, "user toggle survives config serialization");
         fixture.Config.PtcEnabled = true;
         Check(fixture.Registry.GetToolDefinitions().Cast<ChatTool>().Any(tool => tool.FunctionName == "execute_program"), "enabled declaration visible");

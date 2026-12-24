@@ -314,7 +314,8 @@ internal static class AgentLoopHeadlessTests
         {
             var config = new AppConfig
             {
-                ToolApprovalMode = ToolApprovalMode.Balanced
+                ToolApprovalMode = ToolApprovalMode.Balanced,
+                SubAgentsInheritApproval = false
             };
             config.FileSystemPolicy.Platforms.Linux.ReadAccess.BlockedDirectories.Add(fakeSensitiveDir);
 

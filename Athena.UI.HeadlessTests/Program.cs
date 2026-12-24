@@ -5967,7 +5967,7 @@ partial class Program
     {
         var localization = App.Services!.GetRequiredService<ILocalizationService>();
         var previousLanguage = localization.CurrentLanguage;
-        var config = new AppConfig();
+        var config = new AppConfig { ToolApprovalMode = ToolApprovalMode.Balanced };
         config.AiModels.Providers.Add(new OpenAiProviderConfiguration { DisplayName = "Example Provider" });
         var configService = new HeadlessConfigService(config);
         using var session = new AppConfigurationSession(configService);

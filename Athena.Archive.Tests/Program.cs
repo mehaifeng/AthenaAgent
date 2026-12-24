@@ -6576,7 +6576,7 @@ partial class Program
 
     static async Task TestApprovalPersistAlwaysAsync()
     {
-        var config = new AppConfig { ToolApprovalMode = ToolApprovalMode.Balanced };
+        var config = new AppConfig { ToolApprovalMode = ToolApprovalMode.Balanced, SubAgentsInheritApproval = false };
         var fakeConfig = new FakeConfigService(config);
         var service = new ToolApprovalService(fakeConfig, new FakeApprovalPrompter(ToolApprovalScope.AllowAlways), Log.Logger);
 
@@ -6612,7 +6612,7 @@ partial class Program
         }
 
         // 向后兼容：本次改动之前写下的裸函数名条目仍然有效，用户当初是明确选择的。
-        var legacyConfig = new AppConfig { ToolApprovalMode = ToolApprovalMode.Balanced };
+        var legacyConfig = new AppConfig { ToolApprovalMode = ToolApprovalMode.Balanced, SubAgentsInheritApproval = false };
         legacyConfig.AutoAllowedTools.Add("write_system_file");
         var legacyService = new ToolApprovalService(new FakeConfigService(legacyConfig), null, Log.Logger);
         using (ToolApprovalContext.EnterNonInteractive())

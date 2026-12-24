@@ -33,7 +33,7 @@ public partial class AppConfig : ObservableObject
     private EmbeddedBrowserSettings _embeddedBrowser = new();
 
     [ObservableProperty]
-    private int _mainConversationMaxParallel = 4;
+    private int _mainConversationMaxParallel = 8;
 
     // 流中途被上游掐断时的自动重试。字段缺省即默认值，老配置无需迁移。
     [ObservableProperty]
@@ -120,11 +120,11 @@ public partial class AppConfig : ObservableObject
 
     // 子代理配置（dispatch_subagents：主模型并行派生隔离上下文的子代理）
     [ObservableProperty]
-    private bool _enableSubAgents = false;
+    private bool _enableSubAgents = true;
 
     // 同时并行运行的子代理上限（超出排队）。
     [ObservableProperty]
-    private int _subAgentMaxParallel = 4;
+    private int _subAgentMaxParallel = 12;
 
     [ObservableProperty]
     private int _subAgentTimeoutSeconds = 180;
@@ -140,9 +140,9 @@ public partial class AppConfig : ObservableObject
     private string _documentParserToken = string.Empty;
 
     // 工具审批（Tool-Use Approval）
-    // 均衡模式：只读放行，写/删/终端等敏感与破坏性操作执行前弹窗确认。默认开箱即安全。
+    // 默认自动评审模式：由审批模型裁决工具调用；需要人工确认时在原会话弹窗询问。
     [ObservableProperty]
-    private ToolApprovalMode _toolApprovalMode = ToolApprovalMode.Balanced;
+    private ToolApprovalMode _toolApprovalMode = ToolApprovalMode.Automatic;
 
     // 用户勾选「永久允许」后记录的工具函数名（跳过后续审批）。
     [ObservableProperty]
@@ -181,12 +181,12 @@ public partial class AppConfig : ObservableObject
 
     // 子代理等无人值守路径是否沿用永久放行清单（true）。破坏性操作无论如何都拒绝。
     [ObservableProperty]
-    private bool _subAgentsInheritApproval = false;
+    private bool _subAgentsInheritApproval = true;
 
-    // User-only opt-in. Deliberately absent from the model-writable ConfigFieldCatalog.
+    // User-only setting (default on). Deliberately absent from the model-writable ConfigFieldCatalog.
     // V0 permits five read-only filesystem tools through the ordinary approval gate.
     [ObservableProperty]
-    private bool _ptcEnabled;
+    private bool _ptcEnabled = true;
 
     // User-only local execution diagnostics. The model-writable config catalog does not expose it.
     [ObservableProperty]
@@ -257,10 +257,10 @@ public partial class AppConfig : ObservableObject
     [ObservableProperty]
     private bool _virtualPetInteractionEnabled = true;
 
-    // 由 Companion 角色模型生成宠物台词。默认关闭：这会把宠物状态和一小段当前话题
-    // 发给模型端点，属于要用户显式同意的事。关闭时使用本地台词库。
+    // 由 Companion 角色模型生成宠物台词（默认开启）。这会把宠物状态和一小段当前话题
+    // 发给模型端点。关闭时使用本地台词库。
     [ObservableProperty]
-    private bool _virtualPetChatterEnabled;
+    private bool _virtualPetChatterEnabled = true;
 
     // 首次启动引导是否已完成（完成或跳过均置 true，之后不再弹出）。
     [ObservableProperty]
