@@ -66,6 +66,12 @@ public sealed class ModePortalCanvas : Control
     private static SKImage? _ergasterionLight;
     private static SKImage? _polisDark;
     private static SKImage? _polisLight;
+    private static SKShader? _peripatosDarkShader;
+    private static SKShader? _peripatosLightShader;
+    private static SKShader? _ergasterionDarkShader;
+    private static SKShader? _ergasterionLightShader;
+    private static SKShader? _polisDarkShader;
+    private static SKShader? _polisLightShader;
     private static bool _assetsLoaded;
 
     private DispatcherTimer? _timer;
@@ -576,6 +582,9 @@ public sealed class ModePortalCanvas : Control
             _peripatosDark, _peripatosLight,
             _ergasterionDark, _ergasterionLight,
             _polisDark, _polisLight,
+            _peripatosDarkShader, _peripatosLightShader,
+            _ergasterionDarkShader, _ergasterionLightShader,
+            _polisDarkShader, _polisLightShader,
             _themeMix,
             new[] { _canvasR, _canvasG, _canvasB },
             new[] { _surfaceR, _surfaceG, _surfaceB },
@@ -612,6 +621,12 @@ public sealed class ModePortalCanvas : Control
             _ergasterionLight = LoadSkImage("Portal/ErgasterionLight.webp");
             _polisDark = LoadSkImage("Portal/PolisDark.webp");
             _polisLight = LoadSkImage("Portal/PolisLight.webp");
+            _peripatosDarkShader = _peripatosDark?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+            _peripatosLightShader = _peripatosLight?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+            _ergasterionDarkShader = _ergasterionDark?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+            _ergasterionLightShader = _ergasterionLight?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+            _polisDarkShader = _polisDark?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+            _polisLightShader = _polisLight?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
             _ = ModePortalShaders.PortalEffect;
         }
     }
@@ -639,6 +654,9 @@ public sealed class ModePortalCanvas : Control
         SKImage? leftDark, SKImage? leftLight,
         SKImage? midDark, SKImage? midLight,
         SKImage? rightDark, SKImage? rightLight,
+        SKShader? sLD, SKShader? sLL,
+        SKShader? sMD, SKShader? sML,
+        SKShader? sRD, SKShader? sRL,
         float themeMix,
         float[] themeCanvas, float[] themeSurface, float[] themeAccent,
         float seam1, float seam2, float hoverIdx,
@@ -672,10 +690,31 @@ public sealed class ModePortalCanvas : Control
             var w = (float)bounds.Width;
             var h = (float)bounds.Height;
 
+            // 纯薄雾入场前期 / 退场末期：走零纹理轻量着色器，避免软件 Skia 在 6 纹理大图着色器上卡顿。
+            if (chosenIdx < -0.5f && enterReveal <= 0.001f && ModePortalShaders.MistEffect is { } mistEffect)
+            {
+                using var mistUniforms = new SKRuntimeEffectUniforms(mistEffect)
+                {
+                    ["uRes"] = new[] { w, h },
+                    ["uThemeMix"] = themeMix,
+                    ["uThemeCanvas"] = themeCanvas,
+                    ["uThemeSurface"] = themeSurface,
+                    ["uThemeAccent"] = themeAccent,
+                    ["uOrigin"] = new[] { (float)origin.X, (float)origin.Y },
+                    ["uEnterFog"] = enterFog
+                };
+                using var mistShader = mistEffect.ToShader(mistUniforms);
+                using var mistPaint = new SKPaint { Shader = mistShader, IsAntialias = true };
+                canvas.DrawRect(0, 0, w, h, mistPaint);
+                owner.NotifyEntranceFrameCommitted(enterFog, enterReveal);
+                return;
+            }
+
             var effect = ModePortalShaders.PortalEffect;
             if (effect == null || leftDark == null || leftLight == null
                 || midDark == null || midLight == null
-                || rightDark == null || rightLight == null)
+                || rightDark == null || rightLight == null
+                || sLD == null || sLL == null || sMD == null || sML == null || sRD == null || sRL == null)
             {
                 var bg = new SKColor(
                     (byte)Math.Clamp(Math.Round(themeCanvas[0] * 255f), 0, 255),
@@ -688,12 +727,61 @@ public sealed class ModePortalCanvas : Control
                 return;
             }
 
-            using var sLD = leftDark.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
-            using var sLL = leftLight.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
-            using var sMD = midDark.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
-            using var sML = midLight.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
-            using var sRD = rightDark.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
-            using var sRL = rightLight.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+            // 单主题快速路径（99%+ 渲染帧）：仅绑定当前主题的 3 个图像采样器与单一调色管线。
+            SKRuntimeEffect? singleEffect = themeMix <= 0.001f
+                ? ModePortalShaders.DarkPortalEffect
+                : themeMix >= 0.999f
+                    ? ModePortalShaders.LightPortalEffect
+                    : null;
+            if (singleEffect != null)
+            {
+                var useLight = themeMix >= 0.999f;
+                using var singleUniforms = new SKRuntimeEffectUniforms(singleEffect)
+                {
+                    ["uRes"] = new[] { w, h },
+                    ["uImgRes"] = new[] { (float)leftDark.Width, (float)leftDark.Height },
+                    ["uThemeCanvas"] = themeCanvas,
+                    ["uThemeSurface"] = themeSurface,
+                    ["uThemeAccent"] = themeAccent,
+                    ["uSeam1"] = seam1,
+                    ["uSeam2"] = seam2,
+                    ["uHoverIdx"] = hoverIdx,
+                    ["uSpot0"] = new[] { spot0.X, spot0.Y },
+                    ["uRadius0"] = radius0,
+                    ["uLit0"] = lit0,
+                    ["uSpot1"] = new[] { spot1.X, spot1.Y },
+                    ["uRadius1"] = radius1,
+                    ["uLit1"] = lit1,
+                    ["uSpot2"] = new[] { spot2.X, spot2.Y },
+                    ["uRadius2"] = radius2,
+                    ["uLit2"] = lit2,
+                    ["uParallax0"] = new[] { px0.X, px0.Y },
+                    ["uParallax1"] = new[] { px1.X, px1.Y },
+                    ["uParallax2"] = new[] { px2.X, px2.Y },
+                    ["uScale0"] = scale0,
+                    ["uScale1"] = scale1,
+                    ["uScale2"] = scale2,
+                    ["uChosenIdx"] = chosenIdx,
+                    ["uOrigin"] = new[] { (float)origin.X, (float)origin.Y },
+                    ["uAwaken"] = awaken,
+                    ["uUnchosenWash"] = unchosenWash,
+                    ["uThemeWash"] = themeWash,
+                    ["uVeilLift"] = veilLift,
+                    ["uEnterFog"] = enterFog,
+                    ["uEnterReveal"] = enterReveal
+                };
+                using var singleChildren = new SKRuntimeEffectChildren(singleEffect)
+                {
+                    ["uLeft"] = useLight ? sLL : sLD,
+                    ["uMid"] = useLight ? sML : sMD,
+                    ["uRight"] = useLight ? sRL : sRD
+                };
+                using var singleShader = singleEffect.ToShader(singleUniforms, singleChildren);
+                using var singlePaint = new SKPaint { Shader = singleShader, IsAntialias = true };
+                canvas.DrawRect(0, 0, w, h, singlePaint);
+                if (chosenIdx < -0.5f) owner.NotifyEntranceFrameCommitted(enterFog, enterReveal);
+                return;
+            }
 
             using var uniforms = new SKRuntimeEffectUniforms(effect)
             {
