@@ -339,46 +339,6 @@ def cmd_run(args: argparse.Namespace) -> int:
 
                 if args.dataset_path:
                     cmd.extend(["--path", str(Path(args.dataset_path).expanduser().resolve())])
-                elif agent_spec in ("claude-code", "claude"):
-                    bare_model = model_id.split("/", 1)[-1]
-                    claude_model_raw = args.claude_model or claude_host_env.get("ANTHROPIC_MODEL") or bare_model
-                    # Prefix non-anthropic provider so Harbor routes API key into ANTHROPIC_AUTH_TOKEN (Bearer).
-                    claude_harbor_model = (
-                        claude_model_raw
-                        if "/" in claude_model_raw
-                        else f"deepseek/{claude_model_raw}"
-                    )
-                    cmd.extend([
-                        "--agent",
-                        "adapters.claude_code_offline_harbor_agent:ClaudeCodeOfflineHarborAgent",
-                        "--model",
-                        claude_harbor_model,
-                        "--base-url",
-                        claude_base_url,
-                        "--api-key-name",
-                        claude_api_key_env,
-                        "--ak",
-                        "permission_mode=bypassPermissions",
-                        "--ak",
-                        f"artifacts_dir={ARTIFACTS_DIR}",
-                        "--ae",
-                        f"ANTHROPIC_DEFAULT_SONNET_MODEL_NAME={bare_model}",
-                        "--ae",
-                        f"ANTHROPIC_DEFAULT_OPUS_MODEL_NAME={bare_model}",
-                        "--ae",
-                        f"ANTHROPIC_DEFAULT_FABLE_MODEL_NAME={bare_model}",
-                        "--ae",
-                        "CLAUDE_CODE_AUTO_MODE_SERVER=0",
-                        "--ae",
-                        "DISABLE_AUTOUPDATER=1",
-                    ])
-                    if args.apt_mirror:
-                        cmd.extend(["--ak", f"apt_mirror={args.apt_mirror}"])
-                    if args.effort:
-                        cmd.extend(["--effort", args.effort.lower()])
-                    for kw in args.claude_kwarg or []:
-                        cmd.extend(["--ak", kw])
-
                 else:
                     cmd.extend(["--dataset", args.dataset])
 
