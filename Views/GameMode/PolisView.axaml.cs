@@ -1,38 +1,54 @@
+using System;
+using System.ComponentModel;
 using Athena.UI.Controls;
 using Athena.UI.ViewModels.GameMode;
 using Avalonia.Controls;
-using Avalonia.Media;
-using Avalonia.Styling;
 using Avalonia.Threading;
-using System;
-using System.ComponentModel;
 
 namespace Athena.UI.Views.GameMode;
 
 /// <summary>
-/// 游戏视图：按 <see cref="GameModeViewModel.PageUrl"/> 惰性创建 / 拆掉页面（第一次进入游戏模式才建 WebView），
-/// 把页面的导航结果、消息和挂载失败交给 ViewModel。四处失败的判断与提示都在 ViewModel 里，这里只是传话。
+/// 独立城邦游戏顶层视图：按 <see cref="GameModeViewModel.PageUrl"/> 惰性创建与释放 3D WebView，
+/// 彻底解绑应用深浅主题（游戏昼夜由城邦独立时钟控制），并在大厅/设置/门廊打开时隐藏 WebView 避免空域遮挡。
 /// </summary>
 public partial class PolisView : UserControl
 {
     private GameModeViewModel? _viewModel;
     private IPolisPage? _page;
     private string? _pageUrl;
-
-    // 页面出来之前（加载中、失败面板后面）的底色：和城里地图外的纯色同一对值（render.mjs 的 FILL），切模式时不闪一块别的颜色
-    private static readonly IBrush DayBackground = new SolidColorBrush(Color.Parse("#E4DFD6"));
-    private static readonly IBrush NightBackground = new SolidColorBrush(Color.Parse("#15181D"));
-    private static readonly IBrush DayText = new SolidColorBrush(Color.Parse("#4A433D"));
-    private static readonly IBrush NightText = new SolidColorBrush(Color.Parse("#B8B0A2"));
+    private WindowTitleBarDragHelper? _titleBarDragHelper;
 
     public PolisView()
     {
         InitializeComponent();
         DataContextChanged += (_, _) => Bind(DataContext as GameModeViewModel);
-        AttachedToVisualTree += (_, _) => { SyncTheme(); UpdatePage(); };
-        DetachedFromVisualTree += (_, _) => DisposePage();
-        // 应用换了深 / 浅色主题：主题变体一落地就告诉游戏（不等 App.ThemeChanged——它在 1.2 秒的背景过渡之后才广播）
-        ActualThemeVariantChanged += (_, _) => SyncTheme();
+        AttachedToVisualTree += (_, _) =>
+        {
+            AttachTitleBarDrag();
+            UpdatePage();
+        };
+        DetachedFromVisualTree += (_, _) =>
+        {
+            DetachTitleBarDrag();
+            DisposePage();
+        };
+    }
+
+    internal void RefreshTitleBarNativeDragSurface() => _titleBarDragHelper?.RefreshNativeDragSurface();
+
+    private void AttachTitleBarDrag()
+    {
+        if (_titleBarDragHelper != null) return;
+        var titleBar = this.FindControl<Border>("PolisTitleBar");
+        var dragArea = this.FindControl<Border>("PolisTitleBarDragArea");
+        if (titleBar != null)
+            _titleBarDragHelper = WindowTitleBarDragHelper.Attach(titleBar, dragArea);
+    }
+
+    private void DetachTitleBarDrag()
+    {
+        _titleBarDragHelper?.Dispose();
+        _titleBarDragHelper = null;
     }
 
     private void Bind(GameModeViewModel? viewModel)
@@ -42,20 +58,7 @@ public partial class PolisView : UserControl
         DisposePage();
         _viewModel = viewModel;
         if (_viewModel != null) _viewModel.PropertyChanged += OnViewModelPropertyChanged;
-        SyncTheme();
         UpdatePage();
-    }
-
-    /// <summary>夜里（游戏的夜跟着应用的深色主题）：底色、加载提示的字色，以及告诉 ViewModel。没挂到界面上时主题变体读不准，不动。</summary>
-    private void SyncTheme()
-    {
-        if (VisualRoot == null) return;
-        var night = ActualThemeVariant == ThemeVariant.Dark;
-        var surface = this.FindControl<Grid>("PolisSurface");
-        if (surface != null) surface.Background = night ? NightBackground : DayBackground;
-        var loading = this.FindControl<TextBlock>("PolisLoadingText");
-        if (loading != null) loading.Foreground = night ? NightText : DayText;
-        _viewModel?.SetNight(night);
     }
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -71,7 +74,8 @@ public partial class PolisView : UserControl
         DisposePage();
         if (url == null) return;
 
-        var host = this.FindControl<Border>("PolisPageHost")!;
+        var host = this.FindControl<Border>("PolisPageHost");
+        if (host == null) return;
         IPolisPage page;
         try
         {
@@ -79,7 +83,6 @@ public partial class PolisView : UserControl
         }
         catch (Exception ex)
         {
-            // 第 1 处（同步那一半）：WebView 构造就失败了
             _viewModel.OnPageCreateFailed(ex);
             return;
         }

@@ -82,9 +82,14 @@ function createGlowPass() {
   };
 }
 
-export function createRenderer({ canvas, ao = true, shadows = true, grade = false, accent = true }) {
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+export function createRenderer({ canvas, ao = true, shadows = true, grade = false, accent = true, preserveDrawingBuffer = false }) {
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer });
+  const pickDpr = () => {
+    const raw = window.devicePixelRatio || 1;
+    const area = (window.innerWidth || 1280) * (window.innerHeight || 720);
+    return Math.min(raw, area > 850_000 ? 1.5 : 2);
+  };
+  renderer.setPixelRatio(pickDpr());
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   renderer.shadowMap.enabled = shadows;
   renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -101,7 +106,7 @@ export function createRenderer({ canvas, ao = true, shadows = true, grade = fals
   scene.add(hemi);
   const sun = new THREE.DirectionalLight(0xfff2df, 3.6);
   sun.castShadow = shadows;
-  sun.shadow.mapSize.set(4096, 4096);
+  sun.shadow.mapSize.set(2048, 2048);
   const sc = sun.shadow.camera;
   sc.left = -48; sc.right = 48; sc.top = 48; sc.bottom = -48; sc.near = 1; sc.far = 300;
   sun.shadow.bias = -0.0003; sun.shadow.normalBias = 0.03; sun.shadow.radius = 3;
@@ -120,19 +125,24 @@ export function createRenderer({ canvas, ao = true, shadows = true, grade = fals
 
   const size = new THREE.Vector2();
   renderer.getDrawingBufferSize(size);
+  const halfW = () => Math.max(1, Math.round(size.x * 0.5));
+  const halfH = () => Math.max(1, Math.round(size.y * 0.5));
   const composer = new EffectComposer(renderer);
   composer.addPass(new RenderPass(scene, camera));
-  const gtao = new GTAOPass(scene, camera, size.x, size.y);
+  const gtao = new GTAOPass(scene, camera, halfW(), halfH());
   gtao.output = GTAOPass.OUTPUT.Default;
-  gtao.updateGtaoMaterial({ radius: 0.8, distanceExponent: 1.2, thickness: 1.2, scale: 1.0, samples: 16, distanceFallOff: 1.0, screenSpaceRadius: false });
-  gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, samples: 16 });
+  gtao.updateGtaoMaterial({ radius: 0.8, distanceExponent: 1.2, thickness: 1.2, scale: 1.0, samples: 8, distanceFallOff: 1.0, screenSpaceRadius: false });
+  gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 5, samples: 8 });
   gtao.blendIntensity = 1.0;
-  if (ao) composer.addPass(gtao);
+  if (ao) {
+    composer.addPass(gtao);
+    gtao.setSize(halfW(), halfH());
+  }
   const glow = createGlowPass();
   composer.addPass(glow);
   composer.addPass(new OutputPass());
 
-  const maskTarget = new THREE.WebGLRenderTarget(size.x, size.y);
+  const maskTarget = new THREE.WebGLRenderTarget(halfW(), halfH());
   const MASK_ACCENT = new THREE.MeshBasicMaterial({ color: 0xff0000, fog: false });
   const MASK_ATHENA = new THREE.MeshBasicMaterial({ color: 0x00ff00, fog: false });
   const MASK_OFF = new THREE.MeshBasicMaterial({ color: 0x000000, fog: false });
@@ -141,7 +151,13 @@ export function createRenderer({ canvas, ao = true, shadows = true, grade = fals
 
   function renderMask() {
     const saved = new Map();
-    scene.traverse((o) => {
+    const hidden = [];
+    scene.traverseVisible((o) => {
+      if (o.isSprite || o.userData?.noMask) {
+        hidden.push(o);
+        o.visible = false;
+        return;
+      }
       if (o.isMesh) { saved.set(o, o.material); o.material = o.userData.accent ? MASK_ACCENT : o.userData.athena ? MASK_ATHENA : MASK_OFF; }
     });
     const bg = scene.background, env = scene.environment;
@@ -155,6 +171,7 @@ export function createRenderer({ canvas, ao = true, shadows = true, grade = fals
     scene.background = bg;
     scene.environment = env;
     saved.forEach((m, o) => { o.material = m; });
+    for (const o of hidden) o.visible = true;
   }
 
   const gradePass = new ShaderPass({
@@ -170,7 +187,7 @@ export function createRenderer({ canvas, ao = true, shadows = true, grade = fals
       uSeed: { value: 0.37 },
       uNight: { value: 0 },
       uFill: { value: new THREE.Vector3() },
-      uTexel: { value: new THREE.Vector2(1 / size.x, 1 / size.y) },
+      uTexel: { value: new THREE.Vector2(1 / halfW(), 1 / halfH()) },
     },
     vertexShader: /* glsl */`
       varying vec2 vUv;
@@ -217,13 +234,17 @@ export function createRenderer({ canvas, ao = true, shadows = true, grade = fals
 
   function resize() {
     const w = window.innerWidth, h = window.innerHeight;
+    const dpr = pickDpr();
+    renderer.setPixelRatio(dpr);
     renderer.setSize(w, h, false);
+    composer.setPixelRatio(dpr);
     composer.setSize(w, h);
     renderer.getDrawingBufferSize(size);
-    maskTarget.setSize(size.x, size.y);
-    gtao.setSize(size.x, size.y);
+    const mw = halfW(), mh = halfH();
+    maskTarget.setSize(mw, mh);
+    gtao.setSize(mw, mh);
     gradePass.uniforms.uAspect.value = aspect();
-    gradePass.uniforms.uTexel.value.set(1 / size.x, 1 / size.y);
+    gradePass.uniforms.uTexel.value.set(1 / mw, 1 / mh);
     applyFrustum();
   }
 

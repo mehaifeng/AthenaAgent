@@ -7,14 +7,17 @@ using System.Text;
 namespace Athena.UI.Models;
 
 /// <summary>
-/// 应用与会话运行模式（两套模式的会话池严格独立，不可互转）：
+/// 应用运行模式：
 /// - <see cref="Ergasterion"/>：工坊模式（围绕工作区项目深耕与审阅构建）
 /// - <see cref="Peripatos"/>：漫游模式（会话中心化、动态上下文追加、跨模式只读洞察与自我演化）
+/// - <see cref="Polis"/>：城邦模式（完全独立于工作区与会话的 3D AI 原生古希腊城邦游戏）
+/// 注：会话数据库中的 <c>SessionMode</c> 仅限 <see cref="Ergasterion"/> 与 <see cref="Peripatos"/>。
 /// </summary>
 public enum AppMode
 {
     Ergasterion = 0,
-    Peripatos = 1
+    Peripatos = 1,
+    Polis = 2
 }
 
 /// <summary>漫游/会话级动态挂载上下文的种类。</summary>
@@ -49,17 +52,27 @@ public static class AppModeExtensions
 {
     public const string ErgasterionKey = "ergasterion";
     public const string PeripatosKey = "peripatos";
+    public const string PolisKey = "polis";
+
+    public static bool IsConversationMode(this AppMode mode)
+        => mode is AppMode.Ergasterion or AppMode.Peripatos;
 
     /// <summary>
     /// 统一解析会话的有效所属模式：
-    /// 若显式落盘了 <paramref name="explicitMode"/> 则直接使用；
+    /// 若显式落盘了 <paramref name="explicitMode"/>（且为会话模式）则直接使用；
     /// 否则按升级迁移规则将老版本无工作区会话归入 <see cref="AppMode.Peripatos"/>，有工作区会话归入 <see cref="AppMode.Ergasterion"/>。
     /// </summary>
     public static AppMode ResolveEffectiveSessionMode(AppMode? explicitMode, string? workspaceId)
-        => explicitMode ?? (string.IsNullOrWhiteSpace(workspaceId) ? AppMode.Peripatos : AppMode.Ergasterion);
+        => explicitMode is AppMode.Peripatos or AppMode.Ergasterion
+            ? explicitMode.Value
+            : (string.IsNullOrWhiteSpace(workspaceId) ? AppMode.Peripatos : AppMode.Ergasterion);
 
-    public static string ToStorageValue(this AppMode mode)
-        => mode == AppMode.Peripatos ? PeripatosKey : ErgasterionKey;
+    public static string ToStorageValue(this AppMode mode) => mode switch
+    {
+        AppMode.Peripatos => PeripatosKey,
+        AppMode.Polis => PolisKey,
+        _ => ErgasterionKey
+    };
 
     public static bool TryParseStorageValue(string? value, out AppMode mode)
     {
@@ -73,12 +86,21 @@ public static class AppModeExtensions
             mode = AppMode.Ergasterion;
             return true;
         }
+        if (string.Equals(value?.Trim(), PolisKey, StringComparison.OrdinalIgnoreCase))
+        {
+            mode = AppMode.Polis;
+            return true;
+        }
         mode = AppMode.Ergasterion;
         return false;
     }
 
-    public static string GetDisplayName(this AppMode mode)
-        => mode == AppMode.Peripatos ? "Peripatos" : "Ergasterion";
+    public static string GetDisplayName(this AppMode mode) => mode switch
+    {
+        AppMode.Peripatos => "Peripatos",
+        AppMode.Polis => "Polis",
+        _ => "Ergasterion"
+    };
 
     /// <summary>计算挂载集合的确定性摘要，用于判断自上次投递后是否发生增删变更。</summary>
     public static string ComputeMountDigest(IReadOnlyList<SessionContextMount>? mounts)

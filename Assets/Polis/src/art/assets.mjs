@@ -32,12 +32,18 @@ export function createAssetRegistry(M) {
   // 碰撞（M3 决定 1）：缺省每件东西按自己的网格在人身高度带里推足迹（footprint.mjs）；人物与成果不挡路——
   // 成果是"轮到你了"的那样东西，要走过去点它；陈列的藏品站在底座上，底座已经挡了
   const add = (id, kind, label, build, collision = kind === 'figure' ? 'none' : 'band') => registry.set(id, { id, kind, label, build, collision });
-  const buildingLabels = { stoaLibrary: '柱廊书库', house: '民居', workshop: '作坊', sculptureGarden: '雕塑园', treasury: '金库（文件夹）', warehouse: '仓库' };
+  const buildingLabels = {
+    stoaLibrary: '柱廊书库', stoa: '雅典娜柱廊', house: '民居', tavern: '希腊酒馆', odeon: '露天剧场',
+    clinic: '阿斯克勒庇俄斯医馆', workshop: '综合工坊', bakery: '烘焙坊', pottery: '陶窑坊',
+    weaver: '织布坊', granary: '城邦粮仓', barracks: '城防兵营', shrine: '雅典娜小圣所',
+    sculptureGarden: '雕塑园', treasury: '神龛金库', warehouse: '贸易仓库',
+    ruin: '待清理废墟', empty: '待建空地', underconstruction: '新建工地', upgrading: '扩建升级中',
+  };
   for (const [kind, fn] of Object.entries(BUILDINGS)) {
-    add(`building.${kind}`, 'building', buildingLabels[kind], (p = {}) => {
-      const b = p.building ?? { key: kind, kind, sizeClass: 2, state: 'lived', incomplete: false };
-      return fn(M, b, p.rand ?? rng(hashSeed(b.key)), { statue });
-    });
+    add(`building.${kind}`, 'building', buildingLabels[kind] ?? kind, (p = {}) => {
+      const b = p.building ?? { key: kind, kind, sizeClass: 2, state: 'lived', level: 1, progress: 100, incomplete: false };
+      return fn(M, b, p.rand ?? rng(hashSeed(b.key ?? kind)), { statue });
+    }, kind === 'empty' ? 'none' : 'band');
   }
   add('civic.temple', 'civic', '神庙', (p = {}) => civic.buildTemple(M, p));
   add('civic.tholos', 'civic', '图书馆（圆形）', () => civic.buildTholos(M));
@@ -52,6 +58,16 @@ export function createAssetRegistry(M) {
   add('civic.vault', 'civic', '金库（城邦）', () => civic.buildVault(M));
   add('civic.terrace', 'civic', '港前石台', (p = {}) => civic.buildTerrace(M, p));
   add('civic.groveMarker', 'civic', '橄榄林界碑', () => civic.buildGroveMarker(M));
+  add('civic.wallSegment', 'civic', '城防城墙段', (p = {}) => civic.buildWallSegment(M, p));
+  add('civic.wallGate', 'civic', '城防城门楼', () => civic.buildWallGate(M));
+  add('civic.wallTower', 'civic', '城防箭塔', () => civic.buildWallTower(M));
+  add('civic.lighthouse', 'civic', '港口灯塔', () => civic.buildLighthouse(M));
+  add('civic.merchantShip', 'civic', '异邦商船', () => civic.buildMerchantShip(M), 'none');
+  add('civic.acropolisBase', 'civic', '卫城台基', () => civic.buildAcropolisBase(M), 'none');
+  add('civic.prison', 'civic', '城邦监牢', () => civic.buildPrison(M));
+  add('civic.farmhouse', 'civic', '城郊农舍', () => civic.buildFarmhouse(M));
+  add('civic.barn', 'civic', '谷仓农具棚', () => civic.buildBarn(M));
+  add('civic.shepherdHut', 'civic', '牧人石屋', () => civic.buildShepherdHut(M));
   // 第四轮（需求 5）：城北的农田（不挡路：庄稼落在人身高度带里，算足迹整块田都是墙）、牧场（栅栏挡路）、羊（会动的那几只由 world 另建）
   for (const crop of ['wheat', 'greens', 'vines']) {
     add(`civic.field-${crop}`, 'civic', { wheat: '农田（麦子）', greens: '农田（菜地）', vines: '农田（葡萄架）' }[crop], (p = {}) => country.buildField(M, { crop, seed: p.seed ?? 1, scarecrow: !!p.scarecrow }), 'none');
@@ -67,8 +83,9 @@ export function createAssetRegistry(M) {
     crate: ['木箱', props.buildCrate], basket: ['篮子', props.buildBasket], pedestal: ['底座', props.buildPedestal],
     // 第四轮（需求 9）：港口与作坊旁添的几样杂物
     sack: ['麻袋', props.buildSack], netRack: ['晾网架', props.buildNetRack], woodpile: ['柴垛', props.buildWoodpile],
+    fountain: ['城邦喷泉', props.buildFountain], clueMarker: ['事件调查线索', props.buildClueMarker],
   };
-  for (const [name, [label, fn]] of Object.entries(propTable)) add(`prop.${name}`, 'prop', label, () => fn(M));
+  for (const [name, [label, fn]] of Object.entries(propTable)) add(`prop.${name}`, 'prop', label, () => fn(M), name === 'clueMarker' ? 'none' : 'band');
   add('prop.statue', 'prop', '立像', () => props.buildStatue(M, statue));
   // 第三轮（需求 4）：居民干活的工位，摆在门前干活的人面前——不挡路（citizens.mjs 规则 7）
   for (const [kind, label] of Object.entries({ wheel: '陶轮', trough: '揉面台', block: '石料', sawhorse: '锯木架', loom: '立式织机' })) {
@@ -87,6 +104,7 @@ export function createAssetRegistry(M) {
   const figureLabels = {
     athena: '雅典娜', player: '你（玩家）', surveyor: '测绘员', scribe: '抄写员', accountant: '账房', smith: '铁匠', sailor: '水手',
     librarian: '图书管理员', herald: '传令官', painter: '画师', artisan: '工匠', priestess: '女祭司',
+    guard: '城邦巡逻卫兵', archer: '城墙弓箭手', raider: '海盗袭击者',
   };
   for (const id of CHARACTER_IDS) add(`figure.${id}`, 'figure', figureLabels[id] ?? id, (p = {}) => buildCharacter(M, id, p.spec ?? {}));
   return { registry, statue };

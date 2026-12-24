@@ -25,8 +25,9 @@ export function swellHeight(x, z, t) {
   return h;
 }
 
-/** 岸的矩形最多几个（着色器里的数组长度）。 */
+/** 岸的矩形与圆形海中基座最多几个（着色器里的数组长度）。 */
 export const MAX_RECTS = 8;
+export const MAX_CIRCLES = 6;
 
 const GLSL_SWELLS = SWELLS.map((w) => {
   const k = (Math.PI * 2) / w.length;
@@ -58,12 +59,15 @@ export function makeWaterMaterial(ripple) {
   const uniforms = {
     uTime: { value: 0 },
     uRipple: { value: tex },
-    // 岸（世界坐标的矩形：minX, minZ, maxX, maxZ——码头石岸、栈桥、伸进海里的台地）和船（x, z, 半宽, 半长）：
-    // 白沫绕着它们，离它们越近水越浅（青绿）
+    // 岸（世界坐标的矩形与圆形海中基座：码头石岸、栈桥、灯塔引桥、灯塔圆形礁台）和船：
+    // 白沫精准贴合实际轮廓，离岸越近水越浅（青绿）
     uRects: { value: Array.from({ length: MAX_RECTS }, () => new THREE.Vector4(1e6, 1e6, 1e6, 1e6)) },
     uRectCount: { value: 0 },
-    // 船在水线上的半宽、半长（船身是深 V，水线处比甲板窄得多：甲板 1.06 × 4.4，水线约 0.7 × 3.6）
+    uCircles: { value: Array.from({ length: MAX_CIRCLES }, () => new THREE.Vector3(1e6, 1e6, 0.1)) },
+    uCircleCount: { value: 0 },
+    // 船在水线上的半宽、半长（本土商船与异邦商船）
     uBoat: { value: new THREE.Vector4(1e6, 1e6, 0.7, 3.6) },
+    uBoat2: { value: new THREE.Vector4(1e6, 1e6, 0.85, 4.4) },
     uBoatSpeed: { value: 0 },
     uShallow: { value: new THREE.Color(0x3fa7a3) },
     uDeep: { value: new THREE.Color(0x1d4f7a) },
@@ -93,12 +97,16 @@ uniform sampler2D uRipple;
 uniform float uBoatSpeed, uNight;
 uniform vec4 uRects[${MAX_RECTS}];
 uniform int uRectCount;
+uniform vec3 uCircles[${MAX_CIRCLES}];
+uniform int uCircleCount;
 uniform vec4 uBoat;
+uniform vec4 uBoat2;
 uniform vec3 uShallow, uDeep;
 float waterFoam = 0.0;
 float waterCrest = 0.0;
 vec3 rippleAt(vec2 uv) { vec3 n = texture2D(uRipple, uv).xyz * 2.0 - 1.0; return vec3(n.x, n.z, n.y); }
 float sdBox(vec2 p, vec2 c, vec2 h) { vec2 d = abs(p - c) - h; return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0); }
+float sminShore(float a, float b, float k) { float h = max(k - abs(a - b), 0.0) / k; return min(a, b) - h * h * k * 0.25; }
 float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 float vnoise(vec2 p) {
   vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
@@ -113,15 +121,27 @@ void chop(vec2 p, float t, inout float h, inout vec2 g) {
   wave(p, t, vec2(-0.8944, 0.4472), 6.2832, 0.010, 6.3, h, g);
   wave(p, t, vec2(0.1961, 0.9806), 6.9813, 0.008, 6.6, h, g);
 }
-/** 离最近的岸（码头石岸、栈桥、场馆的台地——都是世界坐标里的矩形）有多远，米。 */
+/** 离最近的岸/水中建筑真实轮廓的距离（平滑融合石岸、栈桥、灯塔引桥与圆形灯塔礁台，彻底告别死板方框）。 */
 float shoreDistance(vec2 p) {
   float d = 1e5;
   for (int i = 0; i < ${MAX_RECTS}; i++) {
     if (i >= uRectCount) break;
     vec4 r = uRects[i];
-    d = min(d, sdBox(p, (r.xy + r.zw) * 0.5, (r.zw - r.xy) * 0.5));
+    float b = sdBox(p, (r.xy + r.zw) * 0.5, (r.zw - r.xy) * 0.5);
+    d = i == 0 ? b : sminShore(d, b, 0.45);
+  }
+  for (int i = 0; i < ${MAX_CIRCLES}; i++) {
+    if (i >= uCircleCount) break;
+    vec3 c = uCircles[i];
+    float cd = length(p - c.xy) - c.z;
+    d = sminShore(d, cd, 0.55);
   }
   return d;
+}
+float boatDist(vec2 p, vec4 b) {
+  vec2 q = (p - b.xy) / b.zw;
+  float l = max(length(q), 1e-4);
+  return (l - 1.0) / length((q / l) / b.zw);
 }
 ` + shader.fragmentShader
       .replace('#include <color_fragment>', /* glsl */`
@@ -137,23 +157,25 @@ float shoreDistance(vec2 p) {
           chop(p, uTime, ch, cg);
           waterCrest = smoothstep(-0.05, 0.08, ch);
           diffuseColor.rgb *= 0.86 + 0.28 * waterCrest;
-          // 白沫：贴着岸、栈桥、船身的一窄条，一涨一落地往外推（lap），被噪声撕成一片片；船开动时身后一道 V 形尾迹
-          float n = fbm3(p * 2.3 + vec2(uTime * 0.21, -uTime * 0.13));
-          float lap = 0.5 + 0.5 * sin(uTime * 1.15 - edge * 3.0 + n * 2.5);
-          // 只在岸外一圈：岸里面（栈桥、船身下面）不起沫——斜看时甲板底下那一片水露得出来，第一版那里是一整块白
-          float band = step(0.0, sd) * (1.0 - smoothstep(0.0, 0.16 + 0.34 * lap, edge));
-          vec2 bq = (p - uBoat.xy) / uBoat.zw;
-          // 到椭圆的距离按梯度归一（length(bq) − 1 除以它的梯度长度）：直接乘半宽，船头船尾的白沫会宽出四倍，成一大团
-          float bl = max(length(bq), 1e-4);
-          float dBoat = (bl - 1.0) / length((bq / bl) / uBoat.zw);
-          band = max(band, step(0.0, dBoat) * (1.0 - smoothstep(0.0, 0.12 + 0.2 * lap, dBoat)) * 0.9);
+          // 白沫：自然有机地贴合石岸、栈桥、灯塔引桥、圆形灯塔礁台与船身轮廓涨落，带两道破碎浪花丝带
+          float n = fbm3(p * 1.9 + vec2(uTime * 0.18, -uTime * 0.12));
+          float n2 = fbm3(p * 4.2 - vec2(uTime * 0.26, uTime * 0.16));
+          float lap = 0.5 + 0.5 * sin(uTime * 1.2 - edge * 3.1 + n * 2.8);
+          float warpedEdge = max(0.0, edge + (n - 0.5) * 0.34);
+          float primaryBand = smoothstep(0.0, 0.06, sd) * (1.0 - smoothstep(0.04, 0.38 + 0.46 * lap, warpedEdge));
+          float secondaryWave = smoothstep(0.08, 0.16, sd) * exp(-pow((warpedEdge - (0.55 + 0.32 * lap)) * 4.2, 2.0)) * (0.45 + 0.55 * n2);
+          float band = max(primaryBand, secondaryWave * 0.65);
+          float dBoat = boatDist(p, uBoat);
+          float dBoat2 = boatDist(p, uBoat2);
+          float bMin = min(dBoat, dBoat2);
+          band = max(band, smoothstep(0.0, 0.05, bMin) * (1.0 - smoothstep(0.02, 0.26 + 0.24 * lap, max(0.0, bMin + (n - 0.5) * 0.18))) * 0.88);
           float behind = (uBoat.y - p.y) * sign(uBoatSpeed);
           float spread = abs(abs(p.x - uBoat.x) - behind * 0.32);
           float wake = abs(uBoatSpeed) * step(0.0, behind) * (1.0 - smoothstep(6.0, 26.0, behind))
             * max(1.0 - smoothstep(0.0, 0.5 + behind * 0.04, spread), (1.0 - smoothstep(0.0, 1.2, abs(p.x - uBoat.x))) * (1.0 - smoothstep(0.0, 8.0, behind)));
           float froth = max(band, wake);
-          waterFoam = smoothstep(0.55, 0.8, froth + (n - 0.5) * 1.1) * step(0.02, froth);
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93, 0.95, 0.96) * (1.0 - 0.55 * uNight), waterFoam);
+          waterFoam = smoothstep(0.42, 0.78, froth + (n * 0.65 + n2 * 0.35 - 0.5) * 0.75) * smoothstep(0.02, 0.08, froth);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93, 0.96, 0.98) * (1.0 - 0.52 * uNight), waterFoam);
         }`)
       .replace('#include <normal_fragment_maps>', /* glsl */`
         #include <normal_fragment_maps>
@@ -169,13 +191,12 @@ float shoreDistance(vec2 p) {
           normal = normalize((viewMatrix * vec4(nW, 0.0)).xyz);
         }`);
   };
-  m.customProgramCacheKey = () => 'polis-water-v2';
+  m.customProgramCacheKey = () => 'polis-water-v3';
 
   m.userData.water = {
     uniforms,
     /**
-     * @param {{ time?: number, night?: number, boat?: { x: number, z: number, speed?: number }, shores?: number[][] }} s
-     * time 秒；night 0..1；boat 船的世界位置与速度（米/秒，朝 +z 为正）；shores 岸的矩形 [minX, minZ, maxX, maxZ]，最多 MAX_RECTS 个
+     * @param {{ time?: number, night?: number, boat?: { x: number, z: number, speed?: number }, boat2?: { x: number, z: number, visible?: boolean }, shores?: number[][], circles?: Array<number[] | { x: number, z: number, r: number }> }} s
      */
     update(s) {
       if (s.time != null) uniforms.uTime.value = s.time;
@@ -184,10 +205,27 @@ float shoreDistance(vec2 p) {
         s.shores.forEach((r, i) => uniforms.uRects.value[i].set(...r));
         uniforms.uRectCount.value = s.shores.length;
       }
+      if (s.circles) {
+        if (s.circles.length > MAX_CIRCLES) throw new Error(`water: ${s.circles.length} shore circles, at most ${MAX_CIRCLES}`);
+        s.circles.forEach((c, i) => {
+          if (Array.isArray(c)) uniforms.uCircles.value[i].set(c[0], c[1], c[2]);
+          else uniforms.uCircles.value[i].set(c.x, c.z, c.r);
+        });
+        uniforms.uCircleCount.value = s.circles.length;
+      }
       if (s.boat) {
         uniforms.uBoat.value.x = s.boat.x;
         uniforms.uBoat.value.y = s.boat.z;
         uniforms.uBoatSpeed.value = Math.max(-1, Math.min(1, (s.boat.speed ?? 0) / 4));
+      }
+      if (s.boat2) {
+        if (s.boat2.visible === false) {
+          uniforms.uBoat2.value.x = 1e6;
+          uniforms.uBoat2.value.y = 1e6;
+        } else {
+          uniforms.uBoat2.value.x = s.boat2.x;
+          uniforms.uBoat2.value.y = s.boat2.z;
+        }
       }
       if (s.night != null) {
         const k = Math.min(1, Math.max(0, s.night));

@@ -74,11 +74,11 @@ public sealed class PolisAssetStore : IPolisAssetFiles
         if (!PolisAssetManifest.IsServableFileName(name)) return false;
         if (!System.IO.Directory.Exists(Directory)) return false;
         var candidate = Path.GetFullPath(Path.Combine(Directory, name!));
-        var comparison = PolisPaths.PlatformComparison;
-        if (PolisPaths.ToRelative(Directory, candidate, comparison) is not { Length: > 0 } relative || relative.Contains('/')) return false;
+        var comparison = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        if (ToRelative(Directory, candidate, comparison) is not { Length: > 0 } relative || relative.Contains('/')) return false;
         if (!File.Exists(candidate)) return false;
         if (!FileSystemService.TryResolveFully(Directory, out var realRoot) || !FileSystemService.TryResolveFully(candidate, out var realFile)) return false;
-        if (PolisPaths.ToRelative(realRoot, realFile, comparison) is not { Length: > 0 })
+        if (ToRelative(realRoot, realFile, comparison) is not { Length: > 0 })
         {
             _logger.Warning("Polis asset {Name} resolves through a link to a place outside {Directory}; refused", name, Directory);
             return false;
@@ -89,10 +89,19 @@ public sealed class PolisAssetStore : IPolisAssetFiles
         }
         catch (IOException)
         {
-            // 文件在核对的这一刻被删了或被独占：当它不在，页面退回程序化的那一件
             return false;
         }
         fullPath = realFile;
         return true;
+    }
+
+    private static string? ToRelative(string rootDir, string fullPath, StringComparison comparison)
+    {
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootDir));
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(fullPath));
+        if (full.Equals(root, comparison)) return string.Empty;
+        var prefix = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
+        if (!full.StartsWith(prefix, comparison)) return null;
+        return full[prefix.Length..].Replace(Path.DirectorySeparatorChar, '/');
     }
 }

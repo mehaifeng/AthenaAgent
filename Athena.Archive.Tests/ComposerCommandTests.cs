@@ -219,16 +219,12 @@ partial class Program
                 new ComposerEffortOption(ReasoningEffort.High, "High", false)
             };
 
-            ComposerSubmissionRequest MakeReq(string text, ComposerChipItem? mode = null, IReadOnlyList<ComposerChipItem>? chips = null, bool isSending = false, bool isGame = false)
-                => new(text, mode, chips ?? Array.Empty<ComposerChipItem>(), false, "ws1", workspaceDir, isSending, false, isGame, true, effortOpts);
+            ComposerSubmissionRequest MakeReq(string text, ComposerChipItem? mode = null, IReadOnlyList<ComposerChipItem>? chips = null, bool isSending = false)
+                => new(text, mode, chips ?? Array.Empty<ComposerChipItem>(), false, "ws1", workspaceDir, isSending, false, true, effortOpts);
 
-            // 1) 隐藏 #GAMEMODE# 本地命令
-            var gmOn = await resolver.ResolveAsync(MakeReq("  #GAMEMODE ON# "), CancellationToken.None);
-            AssertTrue(gmOn.IsLocalAction && gmOn.LocalAction!.Kind == ComposerLocalActionKind.GameModeToggle && gmOn.LocalAction.Flag == true,
-                "#GAMEMODE ON# 应命中 GameModeToggle(true)");
-            var gmOff = await resolver.ResolveAsync(MakeReq("#GAMEMDOE OFF#"), CancellationToken.None);
-            AssertTrue(gmOff.IsLocalAction && gmOff.LocalAction!.Kind == ComposerLocalActionKind.GameModeToggle && gmOff.LocalAction.Flag == false,
-                "#GAMEMDOE OFF# 应保持兼容拼写并命中 GameModeToggle(false)");
+            // 1) 隐藏 #GAMEMODE# 已彻底移除（独立游戏模式由 3-Mode 启动门廊进入），不再命中任何本地动作
+            var gmLegacy = await resolver.ResolveAsync(MakeReq("  #GAMEMODE ON# "), CancellationToken.None);
+            AssertTrue(!gmLegacy.IsLocalAction && !gmLegacy.IsError, "#GAMEMODE ON# 已彻底移除，应按普通文本处理");
 
             // 2) 7 个内置本地命令
             var compactPlan = await resolver.ResolveAsync(MakeReq("/compact 保留接口定义"), CancellationToken.None);
@@ -254,8 +250,6 @@ partial class Program
             var inspectorPlan = await resolver.ResolveAsync(MakeReq("/context raw"), CancellationToken.None);
             AssertTrue(inspectorPlan.IsLocalAction && inspectorPlan.LocalAction!.Kind == ComposerLocalActionKind.OpenInspector && inspectorPlan.LocalAction.Argument == "3",
                 "/context raw 应映射到 tab 3");
-            var inspectorGame = await resolver.ResolveAsync(MakeReq("/inspector", isGame: true), CancellationToken.None);
-            AssertTrue(inspectorGame.IsError, "城邦模式下应拒绝 /inspector");
 
             // 3) 未知命令报错，普通路径/注释放行
             var unknown = await resolver.ResolveAsync(MakeReq("/doesnotexist"), CancellationToken.None);

@@ -52,8 +52,8 @@ export function footprintOf(object, { band = BODY_BAND, cell = CELL, radius = PL
       for (const t of clipToBand([_a.clone(), _b.clone(), _c.clone()], band)) solid.push(t);
     }
   };
-  walkVisible(object, (o) => o !== object && stopAt?.(o), (mesh) => {
-    if (!mesh.isMesh || !mesh.geometry) return;
+  walkVisible(object, (o) => o.userData?.noFootprint || (o !== object && stopAt?.(o)), (mesh) => {
+    if (!mesh.isMesh || !mesh.geometry || mesh.userData?.noFootprint) return;
     const rel = _m.multiplyMatrices(_inv, mesh.matrixWorld).clone();
     if (mesh.isInstancedMesh) {
       const im = new THREE.Matrix4();

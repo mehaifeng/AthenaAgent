@@ -8,10 +8,26 @@
 //   2. 条目形状不对 → 忽略，记一笔；
 //   3. 模型加载失败（404、解析错误、没有网格）→ 回退，记一笔（status.assets.fallbacks）。
 
-export const MODEL_ACTIONS = Object.freeze(['walk', 'run', 'idle', 'work', 'deliver', 'talk', 'wave', 'receive']);
-/** 模型里没有某个动作的片段时退到哪一个（M3 加了跑、说话、挥手、接过）。 */
-const ACTION_FALLBACK = Object.freeze({ run: 'walk', talk: 'idle', wave: 'idle', receive: 'idle', work: 'idle', deliver: 'idle', walk: 'idle' });
-const ID = /^(building|prop|plant|figure|civic)(\.[a-z][a-zA-Z0-9-]{0,31}){1,3}$/;
+export const MODEL_ACTIONS = Object.freeze([
+  'walk', 'run', 'idle', 'work', 'deliver', 'talk', 'wave', 'receive',
+  'rangedAttack', 'meleeAttack', 'hurt', 'fall',
+  'shove', 'brawl', 'mediate', 'gawk', 'warn', 'arrest',
+  'build', 'pray', 'cheer', 'protest', 'shelter',
+  'carryTimber', 'carryStone', 'carrySack', 'pushCart', 'demolish', 'chopWood', 'mineStone', 'repairWall',
+  'douseFire', 'riotSmash', 'patrolTorch', 'carryWounded',
+  'shieldWall', 'ramOperate', 'ballistaOperate', 'throwTorch', 'rowOar', 'boardShip', 'flee', 'rallyHorn',
+]);
+/** 模型里没有某个动作的片段时退到哪一个。 */
+const ACTION_FALLBACK = Object.freeze({
+  run: 'walk', talk: 'idle', wave: 'idle', receive: 'idle', work: 'idle', deliver: 'idle', walk: 'idle',
+  rangedAttack: 'work', meleeAttack: 'work', hurt: 'idle', fall: 'idle',
+  shove: 'work', brawl: 'meleeAttack', mediate: 'talk', gawk: 'idle', warn: 'talk', arrest: 'walk',
+  build: 'work', pray: 'idle', cheer: 'wave', protest: 'talk', shelter: 'idle',
+  carryTimber: 'walk', carryStone: 'walk', carrySack: 'walk', pushCart: 'walk', demolish: 'work', chopWood: 'work', mineStone: 'work', repairWall: 'build',
+  douseFire: 'work', riotSmash: 'brawl', patrolTorch: 'walk', carryWounded: 'walk',
+  shieldWall: 'idle', ramOperate: 'work', ballistaOperate: 'work', throwTorch: 'work', rowOar: 'work', boardShip: 'run', flee: 'run', rallyHorn: 'cheer',
+});
+const ID = /^(building|prop|plant|figure|civic|fortification|ship|siege)(\.[a-z][a-zA-Z0-9_-]{0,31}){1,3}$/;
 const MODEL = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/;
 
 /** 外部模型的地址：应用的回环服务按一段文件名从资产目录里取（C# 再核一遍）。 */

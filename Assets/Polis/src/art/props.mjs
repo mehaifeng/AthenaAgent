@@ -398,11 +398,188 @@ export function buildStatue(M, geometry) {
   return kit.build();
 }
 
-/** 底座：藏品摆在上面的那种（场馆里两排各 6 个）。遗失的藏品只剩它（11.3"空底座"）。 */
+/** 底座：公共展台石座。 */
 export function buildPedestal(M) {
   const kit = new Kit();
   kit.box(M.marble, 0.86, 0.12, 0.86, 0, 0.06, 0);
   kit.box(M.marble, 0.68, 0.58, 0.68, 0, 0.41, 0);
   kit.box(M.marble, 0.82, 0.1, 0.82, 0, 0.75, 0);
   return kit.build();
+}
+
+/** 城邦大理石喷泉（可交互环境物件：汲水提振民心；带明显可见的涌动水柱、双层抛物水弧与水池涟漪动画）。 */
+export function buildFountain(M) {
+  const kit = new Kit();
+  // 下层宽大理石水池：阶座 + 雕花池壁 + 外挑池沿
+  kit.cylinder(M.stone, 1.52, 1.58, 0.14, 0, 0.07, 0, 24);
+  kit.cylinder(M.marble, 1.38, 1.44, 0.54, 0, 0.41, 0, 24);
+  kit.add(M.marble, new THREE.TorusGeometry(1.36, 0.09, 10, 28), m4(0, 0.68, 0, 0, Math.PI / 2, 0));
+  // 中央雕槽立柱与上层水盘
+  kit.cylinder(M.marble, 0.25, 0.34, 1.18, 0, 1.02, 0, 14);
+  kit.cylinder(M.marble, 0.72, 0.3, 0.26, 0, 1.64, 0, 20);
+  kit.add(M.marble, new THREE.TorusGeometry(0.7, 0.055, 8, 24), m4(0, 1.76, 0, 0, Math.PI / 2, 0));
+  // 顶部青铜出水莲蓬喷嘴
+  kit.cylinder(M.bronze, 0.14, 0.18, 0.24, 0, 1.88, 0, 12);
+  kit.add(M.bronze, new THREE.SphereGeometry(0.15, 12, 10), m4(0, 2.02, 0));
+
+  // 清澈明亮的池水材质与涌动白沫水流材质（非合批以便逐帧做涌动与涟漪动画）
+  const poolWaterMat = new THREE.MeshStandardMaterial({
+    color: 0x4bc3cf,
+    emissive: new THREE.Color(0x13424d),
+    emissiveIntensity: 0.22,
+    roughness: 0.18,
+    metalness: 0.08,
+  });
+  const streamMat = new THREE.MeshStandardMaterial({
+    color: 0xdff8ff,
+    emissive: new THREE.Color(0x6ec8dc),
+    emissiveIntensity: 0.28,
+    roughness: 0.15,
+    metalness: 0.05,
+    transparent: true,
+    opacity: 0.88,
+  });
+  const foamMat = new THREE.MeshStandardMaterial({
+    color: 0xf4fcff,
+    emissive: new THREE.Color(0x9be2f0),
+    emissiveIntensity: 0.3,
+    roughness: 0.25,
+    transparent: true,
+    opacity: 0.86,
+  });
+
+  // 上下两层池面
+  const lowerPool = new THREE.Mesh(new THREE.CylinderGeometry(1.26, 1.26, 0.06, 24), poolWaterMat);
+  lowerPool.position.set(0, 0.62, 0);
+  lowerPool.userData.noFootprint = true;
+  kit.object(lowerPool);
+
+  const upperPool = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.56, 0.05, 20), poolWaterMat);
+  upperPool.position.set(0, 1.73, 0);
+  upperPool.userData.noFootprint = true;
+  kit.object(upperPool);
+
+  // 中央上涌水柱与顶冠水花（随时间明显起伏涌动）
+  const plumeGroup = new THREE.Group();
+  plumeGroup.position.set(0, 2.04, 0);
+  plumeGroup.userData.noFootprint = true;
+  const plumeCore = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.11, 0.56, 12), streamMat);
+  plumeCore.position.y = 0.28;
+  plumeCore.userData.noFootprint = true;
+  plumeGroup.add(plumeCore);
+  const plumeCrown = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 10), foamMat);
+  plumeCrown.position.y = 0.56;
+  plumeCrown.scale.set(1.15, 0.72, 1.15);
+  plumeCrown.userData.noFootprint = true;
+  plumeGroup.add(plumeCrown);
+  kit.object(plumeGroup);
+
+  // 6 道顶部喷泉抛物水弧（从喷嘴顶冠洒入上层水盘）+ 8 道溢流瀑布水弧（从上盘边缘倾泻入下层大水池）
+  const upperArcs = new THREE.Group();
+  upperArcs.userData.noFootprint = true;
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const ca = Math.cos(a), sa = Math.sin(a);
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(ca * 0.06, 2.46, sa * 0.06),
+      new THREE.Vector3(ca * 0.28, 2.52, sa * 0.28),
+      new THREE.Vector3(ca * 0.44, 2.18, sa * 0.44),
+      new THREE.Vector3(ca * 0.48, 1.74, sa * 0.48),
+    ]);
+    const arc = new THREE.Mesh(new THREE.TubeGeometry(curve, 14, 0.032, 6, false), streamMat);
+    arc.userData.noFootprint = true;
+    upperArcs.add(arc);
+  }
+  kit.object(upperArcs);
+
+  const lowerArcs = new THREE.Group();
+  lowerArcs.userData.noFootprint = true;
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+    const ca = Math.cos(a), sa = Math.sin(a);
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(ca * 0.68, 1.74, sa * 0.68),
+      new THREE.Vector3(ca * 0.92, 1.62, sa * 0.92),
+      new THREE.Vector3(ca * 1.05, 1.14, sa * 1.05),
+      new THREE.Vector3(ca * 1.04, 0.62, sa * 1.04),
+    ]);
+    const arc = new THREE.Mesh(new THREE.TubeGeometry(curve, 16, 0.042, 6, false), streamMat);
+    arc.userData.noFootprint = true;
+    lowerArcs.add(arc);
+  }
+  kit.object(lowerArcs);
+
+  // 水池落水激起的动态泡沫涟漪环与跳动水珠
+  const ripples = [];
+  for (let i = 0; i < 2; i++) {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.92, 0.032, 6, 28), foamMat.clone());
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = 0.66;
+    ring.userData.noFootprint = true;
+    kit.object(ring);
+    ripples.push({ mesh: ring, phase: i * 0.5, baseR: 0.92 });
+  }
+  const upperRipple = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.024, 6, 20), foamMat.clone());
+  upperRipple.rotation.x = Math.PI / 2;
+  upperRipple.position.y = 1.765;
+  upperRipple.userData.noFootprint = true;
+  kit.object(upperRipple);
+  ripples.push({ mesh: upperRipple, phase: 0.25, baseR: 0.42, upper: true });
+
+  const splashes = [];
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+    const drop = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 6), foamMat);
+    drop.position.set(Math.cos(a) * 1.02, 0.72, Math.sin(a) * 1.02);
+    drop.userData.noFootprint = true;
+    kit.object(drop);
+    splashes.push({ mesh: drop, a, phase: i * 0.79 });
+  }
+
+  const group = kit.build();
+  group.userData.height = 2.65;
+  group.userData.waterMeshes = { plumeGroup, upperArcs, lowerArcs, ripples, splashes };
+  group.userData.animateFountain = (wall) => {
+    const t = wall / 1000;
+    const surge = 1 + 0.14 * Math.sin(t * 5.2) + 0.06 * Math.sin(t * 11.4);
+    plumeGroup.scale.set(1 + 0.07 * Math.sin(t * 7.1), surge, 1 + 0.07 * Math.cos(t * 7.1));
+    upperArcs.scale.set(1, 0.96 + 0.06 * Math.sin(t * 4.8), 1);
+    lowerArcs.scale.set(1 + 0.02 * Math.sin(t * 6.0), 1, 1 + 0.02 * Math.cos(t * 6.0));
+    streamMat.opacity = 0.8 + 0.12 * Math.sin(t * 6.4);
+    for (const rp of ripples) {
+      const p = (t * 0.85 + rp.phase) % 1;
+      const sc = rp.upper ? (0.78 + p * 0.44) : (0.86 + p * 0.34);
+      rp.mesh.scale.set(sc, sc, 1);
+      rp.mesh.material.opacity = Math.max(0.08, (1 - p) * 0.85);
+    }
+    for (const sp of splashes) {
+      const hop = Math.abs(Math.sin(t * 5.8 + sp.phase));
+      sp.mesh.position.y = 0.66 + hop * 0.22;
+      const s = 0.65 + 0.55 * (1 - hop);
+      sp.mesh.scale.setScalar(s);
+    }
+  };
+  return group;
+}
+
+/** 事件调查线索物件（发光蜡封卷轴与金色浮环，由 AI 导演动态投放于城内）。 */
+export function buildClueMarker(M) {
+  const kit = new Kit();
+  kit.box(M.marble, 0.56, 0.72, 0.56, 0, 0.36, 0);
+  kit.cylinder(M.papyrus, 0.08, 0.08, 0.46, 0, 0.82, 0, 10, 0, Math.PI / 2, 0.3);
+  const seal = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), M.accent);
+  seal.position.set(0, 0.88, 0.06);
+  seal.userData.accent = true;
+  kit.object(seal);
+  const ring = new THREE.Mesh(
+    new THREE.TorusGeometry(0.56, 0.032, 8, 28),
+    new THREE.MeshBasicMaterial({ color: 0xf4c55b, transparent: true, opacity: 0.85 }),
+  );
+  ring.rotation.x = Math.PI / 2;
+  ring.position.y = 0.14;
+  kit.object(ring);
+  const group = kit.build();
+  group.userData.height = 1.6;
+  group.userData.glowRing = ring;
+  return group;
 }

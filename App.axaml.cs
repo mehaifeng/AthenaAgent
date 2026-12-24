@@ -935,40 +935,27 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetService<ICommitMessageGenerator>(),
                 sp.GetService<ILocalizationService>(),
                 sp.GetService<OfficePreviewHost>()));
-        // 游戏模式（雅典娜的城邦）：存档在 Workspaces/<id>/game/ 与 Game/sanctuary.json；页面由 OfficePreviewHost 的 /polis/ 路由提供，
-        // 与工作台共用同一个工作区监视器。外壳（MainWindowViewModel）在运行时把自己挂上来，依赖只朝一个方向。
+        // 独立城邦游戏模式（彻底解绑工作区、会话、定时任务与文件监听）：
+        // 多存档存于 AthenaData/Game/saves/，游戏独立设置存于 AthenaData/Game/settings.json，外部资产存于 AthenaData/Game/assets/。
         services.AddSingleton<Athena.UI.Services.GameMode.IPolisSaveStore>(sp =>
             new Athena.UI.Services.GameMode.PolisSaveStore(sp.GetRequiredService<IPlatformPathService>(), Log.Logger));
-        // 城里的人说话（2026-10-13）：和居民聊天、居民之间闲聊、辩论的围观——陪伴角色（没配就借标题生成角色），按用途分池限流
-        services.AddSingleton<Athena.UI.Services.GameMode.IPolisTalkService>(sp =>
-            new Athena.UI.Services.GameMode.PolisTalkService(
-                sp.GetRequiredService<OpenAiModelRuntimeFactory>(),
-                sp.GetRequiredService<ISystemClock>(),
+        services.AddSingleton<Athena.UI.Services.GameMode.IPolisSettingsStore>(sp =>
+            new Athena.UI.Services.GameMode.PolisSettingsStore(
+                Path.Combine(sp.GetRequiredService<IPlatformPathService>().GetAppDataDirectory(), "Game", "settings.json"), Log.Logger));
+        services.AddSingleton<Athena.UI.Services.GameMode.IPolisAiEngine>(sp =>
+            new Athena.UI.Services.GameMode.PolisAiEngine(
+                sp.GetRequiredService<Athena.UI.Services.GameMode.IPolisSettingsStore>(),
+                sp.GetRequiredService<IConfigService>(),
                 Log.Logger));
-        // 城里的竞技（M-E）：讲台前的辩论——雅典娜用主对话模型，陪审团用陪伴角色；战绩是全局的 Game/contests.json
-        services.AddSingleton<Athena.UI.Services.GameMode.IPolisDebateService>(sp =>
-            new Athena.UI.Services.GameMode.PolisDebateService(
-                sp.GetRequiredService<OpenAiModelRuntimeFactory>(),
-                sp.GetRequiredService<ISystemClock>(),
-                new Athena.UI.Services.GameMode.PolisContestStore(
-                    Path.Combine(sp.GetRequiredService<IPlatformPathService>().GetAppDataDirectory(), "Game", "contests.json"), Log.Logger),
-                Log.Logger));
-        // 人物关系（第三轮）：全局的 Game/relations.json，只记事件带来的变化（起点按真实的数现推）
-        services.AddSingleton(sp => new Athena.UI.Services.GameMode.PolisRelationStore(
-            Path.Combine(sp.GetRequiredService<IPlatformPathService>().GetAppDataDirectory(), "Game", "relations.json"), Log.Logger));
         services.AddSingleton<Athena.UI.ViewModels.GameMode.GameModeViewModel>(sp =>
             new Athena.UI.ViewModels.GameMode.GameModeViewModel(
                 sp.GetRequiredService<AppConfigurationSession>(),
                 sp.GetRequiredService<OfficePreviewHost>(),
                 sp.GetRequiredService<Athena.UI.Services.GameMode.IPolisSaveStore>(),
-                sp.GetRequiredService<IWorkspaceWatcherService>(),
+                sp.GetRequiredService<Athena.UI.Services.GameMode.IPolisSettingsStore>(),
+                sp.GetRequiredService<Athena.UI.Services.GameMode.IPolisAiEngine>(),
                 sp.GetRequiredService<ILocalizationService>(),
-                // 只读：神庙看每日神谕设没设、传令官报结果；游戏结构上建不了任务（神谕只能由雅典娜调用 create_task，走审批）
-                sp.GetRequiredService<ICronTaskReader>(),
-                sp.GetRequiredService<Athena.UI.Services.GameMode.PolisAssetStore>(),
-                sp.GetRequiredService<Athena.UI.Services.GameMode.IPolisTalkService>(),
-                sp.GetRequiredService<Athena.UI.Services.GameMode.IPolisDebateService>(),
-                sp.GetRequiredService<Athena.UI.Services.GameMode.PolisRelationStore>()));
+                sp.GetRequiredService<Athena.UI.Services.GameMode.PolisAssetStore>()));
         services.AddSingleton<AboutViewModel>();
         services.AddSingleton<ToolApprovalModePickerViewModel>();
         services.AddTransient<AppSettingsViewModel>();

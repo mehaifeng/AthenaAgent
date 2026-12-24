@@ -85,7 +85,6 @@ public enum TurnToolPolicy
 public enum ComposerLocalActionKind
 {
     None = 0,
-    GameModeToggle,
     CompactNow,
     NewConversation,
     ForkConversation,

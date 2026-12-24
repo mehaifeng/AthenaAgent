@@ -28,13 +28,15 @@ Tools/AgentBench/
 
 ## 0. 环境准备（macOS Apple Silicon）
 
-1. **启动容器运行时（Colima + Apple VZ + Rosetta 双架构）**：
-   ```bash
-   colima start --arch aarch64 --vm-type vz --vz-rosetta --cpu 4 --memory 6 --disk 25 --dns 8.8.8.8 --dns 1.1.1.1
-   docker info
-   ```
-   > 若宿主机使用代理/VPN 且 `docker compose` 自定义网络出现 DNS 解析失败，请在 `~/.colima/default/colima.yaml` 的 `docker:` 段添加 `dns: [8.8.8.8, 1.1.1.1]` 后执行 `colima restart`。
-   > 评测结束后可随时 `colima stop` 释放内存，或 `docker system prune -f` 清理镜像空间。
+1. **容器运行时自动启停（Colima + Apple VZ + Rosetta 双架构）**：
+   - `run_bench.py run` 与 `build-athena --verify` **默认会在运行前自动启动 Colima 虚拟机，并在结束后（含异常/中断）自动执行 `colima stop` 释放约 6 GB 内存**；
+   - 若连续跑多批任务不想反复开关机，可显式加上 `--keep-vm`，全部结束后手动执行 `colima stop`；
+   - 首次初始化（或重置后）如需手工配置：
+     ```bash
+     colima start --arch aarch64 --vm-type vz --vz-rosetta --cpu 4 --memory 6 --disk 25 --dns 8.8.8.8 --dns 1.1.1.1
+     docker info
+     ```
+   > 若宿主机使用代理/VPN 且 `docker compose` 自定义网络出现 DNS 解析失败，请在 `~/.colima/default/colima.yaml` 的 `docker:` 段添加 `dns: [8.8.8.8, 1.1.1.1]` 后执行 `colima restart`。需要清理磁盘镜像时可运行 `docker system prune -a -f`。
 
 2. **编译并打包 AthenaEvalCli Linux 容器产物**（每次改动 Athena 主代码后重新执行一次即可）：
    ```bash

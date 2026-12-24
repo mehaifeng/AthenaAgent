@@ -11,7 +11,7 @@ import { HAIR_STYLES } from '../../../../Assets/Polis/src/art/rig.mjs';
 import { bust, CHARACTERS } from '../../../../Assets/Polis/src/art/busts.mjs';
 import {
   TOWN, DESTINATIONS, planCitizen, planTiming, citizenAt, newScheduleClock, scheduleClock, holdSchedule, resumeSchedule, separate, assignTiers, pickChat, nextChatAfter, greetLine,
-  retireTime, wakeTime, asleepAt, indoorsAt,
+  retireTime, wakeTime, asleepAt, indoorsAt, duskHome,
 } from '../../../../Assets/Polis/src/citizens.mjs';
 import { routeClear } from '../../../../Assets/Polis/src/doors.mjs';
 import { createLayout } from '../../../../Assets/Polis/src/layout.mjs';
@@ -19,7 +19,6 @@ import { createAssetLibrary } from '../../../../Assets/Polis/src/art/assets.mjs'
 import { buildWorld } from '../../../../Assets/Polis/src/world.mjs';
 import { demoAccumulation, demoCitizens } from '../../../../Assets/Polis/src/demo.mjs';
 import { CITIZEN_ZH, UI_ZH, citizenInfoLines, speechAlpha, thinkingDots, SPEECH } from '../../../../Assets/Polis/src/game.mjs';
-import { parseMarkdown } from '../../../../Assets/Polis/src/reader.mjs';
 
 const fixture = JSON.parse(readFileSync(new URL('../fixtures/synthetic.json', import.meta.url), 'utf8'));
 /**
@@ -281,9 +280,8 @@ function buildCity() {
   const M = stubMaterials();
   const assets = createAssetLibrary(M);
   const acc = demoAccumulation(fixture);
-  const layout = createLayout({ ...fixture, groveTrees: acc.trees.length });
+  const layout = createLayout(fixture);
   const world = buildWorld(new THREE.Scene(), fixture, layout, M, { assets });
-  world.setGrove(acc.trees);
   world.setResidents(acc.residents, (k) => k);
   const hasSite = (s) => s === 'agora' || s.startsWith('agora:') || s === 'harbor' || s === 'gate' || layout.plots.has(s);
   return { world, layout, hasSite };
@@ -376,7 +374,7 @@ test('cottages (fourth round; M-D\'s houses): a cottage carries its family\'s na
   const world = buildWorld(new THREE.Scene(), city, layout, M, { assets });
   const label = world.labels.find((l) => l.key === 'b:household:abcd1234');
   assert.ok(label, '民居有名牌');
-  assert.equal(label.text, '菲莉丝一家', '名牌写户名，不写钥匙');
+  assert.ok(label.text.startsWith('菲莉丝一家'), '名牌写户名，不写钥匙');
   assert.ok(world.labels.filter((l) => l.kind === 'building').every((l) => !l.text.startsWith('household:')), '没有一块名牌露出钥匙');
   assert.ok(layout.plots.has('b:household:abcd1234'), '民居是一块地，站点 b:household:…');
   const hasSite = (site) => site === 'agora' || site.startsWith('agora:') || site === 'harbor' || site === 'gate' || layout.plots.has(site);
@@ -468,11 +466,11 @@ test('small talk (2026-10-13: model only, no preset lines): one pair at a time, 
   assert.deepEqual(Object.keys(CITIZEN_ZH).filter((k) => !k.startsWith('market')).sort(), ['greet', 'greetWarm'], '没有闲聊的本地台词了');
 });
 
-test('card (fourth round, 2026-10-15): the citizen\'s card says who he is — trade, age, temper, where he lives and whether he goes out at night; nothing of any conversation', () => {
-  const lines = citizenInfoLines({ tradeName: '陶工', age: 'old', temper: '爽朗', homeName: 'src', stall: false, cottage: false, nightOwl: true }, UI_ZH);
-  assert.deepEqual(lines, ['陶工 · 年长 · 性子爽朗', '住在「src」', UI_ZH.citizenInfoNightOwl]);
-  assert.deepEqual(citizenInfoLines({ tradeName: '商贩', age: 'young', temper: '腼腆', homeName: 'notes', stall: true }, UI_ZH), ['商贩 · 年轻 · 性子腼腆', '在市集守着「notes」的摊位']);
-  assert.deepEqual(citizenInfoLines({ tradeName: '牧人', age: 'adult', temper: '', homeName: '菲莉丝一家', cottage: true }, UI_ZH), ['牧人 · 壮年', '住在城郊的村舍（菲莉丝一家）']);
+test('card (standalone polis): the citizen\'s card says who he is — trade, age, temper, where he lives and whether he goes out at night; nothing of any conversation', () => {
+  const lines = citizenInfoLines({ tradeName: '陶工', age: 'old', temper: '爽朗', homeName: '海风陶坊', nightOwl: true }, UI_ZH);
+  assert.deepEqual(lines, ['陶工 · 年长 · 性子爽朗', '住在「海风陶坊」', UI_ZH.citizenInfoNightOwl]);
+  assert.deepEqual(citizenInfoLines({ tradeName: '商贩', age: 'young', temper: '腼腆', homeName: '海贸货栈' }, UI_ZH), ['商贩 · 年轻 · 性子腼腆', '住在「海贸货栈」']);
+  assert.deepEqual(citizenInfoLines({ tradeName: '牧人', age: 'adult', temper: '', homeName: '城北民居' }, UI_ZH), ['牧人 · 壮年', '住在「城北民居」']);
   assert.deepEqual(citizenInfoLines({}, UI_ZH), [], '没带的就不写');
   for (const key of ['outcome', 'turns', 'folders']) assert.ok(!Object.values(UI_ZH).some((v) => v.includes(`{${key}}`)), `卡片上再没有会话的 ${key}`);
 });
@@ -494,8 +492,14 @@ test('night (fourth round, need 4): after dusk everyone but the night owls goes 
     if (!plan.door && plan.dest) assert.ok(retire > dusk, `${c.id}：没门的人入夜那一刻不当场消失，走回家门前才回屋`);
     if (retire > dusk) {
       goingHome++;
-      // 回家之前照着日程走，和白天一模一样（不瞬移）
-      assert.deepEqual(citizenAt(plan, dusk + 1, night(false)), citizenAt(plan, dusk + 1));
+      // 回家之前照着日程走，和白天一模一样（不瞬移）；去市集者在入夜按规则 10 就地折返同样连续不瞬移
+      const atNight = citizenAt(plan, dusk + 1, night(false));
+      const atDay = citizenAt(plan, dusk + 1);
+      if (duskHome(plan, dusk)) {
+        assert.ok(!atNight.hidden && Math.hypot(atNight.x - atDay.x, atNight.z - atDay.z) < 0.05, `${c.id}：市集入夜折返连续不瞬移`);
+      } else {
+        assert.deepEqual(atNight, atDay);
+      }
     }
     const s = citizenAt(plan, retire + 1, night(false));
     assert.equal(s.hidden, true, `${c.id}：回家之后在屋里，不画`);

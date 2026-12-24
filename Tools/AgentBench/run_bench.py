@@ -13,13 +13,16 @@ never written to disk, command history, or reports.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -102,13 +105,60 @@ def _resolve_provider_credentials(
     )
 
 
-def _check_docker_ready() -> None:
-    p = subprocess.run(["docker", "info"], capture_output=True, text=True)
-    if p.returncode != 0:
-        raise RuntimeError(
-            "Docker daemon is not reachable. Start Colima first:\n"
-            "  colima start --arch aarch64 --vm-type vz --vz-rosetta --cpu 4 --memory 6 --disk 25 --dns 8.8.8.8 --dns 1.1.1.1"
-        )
+def _colima_available() -> bool:
+    return shutil.which("colima") is not None
+
+
+def _colima_running() -> bool:
+    if not _colima_available():
+        return False
+    return subprocess.run(["colima", "status"], capture_output=True).returncode == 0
+
+
+def _ensure_docker_ready() -> None:
+    if subprocess.run(["docker", "info"], capture_output=True, text=True).returncode == 0:
+        return
+    if _colima_available():
+        colima_cfg = Path.home() / ".colima" / "default" / "colima.yaml"
+        if colima_cfg.is_file():
+            start_cmd = ["colima", "start"]
+        elif sys.platform == "darwin" and platform.machine().lower() in ("arm64", "aarch64"):
+            start_cmd = [
+                "colima", "start",
+                "--arch", "aarch64",
+                "--vm-type", "vz",
+                "--vz-rosetta",
+                "--cpu", "4",
+                "--memory", "6",
+                "--disk", "25",
+                "--dns", "8.8.8.8",
+                "--dns", "1.1.1.1",
+            ]
+        else:
+            start_cmd = ["colima", "start"]
+        print(f"==> Docker daemon not running; starting Colima VM ({' '.join(start_cmd)}) ...")
+        subprocess.run(start_cmd, check=True)
+        if subprocess.run(["docker", "info"], capture_output=True, text=True).returncode == 0:
+            return
+    raise RuntimeError(
+        "Docker daemon is not reachable. Start Colima first:\n"
+        "  colima start --arch aarch64 --vm-type vz --vz-rosetta --cpu 4 --memory 6 --disk 25 --dns 8.8.8.8 --dns 1.1.1.1"
+    )
+
+
+@contextlib.contextmanager
+def _docker_vm_session(*, keep_vm: bool, dry_run: bool = False) -> Iterator[None]:
+    """Ensure Docker/Colima is up for containerized runs, then stop Colima VM on exit unless --keep-vm."""
+    if dry_run:
+        yield
+        return
+    _ensure_docker_ready()
+    try:
+        yield
+    finally:
+        if not keep_vm and _colima_running():
+            print("==> Stopping Colima VM to release memory (pass --keep-vm to keep it running) ...")
+            subprocess.run(["colima", "stop"], check=False)
 
 
 def _ensure_athena_tarballs() -> None:
@@ -126,6 +176,7 @@ def _ensure_athena_tarballs() -> None:
 def cmd_build_athena(args: argparse.Namespace) -> int:
     ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
     rids = [r.strip() for r in args.rids.split(",") if r.strip()]
+    published: list[tuple[str, Path]] = []
     for rid in rids:
         out_dir = ARTIFACTS_DIR / f"athena-eval-{rid}"
         tar_path = ARTIFACTS_DIR / f"athena-eval-{rid}.tar.gz"
@@ -150,29 +201,31 @@ def cmd_build_athena(args: argparse.Namespace) -> int:
         )
         print(f"==> Packaging {tar_path.name} ...")
         subprocess.run(["tar", "-czf", str(tar_path), "-C", str(out_dir), "."], check=True)
+        published.append((rid, out_dir))
 
-        if args.verify:
-            _check_docker_ready()
-            platform = "linux/arm64" if rid == "linux-arm64" else "linux/amd64"
-            print(f"==> Verifying --self-check inside Docker ({platform}) ...")
-            subprocess.run(
-                [
-                    "docker",
-                    "run",
-                    "--rm",
-                    "--platform",
-                    platform,
-                    "-v",
-                    f"{out_dir}:/opt/athena:ro",
-                    "-e",
-                    "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1",
-                    "debian:bookworm-slim",
-                    "sh",
-                    "-c",
-                    "apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates libssl3 >/dev/null && /opt/athena/AthenaEvalCli --self-check",
-                ],
-                check=True,
-            )
+    if args.verify:
+        with _docker_vm_session(keep_vm=args.keep_vm):
+            for rid, out_dir in published:
+                platform_name = "linux/arm64" if rid == "linux-arm64" else "linux/amd64"
+                print(f"==> Verifying --self-check inside Docker ({platform_name}) ...")
+                subprocess.run(
+                    [
+                        "docker",
+                        "run",
+                        "--rm",
+                        "--platform",
+                        platform_name,
+                        "-v",
+                        f"{out_dir}:/opt/athena:ro",
+                        "-e",
+                        "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1",
+                        "debian:bookworm-slim",
+                        "sh",
+                        "-c",
+                        "apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates libssl3 >/dev/null && /opt/athena/AthenaEvalCli --self-check",
+                    ],
+                    check=True,
+                )
     print("AthenaEvalCli container artifacts ready in:", ARTIFACTS_DIR)
     return 0
 
@@ -190,7 +243,6 @@ def _build_codex_toml(model_id: str, base_url: str, env_key_name: str, wire_api:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    _check_docker_ready()
     agents = [a.strip() for a in args.agents.split(",") if a.strip()]
     models = [m.strip() for m in args.models.split(",") if m.strip()]
     if "athena" in agents:
@@ -263,7 +315,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     completed_job_dirs: list[Path] = []
 
-    with tempfile.TemporaryDirectory(prefix="athena-bench-cfg-") as tmp_cfg_dir:
+    with _docker_vm_session(keep_vm=args.keep_vm, dry_run=args.dry_run), tempfile.TemporaryDirectory(prefix="athena-bench-cfg-") as tmp_cfg_dir:
         for model_id in models:
             for agent_spec in agents:
                 job_name = _slug(f"{agent_spec}__{model_id}")
@@ -567,6 +619,7 @@ def main(argv: list[str] | None = None) -> int:
     p_build = sub.add_parser("build-athena", help="Publish Linux arm64/x64 AthenaEvalCli tarballs.")
     p_build.add_argument("--rids", default="linux-arm64,linux-x64")
     p_build.add_argument("--verify", action="store_true", help="Run Docker --self-check for each RID.")
+    p_build.add_argument("--keep-vm", action="store_true", help="Keep Colima VM running after --verify instead of auto-stopping.")
     p_build.set_defaults(func=cmd_build_athena)
 
     p_run = sub.add_parser("run", help="Run public Harbor benchmark across agents/models and generate comparison report.")
@@ -608,6 +661,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--jobs-dir", default=str(DEFAULT_JOBS_DIR))
     p_run.add_argument("--reports-dir", default=str(DEFAULT_REPORTS_DIR))
     p_run.add_argument("--dry-run", action="store_true")
+    p_run.add_argument("--keep-vm", action="store_true", help="Keep Colima VM running after benchmark finishes (default: auto-stop to free RAM).")
     p_run.set_defaults(func=cmd_run)
 
     p_base = sub.add_parser("save-baseline", help="Save a normalized secret-free baseline scorecard.")

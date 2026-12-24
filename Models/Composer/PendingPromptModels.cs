@@ -87,8 +87,7 @@ public static class PromptSteerEligibility
             return new SteerEligibilityResult(false);
         }
 
-        if (ComposerBuiltInCommands.TryMatchHiddenGameModeCommand(trimmed, out _)
-            || ComposerTurnResolver.TryExtractLeadingSlashCommand(trimmed, out _, out _)
+        if (ComposerTurnResolver.TryExtractLeadingSlashCommand(trimmed, out _, out _)
             || ComposerTurnResolver.ContainsInlineDollarSkillSyntax(trimmed))
         {
             return new SteerEligibilityResult(

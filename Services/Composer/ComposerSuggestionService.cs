@@ -24,7 +24,6 @@ public sealed record ComposerQueryContext(
     int CaretIndex,
     string? WorkspaceDirectoryPath,
     bool IsSending,
-    bool IsGameModeActive,
     bool IsEffortAvailable,
     IReadOnlyList<ComposerEffortOption> EffortOptions,
     IReadOnlyList<ComposerApprovalOption> ApprovalOptions,
@@ -122,11 +121,6 @@ public sealed class ComposerSuggestionService : IComposerSuggestionService
             else if (context.IsSending && cmd.IsTurnMode)
             {
                 desc = desc + " " + L("Chat.Queue.ModeHintWhileSending", "（将加入待发队列）");
-            }
-            else if (context.IsGameModeActive && !cmd.AllowInGameMode)
-            {
-                disabled = true;
-                disabledReason = L("Composer.Disabled.InGameMode", "城邦模式下不可用");
             }
             else if (cmd.Id == ComposerBuiltInCommands.EffortId && !context.IsEffortAvailable)
             {

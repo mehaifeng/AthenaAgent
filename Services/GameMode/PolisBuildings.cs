@@ -1,200 +1,287 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 
 namespace Athena.UI.Services.GameMode;
 
-/// <summary>文件按"里面放的是什么"分的类。决定建筑类型（设计稿 5.1）。</summary>
-public enum PolisFileKind
-{
-    Document,
-    Image,
-    Sheet,
-    Code,
-    Archive,
-    Other
-}
-
-/// <summary>顶层文件夹变成的建筑类型（设计稿 5.1）。</summary>
+/// <summary>城邦建筑种类（纯游戏世界建造体系，彻底脱离工作区文件夹）。</summary>
 public enum PolisBuildingKind
 {
-    /// <summary>柱廊书库：主要放文档。</summary>
-    StoaLibrary,
-    /// <summary>雕塑园：主要放图片。</summary>
-    SculptureGarden,
-    /// <summary>金库：主要放表格。（市集留给顶层文件夹太多时的摊位，见 <see cref="PolisLayoutLedger"/>。）</summary>
-    Treasury,
-    /// <summary>作坊：主要放代码。</summary>
+    House,
+    Tavern,
+    Odeon,
+    Clinic,
     Workshop,
-    /// <summary>仓库：主要放压缩包。</summary>
+    Bakery,
+    Pottery,
+    Weaver,
+    Granary,
+    Barracks,
+    Shrine,
+    SculptureGarden,
     Warehouse,
-    /// <summary>民居：混杂，或者是空的。</summary>
-    House
+    Stoa
 }
 
-/// <summary>建筑状态，由最近修改时间决定：常用的有人走动、有灯光，很久没动的爬满常春藤，慢慢变成废墟。</summary>
-public enum PolisBuildingState
+/// <summary>地块当前状态。</summary>
+public enum PolisPlotCondition
 {
-    Bustling,
-    Lived,
-    Quiet,
-    Ivy,
-    Ruin
+    Empty,
+    Ruin,
+    UnderConstruction,
+    Healthy,
+    Damaged
 }
 
-public sealed record PolisBuilding(
-    string Key,
+/// <summary>城邦四大利益派系。</summary>
+public enum PolisFaction
+{
+    Farmers,
+    Artisans,
+    Merchants,
+    Elders
+}
+
+/// <summary>一类可建造建筑的规格、造价、产出与城邦功能。</summary>
+public sealed record PolisBuildingSpec(
     PolisBuildingKind Kind,
-    int FileCount,
-    long TotalBytes,
-    IReadOnlyDictionary<PolisFileKind, int> KindCounts,
-    DateTimeOffset LastModifiedUtc,
-    PolisBuildingState State,
-    int SizeClass,
-    bool Incomplete);
+    string Slug,
+    string ZhName,
+    string EnName,
+    string ZhDesc,
+    string EnDesc,
+    int SilverCost,
+    int TimberCost,
+    int StoneCost,
+    double BuildHours,
+    int HousingCapacity,
+    int DailySilver,
+    int DailyFood,
+    int DailyTimber,
+    int DailyStone,
+    int DailyCrafts,
+    int MoraleBonus,
+    int RenownBonus,
+    int DefenseBonus,
+    int PatrolGuardsGranted,
+    int WallArchersGranted,
+    PolisFaction AffinityFaction);
 
-/// <summary>根目录下直接放着的文件：它们不成建筑，归广场。</summary>
-public sealed record PolisAgoraSummary(int FileCount, long TotalBytes, DateTimeOffset? LastModifiedUtc, bool Incomplete);
+/// <summary>棋盘地块上的一处真实建筑/废墟/空地状态（持久化于游戏存档）。</summary>
+public sealed record PolisPlotState
+{
+    public required string PlotId { get; init; }
+    public int X { get; init; }
+    public int Z { get; init; }
+    public int Order { get; init; }
+    public PolisPlotCondition Condition { get; init; } = PolisPlotCondition.Empty;
+    public PolisBuildingKind? Kind { get; init; }
+    public PolisBuildingKind? TargetKind { get; init; }
+    public int Level { get; init; } = 1;
+    public double ConstructionProgress { get; init; }
+    public int Health { get; init; } = 100;
+    public string? CustomName { get; init; }
 
-public sealed record PolisSummary(IReadOnlyList<PolisBuilding> Buildings, PolisAgoraSummary Agora);
+    public bool IsStanding => Condition is PolisPlotCondition.Healthy or PolisPlotCondition.Damaged && Kind.HasValue;
+}
 
-/// <summary>建筑汇总：扫描结果 → 每个顶层文件夹的类型、体量、状态。纯函数，"现在"由调用方给。</summary>
+/// <summary>公共保留地标类型。</summary>
+public enum PolisPublicSite
+{
+    Agora,
+    Temple,
+    Library,
+    Forge,
+    Harbor,
+    Market,
+    WallWest,
+    WallEast
+}
+
+public sealed record PolisPlotCoord(int X, int Z);
+
+/// <summary>14 类城邦建筑目录与初始城邦布局生成器（纯函数）。</summary>
 public static class PolisBuildings
 {
-    /// <summary>占全部文件的比例达到这个值，才算"主要放"某一类；否则是民居。</summary>
-    public const double DominantShare = 0.5;
+    public const int MaxLevel = 3;
 
-    private static readonly Dictionary<string, PolisFileKind> KindByExtension = BuildKindTable();
-
-    private static Dictionary<string, PolisFileKind> BuildKindTable()
+    public static IReadOnlyDictionary<PolisPublicSite, PolisPlotCoord> PublicSites { get; } = new Dictionary<PolisPublicSite, PolisPlotCoord>
     {
-        var table = new Dictionary<string, PolisFileKind>(StringComparer.OrdinalIgnoreCase);
-        void Add(PolisFileKind kind, params string[] extensions)
+        [PolisPublicSite.Agora] = new(0, 0),
+        [PolisPublicSite.Temple] = new(0, -2),
+        [PolisPublicSite.Library] = new(-1, 0),
+        [PolisPublicSite.Forge] = new(1, 0),
+        [PolisPublicSite.Harbor] = new(0, 1),
+        [PolisPublicSite.Market] = new(-1, 1),
+        [PolisPublicSite.WallWest] = new(-2, -2),
+        [PolisPublicSite.WallEast] = new(2, -2),
+    };
+
+    public static IReadOnlyList<PolisBuildingSpec> Catalog { get; } = new[]
+    {
+        new PolisBuildingSpec(PolisBuildingKind.House, "house", "民居", "Dwelling House",
+            "安置 2–4 位市民并贡献日常银币税赋。", "Houses 2-4 citizens and contributes modest silver taxes.",
+            SilverCost: 40, TimberCost: 12, StoneCost: 8, BuildHours: 4,
+            HousingCapacity: 3, DailySilver: 14, DailyFood: 0, DailyTimber: 0, DailyStone: 0, DailyCrafts: 0,
+            MoraleBonus: 2, RenownBonus: 1, DefenseBonus: 0, PatrolGuardsGranted: 0, WallArchersGranted: 0, PolisFaction.Farmers),
+
+        new PolisBuildingSpec(PolisBuildingKind.Bakery, "bakery", "面包房", "Bakery",
+            "烘烤麦饼供应市集，稳定城邦口粮并小幅提升民心。", "Bakes bread for the market, steadily raising food and morale.",
+            SilverCost: 55, TimberCost: 14, StoneCost: 10, BuildHours: 5,
+            HousingCapacity: 2, DailySilver: 8, DailyFood: 26, DailyTimber: 0, DailyStone: 0, DailyCrafts: 2,
+            MoraleBonus: 4, RenownBonus: 1, DefenseBonus: 0, PatrolGuardsGranted: 0, WallArchersGranted: 0, PolisFaction.Farmers),
+
+        new PolisBuildingSpec(PolisBuildingKind.Granary, "granary", "粮仓", "Granary",
+            "储备麦谷与橄榄油，大幅提升粮食产出与抗灾能力。", "Stores grain and oil, boosting food security against lean seasons.",
+            SilverCost: 70, TimberCost: 18, StoneCost: 18, BuildHours: 6,
+            HousingCapacity: 2, DailySilver: 4, DailyFood: 34, DailyTimber: 0, DailyStone: 0, DailyCrafts: 0,
+            MoraleBonus: 3, RenownBonus: 2, DefenseBonus: 2, PatrolGuardsGranted: 0, WallArchersGranted: 0, PolisFaction.Farmers),
+
+        new PolisBuildingSpec(PolisBuildingKind.Pottery, "pottery", "陶坊", "Pottery Kiln",
+            "烧制黑绘/红绘双耳瓶，产出高价值工艺品供海贸出售。", "Fires painted amphorae and fine crafts for harbor trade.",
+            SilverCost: 65, TimberCost: 16, StoneCost: 12, BuildHours: 5,
+            HousingCapacity: 2, DailySilver: 12, DailyFood: 0, DailyTimber: 0, DailyStone: 0, DailyCrafts: 14,
+            MoraleBonus: 1, RenownBonus: 3, DefenseBonus: 0, PatrolGuardsGranted: 0, WallArchersGranted: 0, PolisFaction.Artisans),
+
+        new PolisBuildingSpec(PolisBuildingKind.Weaver, "weaver", "织坊", "Weaving House",
+            "织造精纺麻布与染布，为市集与商船提供稳定工艺品。", "Weaves dyed linen and fine cloth for market and sea trade.",
+            SilverCost: 60, TimberCost: 14, StoneCost: 8, BuildHours: 5,
+            HousingCapacity: 2, DailySilver: 15, DailyFood: 0, DailyTimber: 0, DailyStone: 0, DailyCrafts: 12,
+            MoraleBonus: 2, RenownBonus: 2, DefenseBonus: 0, PatrolGuardsGranted: 0, WallArchersGranted: 0, PolisFaction.Artisans),
+
+        new PolisBuildingSpec(PolisBuildingKind.Workshop, "workshop", "工匠作坊", "Artisan Workshop",
+            "木石精工与建材生产，每日稳定产出木材、石材与器物。", "Produces timber, dressed stone, and sturdy craft goods daily.",
+            SilverCost: 75, TimberCost: 14, StoneCost: 14, BuildHours: 6,
+            HousingCapacity: 3, DailySilver: 10, DailyFood: 0, DailyTimber: 14, DailyStone: 12, DailyCrafts: 8,
+            MoraleBonus: 1, RenownBonus: 2, DefenseBonus: 2, PatrolGuardsGranted: 0, WallArchersGranted: 0, PolisFaction.Artisans),
+
+        new PolisBuildingSpec(PolisBuildingKind.Tavern, "tavern", "酒馆", "Symposium Tavern",
+            "傍晚市民聚饮闲聊之所，显著恢复民心并加速流言交际（偶发醉酒斗殴）。", "Lively evening gathering spot boosting morale and rumors (occasional brawls).",
+            SilverCost: 80, TimberCost: 20, StoneCost: 12, BuildHours: 6,
+            HousingCapacity: 2, DailySilver: 26, DailyFood: -4, DailyTimber: 0, DailyStone: 0, DailyCrafts: 0,
+            MoraleBonus: 9, RenownBonus: 3, DefenseBonus: 0, PatrolGuardsGranted: 0, WallArchersGranted: 0, PolisFaction.Merchants),
+
+        new PolisBuildingSpec(PolisBuildingKind.Warehouse, "warehouse", "海贸货栈", "Harbor Warehouse",
+            "囤积商货、提升外邦商船交易收益并带来可观关税。", "Stores sea cargo, raising merchant ship yields and silver tariffs.",
+            SilverCost: 90, TimberCost: 22, StoneCost: 18, BuildHours: 6,
+            HousingCapacity: 2, DailySilver: 30, DailyFood: 0, DailyTimber: 6, DailyStone: 4, DailyCrafts: 6,
+            MoraleBonus: 1, RenownBonus: 4, DefenseBonus: 1, PatrolGuardsGranted: 0, WallArchersGranted: 0, PolisFaction.Merchants),
+
+        new PolisBuildingSpec(PolisBuildingKind.Clinic, "clinic", "医馆", "Asclepieion Clinic",
+            "照料伤病市民、降低瘟疫与斗殴伤亡损失，稳固民心。", "Treats sick and wounded citizens, guarding morale during crises.",
+            SilverCost: 95, TimberCost: 16, StoneCost: 22, BuildHours: 7,
+            HousingCapacity: 2, DailySilver: -6, DailyFood: 0, DailyTimber: 0, DailyStone: 0, DailyCrafts: 0,
+            MoraleBonus: 10, RenownBonus: 6, DefenseBonus: 2, PatrolGuardsGranted: 0, WallArchersGranted: 0, PolisFaction.Elders),
+
+        new PolisBuildingSpec(PolisBuildingKind.Barracks, "barracks", "卫戍兵营", "Garrison Barracks",
+            "训练街道巡逻卫兵与城墙弓箭手，震慑斗殴并抵御海盗劫掠。", "Trains street patrol guards and wall archers to keep order and repel raids.",
+            SilverCost: 110, TimberCost: 20, StoneCost: 26, BuildHours: 7,
+            HousingCapacity: 2, DailySilver: -10, DailyFood: -6, DailyTimber: 0, DailyStone: 0, DailyCrafts: 0,
+            MoraleBonus: 3, RenownBonus: 5, DefenseBonus: 18, PatrolGuardsGranted: 2, WallArchersGranted: 2, PolisFaction.Elders),
+
+        new PolisBuildingSpec(PolisBuildingKind.Odeon, "odeon", "露天剧场", "Civic Odeon",
+            "上演悲剧与竖琴吟唱，极大提振城邦声望与市民幸福感。", "Stages plays and lyre recitals, dramatically raising renown and morale.",
+            SilverCost: 130, TimberCost: 18, StoneCost: 34, BuildHours: 8,
+            HousingCapacity: 2, DailySilver: 14, DailyFood: 0, DailyTimber: 0, DailyStone: 0, DailyCrafts: 0,
+            MoraleBonus: 12, RenownBonus: 14, DefenseBonus: 0, PatrolGuardsGranted: 0, WallArchersGranted: 0, PolisFaction.Elders),
+
+        new PolisBuildingSpec(PolisBuildingKind.Shrine, "shrine", "雅典娜神龛", "Athena Shrine",
+            "街角供奉雅典娜的小神龛，增进长老派系好感与神意共鸣。", "A marble wayside shrine honoring Athena and pleasing the elders.",
+            SilverCost: 70, TimberCost: 8, StoneCost: 22, BuildHours: 5,
+            HousingCapacity: 1, DailySilver: 0, DailyFood: 0, DailyTimber: 0, DailyStone: 0, DailyCrafts: 0,
+            MoraleBonus: 6, RenownBonus: 8, DefenseBonus: 2, PatrolGuardsGranted: 0, WallArchersGranted: 0, PolisFaction.Elders),
+
+        new PolisBuildingSpec(PolisBuildingKind.SculptureGarden, "sculptureGarden", "雕塑园", "Sculpture Garden",
+            "陈列大理石立像与月桂步道的雅致园林，广受游人与市民赞誉。", "Marble statues among laurels, elevating city prestige and joy.",
+            SilverCost: 100, TimberCost: 10, StoneCost: 28, BuildHours: 6,
+            HousingCapacity: 1, DailySilver: 6, DailyFood: 0, DailyTimber: 0, DailyStone: 0, DailyCrafts: 4,
+            MoraleBonus: 7, RenownBonus: 11, DefenseBonus: 0, PatrolGuardsGranted: 0, WallArchersGranted: 0, PolisFaction.Artisans),
+
+        new PolisBuildingSpec(PolisBuildingKind.Stoa, "stoa", "市民柱廊", "Civic Stoa",
+            "遮阳避雨的柱廊长廊，市民在此谈经论道、躲雨与交易。", "A shaded colonnade where townsfolk shelter from rain, talk, and trade.",
+            SilverCost: 85, TimberCost: 14, StoneCost: 24, BuildHours: 6,
+            HousingCapacity: 2, DailySilver: 12, DailyFood: 0, DailyTimber: 0, DailyStone: 0, DailyCrafts: 0,
+            MoraleBonus: 6, RenownBonus: 7, DefenseBonus: 0, PatrolGuardsGranted: 0, WallArchersGranted: 0, PolisFaction.Merchants),
+    };
+
+    private static readonly Dictionary<PolisBuildingKind, PolisBuildingSpec> ByKindMap =
+        Catalog.ToDictionary(s => s.Kind);
+
+    private static readonly Dictionary<string, PolisBuildingSpec> BySlugMap =
+        Catalog.ToDictionary(s => s.Slug, StringComparer.OrdinalIgnoreCase);
+
+    public static PolisBuildingSpec SpecOf(PolisBuildingKind kind) => ByKindMap[kind];
+
+    public static bool TryParseKind(string? slug, out PolisBuildingKind kind)
+    {
+        if (!string.IsNullOrWhiteSpace(slug) && BySlugMap.TryGetValue(slug.Trim(), out var spec))
         {
-            foreach (var ext in extensions) table.Add(ext, kind);
+            kind = spec.Kind;
+            return true;
         }
-
-        Add(PolisFileKind.Document,
-            ".md", ".markdown", ".txt", ".rtf", ".pdf", ".doc", ".docx", ".odt", ".pages", ".tex", ".rst",
-            ".epub", ".html", ".htm", ".org", ".adoc", ".ppt", ".pptx", ".odp", ".key");
-        Add(PolisFileKind.Image,
-            ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".tif", ".tiff", ".heic", ".heif",
-            ".ico", ".icns", ".psd", ".ai", ".avif", ".raw", ".cr2", ".nef", ".dng");
-        Add(PolisFileKind.Sheet, ".xlsx", ".xls", ".xlsm", ".csv", ".tsv", ".ods", ".numbers");
-        Add(PolisFileKind.Code,
-            ".cs", ".axaml", ".xaml", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".ps1", ".psm1",
-            ".sh", ".bash", ".zsh", ".bat", ".cmd", ".java", ".kt", ".kts", ".go", ".rs", ".c", ".h", ".cpp",
-            ".hpp", ".cc", ".m", ".mm", ".swift", ".rb", ".php", ".lua", ".sql", ".css", ".scss", ".less",
-            ".vue", ".svelte", ".json", ".yaml", ".yml", ".toml", ".xml", ".csproj", ".sln", ".props",
-            ".targets", ".gradle", ".cmake", ".iss", ".glsl", ".wgsl", ".r", ".scala", ".dart", ".ex",
-            ".exs", ".erl", ".hs", ".fs", ".fsx", ".vb", ".pl", ".ipynb", ".editorconfig");
-        Add(PolisFileKind.Archive,
-            ".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".zst", ".dmg", ".iso", ".pkg",
-            ".cab", ".jar", ".nupkg");
-        return table;
+        kind = default;
+        return false;
     }
 
-    public static PolisFileKind ClassifyFile(string fileName)
+    public static (int Silver, int Timber, int Stone) UpgradeCost(PolisBuildingKind kind, int currentLevel)
     {
-        var ext = Path.GetExtension(fileName);
-        return ext.Length > 0 && KindByExtension.TryGetValue(ext, out var kind) ? kind : PolisFileKind.Other;
+        var spec = SpecOf(kind);
+        var mult = Math.Clamp(currentLevel, 1, MaxLevel) * 0.85;
+        return ((int)Math.Round(spec.SilverCost * mult),
+            (int)Math.Round(spec.TimberCost * mult),
+            (int)Math.Round(spec.StoneCost * mult));
     }
 
-    /// <summary>
-    /// 建筑类型：某一类占全部文件（含"其他"）至少一半，就是那一类的建筑；否则、或者文件夹是空的，是民居。
-    /// 两类恰好各占一半时按固定次序取（文档、代码、图片、表格、压缩包），结果与字典遍历顺序无关。
-    /// </summary>
-    public static PolisBuildingKind ChooseKind(IReadOnlyDictionary<PolisFileKind, int> counts)
+    public static (int Silver, int Timber, int Stone) RepairCost(PolisBuildingKind kind)
     {
-        ArgumentNullException.ThrowIfNull(counts);
-        var total = counts.Values.Sum();
-        if (total == 0) return PolisBuildingKind.House;
+        var spec = SpecOf(kind);
+        return (Math.Max(15, spec.SilverCost / 3), Math.Max(4, spec.TimberCost / 3), Math.Max(4, spec.StoneCost / 3));
+    }
 
-        PolisFileKind[] priority = { PolisFileKind.Document, PolisFileKind.Code, PolisFileKind.Image, PolisFileKind.Sheet, PolisFileKind.Archive };
-        var best = priority
-            .Select(kind => (Kind: kind, Count: counts.TryGetValue(kind, out var n) ? n : 0))
-            .OrderByDescending(x => x.Count)
-            .First();   // OrderByDescending 是稳定排序：并列时保留 priority 的次序
-        if (best.Count == 0 || best.Count < total * DominantShare) return PolisBuildingKind.House;
-
-        return best.Kind switch
+    /// <summary>生成一座全新的灾后新生初始城邦地块清单（完全独立，不依赖任何文件系统）。</summary>
+    public static IReadOnlyList<PolisPlotState> CreateStarterPlots()
+    {
+        // 16 块城邦可规划地块围绕中心广场 (0,0)、图书馆 (-1,0)、锻炉 (1,0)、港口 (0,1)、市集 (-1,1) 与北侧神庙 (0,-2) 分布
+        var layout = new (int X, int Z, PolisPlotCondition Cond, PolisBuildingKind? Kind, string? Name)[]
         {
-            PolisFileKind.Document => PolisBuildingKind.StoaLibrary,
-            PolisFileKind.Code => PolisBuildingKind.Workshop,
-            PolisFileKind.Image => PolisBuildingKind.SculptureGarden,
-            PolisFileKind.Sheet => PolisBuildingKind.Treasury,
-            PolisFileKind.Archive => PolisBuildingKind.Warehouse,
-            _ => PolisBuildingKind.House
+            // 内圈活跃街区（已有基础民生与一座卫戍哨所）
+            ( 0, -1, PolisPlotCondition.Healthy, PolisBuildingKind.House, "神庙街民居"),
+            (-1, -1, PolisPlotCondition.Healthy, PolisBuildingKind.Bakery, "麦香面包房"),
+            ( 1, -1, PolisPlotCondition.Healthy, PolisBuildingKind.Pottery, "红绘陶坊"),
+            ( 1,  1, PolisPlotCondition.Healthy, PolisBuildingKind.Barracks, "港口卫戍营"),
+            (-2,  0, PolisPlotCondition.Healthy, PolisBuildingKind.House, "西巷民居"),
+            ( 2,  0, PolisPlotCondition.Healthy, PolisBuildingKind.Workshop, "东城木石作坊"),
+            // 3 处震后废墟（引导玩家清理获取建材并重建）
+            ( 2,  1, PolisPlotCondition.Ruin, PolisBuildingKind.Warehouse, "倾颓的旧货栈"),
+            (-2,  1, PolisPlotCondition.Ruin, PolisBuildingKind.Tavern, "坍塌的老酒馆"),
+            (-2, -1, PolisPlotCondition.Ruin, PolisBuildingKind.House, "荒废的石宅"),
+            // 7 块待开发的城邦空地（供自由规划酒馆/剧场/医馆/织坊/粮仓/雕塑园等）
+            ( 2, -1, PolisPlotCondition.Empty, null, null),
+            (-1, -2, PolisPlotCondition.Empty, null, null),
+            ( 1, -2, PolisPlotCondition.Empty, null, null),
+            (-3,  0, PolisPlotCondition.Empty, null, null),
+            (-3,  1, PolisPlotCondition.Empty, null, null),
+            ( 3,  0, PolisPlotCondition.Empty, null, null),
+            ( 3,  1, PolisPlotCondition.Empty, null, null),
         };
-    }
 
-    /// <summary>状态的年龄分界（含）：2 天、14 天、90 天、365 天。</summary>
-    public static PolisBuildingState StateFor(DateTimeOffset lastModifiedUtc, DateTimeOffset nowUtc)
-    {
-        var age = nowUtc - lastModifiedUtc;
-        if (age <= TimeSpan.FromDays(2)) return PolisBuildingState.Bustling;
-        if (age <= TimeSpan.FromDays(14)) return PolisBuildingState.Lived;
-        if (age <= TimeSpan.FromDays(90)) return PolisBuildingState.Quiet;
-        if (age <= TimeSpan.FromDays(365)) return PolisBuildingState.Ivy;
-        return PolisBuildingState.Ruin;
-    }
-
-    /// <summary>
-    /// 体量分级取对数，免得一个大文件夹压垮全城：0–9 个文件 1 级，10–99 个 2 级，100–999 个 3 级，再多 4 级封顶。
-    /// </summary>
-    public static int SizeClassFor(int fileCount)
-    {
-        if (fileCount < 0) throw new ArgumentOutOfRangeException(nameof(fileCount));
-        if (fileCount < 10) return 1;
-        if (fileCount < 100) return 2;
-        if (fileCount < 1000) return 3;
-        return 4;
-    }
-
-    public static PolisSummary Summarize(PolisScanResult scan, DateTimeOffset nowUtc)
-    {
-        ArgumentNullException.ThrowIfNull(scan);
-        var byTop = scan.TopLevelDirectories.ToDictionary(
-            d => d.Name,
-            d => (Dir: d, Files: new List<PolisScannedFile>()),
-            StringComparer.Ordinal);
-        var agoraFiles = new List<PolisScannedFile>();
-
-        foreach (var file in scan.Files)
+        var result = new List<PolisPlotState>(layout.Length);
+        for (var i = 0; i < layout.Length; i++)
         {
-            var slash = file.RelativePath.IndexOf('/');
-            if (slash < 0) agoraFiles.Add(file);
-            else if (byTop.TryGetValue(file.RelativePath[..slash], out var bucket)) bucket.Files.Add(file);
+            var (x, z, cond, kind, name) = layout[i];
+            result.Add(new PolisPlotState
+            {
+                PlotId = $"p_{x}_{z}",
+                X = x,
+                Z = z,
+                Order = i,
+                Condition = cond,
+                Kind = kind,
+                Level = 1,
+                Health = cond == PolisPlotCondition.Ruin ? 20 : 100,
+                CustomName = name
+            });
         }
-
-        var buildings = new List<PolisBuilding>(byTop.Count);
-        foreach (var dir in scan.TopLevelDirectories)
-        {
-            var files = byTop[dir.Name].Files;
-            var counts = new Dictionary<PolisFileKind, int>();
-            foreach (var kind in Enum.GetValues<PolisFileKind>()) counts[kind] = 0;
-            foreach (var file in files) counts[ClassifyFile(file.RelativePath)]++;
-
-            // 没有文件的文件夹用它自己的修改时间
-            var lastModified = files.Count == 0 ? dir.LastWriteUtc : files.Max(f => f.LastWriteUtc);
-            buildings.Add(new PolisBuilding(
-                dir.Name,
-                ChooseKind(counts),
-                files.Count,
-                files.Sum(f => f.Size),
-                counts,
-                lastModified,
-                StateFor(lastModified, nowUtc),
-                SizeClassFor(files.Count),
-                scan.IncompleteTopLevel.Contains(dir.Name)));
-        }
-
-        var agora = new PolisAgoraSummary(
-            agoraFiles.Count,
-            agoraFiles.Sum(f => f.Size),
-            agoraFiles.Count == 0 ? null : agoraFiles.Max(f => f.LastWriteUtc),
-            scan.RootIncomplete);
-        return new PolisSummary(buildings, agora);
+        return result;
     }
 }

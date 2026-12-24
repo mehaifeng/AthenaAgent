@@ -20,6 +20,8 @@ public partial class ModePortalOverlayView : UserControl
 
     private ModePortalCanvas? _canvas;
     private Panel? _typographyLayer;
+    private Grid? _columnsGrid;
+    private Grid? _hitGrid;
     private bool _isAttachedToVisualTree;
 
     public ModePortalOverlayView()
@@ -27,34 +29,51 @@ public partial class ModePortalOverlayView : UserControl
         InitializeComponent();
         _canvas = this.FindControl<ModePortalCanvas>("PortalCanvas");
         _typographyLayer = this.FindControl<Panel>("PortalTypographyLayer");
+        _columnsGrid = this.FindControl<Grid>("PortalColumnsGrid");
+        _hitGrid = this.FindControl<Grid>("PortalHitGrid");
+
         if (_canvas != null)
         {
             _canvas.EntranceChromeReady += OnCanvasEntranceChromeReady;
             _canvas.TransitionStarted += OnCanvasTransitionStarted;
             _canvas.TransitionCompleted += OnCanvasTransitionCompleted;
             _canvas.DismissCompleted += OnCanvasDismissCompleted;
+            _canvas.SeamLayoutChanged += OnCanvasSeamLayoutChanged;
         }
 
-        var hitGrid = this.FindControl<Grid>("PortalHitGrid");
-        if (hitGrid != null)
+        if (_hitGrid != null)
         {
-            hitGrid.PointerMoved += OnHitGridPointerMoved;
-            hitGrid.PointerExited += OnHitGridPointerExited;
+            _hitGrid.PointerMoved += OnHitGridPointerMoved;
+            _hitGrid.PointerExited += OnHitGridPointerExited;
         }
 
         var leftZone = this.FindControl<Border>("PeripatosHitZone");
-        if (leftZone != null)
-        {
-            leftZone.PointerPressed += (_, e) => OnZonePressed(AppMode.Peripatos, e);
-        }
+        if (leftZone != null) leftZone.PointerPressed += (_, e) => OnZonePressed(AppMode.Peripatos, e);
 
-        var rightZone = this.FindControl<Border>("ErgasterionHitZone");
-        if (rightZone != null)
-        {
-            rightZone.PointerPressed += (_, e) => OnZonePressed(AppMode.Ergasterion, e);
-        }
+        var midZone = this.FindControl<Border>("ErgasterionHitZone");
+        if (midZone != null) midZone.PointerPressed += (_, e) => OnZonePressed(AppMode.Ergasterion, e);
+
+        var rightZone = this.FindControl<Border>("PolisHitZone");
+        if (rightZone != null) rightZone.PointerPressed += (_, e) => OnZonePressed(AppMode.Polis, e);
 
         KeyDown += OnPortalKeyDown;
+    }
+
+    private void OnCanvasSeamLayoutChanged(double seam1, double seam2)
+    {
+        var w0 = Math.Max(0.10, seam1);
+        var w1 = Math.Max(0.10, seam2 - seam1);
+        var w2 = Math.Max(0.10, 1.0 - seam2);
+        ApplyGridColumnRatios(_columnsGrid, w0, w1, w2);
+        ApplyGridColumnRatios(_hitGrid, w0, w1, w2);
+    }
+
+    private static void ApplyGridColumnRatios(Grid? grid, double w0, double w1, double w2)
+    {
+        if (grid == null || grid.ColumnDefinitions.Count < 3) return;
+        grid.ColumnDefinitions[0].Width = new GridLength(w0, GridUnitType.Star);
+        grid.ColumnDefinitions[1].Width = new GridLength(w1, GridUnitType.Star);
+        grid.ColumnDefinitions[2].Width = new GridLength(w2, GridUnitType.Star);
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
@@ -110,8 +129,7 @@ public partial class ModePortalOverlayView : UserControl
             {
                 Dispatcher.UIThread.Post(() =>
                 {
-                    if (IsVisible && !IsFocused)
-                        Focus();
+                    if (IsVisible && !IsFocused) Focus();
                 }, DispatcherPriority.Input);
             }
         }
@@ -144,7 +162,6 @@ public partial class ModePortalOverlayView : UserControl
         _typographyLayer.Opacity = targetOpacity;
     }
 
-    /// <summary>触发同款主题色薄雾柔和退回当前会话（供返回按钮与 Esc 键调用）。</summary>
     internal void RequestAnimatedDismiss()
     {
         if (_canvas == null || DataContext is not ModePortalViewModel vm || !vm.CanDismiss || vm.IsTransitioning)
@@ -167,17 +184,18 @@ public partial class ModePortalOverlayView : UserControl
         _canvas.UpdatePointer(e.GetPosition(_canvas));
     }
 
-    private void OnHitGridPointerExited(object? sender, PointerEventArgs e)
-    {
-        _canvas?.ClearPointer();
-    }
+    private void OnHitGridPointerExited(object? sender, PointerEventArgs e) => _canvas?.ClearPointer();
 
     private void OnZonePressed(AppMode mode, PointerPressedEventArgs e)
     {
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         e.Handled = true;
         if (_canvas == null) return;
-        _canvas.BeginSelection(mode, e.GetPosition(_canvas));
+        var pt = e.GetPosition(_canvas);
+        // Resolve mode consistently using canvas seams so clicking during accordion motion always hits visually expected panel
+        var w = Math.Max(1.0, _canvas.Bounds.Width);
+        var resolved = _canvas.ResolveModeAtNormalizedX(Math.Clamp(pt.X / w, 0.0, 1.0));
+        _canvas.BeginSelection(resolved, pt);
     }
 
     private void OnPortalKeyDown(object? sender, KeyEventArgs e)
@@ -195,12 +213,16 @@ public partial class ModePortalOverlayView : UserControl
 
         if (e.Key == Key.Left)
         {
-            _canvas.SetKeyboardPreview(AppMode.Peripatos);
+            var cur = vm.HoveredMode is { } hm ? ModePortalCanvas.PanelIndexOf(hm) : 1;
+            var next = Math.Max(0, cur - 1);
+            _canvas.SetKeyboardPreview(ModePortalCanvas.ModeOfPanel(next));
             e.Handled = true;
         }
         else if (e.Key == Key.Right)
         {
-            _canvas.SetKeyboardPreview(AppMode.Ergasterion);
+            var cur = vm.HoveredMode is { } hm ? ModePortalCanvas.PanelIndexOf(hm) : 0;
+            var next = Math.Min(2, cur + 1);
+            _canvas.SetKeyboardPreview(ModePortalCanvas.ModeOfPanel(next));
             e.Handled = true;
         }
         else if (e.Key is Key.Enter or Key.Space)
@@ -211,33 +233,27 @@ public partial class ModePortalOverlayView : UserControl
         }
     }
 
-    /// <summary>无头测试直接选择并无等待完成门廊过渡。</summary>
-    internal void SelectModeImmediatelyForTest(AppMode mode)
-        => _canvas?.CompleteImmediately(mode);
+    internal void SelectModeImmediatelyForTest(AppMode mode) => _canvas?.CompleteImmediately(mode);
 
     private void OnCanvasEntranceChromeReady(object? sender, EventArgs e)
     {
-        if (DataContext is ModePortalViewModel vm)
-            vm.NotifyEntranceChromeReady();
+        if (DataContext is ModePortalViewModel vm) vm.NotifyEntranceChromeReady();
         SetTypographyOpacity(1.0, animate: true, EntranceTypographyFadeMs);
     }
 
     private void OnCanvasTransitionStarted(object? sender, AppMode mode)
     {
-        if (DataContext is ModePortalViewModel vm)
-            vm.NotifyTransitionStarted(mode);
+        if (DataContext is ModePortalViewModel vm) vm.NotifyTransitionStarted(mode);
         SetTypographyOpacity(0.0, animate: true, SelectionTypographyFadeMs);
     }
 
     private void OnCanvasTransitionCompleted(object? sender, AppMode mode)
     {
-        if (DataContext is ModePortalViewModel vm)
-            vm.NotifyTransitionCompleted(mode);
+        if (DataContext is ModePortalViewModel vm) vm.NotifyTransitionCompleted(mode);
     }
 
     private void OnCanvasDismissCompleted(object? sender, EventArgs e)
     {
-        if (DataContext is ModePortalViewModel vm)
-            vm.NotifyDismissCompleted();
+        if (DataContext is ModePortalViewModel vm) vm.NotifyDismissCompleted();
     }
 }

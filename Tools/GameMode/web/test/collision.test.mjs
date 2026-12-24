@@ -12,7 +12,6 @@ import { buildWorld, findOuting } from '../../../../Assets/Polis/src/world.mjs';
 import { slide } from '../../../../Assets/Polis/src/controls.mjs';
 import { demoAccumulation } from '../../../../Assets/Polis/src/demo.mjs';
 import { PLAYER_RADIUS } from '../../../../Assets/Polis/src/footprint.mjs';
-import { TERRACE } from '../../../../Assets/Polis/src/civic-layout.mjs';
 import { STALLS, STALL, stallToMarket } from '../../../../Assets/Polis/src/market.mjs';
 import { RESIDENT_ROLES } from '../../../../Assets/Polis/src/art/characters.mjs';
 
@@ -35,20 +34,17 @@ function stubMaterials() {
 }
 
 /** sanctuary：神殿（全局对话的城）——没有文件夹的建筑，神庙放大成主角。 */
-function buildCity({ demo = true, sanctuary = false } = {}) {
+function buildCity({ demo = true } = {}) {
   const M = stubMaterials();
   const assets = createAssetLibrary(M);
   const acc = demoAccumulation(fixture);
-  const city = sanctuary ? { ...fixture, buildings: [], vacant: [] } : fixture;
-  const layout = createLayout({ ...city, groveTrees: demo ? acc.trees.length : 0 });
+  const layout = createLayout(fixture);
   const scene = new THREE.Scene();
   const started = performance.now();
-  const world = buildWorld(scene, city, layout, M, { assets, sanctuary });
+  const world = buildWorld(scene, fixture, layout, M, { assets });
   const built = performance.now() - started;
   if (demo) {
-    world.setGrove(acc.trees);
     world.setResidents(acc.residents, (k) => k);
-    world.setOracle(true);
   }
   return { world, layout, assets, acc, built };
 }
@@ -83,9 +79,9 @@ test('city collision: buildings, civic buildings and the agora furniture block b
     assert.ok(W(layout, market.cx + vx, market.cz + vz), `${st.kind} 的柜台后面能站`);
   }
   assert.ok(W(layout, market.cx, market.cz), '市集的摊位之间能走——以前整块市集都封着');
-  // 广场：委托板、讲台、日晷、长凳、方柱头像各挡自己那一块，中间是开阔地
-  assert.ok(!W(layout, 0, -4.2), '委托板');
-  assert.ok(!W(layout, -4.4, -2.05), '讲台');
+  // 广场：布告碑、日晷、长凳、方柱头像各挡自己那一块，旧讲台/辩论台已彻底移除、中间完全开阔
+  assert.ok(!W(layout, 0, -4.2), '布告碑');
+  assert.ok(W(layout, -4.4, -2.05), '原讲台区域已移除并恢复畅通');
   assert.ok(!W(layout, -4.6, -3.4), '日晷');
   assert.ok(!W(layout, 4.2, 1.5), '长凳');
   assert.ok(!W(layout, 4.6, -3.6), '方柱头像');
@@ -97,13 +93,24 @@ test('city collision: buildings, civic buildings and the agora furniture block b
 
 test('city collision: trees block their trunks only; pedestals, grove trunks, the oracle tripod and vacant-plot stones block', () => {
   const { world, layout } = buildCity();
-  const trees = [];
-  // 空地上的橄榄（城的范围之内的那些：最外一圈的空地有一半在城墙外，那里本来就没有地）
-  world.root.traverse((o) => { if (o.userData.asset?.id === 'plant.olive' && o.parent === world.root && layout.floor(o.position)) trees.push(o); });
-  assert.ok(trees.length > 3, `空地上有 ${trees.length} 棵橄榄`);
+  const treePositions = [];
+  // 空地上的橄榄（含 InstancedMesh 批处理后的城郊橄榄，取落在城内地坪内的树干位置）
+  const mat = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  world.root.traverse((o) => {
+    if (o.userData.asset?.id === 'plant.olive' && o.parent === world.root && layout.floor(o.position)) {
+      treePositions.push(o.getWorldPosition(new THREE.Vector3()));
+    } else if (o.isInstancedMesh && o.name?.startsWith('wild-olive-') && o.userData.instancedFootprint) {
+      for (let i = 0; i < o.count; i++) {
+        o.getMatrixAt(i, mat);
+        pos.setFromMatrixPosition(mat);
+        if (layout.floor(pos)) treePositions.push(pos.clone());
+      }
+    }
+  });
+  assert.ok(treePositions.length > 3, `空地上有 ${treePositions.length} 棵橄榄`);
   let underTotal = 0, tried = 0;
-  for (const t of trees) {
-    const p = t.getWorldPosition(new THREE.Vector3());
+  for (const p of treePositions) {
     assert.ok(!W(layout, p.x, p.z), `树干 (${p.x.toFixed(1)}, ${p.z.toFixed(1)}) 挡`);
     // 树冠半径 1.2 米以上，树干半径 0.14 + 人的半径 0.25：1 米外在树冠底下、能走（别的树和房子不在那里的话）
     for (const a of [0, 1.5, 3, 4.5]) {
@@ -114,38 +121,27 @@ test('city collision: trees block their trunks only; pedestals, grove trunks, th
     }
   }
   assert.ok(underTotal >= tried * 0.7, `树冠下能走（${underTotal}/${tried} 个方向）——树只挡树干`);
-  const archive = layout.plots.get('archive');
-  assert.ok(!W(layout, archive.cx - 4.6, archive.cz + 2.0), '场馆的底座挡');
-  assert.ok(W(layout, archive.cx, archive.cz + 3.4), '场馆两排底座之间的过道能站');
-  assert.ok(!W(layout, archive.cx, archive.cz - 3), '场馆的建筑挡');
-  for (const dz of [-6, -3, 0, 3.4]) assert.ok(W(layout, archive.cx + TERRACE.sideWalk, archive.cz + dz), `石台东侧的步道（x = ${TERRACE.sideWalk}）在 z = ${dz} 处能走`);
-  const stoa = layout.plots.get('paintedStoa');
-  for (const dz of [-6, -3, 0, 3.4]) assert.ok(W(layout, stoa.cx + TERRACE.sideWalk, stoa.cz + dz), `最宽的彩绘柱廊旁的步道在 z = ${dz} 处能走`);
-  const tree = world.groveTrees[0];
-  assert.ok(tree && !W(layout, tree.x, tree.z), '橄榄林的树干（实例化）挡');
-  const grove0 = layout.plots.get('grove:0');
-  assert.ok(W(layout, grove0.stand.x, grove0.stand.z), '橄榄林台地北沿的站立点能站');
+  // 卫城神庙台基与灯塔基座挡路，广场喷泉与港口补给箱可互动并有真实碰撞
   const temple = layout.plots.get('temple');
-  assert.ok(!W(layout, temple.cx, temple.cz + PLOT / 2 - 0.4), '设立了神谕：神庙前的三足鼎挡');
-  world.setOracle(false);
-  assert.ok(W(layout, temple.cx, temple.cz + PLOT / 2 - 0.4), '撤了神谕：那里又能站');
-  // 空地的地基石
-  world.vacate({ key: '网站', plot: plotCenter('网站') });
+  assert.ok(!W(layout, temple.cx, temple.cz), '卫城神庙中心挡路');
+  assert.ok(world.interactiveProps.length === 4, '城邦内置 4 处固定可互动环境物件');
+  assert.ok(world.wallTowers.length === 2, '北城防建有东西两座箭塔');
+  // 独立城邦地块动态切换为待建空地（syncPlots）：空地中央可走
   const v = plotCenter('网站');
-  assert.ok(!W(layout, v.x * BLOCK + 4, v.z * BLOCK + 0.0), '空地上一圈地基石挡（东边那块）');
-  assert.ok(W(layout, v.x * BLOCK, v.z * BLOCK), '地基石围着的中间是空地，能走');
+  world.syncPlots([{ id: '网站', x: v.x, z: v.z, condition: 'empty', kind: null, level: 0, name: '待建空地' }]);
+  assert.ok(W(layout, v.x * BLOCK, v.z * BLOCK), '空地中间能走');
 });
 
 test('city collision: every place Athena stands or walks you can reach; residents walk clear paths', () => {
   const { world, layout } = buildCity();
-  const sites = ['agora', 'harbor', 'gate', 'temple', 'library', 'forge', 'market', 'paintedStoa', 'archive', 'vault', 'grove:0',
+  const sites = ['agora', 'harbor', 'gate', 'temple', 'library', 'forge', 'market', 'fields:0', 'pasture',
     ...fixture.buildings.map((b) => `b:${b.key}`), ...layout.wanderSpots.map((_, k) => `agora:${k}`)];
   for (const site of sites) {
     const p = layout.sitePoint(site);
     assert.ok(W(layout, p.x, p.z), `${site} 的站立点能走到（${p.x.toFixed(1)}, ${p.z.toFixed(1)}）`);
   }
   // 沿街的路线：每 0.25 米采样
-  const pairs = [['agora', 'harbor'], ['gate', 'b:合同'], ['b:账本', 'archive'], ['temple', 'vault'], ['b:杂物', 'grove:0'], ['library', 'b:旧项目']];
+  const pairs = [['agora', 'harbor'], ['gate', 'b:合同'], ['b:账本', 'market'], ['temple', 'forge'], ['b:杂物', 'fields:0'], ['library', 'b:旧项目']];
   for (const [a, b] of pairs) {
     const pts = layout.route(a, b);
     for (let k = 1; k < pts.length; k++) {
@@ -232,12 +228,12 @@ test('city collision: every resident stands on what is under his feet, and nothi
   // 最下一级台阶（0.25 米）的边上；神殿（全局对话）里的神庙放大到 0.95、台基伸到街上，侍女和女祭司整个人陷在 0.94 米高的台基里
   const { world } = buildCity();
   assertResidentsClear(world, 'city');
-  // 传令官站在讲台的台面上，不出门
+  // 广场已移除旧讲台，传令官平稳站立在广场地面上，不出门
   const herald = world.residents.get('herald');
-  assert.ok(Math.abs(herald.home.y - (0.44 + 0.012)) < 1e-6, `the herald stands on his bema (${herald.home.y.toFixed(3)})`);
-  assert.equal(Math.hypot(herald.out.x - herald.home.x, herald.out.z - herald.home.z), 0, 'the herald stays on his bema');
-  assert.ok(Math.abs(world.groundAt(-4.4, -1.4) - 0.22) < 1e-6, '讲台下一级的前沿是 0.22 米的台面：你踩上去也落在台面上');
-  assertResidentsClear(buildCity({ sanctuary: true }).world, 'sanctuary');
+  assert.ok(Math.abs(herald.home.y - 0.012) < 1e-6, `the herald stands cleanly on the agora floor (${herald.home.y.toFixed(3)})`);
+  assert.equal(Math.hypot(herald.out.x - herald.home.x, herald.out.z - herald.home.z), 0, 'the herald stays at his agora post');
+  assert.equal(world.agora.userData.dais, undefined, 'agora debate dais has been completely removed');
+  assert.equal(world.agora.userData.bema, undefined, 'agora debate bema has been completely removed');
 });
 
 test('city collision: holding a key against a house slides you along its wall, around its corner and never inside', () => {

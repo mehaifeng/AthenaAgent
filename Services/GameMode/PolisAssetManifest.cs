@@ -44,12 +44,21 @@ public static class PolisAssetManifest
     public const int MaxEntries = 256;
 
     /// <summary>动作名：与页面的姿势表一致。</summary>
-    public static IReadOnlyList<string> Actions { get; } = new[] { "walk", "run", "idle", "work", "deliver", "talk", "wave", "receive" };
+    public static IReadOnlyList<string> Actions { get; } = new[]
+    {
+        "walk", "run", "idle", "work", "deliver", "talk", "wave", "receive",
+        "rangedAttack", "meleeAttack", "hurt", "fall", "shove", "brawl",
+        "mediate", "gawk", "warn", "arrest", "build", "pray", "cheer", "protest", "shelter",
+        // V2 扩展劳动/搬运/救火/暴乱/攻城/海战动作（20 种）
+        "carryTimber", "carryStone", "carrySack", "pushCart", "demolish", "chopWood", "mineStone", "repairWall",
+        "douseFire", "riotSmash", "patrolTorch", "carryWounded",
+        "shieldWall", "ramOperate", "ballistaOperate", "throwTorch", "rowOar", "boardShip", "flee", "rallyHorn"
+    };
 
     /// <summary><c>rig</c> 能写的值：<c>procedural</c> = 蒙在程序化骨架上（页面 <c>art/asset-manifest.mjs</c> 的 RIGS）。</summary>
     public static IReadOnlyList<string> Rigs { get; } = new[] { "procedural" };
 
-    private static readonly Regex AssetId = new(@"^(building|prop|plant|figure|civic)(\.[a-z][a-zA-Z0-9-]{0,31}){1,3}$", RegexOptions.CultureInvariant);
+    private static readonly Regex AssetId = new(@"^(building|prop|plant|figure|civic|fortification|ship|siege)(\.[a-z][a-zA-Z0-9_-]{0,31}){1,3}$", RegexOptions.CultureInvariant);
 
     /// <summary>模型文件的扩展名。glTF 的外部缓冲与贴图另见 <see cref="IsServableFileName"/>。</summary>
     private static readonly HashSet<string> ModelExtensions = new(StringComparer.OrdinalIgnoreCase) { ".glb", ".gltf" };

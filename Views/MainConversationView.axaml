@@ -4,7 +4,6 @@
              xmlns:models="using:Athena.UI.Models"
              xmlns:controls="using:Athena.UI.Controls"
              xmlns:views="using:Athena.UI.Views"
-             xmlns:gmv="using:Athena.UI.Views.GameMode"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:loc="using:Athena.UI.Markup"
@@ -570,7 +569,6 @@
                             VerticalAlignment="Center">
                     <!-- 子代理入口：保留在 MainConversationView 内以维持猫头鹰飞入落点坐标与脉冲动画 -->
                     <Panel x:Name="SubAgentsEntry"
-                           IsVisible="{Binding !#ConversationRoot.IsGameModeActive}"
                            VerticalAlignment="Center"
                            RenderTransformOrigin="50%,50%">
                         <Panel.RenderTransform>
@@ -607,28 +605,11 @@
                             Width="28" Height="28"
                             Padding="0"
                             CornerRadius="6"
-                            IsVisible="{Binding !#ConversationRoot.IsGameModeActive}"
                             Command="{Binding ToggleContextInspectorCommand}"
                             VerticalAlignment="Center"
                             ToolTip.Tip="{loc:Loc ContextInspector.Open}"
                             AutomationProperties.Name="{loc:Loc ContextInspector.Open}">
                         <PathIcon Data="{StaticResource AthenaIconContextInspector}" Width="15" Height="15"
-                                  Foreground="{DynamicResource App.IconAccentForeground}"/>
-                    </Button>
-
-                    <Button x:Name="GameModeToggleButton"
-                            Classes="icon-plain titlebar-interactive"
-                            Width="28" Height="28"
-                            Padding="0"
-                            CornerRadius="6"
-                            Focusable="False"
-                            VerticalAlignment="Center"
-                            Command="{Binding #ConversationRoot.GameMode.ToggleModeCommand}"
-                            IsVisible="{Binding #ConversationRoot.GameMode.IsAvailable, FallbackValue=False}"
-                            ToolTip.Tip="{Binding #ConversationRoot.GameMode.ToggleTip}"
-                            AutomationProperties.Name="{Binding #ConversationRoot.GameMode.ToggleTip}">
-                        <PathIcon Width="15" Height="15"
-                                  Data="{Binding #ConversationRoot.GameMode.ToggleIconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"
                                   Foreground="{DynamicResource App.IconAccentForeground}"/>
                     </Button>
                 </StackPanel>
@@ -975,18 +956,6 @@
             </StackPanel>
         </Border>
 
-        <!-- 游戏视图占据消息区域，普通输入框收起，待审批队列保留独立的一行。
-             托付仍走输入框这一条发送路径：页面的 say 意图经 IPolisShell.SubmitInput
-             执行这个会话自己的 SendMessageCommand。盖在消息列表、空会话占位和切换幕布之上；上下文检查器（80）与
-             猫头鹰村弹层（100）在游戏模式里不会打开。游戏模式下消息列表的 ItemsSource 被摘掉（见代码后台
-             OnGameModeActiveChanged）：实测隐藏的列表换绑照样实体化整棵气泡树（可见 648 ms、隐藏 843 ms），
-             所以不是藏起来，而是根本不建。 -->
-        <gmv:PolisView x:Name="PolisView"
-                       Grid.Row="1"
-                       ZIndex="70"
-                       DataContext="{Binding #ConversationRoot.GameMode}"
-                       IsVisible="{Binding #ConversationRoot.IsGameModeActive}"/>
-
         <StackPanel x:Name="InlineInteractionHost" Grid.Row="2" ZIndex="110"
                     Margin="12,0,12,0" MaxWidth="{DynamicResource App.ContentMaxWidth}">
             <views:ApprovalQueueView x:Name="InlineApprovalQueue"
@@ -1052,8 +1021,7 @@
                 x:Name="ComposerHost"
                 Margin="12,0"
                 MaxWidth="{DynamicResource App.ContentMaxWidth}"
-                HorizontalAlignment="Stretch"
-                IsVisible="{Binding !#ConversationRoot.IsGameModeActive}">
+                HorizontalAlignment="Stretch">
             <Border Margin="0,0,0,10"
                     CornerRadius="5"
                     BorderThickness="1"
