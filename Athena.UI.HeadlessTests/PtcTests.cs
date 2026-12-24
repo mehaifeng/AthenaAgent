@@ -505,11 +505,17 @@ internal static class PtcTests
             result = await fixture.ProgramAsync("text((await tools.call('read_system_file',{path:inputs.path})).success);", inputs: new { path = Path.Combine(link, "synthetic-secret.txt") });
             Check(!Output(result)[0].GetBoolean(), "PTC retains resolved symlink security checks");
         }
+        // ReadFileAsync streams bounded 50 KiB chunks and intentionally exempts whole-file MaxReadSizeBytes;
+        // non-streaming local tools such as get_document_outline still enforce MaxReadSizeBytes strictly.
+        var outlineFile = Path.Combine(fixture.Root, "outline.md");
+        await File.WriteAllTextAsync(outlineFile, "# Heading\nsynthetic body");
         fixture.Config.FileSystemPolicy.Global.MaxReadSizeBytes = 2;
-        result = await fixture.ProgramAsync("text((await tools.call('read_system_file',{path:inputs.path})).success);");
+        result = await fixture.ProgramAsync("text((await tools.call('get_document_outline',{path:inputs.path})).success);", inputs: new { path = outlineFile });
         Check(!Output(result)[0].GetBoolean(), "PTC cannot widen the original file size quota");
-        fixture.Config.PtcEnabled = false;
         fixture.Config.FileSystemPolicy.Global.MaxReadSizeBytes = 1024 * 1024;
+        result = await fixture.ProgramAsync("text((await tools.call('get_document_outline',{path:inputs.path})).success);", inputs: new { path = outlineFile });
+        Check(Output(result)[0].GetBoolean(), "PTC local document outline succeeds once within file size quota");
+        fixture.Config.PtcEnabled = false;
         using (ToolApprovalContext.EnterInteractive())
         {
             var direct = await fixture.Registry.ExecuteAsync("read_system_file", JsonSerializer.Serialize(new { path = fixture.File }));
