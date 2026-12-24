@@ -44,13 +44,13 @@
                                       AttachedToVisualTree="OnReasoningScrollAttached"
                                       DetachedFromVisualTree="OnReasoningScrollDetached"
                                       ScrollChanged="OnReasoningScrollChanged">
-                            <TextBlock x:Name="ReasoningTextBlock"
-                                       Classes="reasoning-text"
-                                       Classes.streaming="{Binding IsAppending}"
-                                       Text="{Binding Text}"
-                                       TextWrapping="Wrap"
-                                       FontSize="{DynamicResource App.FontSize.Body}"
-                                       Foreground="{DynamicResource SemiColorText3}"/>
+                            <SelectableTextBlock x:Name="ReasoningTextBlock"
+                                                 Classes="reasoning-text"
+                                                 Classes.streaming="{Binding IsAppending}"
+                                                 Text="{Binding Text}"
+                                                 TextWrapping="Wrap"
+                                                 FontSize="{DynamicResource App.FontSize.Body}"
+                                                 Foreground="{DynamicResource SemiColorText3}"/>
                         </ScrollViewer>
                     </Border>
                 </DataTemplate>

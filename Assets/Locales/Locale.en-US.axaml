@@ -457,6 +457,7 @@
     <system:String x:Key="Chat.Context.UsageOverThreshold">Current context {0} · auto-compression threshold ({1}) reached</system:String>
     <system:String x:Key="Chat.Context.UsagePendingWithThreshold">{0} · auto-compression threshold {1}</system:String>
     <system:String x:Key="Common.Copy">Copy</system:String>
+    <system:String x:Key="Common.SelectAll">Select all</system:String>
     <system:String x:Key="Common.Cancel">Cancel</system:String>
     <system:String x:Key="Common.Confirm">Confirm</system:String>
     <system:String x:Key="Common.Add">Add</system:String>

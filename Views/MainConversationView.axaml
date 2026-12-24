@@ -10,6 +10,7 @@
              xmlns:u="https://irihi.tech/ursa"
              xmlns:lmd="clr-namespace:LiveMarkdown.Avalonia;assembly=LiveMarkdown.Avalonia"
              xmlns:diagram="clr-namespace:LiveMarkdown.Avalonia;assembly=LiveMarkdown.Avalonia.Mermaid"
+             xmlns:arc="clr-namespace:TKCode.Arc;assembly=TKCode.Arc"
              mc:Ignorable="d" 
              d:DesignWidth="720" 
              d:DesignHeight="1080"
@@ -65,6 +66,18 @@
                       CommandParameter="{Binding HRef, x:DataType=lmd:Link}">
                 <MenuItem.Icon><PathIcon Data="{StaticResource AthenaIconCopy}" Foreground="{DynamicResource App.IconForeground}"/></MenuItem.Icon>
             </MenuItem>
+        </ContextMenu>
+
+        <!-- 主对话气泡文本右键菜单：支持自由选中后右键复制（含跨段落/跨分段选区）与气泡内全选。 -->
+        <ContextMenu x:Key="ChatBubbleContextMenu">
+            <MenuItem Tag="Copy"
+                      Header="{loc:Loc Common.Copy}"
+                      Click="OnBubbleCopyMenuItemClick">
+                <MenuItem.Icon><PathIcon Data="{StaticResource AthenaIconCopy}" Foreground="{DynamicResource App.IconForeground}"/></MenuItem.Icon>
+            </MenuItem>
+            <MenuItem Tag="SelectAll"
+                      Header="{loc:Loc Common.SelectAll}"
+                      Click="OnBubbleSelectAllMenuItemClick"/>
         </ContextMenu>
         <!-- Historical bubbles construct these status controls only when the state becomes visible. -->
         <DataTemplate x:Key="MessageHasAudioErrorTemplate" x:DataType="models:ChatMessage">
@@ -327,6 +340,12 @@
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="BorderBrush" Value="{DynamicResource SemiGreyLowBrush}"/>
             <Setter Property="MaxWidth" Value="{DynamicResource App.ContentMaxWidth}"/>
+        </Style>
+
+        <!-- 气泡内的 SelectableTextBlock（思考正文、工具参数与结果）交由气泡统一的 ChatBubbleContextMenu 处理右键复制，
+             避免 Semi 默认 ContextFlyout 抢先拦截 ContextRequested 事件。 -->
+        <Style Selector="Border.message-bubble SelectableTextBlock">
+            <Setter Property="ContextFlyout" Value="{x:Null}"/>
         </Style>
 
         <!-- 用户消息气泡 -->
@@ -668,6 +687,7 @@
                                         Classes.user-bubble="{Binding IsUser}"
                                         Classes.streaming="{Binding IsStreaming}"
                                         lmd:MarkdownTextBlock.IsSelectionScope="True"
+                                        arc:TextContextMenu.IsEnabled="False"
                                         Classes.assistant-bubble="{Binding !IsUser}">
                                     <StackPanel Spacing="4">
                                         <!-- Content 为 null 时不实例化重型 Markdown 模板。 -->

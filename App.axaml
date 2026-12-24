@@ -193,12 +193,14 @@
 
         <!-- 规避 Avalonia 12 TextBox / SelectableTextBlock 在 SelectionForegroundBrush 非空时触发
              FormattedTextSource.CoerceLength 的 O(行数×字符数) 退化；
-             App.SelectedBackground 已在 ThemeContrastTests 中覆盖全部 9 套色板 ≥ 4.5:1 对比度。 -->
+             App.TextSelectionBackground 已在 ThemeContrastTests 中覆盖全部 9 套色板 ≥ 4.5:1 文本对比度及高背景分离度。 -->
         <Style Selector="TextBox">
             <Setter Property="SelectionForegroundBrush" Value="{x:Null}"/>
         </Style>
         <Style Selector="SelectableTextBlock">
+            <Setter Property="SelectionBrush" Value="{DynamicResource App.TextSelectionBackground}"/>
             <Setter Property="SelectionForegroundBrush" Value="{x:Null}"/>
+            <Setter Property="Cursor" Value="Ibeam"/>
         </Style>
 
         <Style Selector="lmd|MarkdownRenderer">
@@ -336,13 +338,13 @@
             <Setter Property="MaxHeight" Value="180"/>
             <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
         </Style>
-        <Style Selector="TextBlock.reasoning-text.streaming">
+        <Style Selector="SelectableTextBlock.reasoning-text.streaming">
             <Setter Property="Padding" Value="0,0,8,0"/>
         </Style>
 
 
         <Style Selector="lmd|MarkdownTextBlock">
-            <Setter Property="SelectionBrush" Value="{DynamicResource App.SelectedBackground}"/>
+            <Setter Property="SelectionBrush" Value="{DynamicResource App.TextSelectionBackground}"/>
             <Setter Property="SelectionForegroundBrush" Value="{x:Null}"/>
         </Style>
 

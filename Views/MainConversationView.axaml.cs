@@ -409,6 +409,7 @@ public partial class MainConversationView : UserControl
         AddHandler(LiveMarkdown.Avalonia.MarkdownTextBlock.LinkPointerOverChangedEvent, OnMarkdownLinkHoverChanged);
         AddHandler(PointerMovedEvent, TrackLinkPointer, RoutingStrategies.Tunnel);
         AddHandler(PointerPressedEvent, OnViewPointerPressedTunnel, RoutingStrategies.Tunnel);
+        AddHandler(ContextRequestedEvent, OnBubbleContextRequested, RoutingStrategies.Bubble);
         DataContextChanged += OnDataContextChanged;
     }
 
@@ -530,6 +531,7 @@ public partial class MainConversationView : UserControl
     private void OnDataContextChanged(object? sender, System.EventArgs e)
     {
         CloseLinkPreview();
+        ClearPendingBubbleSelectionMenuState();
         if (_viewModel != null)
         {
             _viewModel.DisarmStopEscape();
@@ -825,6 +827,7 @@ public partial class MainConversationView : UserControl
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         CloseLinkPreview();
+        ClearPendingBubbleSelectionMenuState();
         foreach (var previews in _visiblePreviews.Values) previews.Dispose();
         _visiblePreviews.Clear();
         if (_chatScrollViewer != null)

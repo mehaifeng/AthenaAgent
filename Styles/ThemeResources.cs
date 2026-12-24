@@ -59,6 +59,15 @@ internal static class ThemeResources
         var selected = Mix(surface, accent, dark ? 0.06 : 0.04);
         var selectedHover = Mix(surface, accent, dark ? 0.09 : 0.06);
         var selectedActive = Mix(surface, accent, dark ? 0.12 : 0.08);
+        var textSelection = DeriveTextSelectionColor(scheme.Name, dark, text, accent);
+        var inputBg = dark ? Mix(raised, text, 0.07) : canvas;
+        var inputHoverBg = dark ? Mix(raised, text, 0.11) : Mix(canvas, text, 0.025);
+        var inputDisabledBg = dark ? raised : surface;
+        var inputBorder = dark ? Mix(raised, text, 0.18) : Mix(surface, text, 0.19);
+        var inputHoverBorder = dark ? Mix(raised, text, 0.30) : Mix(surface, text, 0.30);
+        var spinnerBg = dark ? Mix(raised, text, 0.10) : surface;
+        var spinnerHoverBg = dark ? Mix(raised, text, 0.16) : raised;
+        var spinnerPressedBg = dark ? Mix(raised, text, 0.22) : Mix(raised, text, 0.06);
         var accentHover = Mix(accent, dark ? Colors.White : Colors.Black, 0.08);
         var accentActive = Mix(accent, dark ? Colors.White : Colors.Black, 0.14);
         var disabled = Mix(surface, text, 0.35);
@@ -110,7 +119,17 @@ internal static class ThemeResources
         Brushes(disabled, "App.EmphasisDisabledForeground", "SemiColorPrimaryDisabled");
         Brushes(inverse, "App.InverseForeground");
         Brushes(selected, "App.SelectedBackground", "App.AccentButtonBackground", "SemiColorPrimaryLight",
-            "Chat.UserBubbleBg", "Editor.SelectionBackground", "AvaloniaTerminalSelectionBrush");
+            "Chat.UserBubbleBg");
+        Brushes(textSelection, "App.TextSelectionBackground", "Editor.SelectionBackground",
+            "AvaloniaTerminalSelectionBrush");
+        Brushes(inputBg, "App.InputBackground");
+        Brushes(inputHoverBg, "App.InputPointeroverBackground");
+        Brushes(inputDisabledBg, "App.InputDisabledBackground");
+        Brushes(inputBorder, "App.InputBorderBrush");
+        Brushes(inputHoverBorder, "App.InputPointeroverBorderBrush");
+        Brushes(spinnerBg, "ButtonSpinnerRepeatButtonBackground");
+        Brushes(spinnerHoverBg, "ButtonSpinnerRepeatButtonPointeroverBackground");
+        Brushes(spinnerPressedBg, "ButtonSpinnerRepeatButtonPressedBackground");
         Brushes(selectedHover, "App.SelectedBackgroundPointerover", "App.AccentButtonPointeroverBackground",
             "SemiColorPrimaryLightPointerover");
         Brushes(selectedActive, "App.SelectedBackgroundActive", "App.AccentButtonPressedBackground",
@@ -271,8 +290,20 @@ internal static class ThemeResources
         Alias("TreeViewItemSelectedForeground", "App.TextPrimary");
         Alias("ComboBoxItemSelectedForeground", "App.TextPrimary");
         Alias("TextBoxDefaultForeground", "App.TextPrimary");
-        Alias("TextBoxDefaultBackground", "App.CanvasBackground");
-        Alias("TextBoxSelectionBrush", "App.SelectedBackground");
+        Alias("TextBoxDefaultBackground", "App.InputBackground");
+        Alias("TextBoxDefaultBorderBrush", "App.InputBorderBrush");
+        Alias("TextBoxPointeroverBackground", "App.InputPointeroverBackground");
+        Alias("TextBoxPointeroverBorderBrush", "App.InputPointeroverBorderBrush");
+        Alias("TextBoxPressedBackground", "App.InputBackground");
+        Alias("TextBoxDisabledBackground", "App.InputDisabledBackground");
+        Alias("TextBoxDisabledBorderBrush", "App.CardSubtleBorderBrush");
+        Alias("TextBoxDisabledForeground", "App.TextMuted");
+        Alias("TextBoxSelectionBackground", "App.TextSelectionBackground");
+        Alias("TextBoxSelectionBrush", "App.TextSelectionBackground");
+        Alias("ButtonSpinnerRepeatButtonDisabledBackground", "App.InputDisabledBackground");
+        Alias("ButtonSpinnerRepeatButtonBorderBrush", "App.InputBorderBrush");
+        Alias("ButtonSpinnerRepeatButtonPointeroverBorderBrush", "App.InputPointeroverBorderBrush");
+        Alias("ButtonSpinnerRepeatButtonForeground", "App.TextSecondary");
         // Semi's tab aliases otherwise retain its built-in blue after a palette switch.
         Alias("TabControlSeparatorBorderBrush", "App.SurfaceBorder");
         Alias("TabItemLinePipeSelectedBackground", "App.EmphasisForeground");
@@ -302,6 +333,113 @@ internal static class ThemeResources
         (byte)Math.Round(background.R * (1 - amount) + foreground.R * amount),
         (byte)Math.Round(background.G * (1 - amount) + foreground.G * amount),
         (byte)Math.Round(background.B * (1 - amount) + foreground.B * amount));
+
+    /// <summary>
+    /// Derives a high-contrast text-selection fill for each palette: classic selection blue for the
+    /// achromatic Default scheme, or a rich accent-hue highlight for chromatic schemes. Lightness is
+    /// tuned to maximize separation from app and bubble backgrounds while strictly preserving >= 4.8:1
+    /// WCAG text readability when SelectionForegroundBrush is null.
+    /// </summary>
+    private static Color DeriveTextSelectionColor(string schemeName, bool dark, Color text, Color accent)
+    {
+        double hue;
+        double saturation;
+        if (string.Equals(schemeName, "Default", StringComparison.Ordinal))
+        {
+            hue = 214.0 / 360.0;
+            saturation = dark ? 0.66 : 0.78;
+        }
+        else
+        {
+            RgbToHsl(accent, out hue, out _, out var accentSat);
+            saturation = dark
+                ? Math.Clamp(accentSat, 0.46, 0.64)
+                : Math.Clamp(accentSat, 0.50, 0.68);
+        }
+
+        var targetTextContrast = string.Equals(schemeName, "Default", StringComparison.Ordinal) ? 5.0 : 4.8;
+        var low = dark ? 0.15 : 0.25;
+        var high = dark ? 0.75 : 0.90;
+        var best = HslToRgb(hue, dark ? low : high, saturation);
+        for (var i = 0; i < 30; i++)
+        {
+            var mid = (low + high) * 0.5;
+            var candidate = HslToRgb(hue, mid, saturation);
+            if (ContrastRatio(text, candidate) >= targetTextContrast)
+            {
+                best = candidate;
+                if (dark) low = mid;
+                else high = mid;
+            }
+            else
+            {
+                if (dark) high = mid;
+                else low = mid;
+            }
+        }
+        return best;
+    }
+
+    private static double ContrastRatio(Color a, Color b)
+    {
+        static double Channel(byte x)
+        {
+            var s = x / 255.0;
+            return s <= 0.04045 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+        }
+        static double Luminance(Color c) => 0.2126 * Channel(c.R) + 0.7152 * Channel(c.G) + 0.0722 * Channel(c.B);
+        var x = Luminance(a);
+        var y = Luminance(b);
+        return (Math.Max(x, y) + 0.05) / (Math.Min(x, y) + 0.05);
+    }
+
+    private static void RgbToHsl(Color color, out double h, out double l, out double s)
+    {
+        var r = color.R / 255.0;
+        var g = color.G / 255.0;
+        var b = color.B / 255.0;
+        var max = Math.Max(r, Math.Max(g, b));
+        var min = Math.Min(r, Math.Min(g, b));
+        l = (max + min) * 0.5;
+        var d = max - min;
+        if (d < 1e-6)
+        {
+            h = 0;
+            s = 0;
+            return;
+        }
+
+        s = l > 0.5 ? d / (2.0 - max - min) : d / (max + min);
+        if (max == r) h = ((g - b) / d + (g < b ? 6.0 : 0.0)) / 6.0;
+        else if (max == g) h = ((b - r) / d + 2.0) / 6.0;
+        else h = ((r - g) / d + 4.0) / 6.0;
+    }
+
+    private static Color HslToRgb(double h, double l, double s)
+    {
+        if (s < 1e-6)
+        {
+            var v = (byte)Math.Clamp(Math.Round(l * 255.0), 0, 255);
+            return Color.FromRgb(v, v, v);
+        }
+
+        static double HueToRgb(double p, double q, double t)
+        {
+            if (t < 0) t += 1;
+            if (t > 1) t -= 1;
+            if (t < 1.0 / 6.0) return p + (q - p) * 6.0 * t;
+            if (t < 0.5) return q;
+            if (t < 2.0 / 3.0) return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
+            return p;
+        }
+
+        var q = l < 0.5 ? l * (1.0 + s) : l + s - l * s;
+        var p = 2.0 * l - q;
+        var r = (byte)Math.Clamp(Math.Round(HueToRgb(p, q, h + 1.0 / 3.0) * 255.0), 0, 255);
+        var g = (byte)Math.Clamp(Math.Round(HueToRgb(p, q, h) * 255.0), 0, 255);
+        var b = (byte)Math.Clamp(Math.Round(HueToRgb(p, q, h - 1.0 / 3.0) * 255.0), 0, 255);
+        return Color.FromRgb(r, g, b);
+    }
 
     private static Bitmap Image(string name)
     {

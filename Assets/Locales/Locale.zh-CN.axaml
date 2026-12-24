@@ -457,6 +457,7 @@
     <system:String x:Key="Chat.Context.UsageOverThreshold">当前上下文 {0} · 已达到自动压缩阈值（{1}），继续对话将自动整理历史</system:String>
     <system:String x:Key="Chat.Context.UsagePendingWithThreshold">{0} · 自动压缩阈值 {1}</system:String>
     <system:String x:Key="Common.Copy">复制</system:String>
+    <system:String x:Key="Common.SelectAll">全选</system:String>
     <system:String x:Key="Common.Cancel">取消</system:String>
     <system:String x:Key="Common.Confirm">确认</system:String>
     <system:String x:Key="Common.Add">添加</system:String>

@@ -83,6 +83,36 @@ internal static class ThemeContrastTests
                 Contrast(fg, bg);
             Contrast("Chat.UserForeground", "Chat.UserBubbleBg");
             Contrast("Chat.AssistantForeground", "Chat.AssistantBubbleBg");
+            Contrast("App.TextPrimary", "App.InputBackground");
+            Contrast("App.TextPrimary", "App.InputPointeroverBackground");
+            Contrast("ButtonSpinnerRepeatButtonForeground", "ButtonSpinnerRepeatButtonBackground");
+            Contrast("App.TextPrimary", "App.TextSelectionBackground");
+            if (dark)
+            {
+                var inputVsCanvas = Ratio(Colour(dict["App.InputBackground"]), Colour(dict["App.CanvasBackground"]));
+                var inputVsSurface = Ratio(Colour(dict["App.InputBackground"]), Colour(dict["App.SurfaceBackground"]));
+                var borderVsInput = Ratio(Colour(dict["App.InputBorderBrush"]), Colour(dict["App.InputBackground"]));
+                Check(inputVsCanvas >= 1.35, $"{scheme}/Dark: App.InputBackground vs App.CanvasBackground separation {inputVsCanvas:F2}, expected >= 1.35");
+                Check(inputVsSurface >= 1.25, $"{scheme}/Dark: App.InputBackground vs App.SurfaceBackground separation {inputVsSurface:F2}, expected >= 1.25");
+                Check(Colour(dict["App.InputBorderBrush"]).A == 255 && borderVsInput >= 1.18,
+                    $"{scheme}/Dark: App.InputBorderBrush must be opaque and distinct from App.InputBackground ({borderVsInput:F2})");
+            }
+            else
+            {
+                var borderVsCanvas = Ratio(Colour(dict["App.InputBorderBrush"]), Colour(dict["App.CanvasBackground"]));
+                Check(Colour(dict["App.InputBorderBrush"]).A == 255 && borderVsCanvas >= 1.30,
+                    $"{scheme}/Light: App.InputBorderBrush must be opaque and distinct from App.CanvasBackground ({borderVsCanvas:F2})");
+            }
+            var selColor = Colour(dict["App.TextSelectionBackground"]);
+            var selVsCanvas = Ratio(selColor, Colour(dict["App.CanvasBackground"]));
+            var selVsSurface = Ratio(selColor, Colour(dict["App.SurfaceBackground"]));
+            var selVsUserBubble = Ratio(selColor, Colour(dict["Chat.UserBubbleBg"]));
+            var minCanvasSep = scheme == "Default" ? 3.0 : 1.70;
+            var minSurfaceSep = scheme == "Default" ? 3.0 : 1.60;
+            var minUserSep = scheme == "Default" ? 2.8 : 1.50;
+            Check(selVsCanvas >= minCanvasSep, $"{scheme}/{(dark ? "Dark" : "Light")}: App.TextSelectionBackground vs App.CanvasBackground {selVsCanvas:F2}, expected >= {minCanvasSep:F2}");
+            Check(selVsSurface >= minSurfaceSep, $"{scheme}/{(dark ? "Dark" : "Light")}: App.TextSelectionBackground vs App.SurfaceBackground {selVsSurface:F2}, expected >= {minSurfaceSep:F2}");
+            Check(selVsUserBubble >= minUserSep, $"{scheme}/{(dark ? "Dark" : "Light")}: App.TextSelectionBackground vs Chat.UserBubbleBg {selVsUserBubble:F2}, expected >= {minUserSep:F2}");
             Contrast("CodeBlock.ToolButtonForeground", "SecondaryCardBackgroundColor");
             Contrast("CodeInlineColor", "CardBackgroundColor");
             Contrast("Terminal.Foreground", "Terminal.Background");
@@ -102,6 +132,9 @@ internal static class ThemeContrastTests
         var secondary = new TextBlock { Text = "辅助文字 Metadata" };
         secondary.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension("App.TextMuted"));
         var input = new TextBox { Text = "输入 Input", PlaceholderText = "Placeholder" };
+        var numeric = new NumericUpDown { Value = 42, Width = 180 };
+        var selectable = new SelectableTextBlock { Text = "Selectable" };
+        var markdown = new LiveMarkdown.Avalonia.MarkdownTextBlock { Text = "Markdown" };
         var select = new ListBox { ItemsSource = new[] { "Selected item", "Other item" }, SelectedIndex = 0 };
         var button = new Button { Content = "Action" };
         var primaryBtn = new Button { Content = "Primary", Classes = { "btn-primary" } };
@@ -109,8 +142,8 @@ internal static class ThemeContrastTests
         var dangerBtn = new Button { Content = "Danger", Classes = { "btn-danger" } };
         var tabs = new TabControl { Height = 60, Items = { new TabItem { Header = "Live tab", Content = "Tab content" } }, SelectedIndex = 0 };
         var terminal = new TerminalPanelView { Height = 100 };
-        var panel = new StackPanel { Spacing = 8, Children = { body, secondary, input, select, button, primaryBtn, secondaryBtn, dangerBtn, tabs, terminal } };
-        var window = new Window { Content = panel, Width = 500, Height = 400 };
+        var panel = new StackPanel { Spacing = 8, Children = { body, secondary, input, numeric, selectable, markdown, select, button, primaryBtn, secondaryBtn, dangerBtn, tabs, terminal } };
+        var window = new Window { Content = panel, Width = 500, Height = 520 };
         window.Show();
         try
         {
@@ -139,6 +172,20 @@ internal static class ThemeContrastTests
                 Check(Colour(BaseBrush(dangerBtn, TemplatedControl.BackgroundProperty)) == Colour(dict["App.ButtonDangerBackground"])
                     && Colour(BaseBrush(dangerBtn, TemplatedControl.ForegroundProperty)) == Colour(dict["App.ButtonDangerForeground"]), $"{scheme}: btn-danger palette stale");
                 Check(Ratio(Colour(input.Foreground), Colour(input.Background)) >= 4.5, $"{scheme}: input text contrast");
+                Check(Colour(input.Background) == Colour(dict["App.InputBackground"]), $"{scheme}/{variant.Key}: TextBox background stale");
+                Check(Colour(input.BorderBrush) == Colour(dict["App.InputBorderBrush"]), $"{scheme}/{variant.Key}: TextBox border stale");
+                Check(Colour(input.SelectionBrush) == Colour(dict["App.TextSelectionBackground"]), $"{scheme}/{variant.Key}: TextBox selection brush stale");
+                Check(Colour(selectable.SelectionBrush) == Colour(dict["App.TextSelectionBackground"]) && selectable.SelectionForegroundBrush is null,
+                    $"{scheme}/{variant.Key}: SelectableTextBlock selection brush stale");
+                Check(Colour(markdown.SelectionBrush) == Colour(dict["App.TextSelectionBackground"]) && markdown.SelectionForegroundBrush is null,
+                    $"{scheme}/{variant.Key}: MarkdownTextBlock selection brush stale");
+                var nudInput = numeric.GetVisualDescendants().OfType<TextBox>().First(t => t.Name == "PART_TextBox");
+                Check(Colour(nudInput.Background) == Colour(dict["App.InputBackground"]), $"{scheme}/{variant.Key}: NumericUpDown inner TextBox background stale");
+                Check(Colour(nudInput.BorderBrush) == Colour(dict["App.InputBorderBrush"]), $"{scheme}/{variant.Key}: NumericUpDown inner TextBox border stale");
+                Check(Ratio(Colour(nudInput.Foreground), Colour(nudInput.Background)) >= 4.5, $"{scheme}/{variant.Key}: NumericUpDown text contrast");
+                var nudSpinnerBtn = numeric.GetVisualDescendants().OfType<RepeatButton>().First(b => b.Name == "PART_IncreaseButton");
+                Check(Colour(nudSpinnerBtn.Background) == Colour(dict["ButtonSpinnerRepeatButtonBackground"]),
+                    $"{scheme}/{variant.Key}: NumericUpDown spinner button background stale");
                 var selected = select.GetVisualDescendants().OfType<TextBlock>().First(t => t.Text == "Selected item");
                 Check(Ratio(Colour(selected.Foreground), Colour(dict["App.SelectedBackground"])) >= 4.5, $"{scheme}: selected item contrast");
                 var tabHeader = tabs.GetVisualDescendants().OfType<TextBlock>().First(t => t.Text == "Live tab");
