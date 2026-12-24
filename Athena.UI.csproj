@@ -209,7 +209,7 @@
 
     <!-- MCP (Model Context Protocol) 客户端 -->
     <PackageReference Include="ModelContextProtocol" Version="1.4.1" />
-    <PackageReference Include="YamlDotNet" Version="16.3.0" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
     <PackageReference Include="PdfPig" Version="0.1.15" />
 
     <!-- SQLite (.NET 10 stable: uses SQLitePCLRaw.bundle_e_sqlite3 for broad Linux glibc compatibility) -->
