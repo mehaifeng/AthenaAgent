@@ -2040,7 +2040,8 @@
     <system:String x:Key="ModePortal.Back">返回</system:String>
     <system:String x:Key="ModePortal.BackTip">返回当前界面（Esc）</system:String>
     <system:String x:Key="AppMode.OpenPortal">切换模式</system:String>
-    <system:String x:Key="AppMode.OpenPortal.Tooltip">打开三模式选择门廊，在漫游、工坊与城邦游戏之间切换</system:String>
+    <system:String x:Key="AppMode.OpenPortal.Tooltip">打开模式选择门廊，在漫游模式与工坊模式之间切换</system:String>
+    <system:String x:Key="AppMode.OpenPortal.TooltipWithPolis">打开模式选择门廊，在漫游、工坊与城邦之间切换</system:String>
     <system:String x:Key="AppMode.Peripatos">漫游</system:String>
     <system:String x:Key="AppMode.Ergasterion">工坊</system:String>
     <system:String x:Key="AppMode.Polis">城邦</system:String>

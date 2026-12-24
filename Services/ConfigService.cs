@@ -231,6 +231,7 @@ public class ConfigService : IConfigService
         AppConfigNormalizer.NormalizeContextPolicy(config);
         AppConfigNormalizer.NormalizeProtocol(config);
         AppConfigNormalizer.NormalizeVirtualPet(config);
+        AppConfigNormalizer.NormalizeAppMode(config);
     }
 
     /// <summary>

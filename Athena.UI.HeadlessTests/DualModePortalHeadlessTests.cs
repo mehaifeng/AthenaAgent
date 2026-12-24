@@ -146,15 +146,45 @@ internal static class DualModePortalHeadlessTests
                 "首启直出模式门廊的文字标识层应立即完整显示");
             Check(portalOverlay!.FindControl<Button>("PortalThemeToggleButton") == null,
                 "门廊界面不得包含独立的深/浅主题切换按钮");
+            Check(!vm.IsGameModeEnabled && !vm.ModePortal.IsGameModeEnabled && !vm.ModePortal.ShowPolisSetupHint,
+                "默认情况下游戏模式必须隐藏，且不展示 Polis 模型配置提示");
+            var polisColumn = portalOverlay!.FindControl<StackPanel>("PolisColumn");
+            var polisHitZone = portalOverlay!.FindControl<Border>("PolisHitZone");
+            var columnsGrid = portalOverlay!.FindControl<Grid>("PortalColumnsGrid");
+            var hitGrid = portalOverlay!.FindControl<Grid>("PortalHitGrid");
+            Check(polisColumn != null && !polisColumn.IsVisible, "默认双模式门廊必须隐藏 Polis 文案栏");
+            Check(polisHitZone != null && !polisHitZone.IsVisible, "默认双模式门廊必须隐藏 Polis 命中区");
+            Check(columnsGrid != null && columnsGrid.ColumnDefinitions.Count == 3 && columnsGrid.ColumnDefinitions[2].Width.Value == 0,
+                "默认双模式门廊第三列宽度必须为 0");
+            Check(hitGrid != null && hitGrid.ColumnDefinitions.Count == 3 && hitGrid.ColumnDefinitions[2].Width.Value == 0,
+                "默认双模式门廊命中网格第三列宽度必须为 0");
             var canvas = window.GetVisualDescendants().OfType<ModePortalCanvas>().FirstOrDefault();
             Check(canvas != null, "ModePortalOverlayView 应包含原生 ModePortalCanvas");
-            Check(canvas!.ThemeCanvasColor == Avalonia.Media.Color.Parse("#002B36"),
+            Check(!canvas!.ShowPolis, "默认双模式门廊画布 ShowPolis 必须为 false");
+            Check(canvas.ThemeCanvasColor == Avalonia.Media.Color.Parse("#002B36"),
                 "ModePortalCanvas 必须绑定并接收主窗口主题色");
             Check(ModePortalShaders.PortalEffect != null,
                 "统一非放大主题色衔接 SkiaSharp SkSL 门廊着色器必须成功编译（无回退）");
+            Check(ModePortalShaders.DarkPortalEffect != null && ModePortalShaders.LightPortalEffect != null,
+                "单主题快速路径 SkSL 着色器必须成功编译");
+
+            // Attempting to select Polis while GameModeEnabled=false must be blocked at both canvas and ViewModel.
+            canvas.CompleteImmediately(AppMode.Polis);
+            Dispatcher.UIThread.RunJobs();
+            Check(vm.IsModePortalVisible && vm.ActiveAppMode != AppMode.Polis && !vm.IsPolisMode,
+                "未开启游戏模式时不得通过门廊进入 Polis");
+            PumpTask(vm.SwitchAppModeAsync(AppMode.Polis), "测试未开启游戏模式时拦截直切 Polis");
+            Check(vm.ActiveAppMode != AppMode.Polis && !vm.IsPolisMode,
+                "未开启游戏模式时 SwitchAppModeAsync(Polis) 必须被拦截");
+
+            // Verify ConfigFieldCatalog does not expose GameModeEnabled and Settings UI has no GameMode toggle.
+            Check(!Athena.UI.Services.ConfigSurface.ConfigFieldCatalog.Fields.Any(
+                    f => f.Key.Contains("GameMode", StringComparison.OrdinalIgnoreCase)
+                         || f.Key.Contains("Polis", StringComparison.OrdinalIgnoreCase)),
+                "ConfigFieldCatalog 不得暴露游戏模式开关");
 
             // Simulate user choosing Peripatos from the portal (immediate completion for deterministic headless verification).
-            canvas!.CompleteImmediately(AppMode.Peripatos);
+            canvas.CompleteImmediately(AppMode.Peripatos);
             PumpUntil(() => !vm.IsModePortalVisible && vm.ActiveAppMode == AppMode.Peripatos && !vm.IsConversationSwitching && !workbench.HasWorkspace, 3000,
                 "从门廊选择 Peripatos 后应切入漫游模式、隐藏门廊并释放工作台");
 
@@ -165,9 +195,14 @@ internal static class DualModePortalHeadlessTests
             Check(!vm.TryActivateStartupModePortal(forceOverride: false),
                 "再次启动（ModePortalCompleted=true）不应再次自动弹出门廊");
 
-            // Permanent left-sidebar entry ("选择会话模式") opens portal on demand with reverse theme-veil entrance and Esc/Back dismiss!
+            // Permanent left-sidebar entry ("切换模式") opens portal on demand with reverse theme-veil entrance and Esc/Back dismiss!
             var openPortalBtn = window.FindControl<Button>("OpenModePortalButton");
-            Check(openPortalBtn != null && openPortalBtn.IsVisible, "主窗口左侧会话区顶部应常驻可见的「选择会话模式」按钮");
+            Check(openPortalBtn != null && openPortalBtn.IsVisible, "主窗口左侧会话区顶部应常驻可见的「切换模式」按钮");
+            var portalTooltip = ToolTip.GetTip(openPortalBtn!)?.ToString() ?? string.Empty;
+            Check(!portalTooltip.Contains("城邦", StringComparison.Ordinal)
+                  && !portalTooltip.Contains("Polis", StringComparison.OrdinalIgnoreCase)
+                  && !portalTooltip.Contains("游戏", StringComparison.Ordinal),
+                $"默认隐藏游戏模式时，侧栏模式按钮提示不得提及城邦或游戏模式（实际：{portalTooltip}）");
             vm.OpenModePortalCommand.Execute(null);
             Dispatcher.UIThread.RunJobs();
             Check(vm.IsModePortalVisible && vm.ModePortal.CanDismiss && vm.ModePortal.IsEntering,
@@ -339,18 +374,22 @@ internal static class DualModePortalHeadlessTests
             Check(hitGrid.Bounds.Width > 0 && hitGrid.Bounds.Height > 0,
                 "入场完成后 50/50 命中层必须完成布局并可接收点击");
 
-            // 等待完整入场进入 Idle 后验证悬停交互恢复（左右两侧皆可响应）
+            // 等待完整入场进入 Idle 后验证默认双模式悬停交互（仅 Peripatos / Ergasterion，右侧全程为 Ergasterion，不暴露 Polis）
             PumpWithRenderTicksUntil(() =>
             {
                 canvas.UpdatePointer(new Avalonia.Point(200, 400));
                 return vm.ModePortal.HoveredMode == AppMode.Peripatos;
             }, 3000, "首次打开门廊入场结束后，鼠标游走左侧应触发 Peripatos 悬停态");
-            canvas.UpdatePointer(new Avalonia.Point(640, 400));
+            canvas.UpdatePointer(new Avalonia.Point(960, 400));
             Check(vm.ModePortal.HoveredMode == AppMode.Ergasterion,
-                "首次打开门廊入场结束后，鼠标游走中栏应触发 Ergasterion 悬停态");
-            canvas.UpdatePointer(new Avalonia.Point(1080, 400));
-            Check(vm.ModePortal.HoveredMode == AppMode.Polis,
-                "首次打开门廊入场结束后，鼠标游走右栏应触发 Polis 悬停态");
+                "首次打开门廊入场结束后，鼠标游走右侧应触发 Ergasterion 悬停态");
+            canvas.UpdatePointer(new Avalonia.Point(1220, 400));
+            Check(vm.ModePortal.HoveredMode == AppMode.Ergasterion
+                  && canvas.ResolveModeAtNormalizedX(0.95) == AppMode.Ergasterion,
+                "默认双模式下最右侧区域仍归属 Ergasterion，绝不暴露 Polis");
+            canvas.SetKeyboardPreview(AppMode.Polis);
+            Check(vm.ModePortal.HoveredMode == AppMode.Ergasterion,
+                "默认双模式下键盘预览不得落到 Polis");
 
             // 验证 Esc 退场正常关闭，且退场期间持续抑制浏览器、关闭后恢复内置浏览器预览且文字层归零
             overlay.RequestAnimatedDismiss();

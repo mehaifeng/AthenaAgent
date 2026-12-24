@@ -15,8 +15,58 @@ using Serilog;
 
 partial class Program
 {
-    static Task TestDualModePortalGateAsync()
+    static async Task TestDualModePortalGateAsync()
     {
+        // Default config keeps Game Mode (Polis) hidden; toggling is config.json-only.
+        var defaultCfg = new AppConfig();
+        AssertFalse(defaultCfg.GameModeEnabled, "默认配置必须隐藏游戏模式（GameModeEnabled=false）");
+
+        var hiddenPolis = new AppConfig { GameModeEnabled = false, ActiveAppMode = AppMode.Polis };
+        AppConfigNormalizer.NormalizeAppMode(hiddenPolis);
+        AssertEqual(AppMode.Ergasterion, hiddenPolis.ActiveAppMode,
+            "GameModeEnabled=false 时残留的 Polis 模式必须回落到 Ergasterion");
+
+        var enabledPolis = new AppConfig { GameModeEnabled = true, ActiveAppMode = AppMode.Polis };
+        AppConfigNormalizer.NormalizeAppMode(enabledPolis);
+        AssertEqual(AppMode.Polis, enabledPolis.ActiveAppMode,
+            "config.json 显式开启 GameModeEnabled=true 时应允许保留 Polis 模式");
+
+        var invalidMode = new AppConfig { GameModeEnabled = true, ActiveAppMode = (AppMode)99 };
+        AppConfigNormalizer.NormalizeAppMode(invalidMode);
+        AssertEqual(AppMode.Ergasterion, invalidMode.ActiveAppMode,
+            "非法 ActiveAppMode 枚举值必须归位到 Ergasterion");
+
+        // ConfigService round-trip: config.json persists gameModeEnabled and clamps Polis when disabled.
+        var cfgRoot = Path.Combine(Path.GetTempPath(), $"athena-gamemode-cfg-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(cfgRoot);
+        try
+        {
+            var paths = new TestPlatformPathService(cfgRoot);
+            var svc = new ConfigService(paths);
+            await svc.SaveAsync(new AppConfig());
+            var rawJson = await File.ReadAllTextAsync(svc.ConfigFilePath);
+            AssertTrue(rawJson.Contains("\"gameModeEnabled\": false", StringComparison.Ordinal),
+                "默认落盘的 config.json 应写出 gameModeEnabled: false 便于手动编辑");
+
+            await File.WriteAllTextAsync(svc.ConfigFilePath,
+                "{\"configSchemaVersion\":8,\"gameModeEnabled\":false,\"activeAppMode\":2}");
+            var loadedDisabled = new ConfigService(paths).Load();
+            AssertFalse(loadedDisabled.GameModeEnabled, "gameModeEnabled=false 应正确读取");
+            AssertEqual(AppMode.Ergasterion, loadedDisabled.ActiveAppMode,
+                "gameModeEnabled=false 时即使 config.json 写 activeAppMode=2 也必须回落到 Ergasterion");
+
+            await File.WriteAllTextAsync(svc.ConfigFilePath,
+                "{\"configSchemaVersion\":8,\"gameModeEnabled\":true,\"activeAppMode\":2}");
+            var loadedEnabled = new ConfigService(paths).Load();
+            AssertTrue(loadedEnabled.GameModeEnabled, "手动在 config.json 设 gameModeEnabled=true 应生效");
+            AssertEqual(AppMode.Polis, loadedEnabled.ActiveAppMode,
+                "gameModeEnabled=true 时应允许加载 activeAppMode=Polis");
+        }
+        finally
+        {
+            try { Directory.Delete(cfgRoot, recursive: true); } catch { }
+        }
+
         // Fresh or upgraded config without ModePortalCompleted triggers portal once.
         var fresh = new AppConfig { OnboardingCompleted = true, ModePortalCompleted = false };
         AssertTrue(ModePortalGate.ShouldShowPortal(fresh, forceOverride: false),
@@ -64,8 +114,6 @@ partial class Program
         AssertEqual(Avalonia.Media.Color.Parse("#F5F9F3"), forestLight.Canvas, "Forest 浅色应匹配主窗口 Canvas 主题色");
         AssertEqual(Avalonia.Media.Color.Parse("#EAF2E7"), forestLight.Surface, "Forest 浅色应匹配主窗口 Surface 主题色");
         AssertEqual(Avalonia.Media.Color.Parse("#326646"), forestLight.Accent, "Forest 浅色应匹配主窗口 Accent 强调色");
-
-        return Task.CompletedTask;
     }
 
     static async Task TestDualModeArchiveMigrationAndIsolationAsync()

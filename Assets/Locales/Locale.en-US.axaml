@@ -2039,7 +2039,8 @@
     <system:String x:Key="ModePortal.Back">Back</system:String>
     <system:String x:Key="ModePortal.BackTip">Return to current view (Esc)</system:String>
     <system:String x:Key="AppMode.OpenPortal">Switch Mode</system:String>
-    <system:String x:Key="AppMode.OpenPortal.Tooltip">Open the mode portal to switch between Peripatos, Ergasterion, and Polis</system:String>
+    <system:String x:Key="AppMode.OpenPortal.Tooltip">Open the mode portal to switch between Peripatos and Ergasterion</system:String>
+    <system:String x:Key="AppMode.OpenPortal.TooltipWithPolis">Open the mode portal to switch between Peripatos, Ergasterion, and Polis</system:String>
     <system:String x:Key="AppMode.Peripatos">Peripatos</system:String>
     <system:String x:Key="AppMode.Ergasterion">Ergasterion</system:String>
     <system:String x:Key="AppMode.Polis">Polis</system:String>

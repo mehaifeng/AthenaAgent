@@ -5,9 +5,9 @@ using SkiaSharp;
 namespace Athena.UI.Controls;
 
 /// <summary>
-/// 三模式手风琴门廊统一 SkiaSharp SkSL 运行期着色器（Peripatos × Ergasterion × Polis）：
-/// - 三栏动态手风琴边界（uSeam1, uSeam2）：光标悬停哪一栏，该栏平滑展宽、另两栏收窄，
-///   人像按基准宽居中采样，随边界拉开如帷幕般显露更多画面而不拉伸变形；
+/// 模式选择门廊统一 SkiaSharp SkSL 运行期着色器：
+/// - 默认双模式（uShowPolis = 0）：Peripatos × Ergasterion 左右 50/50 羽化中缝拼接（与原双模式 Framing 完全一致，不采样第三栏）；
+/// - 启用游戏模式时（uShowPolis = 1）：Peripatos × Ergasterion × Polis 三栏动态手风琴边界；
 /// - 进退完全镜像对称的主题色薄雾过渡（零放大、零跳切）；
 /// - 无 GPU/特殊 Skia 环境中编译失败时调用方优雅回退纯色绘制。
 /// </summary>
@@ -127,6 +127,7 @@ internal static class ModePortalShaders
         uniform float3 uThemeCanvas;
         uniform float3 uThemeSurface;
         uniform float3 uThemeAccent;
+        uniform float uShowPolis;
         uniform float uSeam1;
         uniform float uSeam2;
         uniform float uHoverIdx;
@@ -185,12 +186,17 @@ internal static class ModePortalShaders
             float sidebarBand = 1.0 - smoothstep(0.14, 0.27, vUv.x);
             float3 baseThemeRgb = mix(uThemeCanvas, uThemeSurface, sidebarBand * 0.82);
 
+            float showPolis = uShowPolis > 0.5 ? 1.0 : 0.0;
             float seam1X = uRes.x * uSeam1;
             float seam2X = uRes.x * uSeam2;
-            float seamBand = max(44.0, uRes.x * 0.048);
+            float seamBand = showPolis > 0.5
+                ? max(44.0, uRes.x * 0.048)
+                : max(72.0, uRes.x * 0.075);
 
             float t1 = smoothstep(seam1X - seamBand, seam1X + seamBand, fragCoord.x);
-            float t2 = smoothstep(seam2X - seamBand, seam2X + seamBand, fragCoord.x);
+            float t2 = showPolis > 0.5
+                ? smoothstep(seam2X - seamBand, seam2X + seamBand, fragCoord.x)
+                : 0.0;
             float w0 = 1.0 - t1;
             float w1 = t1 * (1.0 - t2);
             float w2 = t2;
@@ -205,12 +211,15 @@ internal static class ModePortalShaders
             float ch2 = abs(uChosenIdx - 2.0) < 0.25 ? 1.0 : 0.0;
 
             float radialWave = smoothstep(0.0, 1.0, clamp(uAwaken * 1.42 - clickDist * 0.36, 0.0, 1.0));
-            float refWidth = max(uRes.x * 0.45, uRes.y * 0.58);
+            float refWidth = showPolis > 0.5
+                ? max(uRes.x * 0.45, uRes.y * 0.58)
+                : uRes.x * 0.57;
 
             float4 res0 = float4(0.0);
             if (w0 > 0.001) {
-                float center0 = seam1X * 0.5;
-                float2 uv0 = mapPanelUv(fragCoord, center0, refWidth, 0.48, 0.36, uScale0, uParallax0);
+                float center0 = showPolis > 0.5 ? seam1X * 0.5 : refWidth * 0.5;
+                float focusX0 = showPolis > 0.5 ? 0.48 : 0.44;
+                float2 uv0 = mapPanelUv(fragCoord, center0, refWidth, focusX0, 0.36, uScale0, uParallax0);
                 float d0 = length(fragCoord - uSpot0 * uRes);
                 float spot0 = (1.0 - smoothstep(uRadius0 * 0.28, max(1.0, uRadius0), d0)) * uLit0;
                 float un0 = isSelecting * (1.0 - ch0);
@@ -219,8 +228,9 @@ internal static class ModePortalShaders
 
             float4 res1 = float4(0.0);
             if (w1 > 0.001) {
-                float center1 = (seam1X + seam2X) * 0.5;
-                float2 uv1 = mapPanelUv(fragCoord, center1, refWidth, 0.54, 0.36, uScale1, uParallax1);
+                float center1 = showPolis > 0.5 ? (seam1X + seam2X) * 0.5 : (uRes.x - refWidth * 0.5);
+                float focusX1 = showPolis > 0.5 ? 0.54 : 0.56;
+                float2 uv1 = mapPanelUv(fragCoord, center1, refWidth, focusX1, 0.36, uScale1, uParallax1);
                 float d1 = length(fragCoord - uSpot1 * uRes);
                 float spot1 = (1.0 - smoothstep(uRadius1 * 0.28, max(1.0, uRadius1), d1)) * uLit1;
                 float un1 = isSelecting * (1.0 - ch1);
@@ -246,7 +256,7 @@ internal static class ModePortalShaders
             float chromeFade = (1.0 - clamp(uUnchosenWash * 1.15, 0.0, 1.0)) * smoothstep(0.32, 1.0, uEnterReveal);
             float seamDist1 = abs(fragCoord.x - seam1X);
             float seamDist2 = abs(fragCoord.x - seam2X);
-            float nearestSeam = min(seamDist1, seamDist2);
+            float nearestSeam = showPolis > 0.5 ? min(seamDist1, seamDist2) : seamDist1;
             float mist = exp(-pow(nearestSeam / (seamBand * 0.62), 2.0));
             color = mix(color, mistTint, mist * 0.34 * chromeFade);
 
@@ -334,6 +344,7 @@ internal static class ModePortalShaders
         uniform float3 uThemeCanvas;   // Main window canvas sRGB (0..1)
         uniform float3 uThemeSurface;  // Main window sidebar surface sRGB (0..1)
         uniform float3 uThemeAccent;   // Main window emphasis accent sRGB (0..1)
+        uniform float uShowPolis;      // 0 = 2-mode (Peripatos / Ergasterion), 1 = 3-mode (+ Polis)
         uniform float uSeam1;          // normalized x of seam between Left (0) and Mid (1)
         uniform float uSeam2;          // normalized x of seam between Mid (1) and Right (2)
         uniform float uHoverIdx;       // -1 = None, 0 = Peripatos, 1 = Ergasterion, 2 = Polis
@@ -462,12 +473,17 @@ internal static class ModePortalShaders
                 return half4(half3(enterAtmosphere * finalAlpha), half(finalAlpha));
             }
 
+            float showPolis = uShowPolis > 0.5 ? 1.0 : 0.0;
             float seam1X = uRes.x * uSeam1;
             float seam2X = uRes.x * uSeam2;
-            float seamBand = max(44.0, uRes.x * 0.048);
+            float seamBand = showPolis > 0.5
+                ? max(44.0, uRes.x * 0.048)
+                : max(72.0, uRes.x * 0.075);
 
             float t1 = smoothstep(seam1X - seamBand, seam1X + seamBand, fragCoord.x);
-            float t2 = smoothstep(seam2X - seamBand, seam2X + seamBand, fragCoord.x);
+            float t2 = showPolis > 0.5
+                ? smoothstep(seam2X - seamBand, seam2X + seamBand, fragCoord.x)
+                : 0.0;
             float w0 = 1.0 - t1;
             float w1 = t1 * (1.0 - t2);
             float w2 = t2;
@@ -482,12 +498,15 @@ internal static class ModePortalShaders
             float ch2 = abs(uChosenIdx - 2.0) < 0.25 ? 1.0 : 0.0;
 
             float radialWave = smoothstep(0.0, 1.0, clamp(uAwaken * 1.42 - clickDist * 0.36, 0.0, 1.0));
-            float refWidth = max(uRes.x * 0.45, uRes.y * 0.58);
+            float refWidth = showPolis > 0.5
+                ? max(uRes.x * 0.45, uRes.y * 0.58)
+                : uRes.x * 0.57;
 
             float4 res0 = float4(0.0);
             if (w0 > 0.001) {
-                float center0 = seam1X * 0.5;
-                float2 uv0 = mapPanelUv(fragCoord, center0, refWidth, 0.48, 0.36, uScale0, uParallax0);
+                float center0 = showPolis > 0.5 ? seam1X * 0.5 : refWidth * 0.5;
+                float focusX0 = showPolis > 0.5 ? 0.48 : 0.44;
+                float2 uv0 = mapPanelUv(fragCoord, center0, refWidth, focusX0, 0.36, uScale0, uParallax0);
                 float d0 = length(fragCoord - uSpot0 * uRes);
                 float spot0 = (1.0 - smoothstep(uRadius0 * 0.28, max(1.0, uRadius0), d0)) * uLit0;
                 float un0 = isSelecting * (1.0 - ch0);
@@ -505,8 +524,9 @@ internal static class ModePortalShaders
 
             float4 res1 = float4(0.0);
             if (w1 > 0.001) {
-                float center1 = (seam1X + seam2X) * 0.5;
-                float2 uv1 = mapPanelUv(fragCoord, center1, refWidth, 0.54, 0.36, uScale1, uParallax1);
+                float center1 = showPolis > 0.5 ? (seam1X + seam2X) * 0.5 : (uRes.x - refWidth * 0.5);
+                float focusX1 = showPolis > 0.5 ? 0.54 : 0.56;
+                float2 uv1 = mapPanelUv(fragCoord, center1, refWidth, focusX1, 0.36, uScale1, uParallax1);
                 float d1 = length(fragCoord - uSpot1 * uRes);
                 float spot1 = (1.0 - smoothstep(uRadius1 * 0.28, max(1.0, uRadius1), d1)) * uLit1;
                 float un1 = isSelecting * (1.0 - ch1);
@@ -545,13 +565,13 @@ internal static class ModePortalShaders
             float3 color = (res0.rgb * w0 + res1.rgb * w1 + res2.rgb * w2) / wSum;
             float filigree = clamp(((res0.a * w0 + res1.a * w1 + res2.a * w2) / wSum) / 1.15, 0.0, 1.0);
 
-            // Harmonize both accordion seams with mist + delicate hairline
+            // Harmonize seam(s) with mist + delicate hairline
             float3 defaultMist = mix(float3(0.039, 0.043, 0.055), float3(0.86, 0.84, 0.80), uThemeMix);
             float3 mistTint = mix(defaultMist, uThemeCanvas, 0.58);
             float chromeFade = (1.0 - clamp(uUnchosenWash * 1.15, 0.0, 1.0)) * smoothstep(0.32, 1.0, uEnterReveal);
             float seamDist1 = abs(fragCoord.x - seam1X);
             float seamDist2 = abs(fragCoord.x - seam2X);
-            float nearestSeam = min(seamDist1, seamDist2);
+            float nearestSeam = showPolis > 0.5 ? min(seamDist1, seamDist2) : seamDist1;
             float mist = exp(-pow(nearestSeam / (seamBand * 0.62), 2.0));
             color = mix(color, mistTint, mist * 0.34 * chromeFade);
 

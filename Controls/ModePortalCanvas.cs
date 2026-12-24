@@ -15,8 +15,9 @@ using SkiaSharp;
 namespace Athena.UI.Controls;
 
 /// <summary>
-/// 三模式手风琴门廊原生 SkiaSharp 60fps 渲染控件（Peripatos × Ergasterion × Polis）：
-/// - 静息时三栏等宽（1/3 : 1/3 : 1/3）；光标移入某栏时该栏平滑展宽至 ~48%、另外两栏收窄至 ~26%；
+/// 模式选择门廊原生 SkiaSharp 60fps 渲染控件：
+/// - 默认双模式（ShowPolis = false）：Peripatos × Ergasterion 左右 50/50 羽化中缝拼接（悬停微移 ±2%，且不解码 Polis 资源）；
+/// - 启用游戏模式时（ShowPolis = true）：Peripatos × Ergasterion × Polis 三栏手风琴（1/3 等宽，悬停展宽至 ~48%）；
 /// - 实时通知 <see cref="SeamLayoutChanged"/> 使文字排版层与点击命中层与着色器边界逐帧完全同步；
 /// - 保持零放大、进退镜像对称的主题色薄雾过渡；隐藏时零资产解码与零计时器开销。
 /// </summary>
@@ -45,11 +46,15 @@ public sealed class ModePortalCanvas : Control
     public static readonly StyledProperty<AppMode?> HoveredModeProperty =
         AvaloniaProperty.Register<ModePortalCanvas, AppMode?>(nameof(HoveredMode));
 
+    public static readonly StyledProperty<bool> ShowPolisProperty =
+        AvaloniaProperty.Register<ModePortalCanvas, bool>(nameof(ShowPolis));
+
     public bool IsLightTheme { get => GetValue(IsLightThemeProperty); set => SetValue(IsLightThemeProperty, value); }
     public Color ThemeCanvasColor { get => GetValue(ThemeCanvasColorProperty); set => SetValue(ThemeCanvasColorProperty, value); }
     public Color ThemeSurfaceColor { get => GetValue(ThemeSurfaceColorProperty); set => SetValue(ThemeSurfaceColorProperty, value); }
     public Color ThemeAccentColor { get => GetValue(ThemeAccentColorProperty); set => SetValue(ThemeAccentColorProperty, value); }
     public AppMode? HoveredMode { get => GetValue(HoveredModeProperty); set => SetValue(HoveredModeProperty, value); }
+    public bool ShowPolis { get => GetValue(ShowPolisProperty); set => SetValue(ShowPolisProperty, value); }
 
     /// <summary>三栏动态手风琴比例变化时触发（参数为归一化左缝 seam1、右缝 seam2）。</summary>
     public event Action<double, double>? SeamLayoutChanged;
@@ -72,7 +77,8 @@ public sealed class ModePortalCanvas : Control
     private static SKShader? _ergasterionLightShader;
     private static SKShader? _polisDarkShader;
     private static SKShader? _polisLightShader;
-    private static bool _assetsLoaded;
+    private static bool _baseAssetsLoaded;
+    private static bool _polisAssetsLoaded;
 
     private DispatcherTimer? _timer;
     private bool _isActive;
@@ -97,13 +103,15 @@ public sealed class ModePortalCanvas : Control
     private float _surfaceR = 0.071f, _surfaceG = 0.071f, _surfaceB = 0.078f;
     private float _accentR = 0.878f, _accentG = 0.878f, _accentB = 0.878f;
 
-    // Accordion seams (0..1): idle 1/3 & 2/3, hovered panel expands to 48% while others narrow to 26% each
-    private const float IdleSeam1 = 1f / 3f;
-    private const float IdleSeam2 = 2f / 3f;
-    private float _seam1 = IdleSeam1;
-    private float _seam2 = IdleSeam2;
-    private float _lastNotifiedSeam1 = IdleSeam1;
-    private float _lastNotifiedSeam2 = IdleSeam2;
+    // Seam defaults: 2-mode (0.50 / 1.00) by default; 3-mode accordion (1/3 / 2/3) when ShowPolis == true
+    private const float TwoModeIdleSeam1 = 0.50f;
+    private const float TwoModeIdleSeam2 = 1.00f;
+    private const float ThreeModeIdleSeam1 = 1f / 3f;
+    private const float ThreeModeIdleSeam2 = 2f / 3f;
+    private float _seam1 = TwoModeIdleSeam1;
+    private float _seam2 = TwoModeIdleSeam2;
+    private float _lastNotifiedSeam1 = TwoModeIdleSeam1;
+    private float _lastNotifiedSeam2 = TwoModeIdleSeam2;
 
     // 3 panels: 0=Peripatos, 1=Ergasterion, 2=Polis
     private readonly float[] _spotX = { 0.17f, 0.50f, 0.83f };
@@ -146,7 +154,8 @@ public sealed class ModePortalCanvas : Control
             ThemeCanvasColorProperty,
             ThemeSurfaceColorProperty,
             ThemeAccentColorProperty,
-            HoveredModeProperty);
+            HoveredModeProperty,
+            ShowPolisProperty);
     }
 
     public ModePortalCanvas()
@@ -170,20 +179,55 @@ public sealed class ModePortalCanvas : Control
         _ => AppMode.Polis
     };
 
-    public static (float Seam1, float Seam2) TargetSeamsFor(AppMode? hovered) => hovered switch
+    public static (float Seam1, float Seam2) TargetSeamsFor(AppMode? hovered)
+        => TargetSeamsFor(hovered, showPolis: true);
+
+    public static (float Seam1, float Seam2) TargetSeamsFor(AppMode? hovered, bool showPolis)
     {
-        AppMode.Peripatos => (0.48f, 0.74f),
-        AppMode.Ergasterion => (0.26f, 0.74f),
-        AppMode.Polis => (0.26f, 0.52f),
-        _ => (IdleSeam1, IdleSeam2)
-    };
+        if (!showPolis)
+        {
+            return hovered switch
+            {
+                AppMode.Peripatos => (0.52f, TwoModeIdleSeam2),
+                AppMode.Ergasterion => (0.48f, TwoModeIdleSeam2),
+                _ => (TwoModeIdleSeam1, TwoModeIdleSeam2)
+            };
+        }
+
+        return hovered switch
+        {
+            AppMode.Peripatos => (0.48f, 0.74f),
+            AppMode.Ergasterion => (0.26f, 0.74f),
+            AppMode.Polis => (0.26f, 0.52f),
+            _ => (ThreeModeIdleSeam1, ThreeModeIdleSeam2)
+        };
+    }
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == ShowPolisProperty)
+        {
+            var showPolis = change.GetNewValue<bool>();
+            if (!showPolis && HoveredMode == AppMode.Polis)
+                HoveredMode = null;
+            if (showPolis && _isActive)
+                EnsureAssetsLoaded(includePolis: true);
+            var (s1, s2) = TargetSeamsFor(HoveredMode, showPolis);
+            _seam1 = s1;
+            _seam2 = s2;
+            _lastNotifiedSeam1 = _seam1;
+            _lastNotifiedSeam2 = _seam2;
+            SeamLayoutChanged?.Invoke(_seam1, _seam2);
+        }
+    }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
         if (_isActive)
         {
-            EnsureAssetsLoaded();
+            EnsureAssetsLoaded(includePolis: ShowPolis);
             if (!_completionRaised) StartTimer();
             InvalidateVisual();
             return;
@@ -210,7 +254,7 @@ public sealed class ModePortalCanvas : Control
 
         _isActive = true;
         _hasRenderedFrame = false;
-        EnsureAssetsLoaded();
+        EnsureAssetsLoaded(includePolis: ShowPolis);
         _themeMix = IsLightTheme ? 1f : 0f;
         SnapThemeColors();
         ResetHoverStateImmediate();
@@ -239,6 +283,7 @@ public sealed class ModePortalCanvas : Control
 
     public void BeginSelection(AppMode mode, Point? pointerPoint = null)
     {
+        if (!ShowPolis && mode == AppMode.Polis) return;
         if (_phase is PortalMotionPhase.Selecting or PortalMotionPhase.Dismissing) return;
         _isActive = true;
         _phase = PortalMotionPhase.Selecting;
@@ -248,7 +293,9 @@ public sealed class ModePortalCanvas : Control
 
         var w = Math.Max(1.0, Bounds.Width);
         var h = Math.Max(1.0, Bounds.Height);
-        var defaultX = mode switch { AppMode.Peripatos => 0.24, AppMode.Ergasterion => 0.50, _ => 0.76 };
+        var defaultX = ShowPolis
+            ? mode switch { AppMode.Peripatos => 0.24, AppMode.Ergasterion => 0.50, _ => 0.76 }
+            : mode == AppMode.Peripatos ? 0.28 : 0.72;
         _originNormalized = pointerPoint is { } pt
             ? new Point(Math.Clamp(pt.X / w, 0.0, 1.0), Math.Clamp(pt.Y / h, 0.0, 1.0))
             : new Point(defaultX, 0.48);
@@ -281,6 +328,7 @@ public sealed class ModePortalCanvas : Control
 
     public void CompleteImmediately(AppMode mode)
     {
+        if (!ShowPolis && mode == AppMode.Polis) return;
         _phase = PortalMotionPhase.Selecting;
         _chosenMode = mode;
         if (_completionRaised) return;
@@ -292,7 +340,9 @@ public sealed class ModePortalCanvas : Control
     }
 
     public AppMode ResolveModeAtNormalizedX(double nx)
-        => nx < _seam1 ? AppMode.Peripatos : nx < _seam2 ? AppMode.Ergasterion : AppMode.Polis;
+        => !ShowPolis
+            ? (nx < _seam1 ? AppMode.Peripatos : AppMode.Ergasterion)
+            : (nx < _seam1 ? AppMode.Peripatos : nx < _seam2 ? AppMode.Ergasterion : AppMode.Polis);
 
     public void UpdatePointer(Point pos)
     {
@@ -332,12 +382,13 @@ public sealed class ModePortalCanvas : Control
     public void SetKeyboardPreview(AppMode? mode)
     {
         if (_phase != PortalMotionPhase.Idle) return;
+        if (!ShowPolis && mode == AppMode.Polis) mode = AppMode.Ergasterion;
         EnsureTimerRunningIfActive();
         SetHoverTargets(mode);
         if (mode is { } m)
         {
             var idx = PanelIndexOf(m);
-            var (s1, s2) = TargetSeamsFor(m);
+            var (s1, s2) = TargetSeamsFor(m, ShowPolis);
             _targetSpotX[idx] = idx switch { 0 => s1 * 0.5f, 1 => (s1 + s2) * 0.5f, _ => (s2 + 1f) * 0.5f };
             _targetSpotY[idx] = 0.44f;
         }
@@ -361,8 +412,9 @@ public sealed class ModePortalCanvas : Control
     private void ResetHoverStateImmediate()
     {
         SetHoverTargets(null);
-        _seam1 = IdleSeam1;
-        _seam2 = IdleSeam2;
+        var (idle1, idle2) = TargetSeamsFor(null, ShowPolis);
+        _seam1 = idle1;
+        _seam2 = idle2;
         _lastNotifiedSeam1 = _seam1;
         _lastNotifiedSeam2 = _seam2;
         SeamLayoutChanged?.Invoke(_seam1, _seam2);
@@ -374,6 +426,7 @@ public sealed class ModePortalCanvas : Control
 
     private void SetHoverTargets(AppMode? mode)
     {
+        if (!ShowPolis && mode == AppMode.Polis) mode = null;
         HoveredMode = mode;
         var spotRadius = (float)Math.Clamp(Math.Max(Bounds.Width, 960) * 0.25, 250, 400);
         var activeIdx = mode is { } m ? PanelIndexOf(m) : -1;
@@ -449,10 +502,10 @@ public sealed class ModePortalCanvas : Control
 
         var accordionEase = _phase == PortalMotionPhase.Idle ? 0.13f : 0.06f;
         var (targetS1, targetS2) = _phase == PortalMotionPhase.Idle
-            ? TargetSeamsFor(HoveredMode)
+            ? TargetSeamsFor(HoveredMode, ShowPolis)
             : _phase == PortalMotionPhase.Selecting
-                ? TargetSeamsFor(_chosenMode)
-                : (IdleSeam1, IdleSeam2);
+                ? TargetSeamsFor(_chosenMode, ShowPolis)
+                : TargetSeamsFor(null, ShowPolis);
         _seam1 += (targetS1 - _seam1) * accordionEase;
         _seam2 += (targetS2 - _seam2) * accordionEase;
 
@@ -579,6 +632,7 @@ public sealed class ModePortalCanvas : Control
         context.Custom(new PortalDrawOperation(
             this,
             bounds,
+            ShowPolis,
             _peripatosDark, _peripatosLight,
             _ergasterionDark, _ergasterionLight,
             _polisDark, _polisLight,
@@ -608,26 +662,32 @@ public sealed class ModePortalCanvas : Control
     private static double EaseOutSine(double t) => Math.Sin(t * Math.PI * 0.5);
     private static double EaseInOutSine(double t) => 0.5 - 0.5 * Math.Cos(Math.PI * t);
 
-    private static void EnsureAssetsLoaded()
+    private static void EnsureAssetsLoaded(bool includePolis)
     {
-        if (_assetsLoaded) return;
+        if (_baseAssetsLoaded && (!includePolis || _polisAssetsLoaded)) return;
         lock (AssetGate)
         {
-            if (_assetsLoaded) return;
-            _assetsLoaded = true;
-            _peripatosDark = LoadSkImage("Portal/PeripatosDark.webp");
-            _peripatosLight = LoadSkImage("Portal/PeripatosLight.webp");
-            _ergasterionDark = LoadSkImage("Portal/ErgasterionDark.webp");
-            _ergasterionLight = LoadSkImage("Portal/ErgasterionLight.webp");
-            _polisDark = LoadSkImage("Portal/PolisDark.webp");
-            _polisLight = LoadSkImage("Portal/PolisLight.webp");
-            _peripatosDarkShader = _peripatosDark?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
-            _peripatosLightShader = _peripatosLight?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
-            _ergasterionDarkShader = _ergasterionDark?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
-            _ergasterionLightShader = _ergasterionLight?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
-            _polisDarkShader = _polisDark?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
-            _polisLightShader = _polisLight?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
-            _ = ModePortalShaders.PortalEffect;
+            if (!_baseAssetsLoaded)
+            {
+                _baseAssetsLoaded = true;
+                _peripatosDark = LoadSkImage("Portal/PeripatosDark.webp");
+                _peripatosLight = LoadSkImage("Portal/PeripatosLight.webp");
+                _ergasterionDark = LoadSkImage("Portal/ErgasterionDark.webp");
+                _ergasterionLight = LoadSkImage("Portal/ErgasterionLight.webp");
+                _peripatosDarkShader = _peripatosDark?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+                _peripatosLightShader = _peripatosLight?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+                _ergasterionDarkShader = _ergasterionDark?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+                _ergasterionLightShader = _ergasterionLight?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+                _ = ModePortalShaders.PortalEffect;
+            }
+            if (includePolis && !_polisAssetsLoaded)
+            {
+                _polisAssetsLoaded = true;
+                _polisDark = LoadSkImage("Portal/PolisDark.webp");
+                _polisLight = LoadSkImage("Portal/PolisLight.webp");
+                _polisDarkShader = _polisDark?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+                _polisLightShader = _polisLight?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+            }
         }
     }
 
@@ -651,6 +711,7 @@ public sealed class ModePortalCanvas : Control
     private sealed class PortalDrawOperation(
         ModePortalCanvas owner,
         Rect bounds,
+        bool showPolis,
         SKImage? leftDark, SKImage? leftLight,
         SKImage? midDark, SKImage? midLight,
         SKImage? rightDark, SKImage? rightLight,
@@ -711,10 +772,11 @@ public sealed class ModePortalCanvas : Control
             }
 
             var effect = ModePortalShaders.PortalEffect;
+            var missingRight = showPolis && (rightDark == null || rightLight == null || sRD == null || sRL == null);
             if (effect == null || leftDark == null || leftLight == null
                 || midDark == null || midLight == null
-                || rightDark == null || rightLight == null
-                || sLD == null || sLL == null || sMD == null || sML == null || sRD == null || sRL == null)
+                || sLD == null || sLL == null || sMD == null || sML == null
+                || missingRight)
             {
                 var bg = new SKColor(
                     (byte)Math.Clamp(Math.Round(themeCanvas[0] * 255f), 0, 255),
@@ -727,7 +789,10 @@ public sealed class ModePortalCanvas : Control
                 return;
             }
 
-            // 单主题快速路径（99%+ 渲染帧）：仅绑定当前主题的 3 个图像采样器与单一调色管线。
+            // 单主题快速路径（99%+ 渲染帧）：仅绑定当前主题图像采样器与单一调色管线。
+            var boundRightDark = showPolis ? sRD! : sMD;
+            var boundRightLight = showPolis ? sRL! : sML;
+            var showPolisFlag = showPolis ? 1f : 0f;
             SKRuntimeEffect? singleEffect = themeMix <= 0.001f
                 ? ModePortalShaders.DarkPortalEffect
                 : themeMix >= 0.999f
@@ -743,6 +808,7 @@ public sealed class ModePortalCanvas : Control
                     ["uThemeCanvas"] = themeCanvas,
                     ["uThemeSurface"] = themeSurface,
                     ["uThemeAccent"] = themeAccent,
+                    ["uShowPolis"] = showPolisFlag,
                     ["uSeam1"] = seam1,
                     ["uSeam2"] = seam2,
                     ["uHoverIdx"] = hoverIdx,
@@ -774,7 +840,7 @@ public sealed class ModePortalCanvas : Control
                 {
                     ["uLeft"] = useLight ? sLL : sLD,
                     ["uMid"] = useLight ? sML : sMD,
-                    ["uRight"] = useLight ? sRL : sRD
+                    ["uRight"] = useLight ? boundRightLight : boundRightDark
                 };
                 using var singleShader = singleEffect.ToShader(singleUniforms, singleChildren);
                 using var singlePaint = new SKPaint { Shader = singleShader, IsAntialias = true };
@@ -791,6 +857,7 @@ public sealed class ModePortalCanvas : Control
                 ["uThemeCanvas"] = themeCanvas,
                 ["uThemeSurface"] = themeSurface,
                 ["uThemeAccent"] = themeAccent,
+                ["uShowPolis"] = showPolisFlag,
                 ["uSeam1"] = seam1,
                 ["uSeam2"] = seam2,
                 ["uHoverIdx"] = hoverIdx,
@@ -825,8 +892,8 @@ public sealed class ModePortalCanvas : Control
                 ["uLeftLight"] = sLL,
                 ["uMidDark"] = sMD,
                 ["uMidLight"] = sML,
-                ["uRightDark"] = sRD,
-                ["uRightLight"] = sRL
+                ["uRightDark"] = boundRightDark,
+                ["uRightLight"] = boundRightLight
             };
 
             using var shader = effect.ToShader(uniforms, children);

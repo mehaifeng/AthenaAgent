@@ -68,9 +68,14 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     [NotifyPropertyChangedFor(nameof(ShowTopRightChatControls))]
     private AppMode _activeAppMode = AppMode.Ergasterion;
 
+    public bool IsGameModeEnabled => (Config ?? _configService?.Load())?.GameModeEnabled == true;
     public bool IsPeripatosMode => ActiveAppMode == AppMode.Peripatos;
     public bool IsErgasterionMode => ActiveAppMode == AppMode.Ergasterion;
-    public bool IsPolisMode => ActiveAppMode == AppMode.Polis;
+    public bool IsPolisMode => IsGameModeEnabled && ActiveAppMode == AppMode.Polis;
+
+    public string OpenModePortalTooltip => IsGameModeEnabled
+        ? L("AppMode.OpenPortal.TooltipWithPolis", "Open the mode portal to switch between Peripatos, Ergasterion, and Polis")
+        : L("AppMode.OpenPortal.Tooltip", "Open the mode portal to switch between Peripatos and Ergasterion");
 
     /// <summary>启动模式选择门廊是否可见（默认关闭，仅在桌面启动门禁命中时开启，避免干扰无头测试）。</summary>
     [ObservableProperty]
@@ -812,15 +817,18 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         _clarificationQueue = clarificationQueue;
         ApprovalModePicker = approvalModePicker;
         ModePortal = new ModePortalViewModel();
+        var initialConfig = configurationSession?.Current ?? configService?.Load();
+        var gameModeEnabled = initialConfig?.GameModeEnabled == true;
+        ModePortal.IsGameModeEnabled = gameModeEnabled;
         ModePortal.IsPolisModelReady = GameMode?.IsModelReady == true;
         ModePortal.ModeEntering += OnModePortalEntering;
         ModePortal.ModeEntered += OnModePortalEntered;
         ModePortal.DismissRequested += OnModePortalDismissed;
-        var initialMode = configurationSession?.Current?.ActiveAppMode
-                          ?? configService?.Load().ActiveAppMode
-                          ?? AppMode.Ergasterion;
+        var initialMode = initialConfig?.ActiveAppMode ?? AppMode.Ergasterion;
+        if (!gameModeEnabled && initialMode == AppMode.Polis)
+            initialMode = AppMode.Ergasterion;
         _activeAppMode = initialMode;
-        GameMode?.SetActive(_activeAppMode == AppMode.Polis);
+        GameMode?.SetActive(gameModeEnabled && _activeAppMode == AppMode.Polis);
         _logService = logService;
         _skillsConnectorsFactory = skillsConnectorsFactory;
         _appSettingsFactory = appSettingsFactory;
@@ -936,20 +944,29 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             return false;
         }
 
+        var gameModeEnabled = cfg?.GameModeEnabled == true;
+        ModePortal.IsGameModeEnabled = gameModeEnabled;
+        if (gameModeEnabled && GameMode != null)
+        {
+            GameMode.RefreshProvidersAndSettings();
+            ModePortal.IsPolisModelReady = GameMode.IsModelReady;
+        }
         SyncModePortalTheme(systemPrefersLightOverride);
         ModePortal.ResetForPresentation(canDismiss: false, playReverseEntrance: false);
         IsModePortalVisible = true;
         return true;
     }
 
-    /// <summary>由主窗口左侧会话区顶部的常驻「选择会话模式」按钮触发，以与退出镜像对称的主题色薄雾反向唤出模式选择门廊。</summary>
+    /// <summary>由主窗口左侧会话区顶部的常驻「切换模式」按钮触发，以与退出镜像对称的主题色薄雾反向唤出模式选择门廊。</summary>
     [RelayCommand]
     private void OpenModePortal() => OpenModePortalFromShell(entranceOriginNormalized: null);
 
     public void OpenModePortalFromShell(Avalonia.Point? entranceOriginNormalized = null)
     {
         if (IsModePortalVisible) return;
-        if (GameMode != null)
+        var gameModeEnabled = IsGameModeEnabled;
+        ModePortal.IsGameModeEnabled = gameModeEnabled;
+        if (gameModeEnabled && GameMode != null)
         {
             GameMode.RefreshProvidersAndSettings();
             ModePortal.IsPolisModelReady = GameMode.IsModelReady;
@@ -1033,6 +1050,12 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
 
     private async Task SwitchAppModeCoreAsync(AppMode targetMode, bool persistConfig)
     {
+        if (targetMode == AppMode.Polis && !IsGameModeEnabled)
+        {
+            _logger.Debug("Ignoring switch to AppMode.Polis because GameModeEnabled is disabled in config.json");
+            return;
+        }
+
         var modeChanged = ActiveAppMode != targetMode;
         if (IsRightPanelExpanded && modeChanged)
         {
@@ -1135,6 +1158,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         OnPropertyChanged(nameof(LeftPanelToggleTip));
         OnPropertyChanged(nameof(RightPanelToggleTip));
         OnPropertyChanged(nameof(RightPanelExpandTip));
+        OnPropertyChanged(nameof(OpenModePortalTooltip));
     }
 
     private void OnLogsChanged()
@@ -1979,13 +2003,23 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
 
     private void OnCurrentConfigChanged(object? sender, AppConfig config)
     {
+        ModePortal.IsGameModeEnabled = config.GameModeEnabled;
         OnPropertyChanged(nameof(Config));
+        OnPropertyChanged(nameof(IsGameModeEnabled));
+        OnPropertyChanged(nameof(IsPolisMode));
+        OnPropertyChanged(nameof(IsGameModeActive));
+        OnPropertyChanged(nameof(ShowTopRightChatControls));
+        OnPropertyChanged(nameof(OpenModePortalTooltip));
         OnPropertyChanged(nameof(PanelTransparency));
         OnPropertyChanged(nameof(ShellPanelOpacity));
         OnPropertyChanged(nameof(PanelGlassEnabled));
         RaiseShellLayoutPropertiesChanged();
         RightPane.NotifyConfigChanged();
         TrackMainLayout(config.MainLayout);
+        if (!config.GameModeEnabled && ActiveAppMode == AppMode.Polis)
+        {
+            AsyncEventGuard.Run(() => SwitchAppModeCoreAsync(AppMode.Ergasterion, persistConfig: false), nameof(OnCurrentConfigChanged));
+        }
     }
 
     private async Task RefreshCompactLogsAsync()

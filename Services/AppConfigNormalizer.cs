@@ -104,4 +104,13 @@ public static class AppConfigNormalizer
         }
     }
 
+    /// <summary>应用模式归一化：未在 config.json 显式开启游戏模式时，将 Polis 回落到 Ergasterion；非法枚举值同样归位。</summary>
+    public static void NormalizeAppMode(AppConfig config)
+    {
+        if (config.ActiveAppMode is not (AppMode.Ergasterion or AppMode.Peripatos or AppMode.Polis))
+            config.ActiveAppMode = AppMode.Ergasterion;
+        if (!config.GameModeEnabled && config.ActiveAppMode == AppMode.Polis)
+            config.ActiveAppMode = AppMode.Ergasterion;
+    }
+
 }

@@ -1,6 +1,7 @@
 using System;
 using Athena.UI.Models;
 using Avalonia;
+using Avalonia.Layout;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -8,8 +9,9 @@ using CommunityToolkit.Mvvm.Input;
 namespace Athena.UI.ViewModels;
 
 /// <summary>
-/// 三模式手风琴选择门廊（Peripatos × Ergasterion × Polis）视图模型。
-/// 负责三栏悬停态、跟随主应用/系统主题的配图与主题色同步、游戏模型就绪提示、反向主题薄雾入场与模式确认派发。
+/// 模式选择门廊视图模型：
+/// 默认呈现双模式门廊（Peripatos × Ergasterion）；
+/// 仅当 <c>config.json</c> 显式开启 <c>gameModeEnabled: true</c> 时，扩展为三模式手风琴门廊（加入 Polis）。
 /// </summary>
 public partial class ModePortalViewModel : ViewModelBase
 {
@@ -53,6 +55,26 @@ public partial class ModePortalViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(ShowDismissButton))]
     private bool _canDismiss;
 
+    /// <summary>是否在门廊中显示游戏模式（仅由 config.json 的 gameModeEnabled 控制，默认隐藏）。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowPolisSetupHint))]
+    [NotifyPropertyChangedFor(nameof(ErgasterionHorizontalAlignment))]
+    [NotifyPropertyChangedFor(nameof(ErgasterionTextAlignment))]
+    [NotifyPropertyChangedFor(nameof(PeripatosColumnMargin))]
+    [NotifyPropertyChangedFor(nameof(ErgasterionColumnMargin))]
+    [NotifyPropertyChangedFor(nameof(PortalKickerFontSize))]
+    [NotifyPropertyChangedFor(nameof(PortalTitleFontSize))]
+    [NotifyPropertyChangedFor(nameof(PortalSubtitleFontSize))]
+    [NotifyPropertyChangedFor(nameof(PortalDescFontSize))]
+    [NotifyPropertyChangedFor(nameof(PortalRuleWidth))]
+    private bool _isGameModeEnabled;
+
+    partial void OnIsGameModeEnabledChanged(bool value)
+    {
+        if (!value && HoveredMode == AppMode.Polis)
+            HoveredMode = null;
+    }
+
     /// <summary>游戏模式所需的活跃 AI 模型是否已配置就绪（未就绪时在 Polis 栏位展示温和提示，进入后落到游戏内模型设置门禁）。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowPolisSetupHint))]
@@ -63,11 +85,25 @@ public partial class ModePortalViewModel : ViewModelBase
 
     public bool IsPeripatosHovered => HoveredMode == AppMode.Peripatos;
     public bool IsErgasterionHovered => HoveredMode == AppMode.Ergasterion;
-    public bool IsPolisHovered => HoveredMode == AppMode.Polis;
+    public bool IsPolisHovered => IsGameModeEnabled && HoveredMode == AppMode.Polis;
     public bool ShowOverlayChrome => !IsTransitioning && !IsEntering;
     public bool ShowDismissButton => CanDismiss && ShowOverlayChrome;
-    public bool ShowPolisSetupHint => !IsPolisModelReady;
+    public bool ShowPolisSetupHint => IsGameModeEnabled && !IsPolisModelReady;
     public double ChromeOpacity => (IsTransitioning || IsEntering) ? 0.0 : 1.0;
+
+    public HorizontalAlignment ErgasterionHorizontalAlignment =>
+        IsGameModeEnabled ? HorizontalAlignment.Center : HorizontalAlignment.Right;
+    public TextAlignment ErgasterionTextAlignment =>
+        IsGameModeEnabled ? TextAlignment.Center : TextAlignment.Right;
+    public Thickness PeripatosColumnMargin =>
+        IsGameModeEnabled ? new Thickness(36, 0, 28, 54) : new Thickness(56, 0, 64, 60);
+    public Thickness ErgasterionColumnMargin =>
+        IsGameModeEnabled ? new Thickness(24, 0, 24, 54) : new Thickness(64, 0, 56, 60);
+    public double PortalKickerFontSize => IsGameModeEnabled ? 11.5 : 12.5;
+    public double PortalTitleFontSize => IsGameModeEnabled ? 34.0 : 41.0;
+    public double PortalSubtitleFontSize => IsGameModeEnabled ? 15.5 : 17.0;
+    public double PortalDescFontSize => IsGameModeEnabled ? 13.0 : 13.5;
+    public double PortalRuleWidth => IsGameModeEnabled ? 56.0 : 68.0;
 
     public double PeripatosTextOpacity => HoveredMode switch
     {

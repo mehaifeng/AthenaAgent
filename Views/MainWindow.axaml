@@ -599,7 +599,7 @@
                                 <Button x:Name="OpenModePortalButton"
                                         Classes="mode-portal-entry"
                                         Click="OnOpenModePortalClick"
-                                        ToolTip.Tip="{loc:Loc AppMode.OpenPortal.Tooltip}"
+                                        ToolTip.Tip="{Binding OpenModePortalTooltip}"
                                         AutomationProperties.Name="{loc:Loc AppMode.OpenPortal}">
                                     <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
                                         <PathIcon Grid.Column="0"

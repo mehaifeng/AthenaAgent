@@ -273,6 +273,11 @@ public partial class AppConfig : ObservableObject
     [ObservableProperty]
     private AppMode _activeAppMode = AppMode.Ergasterion;
 
+    // 游戏模式（Polis）默认隐藏，仅支持在 config.json 中手动修改开启/关闭；
+    // 应用设置界面与模型可写配置目录（ConfigFieldCatalog）均不暴露此项。
+    [ObservableProperty]
+    private bool _gameModeEnabled;
+
     // Peripatos 漫游模式个人画像（AthenaData/KnowledgeBase/UserProfile.md）字符预算上限。
     public const int DefaultUserProfileCharBudget = 4000;
     public const int MaxUserProfileCharBudget = 60_000;

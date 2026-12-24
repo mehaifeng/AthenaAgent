@@ -58,6 +58,7 @@ internal static class StandalonePolisHeadlessTests
             OnboardingCompleted = true,
             ModePortalCompleted = false,
             ActiveAppMode = AppMode.Ergasterion,
+            GameModeEnabled = true,
         };
         config.AiModels.Providers.Add(new OpenAiProviderConfiguration
         {
@@ -132,13 +133,20 @@ internal static class StandalonePolisHeadlessTests
             window.Show();
             Dispatcher.UIThread.RunJobs();
 
-            // 1. 3-Mode Accordion Portal 触发与 Polis 未配置模型提示徽标
+            // 1. config.json 显式开启 GameModeEnabled=true 时，3-Mode Accordion Portal 触发与 Polis 未配置模型提示徽标
             Check(vm.TryActivateStartupModePortal(forceOverride: true, systemPrefersLightOverride: false), "应成功打开三模式启动门廊");
             Dispatcher.UIThread.RunJobs();
-            Check(vm.ModePortal.ShowPolisSetupHint, "游戏模型尚未配置时，门廊第三栏应显示配置提示徽标");
+            Check(vm.ModePortal.IsGameModeEnabled && vm.ModePortal.ShowPolisSetupHint,
+                "开启游戏模式且模型尚未配置时，门廊第三栏应显示且展示配置提示徽标");
 
             // 悬停手风琴布局计算：聚焦 Polis 时第三栏变宽
+            var overlay = window.GetVisualDescendants().OfType<ModePortalOverlayView>().Single();
+            var polisColumn = overlay.FindControl<StackPanel>("PolisColumn");
+            var polisHitZone = overlay.FindControl<Border>("PolisHitZone");
+            Check(polisColumn?.IsVisible == true && polisHitZone?.IsVisible == true,
+                "开启游戏模式时门廊 Polis 文案栏与命中区必须可见");
             var canvas = window.GetVisualDescendants().OfType<ModePortalCanvas>().Single();
+            Check(canvas.ShowPolis, "开启游戏模式时 ModePortalCanvas.ShowPolis 必须为 true");
             canvas.HoveredMode = AppMode.Polis;
             Check(canvas.HoveredMode == AppMode.Polis, "ModePortalCanvas 支持悬停 AppMode.Polis");
 

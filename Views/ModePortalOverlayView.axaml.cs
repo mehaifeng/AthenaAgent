@@ -61,6 +61,15 @@ public partial class ModePortalOverlayView : UserControl
 
     private void OnCanvasSeamLayoutChanged(double seam1, double seam2)
     {
+        if (_canvas?.ShowPolis != true)
+        {
+            var leftW = Math.Max(0.10, seam1);
+            var rightW = Math.Max(0.10, 1.0 - seam1);
+            ApplyGridColumnRatios(_columnsGrid, leftW, rightW, 0.0);
+            ApplyGridColumnRatios(_hitGrid, leftW, rightW, 0.0);
+            return;
+        }
+
         var w0 = Math.Max(0.10, seam1);
         var w1 = Math.Max(0.10, seam2 - seam1);
         var w2 = Math.Max(0.10, 1.0 - seam2);
@@ -73,7 +82,9 @@ public partial class ModePortalOverlayView : UserControl
         if (grid == null || grid.ColumnDefinitions.Count < 3) return;
         grid.ColumnDefinitions[0].Width = new GridLength(w0, GridUnitType.Star);
         grid.ColumnDefinitions[1].Width = new GridLength(w1, GridUnitType.Star);
-        grid.ColumnDefinitions[2].Width = new GridLength(w2, GridUnitType.Star);
+        grid.ColumnDefinitions[2].Width = w2 > 0.0
+            ? new GridLength(w2, GridUnitType.Star)
+            : new GridLength(0, GridUnitType.Pixel);
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
@@ -123,7 +134,12 @@ public partial class ModePortalOverlayView : UserControl
         {
             var (playReverseEntrance, origin) = vm.ConsumeEntranceRequest();
             SetTypographyOpacity(playReverseEntrance ? 0.0 : 1.0, animate: false);
-            _canvas?.SetActive(true, playReverseEntrance, origin);
+            if (_canvas != null)
+            {
+                _canvas.SetCurrentValue(ModePortalCanvas.ShowPolisProperty, vm.IsGameModeEnabled);
+                _canvas.SetActive(true, playReverseEntrance, origin);
+                OnCanvasSeamLayoutChanged(_canvas.CurrentSeam1, _canvas.CurrentSeam2);
+            }
             Focus();
             if (!IsFocused)
             {
@@ -211,6 +227,7 @@ public partial class ModePortalOverlayView : UserControl
 
         if (vm.IsEntering) return;
 
+        var maxPanelIndex = vm.IsGameModeEnabled ? 2 : 1;
         if (e.Key == Key.Left)
         {
             var cur = vm.HoveredMode is { } hm ? ModePortalCanvas.PanelIndexOf(hm) : 1;
@@ -221,13 +238,14 @@ public partial class ModePortalOverlayView : UserControl
         else if (e.Key == Key.Right)
         {
             var cur = vm.HoveredMode is { } hm ? ModePortalCanvas.PanelIndexOf(hm) : 0;
-            var next = Math.Min(2, cur + 1);
+            var next = Math.Min(maxPanelIndex, cur + 1);
             _canvas.SetKeyboardPreview(ModePortalCanvas.ModeOfPanel(next));
             e.Handled = true;
         }
         else if (e.Key is Key.Enter or Key.Space)
         {
             var chosen = vm.HoveredMode ?? AppMode.Peripatos;
+            if (!vm.IsGameModeEnabled && chosen == AppMode.Polis) chosen = AppMode.Ergasterion;
             _canvas.BeginSelection(chosen);
             e.Handled = true;
         }
