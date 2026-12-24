@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import uuid
 from pathlib import Path
@@ -20,6 +21,15 @@ from harbor.agents.options import InstalledAgentOptions
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 from harbor.models.model_api_format import ModelApiFormat
+
+from adapters._apt_mirror import build_apt_mirror_shell_command, resolve_apt_mirror
+
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
+
+
+def _strip_ansi(text: str) -> str:
+    return _ANSI_RE.sub("", text)
 
 
 DEFAULT_ARTIFACTS_DIR = Path(__file__).resolve().parent.parent / ".artifacts"
@@ -65,6 +75,10 @@ class AthenaOptions(InstalledAgentOptions):
     artifacts_dir: str | None = Field(
         default=None,
         description="Directory containing athena-eval-linux-{arm64,x64}.tar.gz.",
+    )
+    apt_mirror: str | None = Field(
+        default=None,
+        description="Optional Debian/Ubuntu APT mirror base URL (e.g. http://mirrors.tuna.tsinghua.edu.cn).",
     )
     label: str = Field(
         default="athena-harbor",
@@ -138,7 +152,7 @@ class AthenaHarborAgent(BaseInstalledAgent):
 
     @override
     def parse_version(self, stdout: str) -> str:
-        for line in stdout.splitlines():
+        for line in _strip_ansi(stdout).splitlines():
             text = line.strip()
             if text:
                 return text
@@ -178,7 +192,8 @@ class AthenaHarborAgent(BaseInstalledAgent):
     async def install(self, environment: BaseEnvironment) -> None:
         # 1. Detect container architecture so both arm64 and Rosetta amd64 tasks work seamlessly.
         arch_res = await self.exec_as_root(environment, command="uname -m")
-        arch = (arch_res.stdout or "").strip().splitlines()[-1].strip().lower()
+        arch_lines = [line.strip().lower() for line in _strip_ansi(arch_res.stdout or "").splitlines() if line.strip()]
+        arch = arch_lines[-1] if arch_lines else ""
         if arch in ("aarch64", "arm64"):
             rid = "linux-arm64"
         elif arch in ("x86_64", "amd64"):
@@ -195,31 +210,70 @@ class AthenaHarborAgent(BaseInstalledAgent):
             )
 
         # 2. Ensure minimal TLS + OpenSSL runtime libraries exist for self-contained .NET 10.
-        await self.exec_as_root(
+        tls_probe = await self.exec_as_root(
             environment,
             command=(
-                "set -e; "
                 "HAS_SSL=0; "
                 "if ldconfig -p 2>/dev/null | grep -q 'libssl\\.so'; then HAS_SSL=1; fi; "
                 "if [ -f /lib/libssl.so.3 ] || [ -f /usr/lib/libssl.so.3 ]; then HAS_SSL=1; fi; "
                 "HAS_CA=0; "
                 "if [ -f /etc/ssl/certs/ca-certificates.crt ] || [ -f /etc/pki/tls/certs/ca-bundle.crt ]; then HAS_CA=1; fi; "
-                "if [ \"$HAS_SSL\" = 0 ] || [ \"$HAS_CA\" = 0 ]; then "
-                "  if command -v apt-get >/dev/null 2>&1; then "
-                "    export DEBIAN_FRONTEND=noninteractive; "
-                "    apt-get update -qq && "
-                "    (apt-get install -y -qq --no-install-recommends ca-certificates libssl3 || "
-                "     apt-get install -y -qq --no-install-recommends ca-certificates libssl1.1); "
-                "  elif command -v dnf >/dev/null 2>&1; then "
-                "    dnf install -y -q ca-certificates openssl-libs; "
-                "  elif command -v yum >/dev/null 2>&1; then "
-                "    yum install -y -q ca-certificates openssl-libs; "
-                "  elif command -v apk >/dev/null 2>&1; then "
-                "    apk add --no-cache ca-certificates libssl3 libgcc libstdc++; "
-                "  fi; "
-                "fi"
+                "echo \"HAS_SSL=$HAS_SSL HAS_CA=$HAS_CA\""
             ),
         )
+        probe_out = tls_probe.stdout or ""
+        has_ssl = "HAS_SSL=1" in probe_out
+        has_ca = "HAS_CA=1" in probe_out
+
+        # Prefer offline CA root bundle injection from host/artifacts when only CA certs are missing,
+        # avoiding flaky container-side apt-get calls on minimal images (e.g. write-compressor).
+        if not has_ca:
+            host_ca_candidates = [
+                artifacts_dir / "ca-certificates.crt",
+                Path("/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"),
+                Path("/etc/ssl/certs/ca-certificates.crt"),
+                Path("/etc/ssl/cert.pem"),
+            ]
+            local_ca = next((p for p in host_ca_candidates if p.is_file()), None)
+            if local_ca is not None:
+                remote_ca = f"/tmp/athena-ca-{uuid.uuid4().hex}.crt"
+                await environment.upload_file(local_ca, remote_ca)
+                await self.exec_as_root(
+                    environment,
+                    command=(
+                        f"set -e; mkdir -p /etc/ssl/certs && "
+                        f"mv {shlex.quote(remote_ca)} /etc/ssl/certs/ca-certificates.crt && "
+                        f"chmod 644 /etc/ssl/certs/ca-certificates.crt"
+                    ),
+                )
+                has_ca = True
+
+        apt_mirror = resolve_apt_mirror(self.options.apt_mirror)
+        if apt_mirror:
+            await self.exec_as_root(
+                environment,
+                command=build_apt_mirror_shell_command(apt_mirror),
+            )
+
+        if not has_ssl or not has_ca:
+            await self.exec_as_root(
+                environment,
+                command=(
+                    "set -e; "
+                    "if command -v apt-get >/dev/null 2>&1; then "
+                    "  export DEBIAN_FRONTEND=noninteractive; "
+                    "  apt-get update -qq && "
+                    "  (apt-get install -y -qq --no-install-recommends ca-certificates libssl3 || "
+                    "   apt-get install -y -qq --no-install-recommends ca-certificates libssl1.1); "
+                    "elif command -v dnf >/dev/null 2>&1; then "
+                    "  dnf install -y -q ca-certificates openssl-libs; "
+                    "elif command -v yum >/dev/null 2>&1; then "
+                    "  yum install -y -q ca-certificates openssl-libs; "
+                    "elif command -v apk >/dev/null 2>&1; then "
+                    "  apk add --no-cache ca-certificates libssl3 libgcc libstdc++; "
+                    "fi"
+                ),
+            )
 
         # 3. Upload and extract the architecture-matched tarball into /installed-agent/athena.
         remote_tar = f"/tmp/athena-eval-{rid}-{uuid.uuid4().hex}.tar.gz"

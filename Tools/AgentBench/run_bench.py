@@ -48,6 +48,21 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-zA-Z0-9._-]+", "-", text).strip("-") or "run"
 
 
+def _resolve_claude_settings_env() -> dict[str, str]:
+    """Read host ~/.claude/settings.json env entries strictly in-memory."""
+    cfg = Path.home() / ".claude" / "settings.json"
+    if not cfg.is_file():
+        return {}
+    try:
+        data = json.loads(cfg.read_text(encoding="utf-8"))
+        env = data.get("env")
+        if isinstance(env, dict):
+            return {str(k): str(v) for k, v in env.items() if v is not None}
+    except Exception:
+        pass
+    return {}
+
+
 def _resolve_provider_credentials(
     provider_name: str,
     config_path: str | None,
@@ -209,9 +224,24 @@ def cmd_run(args: argparse.Namespace) -> int:
     print()
 
     api_key_env = "BENCH_PROVIDER_API_KEY"
+    claude_api_key_env = "CLAUDE_BENCH_API_KEY"
+    claude_host_env = _resolve_claude_settings_env()
+    claude_base_url = (
+        args.claude_base_url
+        or claude_host_env.get("ANTHROPIC_BASE_URL")
+        or os.environ.get("ANTHROPIC_BASE_URL")
+        or f"{base_url.removesuffix('/v1').rstrip('/')}/anthropic"
+    ).rstrip("/")
+    claude_api_key = (
+        os.environ.get("ANTHROPIC_AUTH_TOKEN")
+        or claude_host_env.get("ANTHROPIC_AUTH_TOKEN")
+        or os.environ.get("ANTHROPIC_API_KEY")
+        or api_key
+    )
     base_env = os.environ.copy()
     base_env["PYTHONUNBUFFERED"] = "1"
     base_env[api_key_env] = api_key
+    base_env[claude_api_key_env] = claude_api_key
     base_env["DEEPSEEK_API_KEY"] = api_key
     base_env["OPENAI_API_KEY"] = api_key
     base_env["OPENAI_BASE_URL"] = base_url
@@ -220,6 +250,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     # Prevent host ~/.codex/auth.json from leaking into isolated Codex benchmark containers.
     base_env.pop("CODEX_AUTH_JSON_PATH", None)
     base_env.pop("CODEX_FORCE_AUTH_JSON", None)
+    base_env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+    base_env.pop("CLAUDE_FORCE_OAUTH", None)
     existing_py = base_env.get("PYTHONPATH", "")
     base_env["PYTHONPATH"] = f"{BENCH_DIR}:{existing_py}" if existing_py else str(BENCH_DIR)
 
@@ -255,6 +287,46 @@ def cmd_run(args: argparse.Namespace) -> int:
 
                 if args.dataset_path:
                     cmd.extend(["--path", str(Path(args.dataset_path).expanduser().resolve())])
+                elif agent_spec in ("claude-code", "claude"):
+                    bare_model = model_id.split("/", 1)[-1]
+                    claude_model_raw = args.claude_model or claude_host_env.get("ANTHROPIC_MODEL") or bare_model
+                    # Prefix non-anthropic provider so Harbor routes API key into ANTHROPIC_AUTH_TOKEN (Bearer).
+                    claude_harbor_model = (
+                        claude_model_raw
+                        if "/" in claude_model_raw
+                        else f"deepseek/{claude_model_raw}"
+                    )
+                    cmd.extend([
+                        "--agent",
+                        "adapters.claude_code_offline_harbor_agent:ClaudeCodeOfflineHarborAgent",
+                        "--model",
+                        claude_harbor_model,
+                        "--base-url",
+                        claude_base_url,
+                        "--api-key-name",
+                        claude_api_key_env,
+                        "--ak",
+                        "permission_mode=bypassPermissions",
+                        "--ak",
+                        f"artifacts_dir={ARTIFACTS_DIR}",
+                        "--ae",
+                        f"ANTHROPIC_DEFAULT_SONNET_MODEL_NAME={bare_model}",
+                        "--ae",
+                        f"ANTHROPIC_DEFAULT_OPUS_MODEL_NAME={bare_model}",
+                        "--ae",
+                        f"ANTHROPIC_DEFAULT_FABLE_MODEL_NAME={bare_model}",
+                        "--ae",
+                        "CLAUDE_CODE_AUTO_MODE_SERVER=0",
+                        "--ae",
+                        "DISABLE_AUTOUPDATER=1",
+                    ])
+                    if args.apt_mirror:
+                        cmd.extend(["--ak", f"apt_mirror={args.apt_mirror}"])
+                    if args.effort:
+                        cmd.extend(["--effort", args.effort.lower()])
+                    for kw in args.claude_kwarg or []:
+                        cmd.extend(["--ak", kw])
+
                 else:
                     cmd.extend(["--dataset", args.dataset])
 
@@ -270,6 +342,12 @@ def cmd_run(args: argparse.Namespace) -> int:
                     cmd.extend(["--override-cpus", str(args.override_cpus)])
                 if args.override_memory_mb is not None:
                     cmd.extend(["--override-memory-mb", str(args.override_memory_mb)])
+                if args.mounts:
+                    cmd.extend(["--mounts", args.mounts])
+                for ve in args.verifier_env or []:
+                    cmd.extend(["--ve", ve])
+                for ae in args.agent_env or []:
+                    cmd.extend(["--ae", ae])
 
                 harbor_model = model_id if "/" in model_id else f"openai/{model_id}"
 
@@ -304,6 +382,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                         cmd.extend(["--ak", f"skills={str(args.athena_skills).lower()}"])
                     if args.athena_max_parallel is not None:
                         cmd.extend(["--ak", f"max_parallel={args.athena_max_parallel}"])
+                    if args.apt_mirror:
+                        cmd.extend(["--ak", f"apt_mirror={args.apt_mirror}"])
                     for kw in args.athena_kwarg or []:
                         cmd.extend(["--ak", kw])
 
@@ -315,9 +395,18 @@ def cmd_run(args: argparse.Namespace) -> int:
                         _build_codex_toml(bare_model, base_url, api_key_env, "responses"),
                         encoding="utf-8",
                     )
+                    use_offline_codex = any(
+                        (ARTIFACTS_DIR / f"codex-{rid}.tar.gz").is_file()
+                        for rid in ("linux-x64", "linux-arm64")
+                    )
+                    codex_agent_ref = (
+                        "adapters.codex_offline_harbor_agent:CodexOfflineHarborAgent"
+                        if use_offline_codex
+                        else "codex"
+                    )
                     cmd.extend([
                         "--agent",
-                        "codex",
+                        codex_agent_ref,
                         "--model",
                         harbor_model,
                         "--base-url",
@@ -329,10 +418,54 @@ def cmd_run(args: argparse.Namespace) -> int:
                         "--ak",
                         f"config={codex_cfg_file}",
                     ])
+                    if use_offline_codex:
+                        cmd.extend(["--ak", f"artifacts_dir={ARTIFACTS_DIR}"])
+                        if args.apt_mirror:
+                            cmd.extend(["--ak", f"apt_mirror={args.apt_mirror}"])
                     if args.effort:
                         cmd.extend(["--effort", args.effort.lower()])
                     for kw in args.codex_kwarg or []:
                         cmd.extend(["--ak", kw])
+                elif agent_spec in ("claude-code", "claude"):
+                    bare_model = model_id.split("/", 1)[-1]
+                    claude_model_raw = args.claude_model or claude_host_env.get("ANTHROPIC_MODEL") or bare_model
+                    # Prefix non-anthropic provider so Harbor routes API key into ANTHROPIC_AUTH_TOKEN (Bearer).
+                    claude_harbor_model = (
+                        claude_model_raw
+                        if "/" in claude_model_raw
+                        else f"deepseek/{claude_model_raw}"
+                    )
+                    cmd.extend([
+                        "--agent",
+                        "adapters.claude_code_offline_harbor_agent:ClaudeCodeOfflineHarborAgent",
+                        "--model",
+                        claude_harbor_model,
+                        "--base-url",
+                        claude_base_url,
+                        "--api-key-name",
+                        claude_api_key_env,
+                        "--ak",
+                        "permission_mode=bypassPermissions",
+                        "--ak",
+                        f"artifacts_dir={ARTIFACTS_DIR}",
+                        "--ae",
+                        f"ANTHROPIC_DEFAULT_SONNET_MODEL_NAME={bare_model}",
+                        "--ae",
+                        f"ANTHROPIC_DEFAULT_OPUS_MODEL_NAME={bare_model}",
+                        "--ae",
+                        f"ANTHROPIC_DEFAULT_FABLE_MODEL_NAME={bare_model}",
+                        "--ae",
+                        "CLAUDE_CODE_AUTO_MODE_SERVER=0",
+                        "--ae",
+                        "DISABLE_AUTOUPDATER=1",
+                    ])
+                    if args.apt_mirror:
+                        cmd.extend(["--ak", f"apt_mirror={args.apt_mirror}"])
+                    if args.effort:
+                        cmd.extend(["--effort", args.effort.lower()])
+                    for kw in args.claude_kwarg or []:
+                        cmd.extend(["--ak", kw])
+
                 else:
                     # Any other Harbor built-in agent (claude-code, antigravity-cli, opencode, etc.)
                     # or custom module:Class import path.
@@ -456,6 +589,9 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--athena-max-parallel", type=int, default=None)
     p_run.add_argument("--athena-kwarg", action="append", help="Extra --ak key=value for Athena.")
     p_run.add_argument("--codex-kwarg", action="append", help="Extra --ak key=value for Codex.")
+    p_run.add_argument("--claude-kwarg", action="append", help="Extra --ak key=value for Claude Code.")
+    p_run.add_argument("--claude-base-url", help="Override Anthropic-compatible base URL for Claude Code.")
+    p_run.add_argument("--claude-model", help="Override model ID passed to Claude Code (default from ~/.claude/settings.json or --models).")
     p_run.add_argument("--agent-timeout-sec", type=int, default=7200)
     p_run.add_argument("--agent-timeout-multiplier", type=float, default=None)
     p_run.add_argument("--n-concurrent", "-n", type=int, default=2)
@@ -463,6 +599,10 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--timeout-multiplier", type=float, default=1.0)
     p_run.add_argument("--override-cpus", type=float)
     p_run.add_argument("--override-memory-mb", type=int)
+    p_run.add_argument("--mounts", help="Optional Harbor --mounts JSON array for shared read/write caches.")
+    p_run.add_argument("--verifier-env", "--ve", action="append", help="Extra Harbor --ve KEY=VALUE (repeatable).")
+    p_run.add_argument("--agent-env", "--ae", action="append", help="Extra Harbor --ae KEY=VALUE (repeatable).")
+    p_run.add_argument("--apt-mirror", help="Optional Debian/Ubuntu APT mirror base URL applied symmetrically to both agents.")
     p_run.add_argument("--tag", help="Campaign tag / report file stem.")
     p_run.add_argument("--baseline", help="Optional baseline JSON or Harbor job dir for longitudinal diff.")
     p_run.add_argument("--jobs-dir", default=str(DEFAULT_JOBS_DIR))

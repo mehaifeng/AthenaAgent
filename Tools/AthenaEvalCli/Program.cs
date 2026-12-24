@@ -2,6 +2,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using Athena.EvalCli;
@@ -58,6 +59,11 @@ void MarkFirstToken() => ttftMs ??= swTotal.ElapsedMilliseconds;
 
 var roundUsages = new List<object>();
 long sumInput = 0, sumCached = 0, sumOutput = 0, sumTotal = 0;
+long peakInputTokens = 0;
+var clearingCount = 0;
+var clearedToolResultsTotal = 0;
+var compactionCount = 0;
+var compactedMessagesTotal = 0;
 long reasoningChars = 0;
 var reasoningDeltas = 0;
 var providerRetries = 0;
@@ -65,7 +71,10 @@ var ptcChildren = 0;
 ChatTurnFailure? failure = null;
 string? exceptionText = null;
 var timedOut = false;
+var signalTerminated = false;
 var replyBuilder = new StringBuilder();
+var replyLock = new object();
+var traceWriteLock = new object();
 var toolCallCounts = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
 var toolFailedCounts = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
 var toolSequence = new List<object>();
@@ -160,7 +169,142 @@ await using (var sp = services.BuildServiceProvider())
         };
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(opts.TimeoutSeconds));
+        using var sigTerm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx =>
+        {
+            ctx.Cancel = true;
+            signalTerminated = true;
+            try { cts.Cancel(); } catch { }
+        });
+        using var sigInt = PosixSignalRegistration.Create(PosixSignal.SIGINT, ctx =>
+        {
+            ctx.Cancel = true;
+            signalTerminated = true;
+            try { cts.Cancel(); } catch { }
+        });
+
+        object BuildTraceReport(bool inProgress)
+        {
+            var snapNow = timeline.Snapshot();
+            var (ovlMs, pkTools, tlToolSpans, tlPtcSpans, wkSpans, wkMs) = AnalyzeTimeline(snapNow);
+            var warnsNow = File.Exists(logPath)
+                ? File.ReadAllLines(logPath, Encoding.UTF8)
+                    .Where(l => !string.IsNullOrWhiteSpace(l))
+                    .Take(40)
+                    .Select(l => l.Length <= 240 ? l : l[..240] + "…")
+                    .ToArray()
+                : [];
+            string replyNow;
+            lock (replyLock) replyNow = replyBuilder.ToString();
+            object[] roundUsagesSnap;
+            lock (roundUsages) roundUsagesSnap = roundUsages.ToArray();
+            object[] toolSeqSnap;
+            lock (toolSequence) toolSeqSnap = toolSequence.ToArray();
+            var inNow = Interlocked.Read(ref sumInput);
+            var cachedNow = Interlocked.Read(ref sumCached);
+            var outNow = Interlocked.Read(ref sumOutput);
+            var totalNow = Interlocked.Read(ref sumTotal);
+            var okNow = !inProgress && !timedOut && !signalTerminated && failure == null && exceptionText == null;
+            return new
+            {
+                schemaVersion = "athena-eval-trace/v1",
+                inProgress,
+                cliVersion,
+                athenaVersion,
+                label = opts.Label,
+                workspaceDir = opts.WorkspaceDir,
+                provider = resolvedMain.ProviderDisplayName,
+                providerUrl = resolvedMain.BaseUrl,
+                protocol = resolvedMain.Protocol.ToString(),
+                model = resolvedMain.Model,
+                resolvedMainEffort = resolvedMain.Effort.ToString(),
+                approvalModel = resolvedApproval.Model,
+                resolvedApprovalEffort = resolvedApproval.Effort.ToString(),
+                approvalRoleOverride = EvalConfigBuilder.TryGetRoleReasoningEffort(config.AiModels.Approval),
+                subAgentModel = resolvedSubAgent.Model,
+                resolvedSubAgentEffort = EvalConfigBuilder.TryGetRoleReasoningEffort(config.AiModels.SubAgent) ?? "Auto",
+                approvalMode = config.ToolApprovalMode.ToString(),
+                ptcEnabled = config.PtcEnabled,
+                subAgentsEnabled = config.EnableSubAgents,
+                skillsEnabled = config.EnableSkills,
+                officeToolsMode = config.OfficeToolsMode.ToString(),
+                sandboxUnrestrictedFs = opts.SandboxUnrestrictedFs,
+                maxParallelToolCalls = config.MaxParallelToolCalls,
+                succeeded = okNow,
+                timedOut = timedOut || signalTerminated,
+                signalTerminated,
+                failure = failure?.Message,
+                exception = exceptionText,
+                wallMs = swTotal.ElapsedMilliseconds,
+                ttftMs,
+                firstReasoningMs,
+                reasoningChars = Interlocked.Read(ref reasoningChars),
+                reasoningDeltas = Volatile.Read(ref reasoningDeltas),
+                declaredToolsCount,
+                declaredToolsBytes,
+                declaredToolsOfficeHintCount,
+                declaredToolsOfficeHintBytes,
+                modelRounds = roundUsagesSnap.Length,
+                modelAttemptsTimeline = snapNow.ModelAttempts,
+                providerRetries = Volatile.Read(ref providerRetries),
+                toolCallsTotal = toolCallCounts.Values.Sum(),
+                toolCallsFailed = toolFailedCounts.Values.Sum(),
+                toolCallCounts = toolCallCounts.OrderByDescending(kv => kv.Value).ToDictionary(kv => kv.Key, kv => kv.Value),
+                toolFailedCounts = toolFailedCounts.ToDictionary(kv => kv.Key, kv => kv.Value),
+                ptcChildSpans = Math.Max(Volatile.Read(ref ptcChildren), tlPtcSpans),
+                timelineToolSpans = tlToolSpans,
+                modelToolOverlapMs = Math.Round(ovlMs, 1),
+                peakConcurrentTools = pkTools,
+                reactiveWakeupWaitSpans = wkSpans,
+                reactiveWakeupWaitMs = Math.Round(wkMs, 1),
+                approvalEvalCount = countingJudge?.CallCount ?? 0,
+                approvalJudgeFailureCount = countingJudge?.JudgeFailureCount ?? 0,
+                peakConcurrentApprovalEvals = countingJudge?.PeakConcurrent ?? 0,
+                approvalEvalSumMs = countingJudge?.SumElapsedMs ?? 0,
+                approvalPromptCount = prompter.Count,
+                clarificationSkipCount = clarifier.Count,
+                inputTokens = inNow,
+                peakInputTokens = Interlocked.Read(ref peakInputTokens),
+                cachedInputTokens = cachedNow,
+                uncachedInputTokens = inNow - cachedNow,
+                outputTokens = outNow,
+                totalTokens = totalNow,
+                cacheHitRate = inNow > 0 ? Math.Round((double)cachedNow / inNow, 4) : 0.0,
+                clearingCount = Volatile.Read(ref clearingCount),
+                clearedToolResultsTotal = Volatile.Read(ref clearedToolResultsTotal),
+                compactionCount = Volatile.Read(ref compactionCount),
+                compactedMessagesTotal = Volatile.Read(ref compactedMessagesTotal),
+                warnLogLines = warnsNow,
+                roundUsages = roundUsagesSnap,
+                toolSequence = toolSeqSnap,
+                replyPreview = replyNow.Length <= 2000 ? replyNow : replyNow[..2000] + "…",
+                finalReply = replyNow
+            };
+        }
+
+        void FlushTraceAtomic(bool inProgress)
+        {
+            if (string.IsNullOrWhiteSpace(opts.OutTracePath)) return;
+            try
+            {
+                var fullOut = Path.GetFullPath(opts.OutTracePath);
+                var dir = Path.GetDirectoryName(fullOut)!;
+                Directory.CreateDirectory(dir);
+                var json = JsonSerializer.Serialize(BuildTraceReport(inProgress), new JsonSerializerOptions { WriteIndented = true });
+                lock (traceWriteLock)
+                {
+                    var tmp = Path.Combine(dir, $".{Path.GetFileName(fullOut)}.{Guid.NewGuid():N}.tmp");
+                    File.WriteAllText(tmp, json, new UTF8Encoding(false));
+                    File.Move(tmp, fullOut, overwrite: true);
+                }
+            }
+            catch
+            {
+                // 增量落盘尽力而为，不打断主执行流。
+            }
+        }
+
         swTotal.Restart();
+        FlushTraceAtomic(inProgress: true);
 
         var streamTask = Task.Run(async () =>
         {
@@ -190,14 +334,21 @@ await using (var sp = services.BuildServiceProvider())
                         {
                             toolSequence.Add(new { name, failed, atMs = swTotal.ElapsedMilliseconds, resultChars = (msg.Content ?? "").Length });
                         }
+                        FlushTraceAtomic(inProgress: true);
                     }
                 },
                 onUsageReported: u =>
                 {
-                    sumInput += u.InputTokens;
-                    sumCached += u.CachedInputTokens;
-                    sumOutput += u.OutputTokens;
-                    sumTotal += u.TotalTokens;
+                    Interlocked.Add(ref sumInput, u.InputTokens);
+                    Interlocked.Add(ref sumCached, u.CachedInputTokens);
+                    Interlocked.Add(ref sumOutput, u.OutputTokens);
+                    Interlocked.Add(ref sumTotal, u.TotalTokens);
+                    long currentPeak;
+                    while (u.InputTokens > (currentPeak = Interlocked.Read(ref peakInputTokens)))
+                    {
+                        if (Interlocked.CompareExchange(ref peakInputTokens, u.InputTokens, currentPeak) == currentPeak)
+                            break;
+                    }
                     lock (roundUsages)
                     {
                         roundUsages.Add(new
@@ -210,6 +361,25 @@ await using (var sp = services.BuildServiceProvider())
                             model = u.ModelId,
                             atMs = swTotal.ElapsedMilliseconds
                         });
+                    }
+                    FlushTraceAtomic(inProgress: true);
+                },
+                onToolResultsCleared: ids =>
+                {
+                    if (ids is { Count: > 0 })
+                    {
+                        Interlocked.Increment(ref clearingCount);
+                        Interlocked.Add(ref clearedToolResultsTotal, ids.Count);
+                        FlushTraceAtomic(inProgress: true);
+                    }
+                },
+                onCompressionProgress: p =>
+                {
+                    if (p.Phase == CompressionProgressPhase.Committed)
+                    {
+                        Interlocked.Increment(ref compactionCount);
+                        Interlocked.Add(ref compactedMessagesTotal, p.MessageCount);
+                        FlushTraceAtomic(inProgress: true);
                     }
                 },
                 onToolCallArgumentsStreaming: _ => MarkFirstToken(),
@@ -235,7 +405,7 @@ await using (var sp = services.BuildServiceProvider())
                 if (!string.IsNullOrEmpty(delta))
                 {
                     MarkFirstToken();
-                    replyBuilder.Append(delta);
+                    lock (replyLock) replyBuilder.Append(delta);
                 }
             }
         });
@@ -255,7 +425,9 @@ await using (var sp = services.BuildServiceProvider())
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
             timedOut = true;
-            exceptionText = $"Timed out after {opts.TimeoutSeconds}s";
+            exceptionText = signalTerminated
+                ? "Terminated by POSIX signal (SIGTERM/SIGINT)"
+                : $"Timed out after {opts.TimeoutSeconds}s";
         }
         catch (Exception ex)
         {
@@ -293,10 +465,11 @@ var warnLogLines = File.Exists(logPath)
     : [];
 
 var finalReply = replyBuilder.ToString();
-var succeeded = !timedOut && failure == null && exceptionText == null;
+var succeeded = !timedOut && !signalTerminated && failure == null && exceptionText == null;
 var report = new
 {
     schemaVersion = "athena-eval-trace/v1",
+    inProgress = false,
     cliVersion,
     athenaVersion,
     label = opts.Label,
@@ -319,7 +492,8 @@ var report = new
     sandboxUnrestrictedFs = opts.SandboxUnrestrictedFs,
     maxParallelToolCalls = config.MaxParallelToolCalls,
     succeeded,
-    timedOut,
+    timedOut = timedOut || signalTerminated,
+    signalTerminated,
     failure = failure?.Message,
     exception = exceptionText,
     wallMs = swTotal.ElapsedMilliseconds,
@@ -351,11 +525,16 @@ var report = new
     approvalPromptCount = prompter.Count,
     clarificationSkipCount = clarifier.Count,
     inputTokens = sumInput,
+    peakInputTokens = Interlocked.Read(ref peakInputTokens),
     cachedInputTokens = sumCached,
     uncachedInputTokens = sumInput - sumCached,
     outputTokens = sumOutput,
     totalTokens = sumTotal,
     cacheHitRate = sumInput > 0 ? Math.Round((double)sumCached / sumInput, 4) : 0.0,
+    clearingCount = Volatile.Read(ref clearingCount),
+    clearedToolResultsTotal = Volatile.Read(ref clearedToolResultsTotal),
+    compactionCount = Volatile.Read(ref compactionCount),
+    compactedMessagesTotal = Volatile.Read(ref compactedMessagesTotal),
     warnLogLines,
     roundUsages,
     toolSequence,
@@ -366,8 +545,11 @@ var report = new
 if (!string.IsNullOrWhiteSpace(opts.OutTracePath))
 {
     var fullOut = Path.GetFullPath(opts.OutTracePath);
-    Directory.CreateDirectory(Path.GetDirectoryName(fullOut)!);
-    File.WriteAllText(fullOut, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
+    var outDir = Path.GetDirectoryName(fullOut)!;
+    Directory.CreateDirectory(outDir);
+    var tmpOut = Path.Combine(outDir, $".{Path.GetFileName(fullOut)}.{Guid.NewGuid():N}.tmp");
+    File.WriteAllText(tmpOut, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
+    File.Move(tmpOut, fullOut, overwrite: true);
 }
 
 Console.WriteLine(
@@ -412,36 +594,25 @@ static async Task<int> RunSelfCheckAsync(string cliVer, string athenaVer)
         var reg = sp.GetRequiredService<IFunctionRegistry>();
         var tools = ResolveDeclaredTools(reg, false);
 
-        // 3. Persistent PTY shell check (when present in this Athena version)
+        // 3. Persistent PTY shell check
         var ptyOk = "skipped";
-        var shellType = typeof(App).Assembly.GetType("Athena.UI.Services.Interfaces.IAgentShellSessionService");
-        if (shellType != null && sp.GetService(shellType) is { } shellSvc)
+        if (sp.GetService<IAgentShellSessionService>() is { } shellSvc)
         {
-            var reqType = typeof(App).Assembly.GetType("Athena.UI.Services.Interfaces.AgentShellCommandRequest")!;
-            var execMethod = shellType.GetMethod("ExecuteAsync")!;
-            var ctor = reqType.GetConstructors()[0];
-            var ctorParams = ctor.GetParameters();
-            var invokeArgs = new object?[ctorParams.Length];
-            invokeArgs[0] = "selfcheck";
-            invokeArgs[1] = "sh";
-            invokeArgs[2] = new[] { "-c", "export ATHENA_SC=ok; printf '%s:%s' \"$ATHENA_SC\" \"$(pwd)\"" };
-            invokeArgs[3] = tmpDir;
-            invokeArgs[4] = tmpDir;
-            invokeArgs[5] = true;
-            invokeArgs[6] = 15;
-            invokeArgs[7] = false;
-            invokeArgs[8] = false;
-            for (var i = 9; i < ctorParams.Length; i++) invokeArgs[i] = ctorParams[i].DefaultValue;
-            var reqObj = ctor.Invoke(invokeArgs);
-            var task = (Task)execMethod.Invoke(shellSvc, [reqObj, CancellationToken.None])!;
-            await task.ConfigureAwait(false);
-            var resultObj = task.GetType().GetProperty("Result")!.GetValue(task)!;
-            var ok = (bool)resultObj.GetType().GetProperty("IsSuccess")!.GetValue(resultObj)!;
-            var output = (string)(resultObj.GetType().GetProperty("Output")!.GetValue(resultObj) ?? "");
-            if (!ok || !output.Contains("ok:", StringComparison.Ordinal))
-                throw new InvalidOperationException($"PTY self-check failed: ok={ok} output={output}");
+            var req = new AgentShellCommandRequest(
+                ScopeKey: "selfcheck",
+                Command: "export ATHENA_SC=ok; printf '%s:%s' \"$ATHENA_SC\" \"$(pwd)\"",
+                WorkingDirectory: tmpDir,
+                DefaultWorkingDirectory: tmpDir,
+                WaitForExit: true,
+                TimeoutSeconds: 15,
+                ResetSession: false,
+                BackgroundOnTimeout: false,
+                IsDaemon: false);
+            var resultObj = await shellSvc.ExecuteAsync(req, CancellationToken.None).ConfigureAwait(false);
+            if (!resultObj.IsSuccess || !resultObj.Output.Contains("ok:", StringComparison.Ordinal))
+                throw new InvalidOperationException($"PTY self-check failed: ok={resultObj.IsSuccess} output={resultObj.Output}");
             ptyOk = "pass";
-            if (shellSvc is IAsyncDisposable disp) await disp.DisposeAsync();
+            await shellSvc.DisposeAsync();
         }
 
         Console.WriteLine(JsonSerializer.Serialize(new

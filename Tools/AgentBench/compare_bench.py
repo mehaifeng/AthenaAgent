@@ -146,23 +146,30 @@ def _parse_iso_duration_ms(timing: dict[str, Any] | None) -> float | None:
         return None
 
 
-def _extract_atif_counts(trial_dir: Path) -> tuple[int | None, int | None]:
+def _extract_atif_counts(trial_dir: Path) -> tuple[int | None, int | None, int | None]:
     traj_path = trial_dir / "agent" / "trajectory.json"
     if not traj_path.is_file():
-        return None, None
+        return None, None, None
     try:
         traj = json.loads(traj_path.read_text(encoding="utf-8"))
         steps = traj.get("steps") or []
         turns = 0
         tool_calls = 0
+        tool_failures = 0
         for step in steps:
             if step.get("source") == "agent":
                 turns += 1
                 tcs = step.get("tool_calls") or []
                 tool_calls += len(tcs)
-        return (turns if turns > 0 else None), tool_calls
+                obs = step.get("observation") or {}
+                for res in obs.get("results") or []:
+                    rex = res.get("extra") or {}
+                    meta = rex.get("tool_result_metadata") or {}
+                    if rex.get("tool_result_is_error") is True or meta.get("is_error") is True:
+                        tool_failures += 1
+        return (turns if turns > 0 else None), tool_calls, tool_failures
     except Exception:
-        return None, None
+        return None, None, None
 
 
 def _extract_reward_score(verifier_result: dict[str, Any] | None) -> tuple[bool, float, str]:
@@ -296,7 +303,7 @@ def load_harbor_job(job_dir: Path, label_override: str | None = None) -> Normali
             tool_calls = trace_data.get("toolCallsTotal")
             tool_failures = trace_data.get("toolCallsFailed")
         else:
-            turns, tool_calls = _extract_atif_counts(tdir)
+            turns, tool_calls, tool_failures = _extract_atif_counts(tdir)
 
         trials.append(
             TaskTrialRecord(
@@ -319,6 +326,10 @@ def load_harbor_job(job_dir: Path, label_override: str | None = None) -> Normali
     short_agent = agent_name.split(":")[-1] if ":" in agent_name else agent_name
     if short_agent == "AthenaHarborAgent":
         short_agent = "athena"
+    elif short_agent == "ClaudeCodeOfflineHarborAgent":
+        short_agent = "claude-code"
+    elif short_agent == "CodexOfflineHarborAgent":
+        short_agent = "codex"
     variant = ",".join(variant_parts)
     default_label = f"{short_agent or job_dir.name} ({model_name})" if model_name else (short_agent or job_dir.name)
     if variant:
