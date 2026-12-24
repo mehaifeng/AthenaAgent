@@ -325,15 +325,34 @@ internal static class AgentLoopHeadlessTests
             var scope = AgentShellSessionService.ConversationScopeKey("conv-di-shell");
 
             var cd = await shells.ExecuteAsync(new AgentShellCommandRequest(
-                scope, "cd", [fakeSensitiveDir], null, root, true, 15, false, false), CancellationToken.None);
+                scope, $"cd {ShellCommandFraming.QuotePosix(fakeSensitiveDir)}", null, root, true, 15, false, false), CancellationToken.None);
             Check(cd.IsSuccess, $"DI shell cd failed: {cd.Output} {cd.Message}");
             Check(shells.GetCurrentWorkingDirectory(scope) == Path.GetFullPath(fakeSensitiveDir), "DI shell cwd mismatch");
 
             // 未传 workingDirectory 时，ToolApprovalService 必须读取 live shell cwd 并把 head 升格为 Sensitive（NonInteractive 下因不继承审批而被拒）。
             using var conv = sessions.Enter("conv-di-shell");
             using var mode = ToolApprovalContext.EnterNonInteractive("check file");
-            var decision = await approval.EvaluateAsync("execute_terminal_command", """{"command":"head","arguments":["token.txt"]}""", CancellationToken.None);
+            var decision = await approval.EvaluateAsync("execute_terminal_command", """{"command":"head token.txt"}""", CancellationToken.None);
             Check(!decision.Approved, "head inside persistent shell's blacklisted cwd MUST NOT auto-allow as ReadOnly in Balanced mode");
+
+            // 新终端契约完整替代旧 arguments[]（不再共存），read_system_file 支持仅传 endLine，且 TUN Fake-IP 识别准确。
+            var registry = sp.GetRequiredService<IFunctionRegistry>();
+            var legacyArgRes = await registry.ExecuteAsync("execute_terminal_command", """{"command":"pwd","arguments":[]}""");
+            Check(!legacyArgRes.Success && legacyArgRes.ErrorCode == "schema_invalid",
+                $"legacy arguments[] field must be rejected with schema_invalid, got ok={legacyArgRes.Success} code={legacyArgRes.ErrorCode}");
+
+            var samplePath = Path.Combine(root, "lines.txt");
+            await File.WriteAllTextAsync(samplePath, "lineA\nlineB\nlineC\n");
+            var endOnlyRes = await registry.ExecuteAsync("read_system_file", JsonSerializer.Serialize(new { path = samplePath, endLine = 2 }));
+            Check(endOnlyRes.Success && endOnlyRes.SerializeRaw().Contains("1 | lineA", StringComparison.Ordinal)
+                  && !endOnlyRes.SerializeRaw().Contains("3 | lineC", StringComparison.Ordinal),
+                $"read_system_file with endLine-only must default startLine=1, got: {endOnlyRes.SerializeRaw()}");
+
+            Check(Athena.UI.Services.Functions.WebFetchFunctions.IsTunFakeIp(System.Net.IPAddress.Parse("198.18.1.202")),
+                "198.18.1.202 must be recognized as TUN Fake-IP");
+            Check(!Athena.UI.Services.Functions.WebFetchFunctions.IsTunFakeIp(System.Net.IPAddress.Parse("127.0.0.1"))
+                  && !Athena.UI.Services.Functions.WebFetchFunctions.IsTunFakeIp(System.Net.IPAddress.Parse("169.254.169.254")),
+                "loopback and cloud metadata must never be treated as TUN Fake-IP");
         }
         finally
         {

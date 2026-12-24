@@ -92,16 +92,23 @@ public partial class LocalizationService : ObservableObject, ILocalizationServic
         _currentResources = resources;
         CurrentLanguage = languageCode;
 
-        // 更新当前线程的文化信息
-        try
+        // 更新当前线程的文化信息（在 DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 模式下跳过非不变区域设置，避免刷屏告警）
+        if (!(AppContext.TryGetSwitch("System.Globalization.Invariant", out var invariantMode) && invariantMode))
         {
-            var culture = new CultureInfo(languageCode);
-            Thread.CurrentThread.CurrentUICulture = culture;
-            Thread.CurrentThread.CurrentCulture = culture;
-        }
-        catch (Exception ex)
-        {
-            _logger.Warning(ex, "Failed to set culture info: {LanguageCode}", languageCode);
+            try
+            {
+                var culture = new CultureInfo(languageCode);
+                Thread.CurrentThread.CurrentUICulture = culture;
+                Thread.CurrentThread.CurrentCulture = culture;
+            }
+            catch (CultureNotFoundException ex)
+            {
+                _logger.Debug(ex, "Skipped setting culture info in restricted globalization environment: {LanguageCode}", languageCode);
+            }
+            catch (Exception ex)
+            {
+                _logger.Warning(ex, "Failed to set culture info: {LanguageCode}", languageCode);
+            }
         }
 
         // 触发属性变更通知

@@ -92,7 +92,7 @@ public partial class AppConfig : ObservableObject
     private int _maxContextTokens = 1000000;
 
     [ObservableProperty]
-    private int _compressionThreshold = 262144;
+    private int _compressionThreshold = 160000;
 
     [ObservableProperty]
     private bool _autoCompress = true;
@@ -156,16 +156,15 @@ public partial class AppConfig : ObservableObject
     // （清 ANSI 码、折叠重复行/空行、保留首尾），再在结果中标注省略量——
     // 防止 git grep 这类全仓搜索把百万级 token 的原始输出直接灌入上下文。
     [ObservableProperty]
-    private int _maxTerminalOutputChars = 30_000;
+    private int _maxTerminalOutputChars = 16_000;
 
     // 任意单次工具调用写回上下文的结果上限。终端之外的工具此前完全没有上限——
     // parse_office_document 的整份 Markdown、list_system_directory 的千条目录项、
     // search_in_file 的上万行上下文都会全量入上下文。闸门在 FunctionRegistry.ExecuteAsync
     // 统一生效：先砍数组尾部、再对长文本做水位填充，并在结果里显式标注省略量。
-    // 默认 60000 字符（约 1.5 万 token）——高于 read_system_file 的 50 KiB 分块，
-    // 因此正常读文件不受影响，只有失控的结果才会被压。
+    // 默认 32000 字符（约 1 万 token），超限时完整原文先溢写至会话临时文件并在结果内提供 fullOutputPath 供按需切片读取。
     [ObservableProperty]
-    private int _maxToolResultChars = 60_000;
+    private int _maxToolResultChars = 32_000;
 
     // Office（OOXML）工具集的披露方式。这 15 个工具的声明约占整个工具列表 35% 的体量，
     // 而多数会话从不碰 Office 文件。Auto（默认）先只暴露 enable_office_tools 这一个入口，

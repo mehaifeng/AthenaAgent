@@ -60,6 +60,10 @@
     <InternalsVisibleTo Include="BrowserUseBench" />
     <InternalsVisibleTo Include="DesktopUseBench" />
     <InternalsVisibleTo Include="AthenaEvalCli" />
+    <InternalsVisibleTo Include="BenchCommon" />
+    <InternalsVisibleTo Include="ApprovalSafetyBench" />
+    <InternalsVisibleTo Include="PeripatosMemoryBench" />
+    <InternalsVisibleTo Include="AgentInteractionBench" />
   </ItemGroup>
 
   <!-- AthenaSoul.md 作为嵌入式资源 -->
@@ -208,8 +212,8 @@
     <PackageReference Include="YamlDotNet" Version="16.3.0" />
     <PackageReference Include="PdfPig" Version="0.1.15" />
 
-    <!-- SQLite -->
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0-preview.6.26359.118" />
+    <!-- SQLite (.NET 10 stable: uses SQLitePCLRaw.bundle_e_sqlite3 for broad Linux glibc compatibility) -->
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
 
     <!-- 向量计算 -->
     <PackageReference Include="System.Numerics.Tensors" Version="11.0.0-preview.6.26359.118" />

@@ -10,7 +10,7 @@
 
   <ItemGroup>
     <!-- 与 Athena.UI / Athena.Archive.Tests 同一个版本：不引入新包 -->
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0-preview.6.26359.118" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
   </ItemGroup>
 
   <ItemGroup>

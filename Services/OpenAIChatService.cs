@@ -64,6 +64,7 @@ public class OpenAIChatService : IChatService
     private readonly IContextPolicyProvider? _contextPolicyProvider;
     private readonly AgentLoopEngine _loopEngine;
     private readonly IBackgroundJobService? _backgroundJobService;
+    private readonly IAgentShellSessionService? _agentShellSessionService;
     private readonly ConversationExecutionCoordinator? _executionCoordinator;
     private static readonly TimeSpan BackgroundWakeupCoalesceWindow = TimeSpan.FromMilliseconds(150);
     private AppConfig _config;
@@ -99,7 +100,8 @@ public class OpenAIChatService : IChatService
         AgentLoopEngine? loopEngine = null,
         IBackgroundJobService? backgroundJobService = null,
         ConversationExecutionCoordinator? executionCoordinator = null,
-        IUserProfileService? userProfileService = null)
+        IUserProfileService? userProfileService = null,
+        IAgentShellSessionService? agentShellSessionService = null)
     {
         _config = config;
         _clientIdentity = OpenAiModelRuntimeFactory.ComputeClientIdentity(
@@ -128,6 +130,7 @@ public class OpenAIChatService : IChatService
             new ContextBudgetOrchestrator(_compressionPlanner, _compressionCandidateGenerator, _compressionValidator),
             new ModelStreamExecutor(_providerErrorClassifier));
         _backgroundJobService = backgroundJobService;
+        _agentShellSessionService = agentShellSessionService;
         _executionCoordinator = executionCoordinator;
         InitializeClient();
     }
@@ -899,13 +902,20 @@ public class OpenAIChatService : IChatService
         var deltaChannel = Channel.CreateUnbounded<(string Text, TaskCompletionSource Ack)>(
             new UnboundedChannelOptions { SingleWriter = true, SingleReader = true });
 
+        // 无头/CLI 调用方未传入外置 UI 提交器时，使用内置轻量内存提交器，
+        // 让主对话、自动化任务与 CLI 共用同一条完整的 Layer-1 + Layer-2 上下文压缩管线。
+        var effectiveCompressionCommitter = isSideChat
+            ? null
+            : onCompressionTransition
+              ?? ((_, _) => Task.FromResult(CompressionCommitResult.Committed(context.Revision + 1)));
+
         var observer = new MainChatLoopObserver(
             deltaChannel.Writer,
             onMessageAdded,
             onUsageReported,
             onToolCallArgumentsStreaming,
             onReasoningDelta,
-            onCompressionTransition,
+            effectiveCompressionCommitter,
             onContextWarning,
             onAnchorObserved,
             onCompressionProgress,
@@ -915,12 +925,13 @@ public class OpenAIChatService : IChatService
             onBackgroundJobWaitChanged);
 
         IBoundaryMessageInjector? boundaryInjector = null;
+        BackgroundJobBoundaryInjector? bgInjector = null;
         if (!isSideChat)
         {
             IBoundaryMessageInjector? steerInjector = steerHooks == null
                 ? null
                 : new SteerBoundaryMessageInjector(steerHooks, BuildTimestampPrefix, onMessageAdded);
-            IBoundaryMessageInjector? bgInjector = _backgroundJobService != null && !string.IsNullOrWhiteSpace(context.ConversationId)
+            bgInjector = _backgroundJobService != null && !string.IsNullOrWhiteSpace(context.ConversationId)
                 ? new BackgroundJobBoundaryInjector(_backgroundJobService, context.ConversationId, BuildTimestampPrefix, onMessageAdded)
                 : null;
             boundaryInjector = (steerInjector, bgInjector) switch
@@ -961,11 +972,12 @@ public class OpenAIChatService : IChatService
                 ? () => (steerHooks?.HasPendingSteer() == true) || _backgroundJobService.HasPendingWakeupJobs(context.ConversationId)
                 : null,
             WaitForIdleWakeupAsync = !isSideChat && _backgroundJobService != null && !string.IsNullOrWhiteSpace(context.ConversationId)
-                ? waitCt => WaitForIdleBackgroundOrSteerAsync(_backgroundJobService, context.ConversationId, steerHooks, waitCt)
+                ? waitCt => WaitForIdleBackgroundOrSteerAsync(_backgroundJobService, context.ConversationId, steerHooks, bgInjector, waitCt)
                 : null,
             SkipCompressionToken = isSideChat ? default : skipCompressionToken,
-            HasExternalCompressionCommitter = !isSideChat && onCompressionTransition != null,
+            HasExternalCompressionCommitter = !isSideChat && effectiveCompressionCommitter != null,
             HasToolResultsClearedListener = !isSideChat && onToolResultsCleared != null,
+            GetRuntimeStateSnapshot = isSideChat ? null : () => BuildRuntimeStateSnapshot(context.ConversationId),
             AccumulatedContentBuilder = contentBuilder,
             EnterToolScope = isSideChat
                 ? scopeReq => EnterSideChatToolScope(scopeReq, context)
@@ -1024,10 +1036,13 @@ public class OpenAIChatService : IChatService
         }
     }
 
+    private static readonly TimeSpan BackgroundWakeupMaxWait = TimeSpan.FromMinutes(10);
+
     private Task<bool> WaitForIdleBackgroundOrSteerAsync(
         IBackgroundJobService jobService,
         string conversationId,
         ChatTurnSteerHooks? steerHooks,
+        BackgroundJobBoundaryInjector? bgInjector,
         CancellationToken cancellationToken)
     {
         async Task<bool> WaitCoreAsync()
@@ -1037,17 +1052,23 @@ public class OpenAIChatService : IChatService
 
             if (steerHooks == null)
             {
-                return await jobService.WaitForNextCompletionAsync(
+                var done = await jobService.WaitForNextCompletionAsync(
                     conversationId,
-                    timeout: null,
+                    timeout: BackgroundWakeupMaxWait,
                     coalesceWindow: BackgroundWakeupCoalesceWindow,
                     cancellationToken).ConfigureAwait(false);
+                if (!done && jobService.HasPendingWakeupJobs(conversationId))
+                {
+                    bgInjector?.EnqueueStillRunningNotice(BackgroundWakeupMaxWait);
+                    return true;
+                }
+                return done;
             }
 
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var jobTask = jobService.WaitForNextCompletionAsync(
                 conversationId,
-                timeout: null,
+                timeout: BackgroundWakeupMaxWait,
                 coalesceWindow: BackgroundWakeupCoalesceWindow,
                 linkedCts.Token);
             var steerTask = PollSteerArrivalAsync(steerHooks, linkedCts.Token);
@@ -1066,7 +1087,14 @@ public class OpenAIChatService : IChatService
             cancellationToken.ThrowIfCancellationRequested();
             if (winner == steerTask && steerTask.IsCompletedSuccessfully && steerTask.Result)
                 return true;
-            return jobTask.IsCompletedSuccessfully && jobTask.Result;
+            if (jobTask.IsCompletedSuccessfully && jobTask.Result)
+                return true;
+            if (jobService.HasPendingWakeupJobs(conversationId))
+            {
+                bgInjector?.EnqueueStillRunningNotice(BackgroundWakeupMaxWait);
+                return true;
+            }
+            return false;
         }
 
         return _executionCoordinator != null
@@ -1430,10 +1458,13 @@ public class OpenAIChatService : IChatService
                 messages.Add(new UserChatMessage(ContinuationNotice));
         }
 
-        // 工具结果清理投影：已清理集合里的工具结果换成一行占位说明。存档原文不动，所以这里只在请求里换。
+        // 工具结果清理投影：已清理集合里的工具结果换成一行占位说明，对应的历史超大写入参数折叠为紧凑摘要。存档原文不动，只在请求里换。
         var clearedToolResults = context.ClearedToolResultIds.Count == 0
             ? null
             : new HashSet<string>(context.ClearedToolResultIds, StringComparer.Ordinal);
+        var clearedToolCallIds = clearedToolResults == null
+            ? null
+            : ToolResultClearing.BuildClearedToolCallIdSet(context.Messages, clearedToolResults);
         var clearedToolNames = clearedToolResults == null ? null : ToolResultClearing.BuildToolNameIndex(context.Messages);
 
         for (var messageIndex = 0; messageIndex < context.Messages.Count; messageIndex++)
@@ -1483,10 +1514,13 @@ public class OpenAIChatService : IChatService
                             {
                                 foreach (var tc in toolCalls)
                                 {
+                                    var projectedArgs = clearedToolCallIds != null && clearedToolCallIds.Contains(tc.Id)
+                                        ? ToolResultClearing.FoldToolCallArguments(tc.Arguments)
+                                        : tc.Arguments;
                                     assistantMsg.ToolCalls.Add(ChatToolCall.CreateFunctionToolCall(
                                         tc.Id,
                                         tc.FunctionName,
-                                        BinaryData.FromString(tc.Arguments)
+                                        BinaryData.FromString(projectedArgs)
                                     ));
                                 }
                             }
@@ -1523,6 +1557,28 @@ public class OpenAIChatService : IChatService
     /// - 移除声明了但没有对应 tool 结果的 tool_call（例如工具轮被"停止"中断后遗留的残缺上下文）。
     /// 在把请求列表交给 API 之前调用，防御任何路径遗留的半截工具轮。
     /// </summary>
+    private IReadOnlyList<string> BuildRuntimeStateSnapshot(string? conversationId)
+    {
+        var entries = new List<string>();
+        var scopeKey = Athena.UI.Services.Shell.AgentShellSessionService.ConversationScopeKey(conversationId);
+        var cwd = _agentShellSessionService?.GetCurrentWorkingDirectory(scopeKey);
+        if (!string.IsNullOrWhiteSpace(cwd))
+            entries.Add($"shell_cwd: {cwd.Trim()}");
+
+        if (_backgroundJobService != null && !string.IsNullOrWhiteSpace(conversationId))
+        {
+            foreach (var job in _backgroundJobService.ListJobs(conversationId))
+            {
+                if (job.IsTerminal) continue;
+                var title = (job.Title ?? string.Empty).Replace('\r', ' ').Replace('\n', ' ').Trim();
+                if (title.Length > 120) title = title[..120] + "...";
+                var role = job.IsDaemon ? "daemon" : "task";
+                entries.Add($"active_job: {job.JobId} | {job.Kind} | {role} | {title}");
+            }
+        }
+        return entries;
+    }
+
     private static void SanitizeToolCallPairing(List<OpenAI.Chat.ChatMessage> messages)
     {
         for (int i = 0; i < messages.Count; i++)

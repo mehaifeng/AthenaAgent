@@ -24,9 +24,11 @@ public static class CompressionAppendix
     public const string HardFactsHeader = "[hard_facts]";
     public const string RecentFilesHeader = "[recent_files]";
     public const string UserRequestsHeader = "[latest_user_requests]";
+    public const string RuntimeStateHeader = "[runtime_state]";
 
     public const int MaxUserRequests = 3;
     public const int MaxRecentFiles = 20;
+    public const int MaxRuntimeStateEntries = 12;
 
     /// <summary>
     /// 单条用户请求的字符上限，约 2K token（按全项目通用的 1 token ≈ 3 字符的保守折中）。
@@ -53,14 +55,16 @@ public static class CompressionAppendix
         string Prose,
         IReadOnlyList<CompressionHardAnchor> HardFacts,
         IReadOnlyList<string> RecentFiles,
-        IReadOnlyList<UserRequest> UserRequests);
+        IReadOnlyList<UserRequest> UserRequests,
+        IReadOnlyList<string>? RuntimeState = null);
 
-    /// <summary>把正文与三个附录块拼成最终摘要；空块整块省略。</summary>
+    /// <summary>把正文与确定性附录块拼成最终摘要；空块整块省略。</summary>
     public static string Build(
         string prose,
         IReadOnlyList<CompressionHardAnchor> hardFacts,
         IReadOnlyList<string> recentFiles,
-        IReadOnlyList<UserRequest> userRequests)
+        IReadOnlyList<UserRequest> userRequests,
+        IReadOnlyList<string>? runtimeState = null)
     {
         var builder = new StringBuilder(prose.TrimEnd());
 
@@ -79,6 +83,21 @@ public static class CompressionAppendix
         {
             builder.AppendLine().AppendLine().AppendLine(RecentFilesHeader);
             foreach (var file in recentFiles) builder.Append("file: ").AppendLine(file);
+        }
+
+        if (runtimeState is { Count: > 0 })
+        {
+            var cleanedState = runtimeState
+                .Where(static entry => !string.IsNullOrWhiteSpace(entry))
+                .Select(static entry => entry.Replace('\r', ' ').Replace('\n', ' ').Trim())
+                .Distinct(StringComparer.Ordinal)
+                .Take(MaxRuntimeStateEntries)
+                .ToArray();
+            if (cleanedState.Length > 0)
+            {
+                builder.AppendLine().AppendLine().AppendLine(RuntimeStateHeader);
+                foreach (var item in cleanedState) builder.AppendLine(item);
+            }
         }
 
         if (userRequests.Count > 0)
@@ -103,10 +122,11 @@ public static class CompressionAppendix
     /// </summary>
     public static Parsed Parse(string? summary)
     {
-        if (string.IsNullOrEmpty(summary)) return new Parsed(string.Empty, [], [], []);
+        if (string.IsNullOrEmpty(summary)) return new Parsed(string.Empty, [], [], [], []);
 
         var facts = new Dictionary<string, CompressionHardAnchor>(StringComparer.Ordinal);
         var files = new List<string>();
+        var runtimeStates = new List<string>();
         var requests = new List<UserRequest>();
         var firstHeader = -1;
         var mode = Mode.None;
@@ -121,6 +141,7 @@ public static class CompressionAppendix
             var header = Mode.None;
             if (line.Equals(HardFactsHeader, StringComparison.Ordinal)) header = Mode.Facts;
             else if (line.Equals(RecentFilesHeader, StringComparison.Ordinal)) header = Mode.Files;
+            else if (line.Equals(RuntimeStateHeader, StringComparison.Ordinal)) header = Mode.RuntimeState;
             else if (line.Equals(UserRequestsHeader, StringComparison.Ordinal)) header = Mode.Requests;
             if (header != Mode.None)
             {
@@ -134,6 +155,7 @@ public static class CompressionAppendix
             {
                 case Mode.Facts:
                 case Mode.Files:
+                case Mode.RuntimeState:
                     if (line.IsEmpty) break; // 空行不结束块：块与块之间、块内都可能留空行
                     var entry = line.ToString();
                     var separator = entry.IndexOf(':', StringComparison.Ordinal);
@@ -143,6 +165,8 @@ public static class CompressionAppendix
                         facts.TryAdd(kind + "\u001f" + value, new CompressionHardAnchor(kind, value));
                     else if (mode == Mode.Files && kind == "file" && value.Length > 0)
                         files.Add(value);
+                    else if (mode == Mode.RuntimeState && (kind is "shell_cwd" or "active_job") && value.Length > 0)
+                        runtimeStates.Add(entry);
                     else
                         mode = Mode.None; // 遇到不认识的行：附录之后可能还跟着别的内容，停下，不去正文里乱抓
                     break;
@@ -175,7 +199,8 @@ public static class CompressionAppendix
             prose.TrimEnd(),
             facts.Values.ToArray(),
             DistinctKeepingLast(files).ToArray(),
-            requests);
+            requests,
+            DistinctKeepingLast(runtimeStates).ToArray());
     }
 
     /// <summary>
@@ -351,6 +376,7 @@ public static class CompressionAppendix
         None,
         Facts,
         Files,
+        RuntimeState,
         Requests
     }
 }

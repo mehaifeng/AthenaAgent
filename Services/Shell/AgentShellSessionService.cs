@@ -145,7 +145,7 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
 
             if (request.ResetSession && slot.Session != null)
             {
-                await DisposeSlotSessionAsync(slot).ConfigureAwait(false);
+                await DisposeSlotSessionAsync(slot, graceful: true).ConfigureAwait(false);
                 slot.CurrentWorkingDirectory = explicitCwd ?? defaultCwd;
                 sessionReset = true;
             }
@@ -154,11 +154,20 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
             {
                 if (slot.Session != null)
                 {
-                    await DisposeSlotSessionAsync(slot).ConfigureAwait(false);
+                    await DisposeSlotSessionAsync(slot, graceful: true).ConfigureAwait(false);
                     sessionReset = true;
                 }
                 var spawnCwd = explicitCwd ?? ResolveSafeDirectory(slot.CurrentWorkingDirectory ?? defaultCwd);
                 await SpawnAndInitializeAsync(slot, spawnCwd, cancellationToken).ConfigureAwait(false);
+            }
+
+            // 情况 0：显式守护进程启动（waitForExit=false && isDaemon=true）→
+            // 在持久 PTY 中继承 cwd 与环境变量以 setsid/脱离方式启动独立后台进程组，
+            // 重定向到独立日志文件并交由 BackgroundJobService 跟踪，同时保留当前持久 PTY 槽位不被占用。
+            if (!request.WaitForExit && request.IsDaemon)
+            {
+                return await StartDetachedDaemonAsync(slot, request, explicitCwd, defaultCwd, sw, sessionReset, cancellationToken)
+                    .ConfigureAwait(false);
             }
 
             var session = slot.Session!;
@@ -167,7 +176,6 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                 _dialect,
                 nonce,
                 request.Command,
-                request.Arguments,
                 explicitCwd);
 
             var parser = new ShellFrameParser(nonce);
@@ -370,10 +378,7 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
         bool timedOut)
     {
         var conversationId = ExtractConversationId(slot.ScopeKey);
-        var title = request.Arguments.Count == 0
-            ? request.Command
-            : $"{request.Command} {string.Join(' ', request.Arguments)}";
-        if (title.Length > 100) title = title[..100] + "…";
+        var title = FormatJobTitle(request.Command);
 
         var cwd = slot.CurrentWorkingDirectory ?? request.DefaultWorkingDirectory;
         var initialOutput = string.Empty;
@@ -385,6 +390,7 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                 title,
                 async (sink, jobCt) =>
                 {
+                    var detachWithoutKilling = false;
                     try
                     {
                         lock (parserLock)
@@ -420,14 +426,18 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                     }
                     catch (OperationCanceledException) when (jobCt.IsCancellationRequested)
                     {
-                        try
+                        detachWithoutKilling = sink.IsHostShutdownDetach;
+                        if (!detachWithoutKilling)
                         {
-                            await detachedSession.WriteAsync(CtrlCBytes, CancellationToken.None).ConfigureAwait(false);
-                            await Task.WhenAny(completedTcs.Task, Task.Delay(500, CancellationToken.None)).ConfigureAwait(false);
-                        }
-                        catch
-                        {
-                            // 退出清理阶段尽力发送 Ctrl+C，随后 DisposeAsync 强制终止。
+                            try
+                            {
+                                await detachedSession.WriteAsync(CtrlCBytes, CancellationToken.None).ConfigureAwait(false);
+                                await Task.WhenAny(completedTcs.Task, Task.Delay(500, CancellationToken.None)).ConfigureAwait(false);
+                            }
+                            catch
+                            {
+                                // 退出清理阶段尽力发送 Ctrl+C，随后 DisposeAsync 强制终止。
+                            }
                         }
 
                         string tail;
@@ -441,8 +451,8 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                         }
 
                         var summary = string.IsNullOrWhiteSpace(tail)
-                            ? "Background shell command was cancelled."
-                            : "Background shell command was cancelled. Partial output before stopping:\n"
+                            ? (detachWithoutKilling ? "Daemon process detached on host shutdown." : "Background shell command was cancelled.")
+                            : (detachWithoutKilling ? "Daemon process detached on host shutdown. Recent output:\n" : "Background shell command was cancelled. Partial output before stopping:\n")
                               + (tail.Length <= 1500 ? tail : "…\n" + tail[^1500..]);
                         return new BackgroundJobCompletion(BackgroundJobState.Cancelled, summary, ExitCode: exitCode);
                     }
@@ -451,7 +461,10 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                         detachedSession.OutputReceived -= onOutput;
                         detachedSession.Exited -= onExited;
                         lock (parserLock) parser.AttachBodySink(null);
-                        await detachedSession.DisposeAsync().ConfigureAwait(false);
+                        if (detachWithoutKilling)
+                            await detachedSession.CloseGracefullyAsync(ShellCommandFraming.BuildGracefulExitCommand(_dialect)).ConfigureAwait(false);
+                        else
+                            await detachedSession.DisposeAsync().ConfigureAwait(false);
                     }
                 },
                 sendInput: async (text, inputCt) =>
@@ -593,18 +606,347 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
             _logger.Debug(ex, "Agent PTY soft interrupt failed; recreating session: Scope={Scope}", slot.ScopeKey);
         }
 
-        await DisposeSlotSessionAsync(slot).ConfigureAwait(false);
+        await DisposeSlotSessionAsync(slot, graceful: false).ConfigureAwait(false);
         return true;
     }
 
-    private async Task DisposeSlotSessionAsync(SessionSlot slot)
+    private async Task<AgentShellCommandResult> StartDetachedDaemonAsync(
+        SessionSlot slot,
+        AgentShellCommandRequest request,
+        string? explicitCwd,
+        string defaultCwd,
+        Stopwatch sw,
+        bool sessionReset,
+        CancellationToken cancellationToken)
+    {
+        if (_backgroundJobs == null)
+        {
+            return new AgentShellCommandResult(
+                IsSuccess: false,
+                ExitCode: -1,
+                Output: string.Empty,
+                RunTime: sw.Elapsed,
+                ProcessId: 0,
+                WorkingDirectory: slot.CurrentWorkingDirectory ?? defaultCwd,
+                SessionReset: sessionReset,
+                Backgrounded: false,
+                TimedOut: false,
+                Message: "Background job service is not available for waitForExit=false.");
+        }
+
+        var logDir = Path.Combine(Path.GetTempPath(), "athena-daemons");
+        Directory.CreateDirectory(logDir);
+        var logFilePath = Path.Combine(logDir, $"daemon-{Guid.NewGuid():N}.log");
+        var launchCmd = ShellCommandFraming.BuildDetachedDaemonCommand(
+            _dialect,
+            request.Command,
+            _shellLaunch.Executable,
+            logFilePath,
+            explicitCwd);
+
+        var session = slot.Session!;
+        var nonce = ShellCommandFraming.NewNonce();
+        var framed = ShellCommandFraming.BuildFramedCommand(_dialect, nonce, launchCmd, workingDirectory: null);
+        var parser = new ShellFrameParser(nonce);
+        var decoder = Encoding.UTF8.GetDecoder();
+        var completedTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var parserLock = new object();
+
+        void OnOutput(object? _, TerminalOutputEventArgs args)
+        {
+            if (args.Data.Length == 0) return;
+            lock (parserLock)
+            {
+                if (parser.Feed(DecodeUtf8Chunk(decoder, args.Data)))
+                    completedTcs.TrySetResult(true);
+            }
+        }
+
+        void OnExited(object? _, EventArgs __) => completedTcs.TrySetResult(false);
+
+        session.OutputReceived += OnOutput;
+        session.Exited += OnExited;
+        string launchOutput;
+        int launchExitCode;
+        string cwd;
+        try
+        {
+            await session.WriteAsync(Encoding.UTF8.GetBytes(framed), cancellationToken).ConfigureAwait(false);
+            using var launchTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, launchTimeout.Token);
+            var finishedBySentinel = await completedTcs.Task.WaitAsync(linked.Token).ConfigureAwait(false);
+            lock (parserLock)
+            {
+                launchOutput = parser.GetCurrentOutput();
+                launchExitCode = finishedBySentinel ? parser.ExitCode : -1;
+                cwd = parser.WorkingDirectory ?? slot.CurrentWorkingDirectory ?? defaultCwd;
+            }
+            slot.CurrentWorkingDirectory = cwd;
+            if (!finishedBySentinel)
+            {
+                await DisposeSlotSessionAsync(slot, graceful: false).ConfigureAwait(false);
+                sessionReset = true;
+            }
+        }
+        finally
+        {
+            session.OutputReceived -= OnOutput;
+            session.Exited -= OnExited;
+        }
+
+        if (launchExitCode != 0 || !TryParseDaemonPid(launchOutput, out var daemonPid))
+        {
+            TryDeleteFile(logFilePath);
+            sw.Stop();
+            return new AgentShellCommandResult(
+                IsSuccess: false,
+                ExitCode: launchExitCode == 0 ? -1 : launchExitCode,
+                Output: launchOutput,
+                RunTime: sw.Elapsed,
+                ProcessId: 0,
+                WorkingDirectory: cwd,
+                SessionReset: sessionReset,
+                Backgrounded: false,
+                TimedOut: false,
+                Message: $"Failed to start detached daemon process (ExitCode: {launchExitCode}).");
+        }
+
+        // 短暂等待 120ms 捕获守护进程即时启动日志或立即报错输出。
+        await Task.Delay(120, cancellationToken).ConfigureAwait(false);
+        var initialOutput = ReadLogSnapshot(logFilePath, 0, out var initialOffset);
+        var conversationId = ExtractConversationId(slot.ScopeKey);
+        var title = FormatJobTitle(request.Command);
+
+        try
+        {
+            var jobSnap = _backgroundJobs.StartJob(
+                conversationId,
+                BackgroundJobKind.ShellCommand,
+                title,
+                async (sink, jobCt) =>
+                {
+                    var offset = initialOffset;
+                    if (!string.IsNullOrEmpty(initialOutput))
+                        sink.AppendOutput(initialOutput);
+                    var tailBuf = new StringBuilder(initialOutput);
+
+                    void DrainLog()
+                    {
+                        var chunk = ReadLogSnapshot(logFilePath, offset, out var nextOffset);
+                        offset = nextOffset;
+                        if (string.IsNullOrEmpty(chunk)) return;
+                        sink.AppendOutput(chunk);
+                        tailBuf.Append(chunk);
+                        if (tailBuf.Length > 4096)
+                            tailBuf.Remove(0, tailBuf.Length - 4096);
+                    }
+
+                    try
+                    {
+                        while (true)
+                        {
+                            jobCt.ThrowIfCancellationRequested();
+                            DrainLog();
+                            if (!IsProcessAlive(daemonPid))
+                            {
+                                await Task.Delay(50, CancellationToken.None).ConfigureAwait(false);
+                                DrainLog();
+                                TryDeleteFile(logFilePath);
+                                var summary = tailBuf.Length <= 1500 ? tailBuf.ToString() : "…\n" + tailBuf.ToString(tailBuf.Length - 1500, 1500);
+                                return new BackgroundJobCompletion(
+                                    BackgroundJobState.Succeeded,
+                                    string.IsNullOrWhiteSpace(summary)
+                                        ? $"Daemon process (PID {daemonPid}) exited."
+                                        : summary,
+                                    ExitCode: 0);
+                            }
+
+                            await Task.Delay(400, jobCt).ConfigureAwait(false);
+                        }
+                    }
+                    catch (OperationCanceledException) when (jobCt.IsCancellationRequested)
+                    {
+                        DrainLog();
+                        if (sink.IsHostShutdownDetach)
+                        {
+                            // 宿主正常退出：保留已脱离的守护进程及其日志文件继续运行。
+                            return new BackgroundJobCompletion(
+                                BackgroundJobState.Cancelled,
+                                $"Daemon process (PID {daemonPid}) remains running after host shutdown (log: {logFilePath}).");
+                        }
+
+                        await TerminateDaemonProcessGroupAsync(daemonPid).ConfigureAwait(false);
+                        DrainLog();
+                        TryDeleteFile(logFilePath);
+                        var tail = tailBuf.ToString();
+                        var summary = string.IsNullOrWhiteSpace(tail)
+                            ? $"Daemon process (PID {daemonPid}) was stopped."
+                            : $"Daemon process (PID {daemonPid}) was stopped. Recent output:\n"
+                              + (tail.Length <= 1500 ? tail : "…\n" + tail[^1500..]);
+                        return new BackgroundJobCompletion(BackgroundJobState.Cancelled, summary);
+                    }
+                },
+                sendInput: null,
+                isDaemon: true);
+
+            sw.Stop();
+            var note = $"Daemon process started (PID {daemonPid}, job '{jobSnap.JobId}', log: {logFilePath}). " +
+                       "It is detached in its own process group and stays running after this turn and after host exit; " +
+                       "use manage_background_jobs(status/stop) to inspect logs or stop it.";
+            return new AgentShellCommandResult(
+                IsSuccess: true,
+                ExitCode: 0,
+                Output: initialOutput,
+                RunTime: sw.Elapsed,
+                ProcessId: daemonPid,
+                WorkingDirectory: cwd,
+                SessionReset: sessionReset,
+                Backgrounded: true,
+                TimedOut: false,
+                JobId: jobSnap.JobId,
+                Message: note);
+        }
+        catch (InvalidOperationException ex)
+        {
+            await TerminateDaemonProcessGroupAsync(daemonPid).ConfigureAwait(false);
+            TryDeleteFile(logFilePath);
+            sw.Stop();
+            return new AgentShellCommandResult(
+                IsSuccess: false,
+                ExitCode: -1,
+                Output: initialOutput,
+                RunTime: sw.Elapsed,
+                ProcessId: daemonPid,
+                WorkingDirectory: cwd,
+                SessionReset: sessionReset,
+                Backgrounded: false,
+                TimedOut: false,
+                Message: $"Failed to register detached daemon job: {ex.Message}");
+        }
+    }
+
+    private static string FormatJobTitle(string command)
+    {
+        var singleLine = command.Replace("\r\n", " ", StringComparison.Ordinal)
+            .Replace('\n', ' ')
+            .Replace('\r', ' ')
+            .Trim();
+        return singleLine.Length <= 100 ? singleLine : singleLine[..100] + "…";
+    }
+
+    private static bool TryParseDaemonPid(string output, out int pid)
+    {
+        pid = 0;
+        if (string.IsNullOrWhiteSpace(output)) return false;
+        const string marker = "__ATHENA_DAEMON_PID:";
+        var idx = output.LastIndexOf(marker, StringComparison.Ordinal);
+        if (idx < 0) return false;
+        var rest = output[(idx + marker.Length)..].Trim();
+        var end = 0;
+        while (end < rest.Length && char.IsAsciiDigit(rest[end])) end++;
+        return end > 0 && int.TryParse(rest[..end], out pid) && pid > 0;
+    }
+
+    private static string ReadLogSnapshot(string logFilePath, long offset, out long nextOffset)
+    {
+        nextOffset = offset;
+        try
+        {
+            if (!File.Exists(logFilePath)) return string.Empty;
+            using var fs = new FileStream(logFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (fs.Length <= offset) return string.Empty;
+            fs.Seek(offset, SeekOrigin.Begin);
+            var toRead = (int)Math.Min(64 * 1024, fs.Length - offset);
+            var buf = new byte[toRead];
+            var read = fs.Read(buf, 0, toRead);
+            nextOffset = offset + read;
+            return read <= 0 ? string.Empty : Encoding.UTF8.GetString(buf, 0, read);
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    private static bool IsProcessAlive(int pid)
+    {
+        if (pid <= 0) return false;
+        try
+        {
+            using var proc = Process.GetProcessById(pid);
+            return !proc.HasExited;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static async Task TerminateDaemonProcessGroupAsync(int pid)
+    {
+        if (pid <= 0) return;
+        if (!OperatingSystem.IsWindows())
+        {
+            TryRunPosixKill($"-TERM -{pid}");
+            TryRunPosixKill($"-TERM {pid}");
+            for (var i = 0; i < 10 && IsProcessAlive(pid); i++)
+                await Task.Delay(100).ConfigureAwait(false);
+            if (IsProcessAlive(pid))
+            {
+                TryRunPosixKill($"-KILL -{pid}");
+                TryRunPosixKill($"-KILL {pid}");
+            }
+            return;
+        }
+
+        try
+        {
+            using var proc = Process.GetProcessById(pid);
+            if (!proc.HasExited) proc.Kill(entireProcessTree: true);
+        }
+        catch
+        {
+            // 已退出或无权访问
+        }
+    }
+
+    private static void TryRunPosixKill(string args)
+    {
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo
+            {
+                FileName = "/bin/sh",
+                Arguments = $"-c \"kill {args} 2>/dev/null || true\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            });
+            p?.WaitForExit(1000);
+        }
+        catch
+        {
+            // best-effort
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try { if (File.Exists(path)) File.Delete(path); } catch { }
+    }
+
+    private async Task DisposeSlotSessionAsync(SessionSlot slot, bool graceful = true)
     {
         var session = slot.Session;
         slot.Session = null;
         if (session == null) return;
         try
         {
-            await session.DisposeAsync().ConfigureAwait(false);
+            if (graceful)
+                await session.CloseGracefullyAsync(ShellCommandFraming.BuildGracefulExitCommand(_dialect)).ConfigureAwait(false);
+            else
+                await session.DisposeAsync().ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -615,11 +957,13 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
     public async Task DisposeScopeAsync(string scopeKey)
     {
         if (string.IsNullOrWhiteSpace(scopeKey)) return;
-        if (!_slots.TryRemove(scopeKey.Trim(), out var slot)) return;
+        var normalized = scopeKey.Trim();
+        if (!_slots.TryRemove(normalized, out var slot)) return;
         await slot.Gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            await DisposeSlotSessionAsync(slot).ConfigureAwait(false);
+            var graceful = !normalized.StartsWith("subagent:", StringComparison.Ordinal) && !slot.IsBusy;
+            await DisposeSlotSessionAsync(slot, graceful: graceful).ConfigureAwait(false);
         }
         finally
         {
@@ -694,15 +1038,22 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                 slot.Session = null;
                 if (session != null)
                 {
-                    try
+                    if (!slot.IsBusy && !key.StartsWith("subagent:", StringComparison.Ordinal))
                     {
-                        await session.WriteAsync(CtrlCBytes, CancellationToken.None).ConfigureAwait(false);
+                        await session.CloseGracefullyAsync(ShellCommandFraming.BuildGracefulExitCommand(_dialect)).ConfigureAwait(false);
                     }
-                    catch
+                    else
                     {
-                        // 忽略关闭期写入异常
+                        try
+                        {
+                            await session.WriteAsync(CtrlCBytes, CancellationToken.None).ConfigureAwait(false);
+                        }
+                        catch
+                        {
+                            // 忽略关闭期写入异常
+                        }
+                        await session.DisposeAsync().ConfigureAwait(false);
                     }
-                    await session.DisposeAsync().ConfigureAwait(false);
                 }
             }
             finally

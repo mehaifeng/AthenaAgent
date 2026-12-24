@@ -1628,7 +1628,8 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetRequiredService<Athena.UI.Services.AgentLoop.AgentLoopEngine>(),
                 sp.GetRequiredService<IBackgroundJobService>(),
                 sp.GetRequiredService<ConversationExecutionCoordinator>(),
-                sp.GetService<IUserProfileService>());
+                sp.GetService<IUserProfileService>(),
+                sp.GetService<IAgentShellSessionService>());
             return service;
         });
 

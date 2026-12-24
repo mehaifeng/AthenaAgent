@@ -61,7 +61,8 @@ public sealed record CompressionPlan(
     ResolvedContextPolicy CompressionModelPolicy,
     int PromptVersion,
     string? FocusInstruction = null,
-    IReadOnlyCollection<string>? ClearedToolResultIds = null);
+    IReadOnlyCollection<string>? ClearedToolResultIds = null,
+    IReadOnlyList<string>? RuntimeState = null);
 
 public sealed record CompressionPlanRequest(
     string ConversationId,
@@ -76,7 +77,8 @@ public sealed record CompressionPlanRequest(
     ResolvedContextPolicy CompressionModelPolicy,
     int PromptVersion = CompressionPromptVersion.Current,
     string? FocusInstruction = null,
-    IReadOnlyCollection<string>? ClearedToolResultIds = null);
+    IReadOnlyCollection<string>? ClearedToolResultIds = null,
+    IReadOnlyList<string>? RuntimeState = null);
 
 public sealed record CompressionPlanResult(
     CompressionPlanStatus Status,

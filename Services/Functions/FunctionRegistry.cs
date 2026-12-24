@@ -344,27 +344,25 @@ public class FunctionRegistry : IFunctionRegistry
 
         // --- CLI Control ---
         RegisterFunction("execute_terminal_command", cliFunctions.ExecuteTerminalCommandAsync,
-            $"Executes a command inside the conversation's persistent PTY shell ({(OperatingSystem.IsWindows() ? "Windows PowerShell / pwsh" : "POSIX bash/zsh")}). " +
-            "Working directory (cwd) and exported environment variables persist across turns in the same conversation (sub-agents run in isolated ephemeral shells). " +
-            "Pass only the executable or shell built-in name in 'command'; put every flag, path, URL, or shell expression in 'arguments'. " +
-            "Commands that duplicate a dedicated tool are refused with the tool to use instead: ls/dir, cat/type/less/more, " +
-            "grep/findstr/rg, cp/mv, mkdir and rm/del all have first-class equivalents that page their output and stay inside " +
-            "the context budget. Composite work (pipes, redirection, several commands) belongs here via a shell (e.g. bash -c). " +
-            "Pass waitForExit=false or backgroundOnTimeout=true to detach long-running/interactive processes into manage_background_jobs. " +
-            "Non-daemon background jobs automatically wake you with <background_job_completed> when you end your reply with no tool calls — do not poll status or run sleep. Set isDaemon=true for indefinite processes (dev servers, watchers, tunnels).",
+            $"Executes a shell command or script directly inside the conversation's persistent PTY shell ({(OperatingSystem.IsWindows() ? "Windows PowerShell / pwsh" : "POSIX bash/zsh")}). " +
+            "Working directory (cwd) and exported environment variables persist across calls in the same conversation (sub-agents run in isolated ephemeral shells). " +
+            "Pass the full shell command directly in 'command' (pipes, redirection, chained commands, and multiline scripts are all supported natively without wrapping in 'bash -c'). " +
+            "Prefer dedicated file tools (read_system_file, modify_system_file, search_in_directory) for ordinary source inspection/editing when convenient. " +
+            "Pass waitForExit=false or backgroundOnTimeout=true to move long-running/interactive processes into manage_background_jobs. " +
+            "Non-daemon background jobs automatically wake you with <background_job_completed> when you end your reply with no tool calls — do not poll status or run sleep. " +
+            "Set waitForExit=false and isDaemon=true for indefinite services (dev servers, gRPC/HTTP servers, watchers, tunnels) so they detach cleanly into their own process group and keep running after this turn and after host exit.",
             new
             {
                 type = "object",
                 properties = new
                 {
-                    command = new { type = "string", minLength = 1, maxLength = 1024, pattern = "^[^\\r\\n]+$", description = "Executable name, path, or shell built-in (e.g. cd, export) only; do not append inline arguments or command separators." },
-                    arguments = new { type = "array", maxItems = 256, items = new { type = "string", maxLength = 32768 }, description = "Ordered process arguments. Each flag or value is a separate array item." },
+                    command = new { type = "string", minLength = 1, maxLength = 65536, description = "Full shell command or multiline script to run directly in the persistent shell." },
                     workingDirectory = new { type = "string", minLength = 1, maxLength = 4096, description = "Optional existing directory to cd into before running the command (persists for subsequent commands in this conversation)." },
                     waitForExit = new { type = "boolean", description = "If true (default), waits for completion. Set to false to detach immediately as a background job (returns jobId for manage_background_jobs).", @default = true },
                     timeoutSeconds = new { type = "integer", minimum = 1, maximum = 1800, description = "Timeout in seconds when waitForExit=true.", @default = 300 },
                     resetSession = new { type = "boolean", description = "When true, terminates and recreates the conversation's persistent shell session before executing.", @default = false },
                     backgroundOnTimeout = new { type = "boolean", description = "When true and waitForExit=true hits timeoutSeconds, detaches the running command into manage_background_jobs instead of terminating it.", @default = false },
-                    isDaemon = new { type = "boolean", description = "When true on a backgrounded command, marks it as an indefinite support process (e.g. dev server, watcher, tunnel) so the turn finishes normally instead of suspending for exit.", @default = false }
+                    isDaemon = new { type = "boolean", description = "When true with waitForExit=false, launches the command detached in its own session/process group with an independent log file so it survives turn end and host exit (inspect/stop via manage_background_jobs).", @default = false }
                 },
                 required = new[] { "command" }
             });
@@ -686,73 +684,19 @@ public class FunctionRegistry : IFunctionRegistry
             });
 
         RegisterFunction("read_system_file", fileSystemFunctions.ReadSystemFileAsync,
-            "Reads a text file and prefixes returned lines as '12 | content'; prefixes are not file content. Files over 50 KiB default to chunk 0 and can be paged with chunkIndex. Use at most one selector: startLine/endLine, Markdown sectionTitle, or chunkIndex. Binary Office/PDF files require get_document_outline or parse_office_document.",
+            "Reads a text file (including large files >10 MiB via bounded streaming) and prefixes returned lines as '12 | content'; prefixes are not file content. Files over 50 KiB default to chunk 0 and can be paged with chunkIndex or startLine/endLine. Use at most one selector: startLine/endLine, Markdown sectionTitle, or chunkIndex. Binary Office/PDF files require get_document_outline or parse_office_document.",
             new
             {
                 type = "object",
                 properties = new
                 {
                     path = new { type = "string", minLength = 1, maxLength = 4096, description = "Text-file path." },
-                    startLine = new { type = "integer", minimum = 1, description = "First line, 1-based. May be used for any text file." },
-                    endLine = new { type = "integer", minimum = 1, description = "Inclusive last line; requires startLine and must be >= startLine." },
+                    startLine = new { type = "integer", minimum = 1, description = "First line, 1-based (defaults to 1 when only endLine is provided)." },
+                    endLine = new { type = "integer", minimum = 1, description = "Inclusive last line (must be >= startLine)." },
                     sectionTitle = new { type = "string", minLength = 1, maxLength = 500, description = "Markdown ATX heading text to read through the next heading of the same or higher level." },
                     chunkIndex = new { type = "integer", minimum = 0, description = "0-based 50 KiB chunk index." }
                 },
-                required = new[] { "path" },
-                oneOf = new object[]
-                {
-                    new
-                    {
-                        required = new[] { "startLine" },
-                        not = new
-                        {
-                            anyOf = new object[]
-                            {
-                                new { required = new[] { "sectionTitle" } },
-                                new { required = new[] { "chunkIndex" } }
-                            }
-                        }
-                    },
-                    new
-                    {
-                        required = new[] { "sectionTitle" },
-                        not = new
-                        {
-                            anyOf = new object[]
-                            {
-                                new { required = new[] { "startLine" } },
-                                new { required = new[] { "endLine" } },
-                                new { required = new[] { "chunkIndex" } }
-                            }
-                        }
-                    },
-                    new
-                    {
-                        required = new[] { "chunkIndex" },
-                        not = new
-                        {
-                            anyOf = new object[]
-                            {
-                                new { required = new[] { "startLine" } },
-                                new { required = new[] { "endLine" } },
-                                new { required = new[] { "sectionTitle" } }
-                            }
-                        }
-                    },
-                    new
-                    {
-                        not = new
-                        {
-                            anyOf = new object[]
-                            {
-                                new { required = new[] { "startLine" } },
-                                new { required = new[] { "endLine" } },
-                                new { required = new[] { "sectionTitle" } },
-                                new { required = new[] { "chunkIndex" } }
-                            }
-                        }
-                    }
-                }
+                required = new[] { "path" }
             });
 
         RegisterFunction("write_system_file", fileSystemFunctions.WriteSystemFileAsync,
@@ -1284,6 +1228,14 @@ public class FunctionRegistry : IFunctionRegistry
 
         if (!_executors.TryGetValue(functionName, out var executor))
         {
+            var suggestion = FindClosestActiveToolName(functionName, config);
+            if (!string.IsNullOrEmpty(suggestion))
+            {
+                var suffix = ToolCatalogFunctions.IsCoreTool(suggestion)
+                    ? $" Did you mean '{suggestion}'?"
+                    : $" Did you mean '{suggestion}' (call via invoke_tool)?";
+                return FunctionResult.FailureResult($"Function not found: {functionName}.{suffix}");
+            }
             return FunctionResult.FailureResult($"Function not found: {functionName}");
         }
 
@@ -1319,7 +1271,12 @@ public class FunctionRegistry : IFunctionRegistry
             && !ToolArgumentSchemaValidator.TryValidate(schema, arguments, out var validationError))
         {
             _logger.Warning("Function {FunctionName} arguments failed schema validation: {Error}", functionName, validationError);
-            return FunctionResult.FailureResult($"Arguments do not match the tool schema: {validationError}");
+            return new FunctionResult
+            {
+                Success = false,
+                Message = $"Arguments do not match the tool schema: {validationError}",
+                ErrorCode = "schema_invalid"
+            };
         }
 
         // —— 审批闸门（唯一 chokepoint）——
@@ -1472,14 +1429,30 @@ public class FunctionRegistry : IFunctionRegistry
             _logger.Warning("PTC model projection exceeded the live context budget {Budget}; returning a complete JSON error", budget);
             return result;
         }
-        var outcome = ToolResultTruncator.Apply(raw, budget);
+        if (raw.Length <= budget) return result;
+        var scopeId = Athena.UI.Services.SubAgents.ToolExecutionContext.CurrentShellScopeKey ?? "default";
+        var spill = ToolOutputSpillStore.TrySpill(scopeId, functionName, raw);
+        var outcome = ToolResultTruncator.Apply(raw, budget, spill);
         if (!outcome.Truncated) return result;
 
         result.BudgetedJson = outcome.Json;
         _logger.Warning(
-            "Tool {FunctionName} result exceeded the context budget and was compressed: {Original} -> {Final} chars (budget {Budget})",
-            functionName, raw.Length, outcome.Json.Length, budget);
+            "Tool {FunctionName} result exceeded the context budget and was compressed: {Original} -> {Final} chars (budget {Budget}, spilled={Spilled})",
+            functionName, raw.Length, outcome.Json.Length, budget, spill.HasValue);
         return result;
+    }
+
+    private string? FindClosestActiveToolName(string requested, AppConfig? config)
+    {
+        var readOnlyOnly = ToolApprovalContext.CurrentIsReadOnlyTurn;
+        var allowInteractive = ToolApprovalContext.CurrentMode == ToolApprovalContext.ExecutionMode.Interactive;
+        var activeNames = _tools
+            .Select(t => t.FunctionName)
+            .Where(name =>
+                (!readOnlyOnly || ToolRiskClassifier.IsAllowedInReadOnlyTurn(name))
+                && (allowInteractive || !ToolRiskClassifier.IsUserInteractionChannel(name))
+                && IsToolEnabledByConfig(name, config));
+        return ToolNameSuggestion.FindClosest(requested, activeNames);
     }
 
     private bool IsToolEnabledByConfig(string toolName, AppConfig? config)

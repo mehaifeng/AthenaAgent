@@ -228,7 +228,37 @@ public sealed class WebFetchFunctions
 
         var addresses = await Dns.GetHostAddressesAsync(uri.DnsSafeHost, cancellationToken);
         if (addresses.Length == 0) throw new HttpRequestException($"Host '{uri.Host}' did not resolve.");
+
+        // TUN 模式透明代理（Clash / Mihomo / Sing-Box / Surge 等）不会设置 HTTP_PROXY 环境变量，
+        // 而是由本机 TUN DNS 将公开域名映射至 RFC 2544 保留段 198.18.0.0/15（Fake-IP）。
+        // 仅当目标为非字面 IP 的公开域名且全部解析落入 198.18.0.0/15 时放行；
+        // 字面 IP（含 http://198.18.x.x）及所有回环/内网/云元数据地址依然严格拦截。
+        if (IsPublicLookingHostname(uri.DnsSafeHost) && Array.TrueForAll(addresses, IsTunFakeIp))
+            return;
+
         foreach (var address in addresses) RejectIfNonPublic(uri, address);
+    }
+
+    internal static bool IsTunFakeIp(IPAddress address)
+    {
+        var v4 = address.AddressFamily == AddressFamily.InterNetworkV6 && address.IsIPv4MappedToIPv6
+            ? address.MapToIPv4()
+            : address;
+        if (v4.AddressFamily != AddressFamily.InterNetwork) return false;
+        var octets = v4.GetAddressBytes();
+        return octets[0] == 198 && (octets[1] == 18 || octets[1] == 19);
+    }
+
+    private static bool IsPublicLookingHostname(string host)
+    {
+        if (string.IsNullOrWhiteSpace(host) || !host.Contains('.', StringComparison.Ordinal))
+            return false;
+        if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".local", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".internal", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return true;
     }
 
     private static void RejectIfNonPublic(Uri uri, IPAddress address)

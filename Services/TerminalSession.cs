@@ -1,3 +1,4 @@
+using Athena.UI.Services.Shell;
 using Porta.Pty;
 using Serilog;
 using System;
@@ -20,7 +21,7 @@ public sealed class TerminalSession : IAsyncDisposable
     private const int InitialRows = 24;
     private static readonly TimeSpan ReaderShutdownTimeout = TimeSpan.FromSeconds(2);
 
-    private readonly IPtyConnection _connection;
+    private readonly ITerminalPtyConnection _connection;
     private readonly CancellationTokenSource _readCancellation = new();
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private readonly ILogger _logger;
@@ -34,7 +35,7 @@ public sealed class TerminalSession : IAsyncDisposable
         string name,
         string shellName,
         string workingDirectory,
-        IPtyConnection connection,
+        ITerminalPtyConnection connection,
         ILogger logger)
     {
         Id = id;
@@ -91,18 +92,34 @@ public sealed class TerminalSession : IAsyncDisposable
                 env[kv.Key] = kv.Value;
         }
 
-        var options = new PtyOptions
+        ITerminalPtyConnection connection;
+        if (OperatingSystem.IsLinux())
         {
-            Name = name,
-            Cols = InitialColumns,
-            Rows = InitialRows,
-            Cwd = workingDirectory,
-            App = shell.Executable,
-            CommandLine = shell.Arguments,
-            Environment = env
-        };
+            connection = await LinuxPtyConnection.SpawnAsync(
+                shell.Executable,
+                shell.Arguments,
+                workingDirectory,
+                env,
+                InitialColumns,
+                InitialRows,
+                cancellationToken);
+        }
+        else
+        {
+            var options = new PtyOptions
+            {
+                Name = name,
+                Cols = InitialColumns,
+                Rows = InitialRows,
+                Cwd = workingDirectory,
+                App = shell.Executable,
+                CommandLine = shell.Arguments,
+                Environment = env
+            };
 
-        var connection = await PtyProvider.SpawnAsync(options, cancellationToken);
+            connection = new PortaPtyConnectionAdapter(await PtyProvider.SpawnAsync(options, cancellationToken));
+        }
+
         return new TerminalSession(
             Guid.NewGuid().ToString("N"),
             scopeKey,
@@ -146,7 +163,47 @@ public sealed class TerminalSession : IAsyncDisposable
         }
     }
 
-    public async ValueTask DisposeAsync()
+    /// <summary>
+    /// 优雅关闭空闲持久 Shell：先发送 shell 退出命令并等待自然退出，让已脱离的后台子进程
+    /// （nohup / setsid / daemonize）过继给系统继续存活；超时未退才仅终止 shell 进程自身。
+    /// </summary>
+    public async ValueTask CloseGracefullyAsync(string exitCommand, TimeSpan? graceTimeout = null)
+    {
+        if (_disposed) return;
+
+        if (IsRunning && !string.IsNullOrEmpty(exitCommand))
+        {
+            var exitTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnGracefulExit(object? _, EventArgs __) => exitTcs.TrySetResult();
+            Exited += OnGracefulExit;
+            try
+            {
+                if (!IsRunning)
+                {
+                    exitTcs.TrySetResult();
+                }
+                else
+                {
+                    await WriteAsync(System.Text.Encoding.UTF8.GetBytes(exitCommand), CancellationToken.None).ConfigureAwait(false);
+                    await Task.WhenAny(exitTcs.Task, Task.Delay(graceTimeout ?? TimeSpan.FromMilliseconds(800))).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.Debug(ex, "Graceful terminal exit write failed");
+            }
+            finally
+            {
+                Exited -= OnGracefulExit;
+            }
+        }
+
+        await DisposeCoreAsync(terminateProcessTree: false).ConfigureAwait(false);
+    }
+
+    public ValueTask DisposeAsync() => DisposeCoreAsync(terminateProcessTree: true);
+
+    private async ValueTask DisposeCoreAsync(bool terminateProcessTree)
     {
         if (_disposed) return;
         _disposed = true;
@@ -155,7 +212,6 @@ public sealed class TerminalSession : IAsyncDisposable
 
         if (IsRunning)
         {
-            // 先按进程树终止（跨平台 Linux/macOS/Windows），避免 bash -c "dotnet ..." 仅杀掉 shell 而留下孤儿子进程。
             try
             {
                 var pid = _connection.Pid;
@@ -164,17 +220,19 @@ public sealed class TerminalSession : IAsyncDisposable
                     using var proc = Process.GetProcessById(pid);
                     if (!proc.HasExited)
                     {
-                        proc.Kill(entireProcessTree: true);
+                        // 仅在强制中断/超时/非守护任务强停时清剿整棵进程树；
+                        // 优雅关闭超时兜底时只杀 shell 自身，不连坐已脱离的后台服务。
+                        proc.Kill(entireProcessTree: terminateProcessTree);
                     }
                 }
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
             {
-                _logger.Debug(ex, "Terminal process tree already exited or could not be enumerated");
+                _logger.Debug(ex, "Terminal process termination skipped (already exited or inaccessible)");
             }
             catch (Exception ex)
             {
-                _logger.Debug(ex, "Terminal process tree termination failed");
+                _logger.Debug(ex, "Terminal process termination failed");
             }
 
             try
@@ -184,7 +242,7 @@ public sealed class TerminalSession : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                _logger.Debug(ex, "Terminal process termination failed");
+                _logger.Debug(ex, "Terminal connection termination failed");
             }
         }
 
@@ -268,14 +326,14 @@ public sealed class TerminalSession : IAsyncDisposable
         }
     }
 
-    private void OnProcessExited(object? sender, PtyExitedEventArgs e)
+    private void OnProcessExited(object? sender, int exitCode)
     {
         IsRunning = false;
         _logger.Information(
             "Terminal exited: {TerminalName}, PID={ProcessId}, ExitCode={ExitCode}",
             Name,
             ProcessId,
-            e.ExitCode);
+            exitCode);
         RaiseExitedOnce();
     }
 
@@ -321,4 +379,35 @@ public sealed class TerminalSession : IAsyncDisposable
         string Executable,
         string[] Arguments,
         string DisplayName);
+
+    private sealed class PortaPtyConnectionAdapter : ITerminalPtyConnection
+    {
+        private readonly IPtyConnection _inner;
+
+        public PortaPtyConnectionAdapter(IPtyConnection inner)
+        {
+            _inner = inner;
+            _inner.ProcessExited += OnInnerExited;
+        }
+
+        public event EventHandler<int>? ProcessExited;
+
+        public Stream ReaderStream => _inner.ReaderStream;
+        public Stream WriterStream => _inner.WriterStream;
+        public int Pid => _inner.Pid;
+        public int ExitCode => _inner.ExitCode;
+
+        public bool WaitForExit(int milliseconds) => _inner.WaitForExit(milliseconds);
+        public void Kill() => _inner.Kill();
+        public void Resize(int cols, int rows) => _inner.Resize(cols, rows);
+
+        public void Dispose()
+        {
+            _inner.ProcessExited -= OnInnerExited;
+            _inner.Dispose();
+        }
+
+        private void OnInnerExited(object? sender, PtyExitedEventArgs e)
+            => ProcessExited?.Invoke(this, e.ExitCode);
+    }
 }

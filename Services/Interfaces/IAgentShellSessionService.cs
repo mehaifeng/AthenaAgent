@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -9,7 +8,6 @@ namespace Athena.UI.Services.Interfaces;
 public sealed record AgentShellCommandRequest(
     string ScopeKey,
     string Command,
-    IReadOnlyList<string> Arguments,
     string? WorkingDirectory,
     string DefaultWorkingDirectory,
     bool WaitForExit,

@@ -53,7 +53,7 @@ public partial class AppContextPolicy : ObservableObject
     public const long DefaultSummaryMaxTokens = 8192;
     public const long MinSummaryMaxTokens = 1024;
     public const long MaxSummaryMaxTokens = 32_768;
-    public const long DefaultKeepRecentToolResultChars = 120_000;
+    public const long DefaultKeepRecentToolResultChars = 40_000;
     public const long MinKeepRecentToolResultChars = 20_000;
     public const long MaxKeepRecentToolResultChars = 800_000;
 }
@@ -118,8 +118,13 @@ public sealed record ResolvedContextPolicy(
     ContextPolicyValueSource ContextWindowSource,
     ContextPolicyValueSource CompressionThresholdSource,
     IReadOnlyList<string> Warnings,
-    long MaxOutputCeilingTokens = 0)
+    long MaxOutputCeilingTokens = 0,
+    long ToolResultClearingThresholdTokens = 0)
 {
+    /// <summary>实际生效的 Layer-1 微压缩软阈值（未显式指定时按压缩阈值派生）。</summary>
+    public long EffectiveToolResultClearingThresholdTokens => ToolResultClearingThresholdTokens > 0
+        ? Math.Min(ToolResultClearingThresholdTokens, CompressionThresholdTokens)
+        : Athena.UI.Services.Context.ModelContextPolicyResolver.ResolveClearingThreshold(CompressionThresholdTokens);
     /// <summary>
     /// 本次请求发给供应商的 max_output_tokens。
     ///
@@ -149,7 +154,7 @@ public sealed record ResolvedContextPolicy(
     public string BudgetSummary =>
         $"W {ContextWindowTokens:N0} · R {OutputReserveTokens:N0} · "
         + (MaxOutputCeilingTokens > 0 ? $"O {MaxOutputCeilingTokens:N0} · " : string.Empty)
-        + $"S {SafetyMarginTokens:N0} · B {AvailableInputBudgetTokens:N0} · T {CompressionThresholdTokens:N0}";
+        + $"S {SafetyMarginTokens:N0} · B {AvailableInputBudgetTokens:N0} · C {EffectiveToolResultClearingThresholdTokens:N0} · T {CompressionThresholdTokens:N0}";
 
     public string Identity => string.Join(':',
         ModelContextWindowTokens,
@@ -158,6 +163,7 @@ public sealed record ResolvedContextPolicy(
         MaxOutputCeilingTokens,
         SafetyMarginTokens,
         AvailableInputBudgetTokens,
+        EffectiveToolResultClearingThresholdTokens,
         CompressionThresholdTokens,
         AutoCompress,
         SummaryMaxTokens,

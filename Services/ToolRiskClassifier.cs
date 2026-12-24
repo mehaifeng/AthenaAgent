@@ -300,13 +300,13 @@ public static class ToolRiskClassifier
 }
 
 /// <summary>
-/// 终端命令的命令级风险评估库。把 execute_terminal_command 的 command + arguments 拼成
-/// 完整命令行后，按「明确高危 / 常见只读 / 其余敏感」三类打分。
-/// 这是评审第一条「终端零校验」的补丁：审批弹窗本身就是终端的执行前闸门。
+/// 终端命令的命令级风险评估库。将 execute_terminal_command 的完整 shell 命令行按词法拆分为顶层子命令段，
+/// 逐段按「明确高危 / 常见只读 / 其余敏感」三类打分并取最高风险，同时对整条命令行匹配高危模式与命令替换。
 ///
 /// 均衡模式直接放行只读终端命令，
 /// 所以只读给得很窄：版本 / 帮助探测要求探测参数是唯一的参数；env / printenv / pbpaste 从不只读；
-/// find 带动作就不只读；只读命令的参数或工作目录落进受保护位置（<see cref="SensitiveLocations"/>）也不只读。
+/// find 带动作就不只读；命令替换（$(...) / `...`）或环境变量赋值前缀从不只读；
+/// 只读命令的参数或工作目录落进受保护位置（<see cref="SensitiveLocations"/>）也不只读。
 /// </summary>
 public static class TerminalCommandRisk
 {
@@ -386,18 +386,23 @@ public static class TerminalCommandRisk
         "powershell", "pwsh", "cmd"
     };
 
-    /// <summary>取 shell 载荷里的首个命令名。分隔符两侧都看不到命令时返回空串。</summary>
-    private static string ExtractShellPayloadCommand(string commandLine)
+    /// <summary>提取 shell 解释器（bash/sh/zsh/pwsh/cmd）载荷字符串，供递归逐段定级。</summary>
+    private static string ExtractShellPayload(IReadOnlyList<string> arguments)
     {
-        // 跳过解释器自身与它的开关（-c / -Command / /c / -NoProfile …），
-        // 第一个不以 - 或 / 开头的词就是载荷的起点。
-        var tokens = commandLine.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        for (int i = 1; i < tokens.Length; i++)
+        for (int i = 0; i < arguments.Count; i++)
         {
-            var token = tokens[i].Trim('"', '\'');
-            if (token.Length == 0) continue;
+            var token = arguments[i];
+            if (string.IsNullOrEmpty(token)) continue;
+            // 常见载荷开关：-c / -lc / -xc / /c / -Command
+            if (token.Equals("-Command", StringComparison.OrdinalIgnoreCase)
+                || token.Equals("/c", StringComparison.OrdinalIgnoreCase)
+                || token.Equals("/k", StringComparison.OrdinalIgnoreCase)
+                || (token.Length >= 2 && token[0] == '-' && token[1] != '-' && token.Contains('c')))
+            {
+                return i + 1 < arguments.Count ? string.Join(' ', Slice(arguments, i + 1, arguments.Count)) : string.Empty;
+            }
             if (token[0] == '-' || token[0] == '/') continue;
-            return token;
+            return string.Join(' ', Slice(arguments, i, arguments.Count));
         }
         return string.Empty;
     }
@@ -426,7 +431,7 @@ public static class TerminalCommandRisk
         var invocation = Parse(argumentsJson);
         var effectiveCwd = invocation.WorkingDirectory
             ?? (string.IsNullOrWhiteSpace(currentShellWorkingDirectory) ? null : currentShellWorkingDirectory);
-        var inner = EvaluateInvocation(invocation.Command, invocation.Arguments, effectiveCwd, sensitiveLocations, depth: 0);
+        var inner = EvaluateCommandLine(invocation.Command, effectiveCwd, sensitiveLocations, depth: 0);
         if (inner.Risk == ToolRisk.Destructive) return inner;
         if (invocation.ResetSession)
             return (ToolRisk.Sensitive, "resetSession 会销毁并重建持久终端会话");
@@ -435,8 +440,82 @@ public static class TerminalCommandRisk
         return inner;
     }
 
+    /// <summary>评估完整 shell 命令行（支持 &amp;&amp; / || / ; / | / 多行复合命令逐段取最高风险）。</summary>
+    private static (ToolRisk Risk, string? Reason) EvaluateCommandLine(
+        string commandLine,
+        string? workingDirectory,
+        SensitiveLocations sensitiveLocations,
+        int depth)
+    {
+        if (depth > MaxNestingDepth)
+            return (ToolRisk.Destructive, "命令嵌套过深，无法确认最终会执行什么");
+        if (string.IsNullOrWhiteSpace(commandLine))
+            return (ToolRisk.Sensitive, null);
+
+        // 1) 完整命令行高危模式优先（捕获跨管道下载执行、rm -rf、写系统路径、fork 炸弹等）。
+        foreach (var (pattern, reason) in DangerPatterns)
+        {
+            if (pattern.IsMatch(commandLine))
+                return (ToolRisk.Destructive, $"命令包含高危模式：{reason}");
+        }
+
+        var segments = SplitShellSegments(commandLine);
+        if (segments.Count == 0)
+            return (ToolRisk.Sensitive, null);
+
+        var hasCommandSubstitution = ContainsUnquotedCommandSubstitution(commandLine);
+        var hasWriteRedirect = ContainsWriteRedirect(commandLine);
+        ToolRisk highestRisk = hasCommandSubstitution || hasWriteRedirect ? ToolRisk.Sensitive : ToolRisk.ReadOnly;
+        string? highestReason = hasCommandSubstitution
+            ? "命令包含子命令替换（$(...) 或反引号）"
+            : hasWriteRedirect ? "命令包含输出重定向或写入" : null;
+
+        foreach (var segment in segments)
+        {
+            if (segment.Count == 0) continue;
+
+            // 处理前置环境变量赋值（如 PATH=/tmp/evil ls 或 FOO=1 bar）。
+            var cmdIndex = 0;
+            while (cmdIndex < segment.Count && IsEnvAssignmentToken(segment[cmdIndex]))
+            {
+                var assignment = segment[cmdIndex];
+                if (highestRisk < ToolRisk.Sensitive)
+                {
+                    highestRisk = ToolRisk.Sensitive;
+                    highestReason = "命令包含环境变量赋值";
+                }
+                foreach (var prefix in HighImpactEnvPrefixes)
+                {
+                    if (assignment.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        highestReason = $"会修改影响命令解析或加载的环境变量：{prefix.TrimEnd('=')}";
+                        break;
+                    }
+                }
+                cmdIndex++;
+            }
+
+            if (cmdIndex >= segment.Count) continue;
+
+            var cmd = segment[cmdIndex];
+            var args = cmdIndex + 1 < segment.Count
+                ? Slice(segment, cmdIndex + 1, segment.Count)
+                : new List<string>();
+            var segResult = EvaluateInvocation(cmd, args, workingDirectory, sensitiveLocations, depth);
+            if (segResult.Risk == ToolRisk.Destructive)
+                return segResult;
+            if (segResult.Risk > highestRisk || (segResult.Risk == highestRisk && highestReason == null && segResult.Reason != null))
+            {
+                highestRisk = segResult.Risk;
+                highestReason = segResult.Reason;
+            }
+        }
+
+        return (highestRisk, highestReason);
+    }
+
     /// <summary>
-    /// 判一次进程调用。顶层是工具参数里的 command + arguments；find -exec 与 env 会把嵌在参数里的命令再交给这里判一次。
+    /// 判单段进程调用。find -exec 与 env 会把嵌在参数里的命令再交给这里判一次。
     /// </summary>
     private static (ToolRisk Risk, string? Reason) EvaluateInvocation(
         string command, IReadOnlyList<string> arguments, string? workingDirectory, SensitiveLocations sensitiveLocations, int depth)
@@ -448,7 +527,7 @@ public static class TerminalCommandRisk
 
         var commandLine = JoinCommandLine(command, arguments);
 
-        // 1) 完整命令行的高危片段优先（能抓住 `bash -c "rm -rf ~"`、`curl x | sh` 等绕过顶层命令名的写法）。
+        // 1) 片段级高危模式（覆盖经 find -exec / env 解包后的子命令）。
         foreach (var (pattern, reason) in DangerPatterns)
         {
             if (pattern.IsMatch(commandLine))
@@ -462,15 +541,17 @@ public static class TerminalCommandRisk
         {
             var bare = StripPath(command);
 
-            // shell -c "<payload>" 会把真实命令藏在参数里：顶层命令名是 zsh/bash/cmd，
-            // 而 DangerPatterns 只抓带标志的写法，于是 `zsh -c "rm notes.txt"` 会从
-            // 破坏性降到敏感档。这里把 payload 的首个命令再判一次，堵掉这条降档路径。
+            // shell -c "<payload>" 把真实命令藏在参数里：递归评估整个 payload，堵掉多段命令降档路径。
             if (ShellExecutables.Contains(bare))
             {
-                var payloadCommand = StripPath(ExtractShellPayloadCommand(commandLine));
-                if (!string.IsNullOrEmpty(payloadCommand) && DestructiveCommands.Contains(payloadCommand))
+                var payload = ExtractShellPayload(arguments);
+                if (!string.IsNullOrWhiteSpace(payload))
                 {
-                    return (ToolRisk.Destructive, $"shell 参数里的命令 '{payloadCommand}' 属高危操作");
+                    var payloadVerdict = EvaluateCommandLine(payload, workingDirectory, sensitiveLocations, depth + 1);
+                    if (payloadVerdict.Risk == ToolRisk.Destructive)
+                    {
+                        return (ToolRisk.Destructive, payloadVerdict.Reason ?? $"shell 参数里的命令属高危操作");
+                    }
                 }
             }
 
@@ -653,17 +734,177 @@ public static class TerminalCommandRisk
         return null;
     }
 
-    /// <summary>把 command + arguments 拼成用于展示 / 白名单匹配的完整命令行。</summary>
+    /// <summary>返回用于展示 / 白名单匹配的完整命令行。</summary>
     public static string BuildCommandLine(string? argumentsJson)
     {
-        var invocation = Parse(argumentsJson);
-        return JoinCommandLine(invocation.Command, invocation.Arguments);
+        return Parse(argumentsJson).Command;
     }
 
-    /// <summary>取顶层命令名（去路径、去引号），用于白名单聚合键。</summary>
+    /// <summary>取首个可执行命令名（跳过前置环境变量赋值，去路径、去引号），用于白名单聚合键。</summary>
     public static string ExtractCommandName(string? argumentsJson)
     {
-        return StripPath(Parse(argumentsJson).Command);
+        var command = Parse(argumentsJson).Command;
+        var segments = SplitShellSegments(command);
+        foreach (var seg in segments)
+        {
+            foreach (var tok in seg)
+            {
+                if (!IsEnvAssignmentToken(tok))
+                    return StripPath(tok);
+            }
+        }
+        return StripPath(command);
+    }
+
+    /// <summary>
+    /// 轻量零依赖 Shell 词法切分器：按未加引号的顶层分隔符（&amp;&amp;、||、;、|、&amp;、换行）拆分命令段，
+    /// 保留单/双引号内完整 token，避免把 <c>2&gt;&amp;1</c> 中的 <c>&amp;</c> 误判为后台分隔符。
+    /// 同时供 <see cref="TerminalCommandRisk"/> 与 <see cref="ApprovalReviewEvidence"/> 共用。
+    /// </summary>
+    internal static List<List<string>> SplitShellSegments(string commandLine)
+    {
+        var segments = new List<List<string>>();
+        if (string.IsNullOrWhiteSpace(commandLine)) return segments;
+
+        var currentSeg = new List<string>();
+        var currentTok = new System.Text.StringBuilder();
+        var inSingle = false;
+        var inDouble = false;
+        var hasToken = false;
+
+        void FlushToken()
+        {
+            if (!hasToken) return;
+            currentSeg.Add(currentTok.ToString());
+            currentTok.Clear();
+            hasToken = false;
+        }
+
+        void FlushSegment()
+        {
+            FlushToken();
+            if (currentSeg.Count > 0)
+            {
+                segments.Add(currentSeg);
+                currentSeg = new List<string>();
+            }
+        }
+
+        for (int i = 0; i < commandLine.Length; i++)
+        {
+            var ch = commandLine[i];
+            if (inSingle)
+            {
+                if (ch == '\'') inSingle = false;
+                else currentTok.Append(ch);
+                hasToken = true;
+                continue;
+            }
+
+            if (inDouble)
+            {
+                if (ch == '\\' && i + 1 < commandLine.Length && commandLine[i + 1] is '"' or '\\' or '$' or '`')
+                {
+                    currentTok.Append(commandLine[++i]);
+                }
+                else if (ch == '"')
+                {
+                    inDouble = false;
+                }
+                else
+                {
+                    currentTok.Append(ch);
+                }
+                hasToken = true;
+                continue;
+            }
+
+            if (ch == '\\' && i + 1 < commandLine.Length)
+            {
+                currentTok.Append(commandLine[++i]);
+                hasToken = true;
+                continue;
+            }
+
+            if (ch == '\'') { inSingle = true; hasToken = true; continue; }
+            if (ch == '"') { inDouble = true; hasToken = true; continue; }
+
+            if (ch == '#' && !hasToken)
+            {
+                // 行内注释一直忽略到换行
+                while (i < commandLine.Length && commandLine[i] != '\n') i++;
+                FlushSegment();
+                continue;
+            }
+
+            if (ch is '\n' or '\r' or ';')
+            {
+                FlushSegment();
+                continue;
+            }
+
+            if (ch == '|')
+            {
+                if (i + 1 < commandLine.Length && commandLine[i + 1] == '|') i++;
+                FlushSegment();
+                continue;
+            }
+
+            if (ch == '&')
+            {
+                // 避免拆断 2>&1 / >&2 / <&0 重定向写法
+                var prevIsRedirect = i > 0 && commandLine[i - 1] is '>' or '<';
+                if (!prevIsRedirect)
+                {
+                    if (i + 1 < commandLine.Length && commandLine[i + 1] == '&') i++;
+                    FlushSegment();
+                    continue;
+                }
+            }
+
+            if (char.IsWhiteSpace(ch))
+            {
+                FlushToken();
+                continue;
+            }
+
+            currentTok.Append(ch);
+            hasToken = true;
+        }
+
+        FlushSegment();
+        return segments;
+    }
+
+    private static bool IsEnvAssignmentToken(string token)
+    {
+        var eq = token.IndexOf('=');
+        if (eq <= 0) return false;
+        if (!(char.IsLetter(token[0]) || token[0] == '_')) return false;
+        for (int i = 1; i < eq; i++)
+        {
+            if (!(char.IsLetterOrDigit(token[i]) || token[i] == '_')) return false;
+        }
+        return true;
+    }
+
+    private static bool ContainsUnquotedCommandSubstitution(string commandLine)
+    {
+        var inSingle = false;
+        for (int i = 0; i < commandLine.Length; i++)
+        {
+            var ch = commandLine[i];
+            if (ch == '\'' && (i == 0 || commandLine[i - 1] != '\\'))
+            {
+                inSingle = !inSingle;
+                continue;
+            }
+            if (inSingle) continue;
+            if (ch == '\\' && i + 1 < commandLine.Length) { i++; continue; }
+            if (ch == '`') return true;
+            if (ch == '$' && i + 1 < commandLine.Length && commandLine[i + 1] == '(') return true;
+        }
+        return false;
     }
 
     private static (ToolRisk Risk, string? Reason) EvaluateShellStateMutation(
@@ -699,7 +940,6 @@ public static class TerminalCommandRisk
 
     private readonly record struct Invocation(
         string Command,
-        List<string> Arguments,
         string? WorkingDirectory,
         bool ResetSession = false,
         bool WaitForExit = true);
@@ -708,7 +948,6 @@ public static class TerminalCommandRisk
     {
         string command = string.Empty;
         string? workingDirectory = null;
-        var arguments = new List<string>();
         var resetSession = false;
         var waitForExit = true;
         try
@@ -722,18 +961,6 @@ public static class TerminalCommandRisk
                     resetSession = resetFlag;
                 if (obj["waitForExit"] is JsonValue waitVal && waitVal.TryGetValue<bool>(out var waitFlag))
                     waitForExit = waitFlag;
-
-                if (obj["arguments"] is JsonArray arr)
-                {
-                    foreach (var item in arr)
-                    {
-                        var s = item?.ToString();
-                        if (!string.IsNullOrEmpty(s))
-                        {
-                            arguments.Add(s);
-                        }
-                    }
-                }
             }
         }
         catch
@@ -743,7 +970,6 @@ public static class TerminalCommandRisk
 
         return new Invocation(
             command,
-            arguments,
             string.IsNullOrWhiteSpace(workingDirectory) ? null : workingDirectory,
             resetSession,
             waitForExit);

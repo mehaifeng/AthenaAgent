@@ -10,7 +10,7 @@ namespace Athena.UI.Services.ModelMetadata;
 public sealed class ModelMetadataResolver(ModelIdentityMatcher matcher) : IModelMetadataResolver
 {
     public const long UnknownContextWindowTokens = 1_000_000;
-    public const long UnknownCompressionThresholdTokens = 262_144;
+    public const long UnknownCompressionThresholdTokens = 160_000;
 
     public ResolvedModelMetadata Resolve(
         OpenAiProviderConfiguration provider,

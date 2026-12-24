@@ -73,6 +73,8 @@ public sealed class ModelStreamExecutor
         var retryCount = 0;
         var retryWaited = TimeSpan.Zero;
         var isResponsesTransport = string.Equals(runtime.Transport?.TransportId, "responses", StringComparison.Ordinal);
+        var streamIdleTimeout = policy.StreamIdleTimeout
+            ?? TimeSpan.FromSeconds(Math.Max(runtime.TimeoutSeconds, 180));
 
         while (true)
         {
@@ -94,14 +96,15 @@ public sealed class ModelStreamExecutor
             ProviderInputModalityUsage? inputModalityUsage = null;
             var anyIncompleteToolCall = false;
             (long Input, long Cached, long Output, long Total)? lastReportedUsage = null;
-            var visibleOutputEmitted = false;
+            var visibleTextEmitted = false;
             var streamStarted = false;
             Exception? attemptFailure = null;
             IAsyncEnumerable<NormalizedUpdate>? stream = null;
+            using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
             try
             {
-                stream = runtime.Transport!.StreamUpdatesAsync(runtime, messages, requestOutputTokens, cancellationToken);
+                stream = runtime.Transport!.StreamUpdatesAsync(runtime, messages, requestOutputTokens, attemptCts.Token);
             }
             catch (Exception ex)
             {
@@ -124,19 +127,29 @@ public sealed class ModelStreamExecutor
 
             if (stream != null)
             {
-                await using var updates = stream.GetAsyncEnumerator(cancellationToken);
+                await using var updates = stream.GetAsyncEnumerator(attemptCts.Token);
                 while (true)
                 {
                     NormalizedUpdate update;
                     try
                     {
-                        if (!await updates.MoveNextAsync()) break;
+                        attemptCts.CancelAfter(streamIdleTimeout);
+                        var hasNext = await updates.MoveNextAsync();
+                        attemptCts.CancelAfter(Timeout.InfiniteTimeSpan);
+                        if (!hasNext) break;
                         update = updates.Current;
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {
                         executionTimeline?.End(modelSpan, ExecutionTimelineState.Cancelled);
                         throw;
+                    }
+                    catch (OperationCanceledException ex) when (attemptCts.IsCancellationRequested)
+                    {
+                        attemptFailure = new ProviderStreamInterruptedException(
+                            $"Model response stream stalled with no data for {(int)Math.Ceiling(streamIdleTimeout.TotalSeconds)}s.",
+                            innerException: ex);
+                        break;
                     }
                     catch (Exception ex)
                     {
@@ -178,7 +191,7 @@ public sealed class ModelStreamExecutor
                     {
                         executionTimeline?.FirstText(modelSpan);
                         var text = update.Text;
-                        visibleOutputEmitted = true;
+                        visibleTextEmitted = true;
                         request.AccumulatedContentBuilder?.Append(text);
                         assistantContent.Append(text);
                         await observer.OnTextDeltaAsync(text, cancellationToken);
@@ -186,7 +199,8 @@ public sealed class ModelStreamExecutor
 
                     if (update.ToolCallIndex is { } index)
                     {
-                        visibleOutputEmitted = true;
+                        // 工具参数流尚未向用户输出可见正文；若中途瞬断，AbortSpeculativeAsync 可零副作用撤回只读预执行，
+                        // 因此不在此处封死重试与溢出恢复通道。
 
                         // Chat Completions 没有单项 done 事件：当流推进到更大的 tool_call index 时，
                         // 尝试把此前参数已闭合为合法 JSON 对象的只读调用提前派发。
@@ -289,7 +303,7 @@ public sealed class ModelStreamExecutor
 
             var classification = _errorClassifier.Classify(attemptFailure);
             if (classification.Category == ProviderErrorCategory.ContextOverflow
-                && !visibleOutputEmitted
+                && !visibleTextEmitted
                 && canAttemptOverflowRecovery)
             {
                 return new ModelRoundResult
@@ -302,7 +316,7 @@ public sealed class ModelStreamExecutor
 
             var retryOptions = request.GetRetryOptions();
             var retryDelay = !policy.EnableStreamRetries
-                             || visibleOutputEmitted
+                             || visibleTextEmitted
                              || !IsRetryableStreamFailure(classification.Category, streamStarted)
                 ? null
                 : retryOptions.ResolveDelay(retryCount, retryWaited);

@@ -127,6 +127,20 @@ public class FileSystemService : IFileSystemService
             }
         }
 
+        var isInsideSpillRoot = pathsToCheck.All(p =>
+            Athena.UI.Services.Functions.ToolOutputSpillStore.IsPathInsideSpillRoot(p, comparison));
+        if (isInsideSpillRoot)
+        {
+            if (isWriteOperation)
+            {
+                _logger.Warning("FileSystem spill-root write denied: Path={Path}", fullPath);
+                throw new UnauthorizedAccessException("Tool output spill directory is read-only; modification denied.");
+            }
+            // 会话级超长工具输出溢写文件允许模型通过 read_system_file / search_in_file 只读切片查阅，
+            // 即使系统临时目录位于受保护前缀下（如 macOS /private/var/folders 或 Linux TMPDIR=/var/tmp）。
+            return;
+        }
+
         var platform = OperatingSystem.IsWindows() ? policy.Platforms.Windows : (OperatingSystem.IsMacOS() ? policy.Platforms.MacOS : policy.Platforms.Linux);
         var accessRules = isWriteOperation ? platform.WriteAccess : platform.ReadAccess;
 
@@ -139,13 +153,8 @@ public class FileSystemService : IFileSystemService
             throw new UnauthorizedAccessException("System critical directory is protected by security policy; access denied.");
         }
 
-        // 附件库为“受信读取区”：解析后的大文档/大文本是有意落盘供模型按需分块读取的，
-        // 整体大小限制对它们没有意义（实际返回的是 50KB 切片）。因此对该目录下的读取
-        // 豁免整文件大小护栏，仅保留目录边界与分块约束。
-        bool trustedRead = !isWriteOperation && IsWithinAttachmentRoot(fullPath);
-
         long targetLimit = isWriteOperation ? policy.Global.MaxWriteSizeBytes : policy.Global.MaxReadSizeBytes;
-        if (enforceSizeLimit && (dataSize > targetLimit || (!isWriteOperation && !isDirectoryOperation && !trustedRead && File.Exists(fullPath) && new FileInfo(fullPath).Length > targetLimit)))
+        if (enforceSizeLimit && (dataSize > targetLimit || (!isWriteOperation && !isDirectoryOperation && File.Exists(fullPath) && new FileInfo(fullPath).Length > targetLimit)))
         {
             _logger.Warning(
                 "FileSystem size quota exceeded: Path={Path}, DataSize={DataSize}, Limit={Limit}",
@@ -338,26 +347,16 @@ public class FileSystemService : IFileSystemService
         return Path.GetFullPath(accumulated);
     }
 
-    private bool IsWithinAttachmentRoot(string fullPath)
-    {
-        try
-        {
-            var root = Path.GetFullPath(_pathService.GetAttachmentDirectory());
-            var comparison = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-            var normalizedRoot = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
-            return fullPath.StartsWith(normalizedRoot, comparison);
-        }
-        catch
-        {
-            return false;
-        }
-    }
+    private const long MaxLineNumberPrefixScanBytes = 20L * 1024 * 1024;
+    private const long MaxSingleFileSearchBytes = 100L * 1024 * 1024;
 
     public async Task<string?> ReadFileAsync(string absolutePath, int? startLine = null, int? endLine = null, string? sectionTitle = null, int? chunkIndex = null, bool includeLineNumbers = false)
     {
         var fullPath = Path.GetFullPath(ExpandPath(absolutePath));
         _logger.Debug("FileSystem ReadFile: Path={Path}", fullPath);
-        ValidatePathAndSecurity(fullPath, false);
+        // 所有读取路径均有单次 50 KiB 输出上界（行区间/章节流式截断、或 50 KiB 分块窗口），
+        // 因此豁免整文件 10 MiB 拒绝护栏，保留完整路径黑名单、软链解析与受信任例程隔离。
+        ValidatePathAndSecurity(fullPath, false, enforceSizeLimit: false);
 
         if (!File.Exists(fullPath))
         {
@@ -367,49 +366,95 @@ public class FileSystemService : IFileSystemService
 
         var fileInfo = new FileInfo(fullPath);
 
-        // Handle a Markdown ATX section, including nested subsections until the next
-        // heading at the same or a higher level.
+        // Handle a Markdown ATX section via bounded streaming (never loads huge files whole into memory).
         if (!string.IsNullOrEmpty(sectionTitle))
         {
-            var lines = await File.ReadAllLinesAsync(fullPath);
             var sectionLines = new List<string>();
             int sectionStart = -1;
             int sectionLevel = 0;
-            for (int i = 0; i < lines.Length; i++)
+            int lineNo = 0;
+            int accumulatedChars = 0;
+            bool truncatedByBudget = false;
+            int lastIncludedLine = 0;
+            using var reader = new StreamReader(fullPath, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            string? line;
+            while ((line = await reader.ReadLineAsync()) != null)
             {
-                var line = lines[i];
+                lineNo++;
                 var heading = Regex.Match(line, @"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$");
                 if (sectionStart < 0 && heading.Success
                     && string.Equals(heading.Groups[2].Value.Trim(), sectionTitle.Trim(), StringComparison.OrdinalIgnoreCase))
                 {
-                    sectionStart = i;
+                    sectionStart = lineNo;
                     sectionLevel = heading.Groups[1].Value.Length;
                     sectionLines.Add(line);
+                    accumulatedChars += line.Length + 1;
+                    lastIncludedLine = lineNo;
                     continue;
                 }
-                if (sectionStart >= 0 && heading.Success && heading.Groups[1].Value.Length <= sectionLevel) break;
-                if (sectionStart >= 0) sectionLines.Add(line);
+                if (sectionStart > 0 && heading.Success && heading.Groups[1].Value.Length <= sectionLevel) break;
+                if (sectionStart > 0)
+                {
+                    if (accumulatedChars + line.Length + 1 > ChunkSizeBytes && sectionLines.Count > 0)
+                    {
+                        truncatedByBudget = true;
+                        break;
+                    }
+                    sectionLines.Add(line);
+                    accumulatedChars += line.Length + 1;
+                    lastIncludedLine = lineNo;
+                }
             }
-            return includeLineNumbers
-                ? NumberLines(sectionLines, Math.Max(0, sectionStart) + 1)
+
+            if (sectionLines.Count == 0) return string.Empty;
+            var rendered = includeLineNumbers
+                ? NumberLines(sectionLines, sectionStart)
                 : string.Join(Environment.NewLine, sectionLines);
+            if (truncatedByBudget)
+                rendered += $"\n[章节内容超过 50 KiB 单次上限，已截断至第 {lastIncludedLine} 行；如需后续内容请使用 startLine={lastIncludedLine + 1} 续读]";
+            return rendered;
         }
 
-        // Handle Line Ranges
-        if (startLine.HasValue)
+        // Handle Line Ranges via bounded streaming (supports files >10 MiB without loading full file into RAM).
+        if (startLine.HasValue || endLine.HasValue)
         {
-            var lines = await File.ReadAllLinesAsync(fullPath);
-            int start = Math.Max(0, startLine.Value - 1);
-            int end = endLine.HasValue ? Math.Min(lines.Length, endLine.Value) : lines.Length;
-            if (start >= lines.Length) return string.Empty;
-            var range = lines.Skip(start).Take(end - start).ToList();
-            return includeLineNumbers
-                ? NumberLines(range, start + 1)
+            int start = Math.Max(1, startLine ?? 1);
+            int end = endLine ?? int.MaxValue;
+            var range = new List<string>();
+            int lineNo = 0;
+            int accumulatedChars = 0;
+            bool truncatedByBudget = false;
+            int lastIncludedLine = start - 1;
+
+            using var reader = new StreamReader(fullPath, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            string? line;
+            while ((line = await reader.ReadLineAsync()) != null)
+            {
+                lineNo++;
+                if (lineNo < start) continue;
+                if (lineNo > end) break;
+                if (accumulatedChars + line.Length + 1 > ChunkSizeBytes && range.Count > 0)
+                {
+                    truncatedByBudget = true;
+                    break;
+                }
+                range.Add(line);
+                accumulatedChars += line.Length + 1;
+                lastIncludedLine = lineNo;
+                if (lineNo == end) break;
+            }
+
+            if (range.Count == 0) return string.Empty;
+            var rendered = includeLineNumbers
+                ? NumberLines(range, start)
                 : string.Join(Environment.NewLine, range);
+            if (truncatedByBudget)
+                rendered += $"\n[输出已达 50 KiB 单次上限，已返回至第 {lastIncludedLine} 行；如需后续内容请设置 startLine={lastIncludedLine + 1} 续读]";
+            return rendered;
         }
 
         // Handle Chunking for large files
-        if (fileInfo.Length > 50 * 1024 || chunkIndex.HasValue)
+        if (fileInfo.Length > ChunkSizeBytes || chunkIndex.HasValue)
         {
             int idx = chunkIndex ?? 0;
             using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read);
@@ -426,6 +471,11 @@ public class FileSystemService : IFileSystemService
             int read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length));
             var text = Encoding.UTF8.GetString(buffer, 0, read);
             if (!includeLineNumbers) return text;
+
+            if (start > MaxLineNumberPrefixScanBytes)
+            {
+                return $"[本块自字节偏移 {start} 开始（偏移超过 20 MiB，省略前置行号扫描）；可用 startLine/endLine 按行号定位]\n{text}";
+            }
 
             // 分块按字节偏移，需先统计块起点之前的换行数，才能给出行号。
             var prefix = await ScanPrefixAsync(fullPath, start);
@@ -719,7 +769,8 @@ public class FileSystemService : IFileSystemService
     {
         var fullPath = Path.GetFullPath(ExpandPath(absolutePath));
         _logger.Debug("FileSystem GetFileInfo: Path={Path}", fullPath);
-        ValidatePathAndSecurity(fullPath, false);
+        // 查元数据不加载文件内容，不受整文件大小配额限制。
+        ValidatePathAndSecurity(fullPath, false, enforceSizeLimit: false);
         if (!File.Exists(fullPath)) return null;
 
         var info = new FileInfo(fullPath);
@@ -732,7 +783,8 @@ public class FileSystemService : IFileSystemService
             Encoding = await DetectEncodingFromBomAsync(fullPath)
         };
 
-        if (includeTextStatistics)
+        var maxReadBytes = _configService.Load().FileSystemPolicy.Global.MaxReadSizeBytes;
+        if (includeTextStatistics && info.Length <= maxReadBytes)
         {
             (metadata.CharCount, metadata.LineCount, metadata.Encoding) = await ScanTextStatisticsAsync(fullPath);
         }
@@ -744,29 +796,96 @@ public class FileSystemService : IFileSystemService
     {
         var fullPath = Path.GetFullPath(ExpandPath(absolutePath));
         _logger.Debug("FileSystem SearchInFile: Path={Path}, Pattern={Pattern}", fullPath, pattern);
-        ValidatePathAndSecurity(fullPath, false);
+        // 流式逐行匹配，支持 >10 MiB 日志/CSV 搜索（受 100 MiB 扫描上限与二进制探测保护）。
+        ValidatePathAndSecurity(fullPath, false, enforceSizeLimit: false);
         var result = new FileSearchResult();
         if (!File.Exists(fullPath)) return result;
 
-        var lines = await File.ReadAllLinesAsync(fullPath);
+        // 快速二进制探测：前 8 KiB 含 NUL 字节直接跳过，避免对大权重/归档文件空扫。
+        using (var probeStream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            var probe = new byte[Math.Min(8192, probeStream.Length)];
+            var probeRead = await probeStream.ReadAsync(probe.AsMemory(0, probe.Length));
+            if (Array.IndexOf(probe, (byte)0, 0, probeRead) >= 0)
+                return result;
+        }
+
         // 超时同 SearchInDirectoryAsync：用户提供的正则可能灾难性回溯，没有时限会挂死调用线程。
         var regex = new Regex(pattern, RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2));
+        var beforeQueue = new Queue<string>(Math.Max(1, contextLines));
+        var pendingAfter = new List<(FileSearchMatch Match, List<string> After, int Remaining)>();
+        var lineNo = 0;
 
-        for (int i = 0; i < lines.Length; i++)
+        using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        string? line;
+        while ((line = await reader.ReadLineAsync()) != null)
         {
-            if (regex.IsMatch(lines[i]))
+            lineNo++;
+
+            for (var p = pendingAfter.Count - 1; p >= 0; p--)
             {
-                var match = new FileSearchMatch
+                var item = pendingAfter[p];
+                item.After.Add(line);
+                var remaining = item.Remaining - 1;
+                if (remaining <= 0)
                 {
-                    LineNumber = i + 1,
-                    Content = lines[i],
-                    ContextBefore = string.Join("\n", lines.Skip(Math.Max(0, i - contextLines)).Take(Math.Min(i, contextLines))),
-                    ContextAfter = string.Join("\n", lines.Skip(i + 1).Take(contextLines))
-                };
+                    item.Match.ContextAfter = string.Join("\n", item.After);
+                    pendingAfter.RemoveAt(p);
+                }
+                else
+                {
+                    pendingAfter[p] = (item.Match, item.After, remaining);
+                }
+            }
+
+            if (stream.Position > MaxSingleFileSearchBytes && pendingAfter.Count == 0)
+            {
+                _logger.Information("FileSystem SearchInFile stopped at streaming scan cap ({Cap} bytes): Path={Path}", MaxSingleFileSearchBytes, fullPath);
+                break;
+            }
+
+            var matched = false;
+            if (stream.Position <= MaxSingleFileSearchBytes)
+            {
+                try
+                {
+                    matched = regex.IsMatch(line);
+                }
+                catch (RegexMatchTimeoutException)
+                {
+                    matched = false;
+                }
+            }
+
+            if (matched)
+            {
                 result.TotalMatches++;
-                if (result.Matches.Count < maxMatches) result.Matches.Add(match);
+                if (result.Matches.Count < maxMatches)
+                {
+                    var match = new FileSearchMatch
+                    {
+                        LineNumber = lineNo,
+                        Content = line,
+                        ContextBefore = contextLines > 0 ? string.Join("\n", beforeQueue) : string.Empty,
+                        ContextAfter = string.Empty
+                    };
+                    result.Matches.Add(match);
+                    if (contextLines > 0)
+                        pendingAfter.Add((match, new List<string>(contextLines), contextLines));
+                }
+            }
+
+            if (contextLines > 0)
+            {
+                if (beforeQueue.Count >= contextLines) beforeQueue.Dequeue();
+                beforeQueue.Enqueue(line);
             }
         }
+
+        foreach (var item in pendingAfter)
+            item.Match.ContextAfter = string.Join("\n", item.After);
+
         if (result.TotalMatches > result.Matches.Count)
         {
             _logger.Information("FileSystem SearchInFile truncated: Path={Path}, MaxMatches={Max}", fullPath, maxMatches);

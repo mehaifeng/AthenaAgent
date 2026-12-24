@@ -271,13 +271,16 @@ public class FileSystemFunctions
                 return FunctionResult.FailureResult("read_system_file only supports text files; use get_document_outline or parse_office_document for Office/PDF files.");
             if (startLine is < 1 || endLine is < 1)
                 return FunctionResult.FailureResult("startLine and endLine are 1-based and must be positive.");
-            if (startLine.HasValue && endLine.HasValue && endLine < startLine)
-                return FunctionResult.FailureResult("endLine must be greater than or equal to startLine.");
             if (chunkIndex is < 0)
                 return FunctionResult.FailureResult("chunkIndex is 0-based and cannot be negative.");
-            var selectors = (startLine.HasValue ? 1 : 0) + (!string.IsNullOrWhiteSpace(sectionTitle) ? 1 : 0) + (chunkIndex.HasValue ? 1 : 0);
+            var hasLineRange = startLine.HasValue || endLine.HasValue;
+            var selectors = (hasLineRange ? 1 : 0) + (!string.IsNullOrWhiteSpace(sectionTitle) ? 1 : 0) + (chunkIndex.HasValue ? 1 : 0);
             if (selectors > 1)
-                return FunctionResult.FailureResult("Use exactly one read selector: line range, sectionTitle, or chunkIndex.");
+                return FunctionResult.FailureResult("Use at most one read selector: startLine/endLine, sectionTitle, or chunkIndex.");
+            if (endLine.HasValue && !startLine.HasValue)
+                startLine = 1;
+            if (startLine.HasValue && endLine.HasValue && endLine < startLine)
+                return FunctionResult.FailureResult("endLine must be greater than or equal to startLine.");
             var content = await _fileSystemService.ReadFileAsync(path, startLine, endLine, sectionTitle, chunkIndex, includeLineNumbers: true);
             if (content == null) return FunctionResult.FailureResult($"Error: file not found ({path})");
 

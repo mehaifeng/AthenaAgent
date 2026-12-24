@@ -9,7 +9,7 @@ public partial class FileSystemGlobalConfig : ObservableObject
     private long _maxReadSizeBytes = 10485760; // 10MB
 
     [ObservableProperty]
-    private long _maxWriteSizeBytes = 5242880; // 5MB
+    private long _maxWriteSizeBytes = 52428800; // 50MB
 
     // 是否跟随符号链接。false（默认）时，文件工具会把路径解析到真实目标后再跑目录黑名单（没有扩展名黑名单），
     // 阻止「沙箱内软链指向 /etc、~/.ssh」这类越界逃逸；解析不了（软链成环）的路径一律拒绝。

@@ -96,16 +96,29 @@ public sealed class ModelContextPolicyResolver : IModelContextPolicyResolver
             AppContextPolicy.MinKeepRecentToolResultChars,
             AppContextPolicy.MaxKeepRecentToolResultChars);
         var autoCompress = workspace?.AutoCompress ?? app.AutoCompress;
+        var clearingThreshold = ResolveClearingThreshold(threshold);
         if (selectedCap.HasValue && selectedCap > modelWindow) warnings.Add(ModelWarnings.ContextCapClampedToModel);
         return new ResolvedContextPolicy(
             modelWindow, window, output, safety, inputBudget, threshold, autoCompress, summaryMax, clearingEnabled, keepToolChars,
-            capSource, thresholdSource, warnings, outputCeiling);
+            capSource, thresholdSource, warnings, outputCeiling, clearingThreshold);
     }
+
+    public const long AutoMaxCompressionThresholdTokens = 160_000;
+    public const long MaxAutoClearingThresholdTokens = 96_000;
 
     private static long DefaultThreshold(ResolvedModelMetadata model, long inputBudget) =>
         model.ContextWindowTokens.Source == MetadataValueSource.ApplicationDefault
             ? Math.Min(Athena.UI.Services.ModelMetadata.ModelMetadataResolver.UnknownCompressionThresholdTokens, inputBudget)
-            : FloorPercent(inputBudget, 80);
+            : Math.Min(FloorPercent(inputBudget, 80), AutoMaxCompressionThresholdTokens);
+
+    public static long ResolveClearingThreshold(long compressionThreshold)
+    {
+        if (compressionThreshold <= 0) return 0;
+        var half = Math.Min(compressionThreshold / 2, MaxAutoClearingThresholdTokens);
+        return compressionThreshold >= 32_000
+            ? Math.Max(16_000L, half)
+            : Math.Max(1L, half);
+    }
 
     public const long DefaultUnknownMaxOutputCeilingTokens = 64_000;
 

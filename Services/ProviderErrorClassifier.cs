@@ -1,7 +1,9 @@
 using Athena.UI.Services.Interfaces;
 using System;
 using System.ClientModel;
+using System.IO;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
@@ -31,13 +33,26 @@ public sealed partial class ProviderErrorClassifier : IProviderErrorClassifier
             return new ProviderErrorClassification(ProviderErrorCategory.StreamIncompatible, safeMessage, status, code);
         }
 
+        // .NET 8/9/10 的 HttpIOException 继承自 IOException 而非 HttpRequestException；
+        // 流中响应提前截断（ResponseEnded / EndOfStream / premature end）属于瞬态断流，应自动退避重试。
+        if (HasStreamDropException(exception)
+            || ContainsAny(normalized,
+                "response ended prematurely",
+                "unexpected end of stream",
+                "unexpected eof",
+                "connection reset by peer",
+                "broken pipe"))
+        {
+            return new ProviderErrorClassification(ProviderErrorCategory.StreamInterrupted, safeMessage, status, code);
+        }
+
         var category = status is 401 or 403
                        || ContainsAny(normalized, "unauthorized", "authentication", "invalid api key", "permission denied")
             ? ProviderErrorCategory.Authentication
             : status == 429 || ContainsAny(normalized, "rate_limit", "rate limit", "too many requests")
                 ? ProviderErrorCategory.RateLimit
-                : exception is TimeoutException or TaskCanceledException or HttpRequestException
-                  || status == 408
+                : HasNetworkOrTimeoutException(exception)
+                  || status is 408 or 502 or 503 or 504 or 529
                   || ContainsAny(normalized, "timed out", "timeout", "connection refused", "network error", "dns")
                     ? ProviderErrorCategory.TimeoutOrNetwork
                     // Context overflow must win over image heuristics for image-bearing HTTP 400 requests.
@@ -65,6 +80,29 @@ public sealed partial class ProviderErrorClassifier : IProviderErrorClassifier
                                 ? ProviderErrorCategory.InvalidRequest
                                 : ProviderErrorCategory.ProviderRawError;
         return new ProviderErrorClassification(category, safeMessage, status, code);
+    }
+
+    private static bool HasStreamDropException(Exception exception)
+        => MatchesExceptionTree(exception, static ex => ex is HttpIOException or EndOfStreamException);
+
+    private static bool HasNetworkOrTimeoutException(Exception exception)
+        => MatchesExceptionTree(exception, static ex => ex is TimeoutException or TaskCanceledException or HttpRequestException or SocketException or IOException);
+
+    private static bool MatchesExceptionTree(Exception? exception, Func<Exception, bool> predicate)
+    {
+        for (var cur = exception; cur != null; cur = cur.InnerException)
+        {
+            if (predicate(cur)) return true;
+            if (cur is AggregateException agg)
+            {
+                foreach (var inner in agg.InnerExceptions)
+                {
+                    if (MatchesExceptionTree(inner, predicate)) return true;
+                }
+                return false;
+            }
+        }
+        return false;
     }
 
     private static bool ContainsAny(string value, params string[] candidates)

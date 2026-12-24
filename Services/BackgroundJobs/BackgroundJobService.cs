@@ -436,7 +436,15 @@ public sealed class BackgroundJobService : IBackgroundJobService
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
 
         var all = _jobs.Values.ToArray();
-        foreach (var entry in all) entry.RequestStop();
+        foreach (var entry in all)
+        {
+            // 独立守护进程（isDaemon=true）的生命周期脱离宿主：宿主正常关闭时仅撤掉日志监听，不杀死服务进程；
+            // 显式 StopJobAsync / StopConversationJobsAsync 才会真正停止守护进程。
+            if (entry.IsDaemon)
+                entry.RequestDetachForShutdown();
+            else
+                entry.RequestStop();
+        }
 
         var running = all
             .Select(j => j.RunTask)
@@ -463,6 +471,7 @@ public sealed class BackgroundJobService : IBackgroundJobService
         private readonly TaskCompletionSource _completed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly DateTimeOffset? _timeoutAt;
         private bool _stopRequested;
+        private bool _hostShutdownDetach;
         private bool _notified;
         private bool _ctsDisposed;
         private string _summary = string.Empty;
@@ -496,6 +505,10 @@ public sealed class BackgroundJobService : IBackgroundJobService
         public BackgroundJobKind Kind { get; }
         public string Title { get; }
         public bool IsDaemon { get; }
+        public bool IsHostShutdownDetach
+        {
+            get { lock (_lock) return _hostShutdownDetach; }
+        }
         public Func<string, CancellationToken, Task<bool>>? SendInput { get; }
         public DateTimeOffset StartedAtUtc { get; }
         public DateTimeOffset? FinishedAtUtc { get; private set; }
@@ -535,6 +548,18 @@ public sealed class BackgroundJobService : IBackgroundJobService
         {
             lock (_lock)
             {
+                _stopRequested = true;
+                if (_ctsDisposed) return;
+            }
+            try { _cts.Cancel(); }
+            catch (ObjectDisposedException) { /* Already disposed after exit. */ }
+        }
+
+        public void RequestDetachForShutdown()
+        {
+            lock (_lock)
+            {
+                _hostShutdownDetach = true;
                 _stopRequested = true;
                 if (_ctsDisposed) return;
             }

@@ -11,6 +11,12 @@ public interface IBackgroundJobSink
 {
     void AppendOutput(string chunk);
     void UpdateSummary(string summary);
+
+    /// <summary>
+    /// 若任务取消源于宿主正常关闭且该任务为独立守护进程（<c>isDaemon=true</c>），为 <c>true</c>；
+    /// 运行器应仅停止日志监听而保留已脱离的后台进程继续运行。
+    /// </summary>
+    bool IsHostShutdownDetach => false;
 }
 
 /// <summary>

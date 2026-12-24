@@ -299,7 +299,15 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
                             {
                                 ExceptionDispatchInfo.Capture(laterOutcome.Exception).Throw();
                             }
-                            _repeatedToolFailures.Record(laterSlot.FunctionName, laterSlot.ArgsText, laterOutcome.Result!.Success, laterOutcome.Result.Message);
+                            var laterMutated = laterOutcome.Result!.Success
+                                && !ToolCallParallelism.IsReadOnlySchedulable(laterSlot.FunctionName, laterSlot.ArgsText, _request.GetSensitiveLocations());
+                            _repeatedToolFailures.Record(
+                                laterSlot.FunctionName,
+                                laterSlot.ArgsText,
+                                laterOutcome.Result!.Success,
+                                laterOutcome.Result.Message,
+                                laterOutcome.Result.ErrorCode,
+                                mutatedEnvironment: laterMutated);
                             EmitToolResult(toolCalls[rest], rest, laterOutcome.Result!, recordObserver: true);
                         }
                         else
@@ -311,7 +319,13 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
                 }
 
                 var result = outcome.Result!;
-                _repeatedToolFailures.Record(slot.FunctionName, slot.ArgsText, result.Success, result.Message);
+                _repeatedToolFailures.Record(
+                    slot.FunctionName,
+                    slot.ArgsText,
+                    result.Success,
+                    result.Message,
+                    result.ErrorCode,
+                    mutatedEnvironment: false);
                 EmitToolResult(toolCalls[firstUnstarted], firstUnstarted, result, recordObserver: true);
                 firstUnstarted++;
             }
@@ -397,7 +411,16 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
                         var result = outcome.Result!;
                         if (!outcome.BlockedByFailureGuard)
                         {
-                            _repeatedToolFailures.Record(toolCall.FunctionName, NormalizeArgs(toolCall.Arguments), result.Success, result.Message);
+                            var normalizedCallArgs = NormalizeArgs(toolCall.Arguments);
+                            var mutated = result.Success
+                                && !ToolCallParallelism.IsReadOnlySchedulable(toolCall.FunctionName, normalizedCallArgs, sensitiveLocations);
+                            _repeatedToolFailures.Record(
+                                toolCall.FunctionName,
+                                normalizedCallArgs,
+                                result.Success,
+                                result.Message,
+                                result.ErrorCode,
+                                mutatedEnvironment: mutated);
                         }
                         EmitToolResult(toolCall, callIndex, result, recordObserver: true);
                     }

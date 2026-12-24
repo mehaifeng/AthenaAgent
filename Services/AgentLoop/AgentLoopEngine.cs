@@ -88,7 +88,7 @@ public sealed class AgentLoopEngine
             forceContextReduction = false;
 
             var budget = await _budgetOrchestrator.PrepareRoundAsync(
-                request, budgetState, messages, rebuildTail, apiRequestId, forcedByOverflow, sink, cancellationToken);
+                request, budgetState, messages, rebuildTail, apiRequestId, forcedByOverflow, sink, cancellationToken, iteration);
             messages = budget.Messages;
 
             if (budget.UnresolvedOverflow)
@@ -571,23 +571,25 @@ public sealed class AgentLoopEngine
                 useResponses ? CapabilitySupport.Supported : CapabilitySupport.Unknown,
                 MetadataValueSource.ApplicationDefault));
 
+        var auxThreshold = appContextPolicy?.CustomCompressionThresholdTokens is > 0 and var custom
+            ? custom
+            : Athena.UI.Services.ModelMetadata.ModelMetadataResolver.UnknownCompressionThresholdTokens;
         var contextPolicy = new ResolvedContextPolicy(
             ModelContextWindowTokens: 1_000_000,
             ContextWindowTokens: 1_000_000,
             OutputReserveTokens: effective.MaxOutputTokens,
             SafetyMarginTokens: 0,
             AvailableInputBudgetTokens: 1_000_000 - effective.MaxOutputTokens,
-            CompressionThresholdTokens: appContextPolicy?.CustomCompressionThresholdTokens is > 0 and var custom
-                ? custom
-                : 262_144,
+            CompressionThresholdTokens: auxThreshold,
             AutoCompress: false,
             SummaryMaxTokens: appContextPolicy?.SummaryMaxTokens ?? 4096,
             ToolResultClearingEnabled: appContextPolicy?.ToolResultClearingEnabled ?? true,
-            KeepRecentToolResultChars: appContextPolicy?.KeepRecentToolResultChars ?? 30_000,
+            KeepRecentToolResultChars: appContextPolicy?.KeepRecentToolResultChars ?? AppContextPolicy.DefaultKeepRecentToolResultChars,
             ContextWindowSource: ContextPolicyValueSource.ApplicationDefaultAssumption,
             CompressionThresholdSource: ContextPolicyValueSource.AppDefault,
             Warnings: Array.Empty<string>(),
-            MaxOutputCeilingTokens: effective.MaxOutputTokens);
+            MaxOutputCeilingTokens: effective.MaxOutputTokens,
+            ToolResultClearingThresholdTokens: ModelContextPolicyResolver.ResolveClearingThreshold(auxThreshold));
 
         var executionIdentity = new OpenAiModelExecutionPolicyIdentity(
             ProviderId: providerId,
@@ -642,6 +644,9 @@ public sealed class AgentLoopEngine
         var cleared = context.ClearedToolResultIds.Count == 0
             ? null
             : new HashSet<string>(context.ClearedToolResultIds, StringComparer.Ordinal);
+        var clearedCallIds = cleared == null
+            ? null
+            : ToolResultClearing.BuildClearedToolCallIdSet(context.Messages, cleared);
         var toolNames = cleared == null ? null : ToolResultClearing.BuildToolNameIndex(context.Messages);
 
         foreach (var msg in context.Messages)
@@ -655,6 +660,19 @@ public sealed class AgentLoopEngine
                     if (!string.IsNullOrEmpty(msg.ToolCallsJson))
                     {
                         var calls = JsonSerializer.Deserialize<List<ToolCallInfo>>(msg.ToolCallsJson) ?? [];
+                        if (clearedCallIds is { Count: > 0 })
+                        {
+                            for (var c = 0; c < calls.Count; c++)
+                            {
+                                var call = calls[c];
+                                if (clearedCallIds.Contains(call.Id))
+                                {
+                                    var foldedArgs = ToolResultClearing.FoldToolCallArguments(call.Arguments);
+                                    if (!ReferenceEquals(foldedArgs, call.Arguments))
+                                        calls[c] = new ToolCallInfo(call.Id, call.FunctionName, foldedArgs);
+                                }
+                            }
+                        }
                         transport.AppendAssistantWithTools(list, msg.Content ?? string.Empty, calls, msg.ReasoningContent);
                     }
                     else

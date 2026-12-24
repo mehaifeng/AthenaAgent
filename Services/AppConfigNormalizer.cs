@@ -61,7 +61,7 @@ public static class AppConfigNormalizer
             (capIsActive ? policy.CustomCapTokens : null) ?? 1_000_000,
             int.MaxValue));
         config.CompressionThreshold = checked((int)Math.Min(
-            policy.CustomCompressionThresholdTokens ?? 262_144,
+            policy.CustomCompressionThresholdTokens ?? Athena.UI.Services.ModelMetadata.ModelMetadataResolver.UnknownCompressionThresholdTokens,
             config.MaxContextTokens));
     }
 

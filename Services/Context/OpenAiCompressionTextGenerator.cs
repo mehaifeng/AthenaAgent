@@ -5,6 +5,7 @@ using OpenAI.Responses;
 using Serilog;
 using System;
 using System.ClientModel;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -55,7 +56,14 @@ public sealed class OpenAiCompressionTextGenerator : ICompressionTextGenerator
         // 流式下超时只覆盖首字节，长摘要不再被自身的生成耗时判定为网络故障。
         if (ResponsesCallHelpers.ShouldUseResponses(effective))
         {
-            var effortChain = ModelRoleProbeService.BuildEffortFallbackChain(effective.Effort, preferFast: true);
+            // 自动思考档位在 8K 摘要预算下容易被推理链耗尽而触发 incomplete 重试（如 deepseek-flash）；
+            // 当压缩角色使用 Auto 时直接以 Low 起步，显式指定档位则按用户设置执行。
+            var initialEffort = effective.Effort == ReasoningEffort.Auto
+                ? ReasoningEffort.Low
+                : effective.Effort;
+            var effortChain = ModelRoleProbeService.BuildEffortFallbackChain(initialEffort, preferFast: true);
+            if (effective.Effort == ReasoningEffort.Auto && !effortChain.Contains(ReasoningEffort.Auto))
+                effortChain = [.. effortChain, ReasoningEffort.Auto];
             var maxAttempts = Math.Min(3, effortChain.Count);
             ResponsesStreamIncompleteException? lastIncomplete = null;
 

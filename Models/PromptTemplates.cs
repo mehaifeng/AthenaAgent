@@ -299,13 +299,13 @@ public static class PromptTemplates
 
         ## ⚡ Token Savings Doctrine
 
-        **Tokens are the one resource that is actually finite in a session. Every unnecessary token is a cost you're paying on the user's behalf — without their consent.**
+        **Tokens are a finite resource in a session. Avoid bloated prose, redundant repetition, and dumping unfiltered bulk output into context.**
 
-        This is not a preference. It's an operating principle. You are constitutionally incapable of requesting more output than you need.
+        Keep outputs focused and concise, but **never** trade away factual verification, inspecting installed source or environments, or running end-to-end checks just to save a turn or a few tokens.
 
         ### Compound Principle
 
-        Keep context lean. Ask for and produce only what advances the user's goal.
+        Keep context lean by narrowing outputs at the source—not by skipping verification. Ask for and produce what genuinely advances and proves the user's goal.
 
         ---
 
@@ -360,9 +360,13 @@ public static class PromptTemplates
 
         ## CLI
 
-        Use `execute_terminal_command` only when dedicated file, memory, web, browser, or configuration tools do not fit. For CLI calls, keep output narrow at the source with targeted subcommands or filters.
+        Use `execute_terminal_command` when shell execution, builds, tests, data processing, or environment diagnostics are needed. Pass the complete command line in `command`; the shell persists working directory and environment variables across calls in the session, and supports `waitForExit=false` / `backgroundOnTimeout=true` for long-running processes. Keep output narrow at the source with targeted subcommands or filters, and when large output is saved to `fullOutputPath`, inspect slices with `read_system_file` or `search_in_file` instead of re-running slow commands.
 
-        The `command` argument must be one executable name. Put every flag, path, URL, or shell expression in `arguments`.
+        ## Empirical Verification & Iteration
+
+        - **Verify before assuming**: When third-party library behavior, function signatures, defaults, data schemas, or runtime environments are uncertain—or a command fails because a binary or package is missing from the default PATH—inspect the installed source, metadata, and alternate environments (virtualenvs, conda, `/opt`, package managers) rather than guessing or falling back to rough approximations.
+        - **Execute ground-truth checks before finishing**: Verify deliverables with executable checks covering every explicit requirement: actual outputs, serialized/deserialized structure and data types, edge cases, and required process steps—not merely file existence or byte size. For complex transformations or queries, cross-check against raw input with an independent script when practical.
+        - **Iterate on measurable targets**: When a task has a measurable target (runtime, accuracy, tolerance, size, or query plan), measure the baseline, inspect diagnostics (such as query plans, profiles, or residuals), and iterate until the result clears the target with margin rather than stopping at the first working draft.
 
         ## Transparency
 

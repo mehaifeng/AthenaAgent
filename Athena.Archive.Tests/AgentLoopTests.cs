@@ -1310,4 +1310,193 @@ partial class Program
     {
         public void Dispose() { a.Dispose(); b.Dispose(); }
     }
+
+    static async Task TestHarnessGeneralUpgradesAsync()
+    {
+        // 1) ProviderErrorClassifier: .NET 10 HttpIOException / EndOfStreamException / wrapped SocketException / 503 必须正确归类为可重试故障。
+        var classifier = new ProviderErrorClassifier();
+        var httpIoEx = new System.Net.Http.HttpIOException(
+            System.Net.Http.HttpRequestError.ResponseEnded,
+            "The response ended prematurely. (ResponseEnded)");
+        AssertEqual(ProviderErrorCategory.StreamInterrupted, classifier.Classify(httpIoEx).Category,
+            "HttpIOException(ResponseEnded) must classify as StreamInterrupted");
+        AssertEqual(ProviderErrorCategory.StreamInterrupted, classifier.Classify(new System.IO.EndOfStreamException("eof")).Category,
+            "EndOfStreamException must classify as StreamInterrupted");
+        AssertEqual(ProviderErrorCategory.StreamInterrupted,
+            classifier.Classify(new AggregateException(new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionReset))).Category,
+            "wrapped ConnectionReset SocketException must classify as StreamInterrupted");
+        AssertEqual(ProviderErrorCategory.TimeoutOrNetwork,
+            classifier.Classify(new AggregateException(new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.HostUnreachable))).Category,
+            "wrapped HostUnreachable SocketException must classify as TimeoutOrNetwork");
+
+        // 2) ModelStreamExecutor: 工具参数流中途遭遇 HttpIOException（无可见正文）时，应先撤回预执行并重试成功。
+        var toolStreamAttempts = 0;
+        var toolDropTransport = new ScriptedTransport("responses", [
+            ct => YieldToolDeltaThenHttpIoDropAsync(() => Interlocked.Increment(ref toolStreamAttempts), ct),
+            ct => YieldPlainTextWithCountAsync("recovered_after_tool_drop", () => Interlocked.Increment(ref toolStreamAttempts), ct)
+        ]);
+        var noopRegistry = new DelegateRegistry((name, _, _) => Task.FromResult(FunctionResult.SuccessResult($"ok:{name}")));
+        var retryCfg = new AppConfig
+        {
+            ToolApprovalMode = ToolApprovalMode.Off,
+            MaxParallelToolCalls = 4,
+            ProviderRetry = new ProviderRetryOptions { Enabled = true, MaxAttempts = 2, InitialDelaySeconds = 1 }
+        };
+        var (baseDropReq, _) = BuildTestLoopRequest(toolDropTransport, noopRegistry, ToolApprovalMode.Off, maxParallel: 4, config: retryCfg);
+        var dropReq = new AgentLoopRequest
+        {
+            Runtime = baseDropReq.Runtime,
+            Messages = baseDropReq.Messages,
+            Context = baseDropReq.Context,
+            FunctionRegistry = baseDropReq.FunctionRegistry,
+            Policy = baseDropReq.Policy with { EnableStreamRetries = true },
+            GetRetryOptions = baseDropReq.GetRetryOptions,
+            GetApprovalMode = baseDropReq.GetApprovalMode,
+            GetSensitiveLocations = baseDropReq.GetSensitiveLocations,
+            GetMaxParallelToolCalls = baseDropReq.GetMaxParallelToolCalls,
+            RebuildMessages = baseDropReq.RebuildMessages,
+            EnterToolScope = baseDropReq.EnterToolScope
+        };
+        var dropOutcome = await new AgentLoopEngine().RunAsync(dropReq, NullAgentLoopObserver.Instance, CancellationToken.None);
+        AssertTrue(dropOutcome.Succeeded && dropOutcome.FinalText == "recovered_after_tool_drop",
+            $"tool-stream drop before visible text must retry and succeed, got: ok={dropOutcome.Succeeded}, text={dropOutcome.FinalText}");
+        AssertEqual(2, toolStreamAttempts, "tool-stream drop must retry exactly once");
+
+        // 3) ModelStreamExecutor: SSE 流式分片空闲超时看门狗中止半开卡死连接并自动重试。
+        var stallAttempts = 0;
+        var stallTransport = new ScriptedTransport("responses", [
+            ct => YieldStalledStreamAsync(() => Interlocked.Increment(ref stallAttempts), ct),
+            ct => YieldPlainTextWithCountAsync("recovered_after_stall", () => Interlocked.Increment(ref stallAttempts), ct)
+        ]);
+        var (baseStallReq, _) = BuildTestLoopRequest(stallTransport, noopRegistry, ToolApprovalMode.Off, maxParallel: 4, config: retryCfg);
+        var stallReq = new AgentLoopRequest
+        {
+            Runtime = baseStallReq.Runtime,
+            Messages = baseStallReq.Messages,
+            Context = baseStallReq.Context,
+            FunctionRegistry = baseStallReq.FunctionRegistry,
+            Policy = baseStallReq.Policy with { EnableStreamRetries = true, StreamIdleTimeout = TimeSpan.FromMilliseconds(120) },
+            GetRetryOptions = baseStallReq.GetRetryOptions,
+            GetApprovalMode = baseStallReq.GetApprovalMode,
+            GetSensitiveLocations = baseStallReq.GetSensitiveLocations,
+            GetMaxParallelToolCalls = baseStallReq.GetMaxParallelToolCalls,
+            RebuildMessages = baseStallReq.RebuildMessages,
+            EnterToolScope = baseStallReq.EnterToolScope
+        };
+        var stallOutcome = await new AgentLoopEngine().RunAsync(stallReq, NullAgentLoopObserver.Instance, CancellationToken.None);
+        AssertTrue(stallOutcome.Succeeded && stallOutcome.FinalText == "recovered_after_stall",
+            $"stalled SSE stream must trip idle watchdog and retry, got: ok={stallOutcome.Succeeded}, text={stallOutcome.FinalText}");
+        AssertEqual(2, stallAttempts, "stalled stream must retry once after idle watchdog");
+
+        // 4) BackgroundJobBoundaryInjector.EnqueueStillRunningNotice 生成 IsUserAuthored=false 边界提示。
+        await using (var bg = new BackgroundJobService(Log.Logger))
+        {
+            var outputWritten = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            bg.StartJob("conv-still", BackgroundJobKind.ShellCommand, "long train", async (sink, ct) =>
+            {
+                sink.AppendOutput("epoch 1 loss=0.42");
+                outputWritten.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                return new BackgroundJobCompletion(BackgroundJobState.Succeeded, "done");
+            });
+            await outputWritten.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var inj = new BackgroundJobBoundaryInjector(bg, "conv-still");
+            inj.EnqueueStillRunningNotice(TimeSpan.FromMinutes(10));
+            var notices = inj.DequeueBoundaryMessages();
+            AssertEqual(1, notices.Count, "EnqueueStillRunningNotice must emit 1 boundary message");
+            AssertTrue(!notices[0].IsUserAuthored && notices[0].Content.Contains("<background_job_still_running", StringComparison.Ordinal)
+                       && notices[0].Content.Contains("epoch 1 loss=0.42", StringComparison.Ordinal),
+                $"unexpected still-running notice: {notices[0].Content}");
+        }
+
+        // 5) FileSystemService: >10 MiB 大文件的 GetFileInfoAsync / 流式 ReadFileAsync(startLine,endLine / chunkIndex) / 流式 SearchInFileAsync 全部放行且不 OOM。
+        var tmpDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"athena-largefs-{Guid.NewGuid():N}");
+        System.IO.Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var bigPath = System.IO.Path.Combine(tmpDir, "big_11mb.csv");
+            await using (var writer = new System.IO.StreamWriter(bigPath, false, new System.Text.UTF8Encoding(false)))
+            {
+                var filler = new string('x', 96);
+                await writer.WriteLineAsync("id,payload");
+                for (var i = 1; i <= 115_000; i++)
+                {
+                    if (i == 90_000)
+                        await writer.WriteLineAsync($"90000,NEEDLE_MARKER_XYZ_{filler}");
+                    else
+                        await writer.WriteLineAsync($"{i},{filler}");
+                }
+            }
+            var rawLen = new System.IO.FileInfo(bigPath).Length;
+            AssertTrue(rawLen > 10 * 1024 * 1024, $"test fixture must exceed 10 MiB, got {rawLen}");
+
+            var fsCfg = new StaticTestConfigService(new AppConfig());
+            var fsPaths = new TestPlatformPathService(tmpDir);
+            var fs = new FileSystemService(fsCfg, fsPaths, Log.Logger);
+
+            var meta = await fs.GetFileInfoAsync(bigPath, includeTextStatistics: true);
+            AssertTrue(meta is not null && meta.SizeBytes == rawLen && meta.ChunkCount > 200,
+                $"GetFileInfoAsync must succeed on >10 MiB file, got Size={meta?.SizeBytes}, Chunks={meta?.ChunkCount}");
+
+            var range = await fs.ReadFileAsync(bigPath, startLine: 1, endLine: 3, includeLineNumbers: true);
+            AssertTrue(range is not null && range.Contains("1 | id,payload", StringComparison.Ordinal) && range.Contains("3 | 2,", StringComparison.Ordinal),
+                $"streaming startLine/endLine read failed on >10 MiB file: {range}");
+
+            var endOnly = await fs.ReadFileAsync(bigPath, startLine: null, endLine: 2, includeLineNumbers: true);
+            AssertTrue(endOnly is not null && endOnly.Contains("1 | id,payload", StringComparison.Ordinal),
+                $"endLine-only read must default startLine=1: {endOnly}");
+
+            var chunk0 = await fs.ReadFileAsync(bigPath, chunkIndex: 0, includeLineNumbers: true);
+            AssertTrue(chunk0 is not null && chunk0.Contains("id,payload", StringComparison.Ordinal) && chunk0.Length <= 70_000,
+                $"chunkIndex=0 read failed on >10 MiB file, len={chunk0?.Length}");
+
+            var search = await fs.SearchInFileAsync(bigPath, "NEEDLE_MARKER_XYZ", contextLines: 1, maxMatches: 5);
+            AssertTrue(search.TotalMatches == 1 && search.Matches.Count == 1
+                       && search.Matches[0].LineNumber == 90_001
+                       && search.Matches[0].ContextBefore.Contains("89999,", StringComparison.Ordinal)
+                       && search.Matches[0].ContextAfter.Contains("90001,", StringComparison.Ordinal),
+                $"streaming SearchInFileAsync failed on >10 MiB file: total={search.TotalMatches}, line={search.Matches.FirstOrDefault()?.LineNumber}");
+        }
+        finally
+        {
+            try { System.IO.Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    private static async IAsyncEnumerable<NormalizedUpdate> YieldToolDeltaThenHttpIoDropAsync(
+        Action onStart,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        onStart();
+        yield return new NormalizedUpdate(
+            ToolCallIndex: 0,
+            ToolCallId: "drop_call_0",
+            ToolCallName: "read_system_file",
+            ToolCallArgumentsDelta: "{\"path\":\"a.txt\"}",
+            ToolCallCompleted: true);
+        await Task.Delay(5, ct);
+        throw new System.Net.Http.HttpIOException(
+            System.Net.Http.HttpRequestError.ResponseEnded,
+            "The response ended prematurely. (ResponseEnded)");
+    }
+
+    private static async IAsyncEnumerable<NormalizedUpdate> YieldStalledStreamAsync(
+        Action onStart,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        onStart();
+        yield return new NormalizedUpdate(ReasoningText: "thinking...");
+        await Task.Delay(TimeSpan.FromSeconds(10), ct);
+    }
+
+    private static async IAsyncEnumerable<NormalizedUpdate> YieldPlainTextWithCountAsync(
+        string text,
+        Action onStart,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        onStart();
+        yield return new NormalizedUpdate(Text: text);
+        yield return new NormalizedUpdate(FinishReason: TransportFinishReason.Stop);
+        await Task.CompletedTask;
+    }
 }

@@ -254,7 +254,8 @@ public sealed class CompressionCandidateGenerator : ICompressionCandidateGenerat
                 prose,
                 anchors,
                 CompressionAppendix.MergeRecentFiles(previous.RecentFiles, plan.Material),
-                CompressionAppendix.MergeUserRequests(previous.UserRequests, plan.Material));
+                CompressionAppendix.MergeUserRequests(previous.UserRequests, plan.Material),
+                plan.RuntimeState);
 
             // 摘要的 token 大小：最后一次模型调用的 output tokens（就是产出这份 prose 的那次）。
             // 供应商不报 usage 时为 0——压缩后新内容的精确下界，不含代码追加的附录，但足以区分

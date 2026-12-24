@@ -5,6 +5,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Athena.UI.Services.Context;
 
@@ -25,6 +26,15 @@ namespace Athena.UI.Services.Context;
 public static class ToolResultClearing
 {
     public const string UnknownToolName = "unknown";
+
+    /// <summary>历史已清理工具调用的单个字符串参数达到该长度时，在请求投影中折叠以释放上下文。</summary>
+    public const int LargeArgumentFoldMinChars = 4_000;
+
+    private static readonly JsonSerializerOptions CompactJsonOptions = new()
+    {
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        WriteIndented = false
+    };
 
     /// <summary>
     /// 这一次应当新增清理的工具消息 ID（由旧到新）。没有新增可清项时返回空列表——
@@ -184,6 +194,209 @@ public static class ToolResultClearing
             placeholder += BuildPlaceholder(message, names).Length;
         }
         return new ClearingSummary(count, original, placeholder);
+    }
+
+    /// <summary>收集已清理工具结果消息对应的 <c>ToolCallId</c> 集合，供请求投影与压缩材料折叠对应的历史大入参。</summary>
+    public static HashSet<string> BuildClearedToolCallIdSet(
+        IReadOnlyList<ContextMessage> messages,
+        IReadOnlyCollection<string>? clearedMessageIds)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        if (clearedMessageIds == null || clearedMessageIds.Count == 0) return ids;
+        var clearedSet = clearedMessageIds as ISet<string> ?? new HashSet<string>(clearedMessageIds, StringComparer.Ordinal);
+        foreach (var msg in messages)
+        {
+            if (IsToolResult(msg) && clearedSet.Contains(msg.Id) && !string.IsNullOrEmpty(msg.ToolCallId))
+                ids.Add(msg.ToolCallId);
+        }
+        return ids;
+    }
+
+    /// <summary>同上，供只有 <see cref="ChatMessage"/> 列表的压缩规划器使用。</summary>
+    public static HashSet<string> BuildClearedToolCallIdSet(
+        IReadOnlyList<ChatMessage> messages,
+        IReadOnlyCollection<string>? clearedMessageIds)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        if (clearedMessageIds == null || clearedMessageIds.Count == 0) return ids;
+        var clearedSet = clearedMessageIds as ISet<string> ?? new HashSet<string>(clearedMessageIds, StringComparer.Ordinal);
+        foreach (var msg in messages)
+        {
+            if (string.Equals(msg.Role, "tool", StringComparison.OrdinalIgnoreCase)
+                && clearedSet.Contains(msg.Id)
+                && !string.IsNullOrEmpty(msg.ToolCallId))
+            {
+                ids.Add(msg.ToolCallId);
+            }
+        }
+        return ids;
+    }
+
+    /// <summary>
+    /// 折叠单次已清理工具调用参数 JSON 中的超长字符串字段（保留路径、短键名与合法 JSON 对象结构），
+    /// 仅用于请求投影与压缩输入材料，不修改存档原文。
+    /// </summary>
+    public static string FoldToolCallArguments(string? argumentsJson)
+    {
+        if (string.IsNullOrEmpty(argumentsJson) || argumentsJson.Length <= LargeArgumentFoldMinChars)
+            return argumentsJson ?? string.Empty;
+
+        JsonNode? root;
+        try
+        {
+            root = JsonNode.Parse(argumentsJson);
+        }
+        catch (JsonException)
+        {
+            return argumentsJson;
+        }
+
+        if (root is not JsonObject obj) return argumentsJson;
+        if (!FoldLargeStringFields(obj, depth: 0)) return argumentsJson;
+        return obj.ToJsonString(CompactJsonOptions);
+    }
+
+    /// <summary>
+    /// 折叠 assistant 消息 <c>ToolCallsJson</c> 中已清理调用对应的超大入参（零副作用、保持 JSON 合法）。
+    /// </summary>
+    public static string? FoldToolCallsJson(string? toolCallsJson, IReadOnlySet<string>? clearedToolCallIds)
+    {
+        if (string.IsNullOrEmpty(toolCallsJson)
+            || clearedToolCallIds == null
+            || clearedToolCallIds.Count == 0
+            || toolCallsJson.Length <= LargeArgumentFoldMinChars)
+        {
+            return toolCallsJson;
+        }
+
+        JsonNode? root;
+        try
+        {
+            root = JsonNode.Parse(toolCallsJson);
+        }
+        catch (JsonException)
+        {
+            return toolCallsJson;
+        }
+
+        if (root is not JsonArray calls) return toolCallsJson;
+        var changed = false;
+        foreach (var node in calls)
+        {
+            if (node is not JsonObject callObj) continue;
+            var id = TryGetCaseInsensitiveString(callObj, "Id");
+            if (string.IsNullOrEmpty(id) || !clearedToolCallIds.Contains(id)) continue;
+
+            var argsKey = FindCaseInsensitiveKey(callObj, "Arguments");
+            if (argsKey == null) continue;
+            if (callObj[argsKey] is not JsonValue val || !val.TryGetValue<string>(out var rawArgs)) continue;
+            var folded = FoldToolCallArguments(rawArgs);
+            if (!ReferenceEquals(folded, rawArgs) && folded.Length < rawArgs.Length)
+            {
+                callObj[argsKey] = folded;
+                changed = true;
+            }
+        }
+
+        return changed ? calls.ToJsonString(CompactJsonOptions) : toolCallsJson;
+    }
+
+    /// <summary>
+    /// 精确预估本次新增清理可从「旧工具结果 + 对应历史大入参」净回收的字符总数，
+    /// 供编排器在决定是否击穿前缀缓存前执行最低收益闸门判定。
+    /// </summary>
+    public static long MeasureReclaimableChars(
+        IReadOnlyList<ContextMessage> activeMessages,
+        IReadOnlyCollection<string>? newlyClearedMessageIds)
+    {
+        ArgumentNullException.ThrowIfNull(activeMessages);
+        if (newlyClearedMessageIds == null || newlyClearedMessageIds.Count == 0) return 0;
+
+        var newlySet = newlyClearedMessageIds as ISet<string>
+            ?? new HashSet<string>(newlyClearedMessageIds, StringComparer.Ordinal);
+        var names = BuildToolNameIndex(activeMessages);
+        var newlyCallIds = new HashSet<string>(StringComparer.Ordinal);
+        long saved = 0;
+
+        foreach (var msg in activeMessages)
+        {
+            if (!IsToolResult(msg) || !newlySet.Contains(msg.Id)) continue;
+            var origLen = msg.Content?.Length ?? 0;
+            var placeholderLen = BuildPlaceholder(msg, names).Length;
+            saved += Math.Max(0, origLen - placeholderLen);
+            if (!string.IsNullOrEmpty(msg.ToolCallId))
+                newlyCallIds.Add(msg.ToolCallId);
+        }
+
+        if (newlyCallIds.Count > 0)
+        {
+            foreach (var msg in activeMessages)
+            {
+                if (!string.Equals(msg.Role, "assistant", StringComparison.Ordinal)
+                    || string.IsNullOrEmpty(msg.ToolCallsJson)
+                    || msg.ToolCallsJson.Length <= LargeArgumentFoldMinChars)
+                    continue;
+                var folded = FoldToolCallsJson(msg.ToolCallsJson, newlyCallIds);
+                if (folded != null && folded.Length < msg.ToolCallsJson.Length)
+                    saved += msg.ToolCallsJson.Length - folded.Length;
+            }
+        }
+
+        return saved;
+    }
+
+    private static bool FoldLargeStringFields(JsonObject obj, int depth)
+    {
+        var changed = false;
+        foreach (var key in obj.Select(static kv => kv.Key).ToList())
+        {
+            var node = obj[key];
+            if (node is JsonValue val && val.TryGetValue<string>(out var text))
+            {
+                if (depth == 0 && string.Equals(key, "arguments", StringComparison.OrdinalIgnoreCase))
+                {
+                    var nestedFolded = FoldToolCallArguments(text);
+                    if (!ReferenceEquals(nestedFolded, text) && nestedFolded.Length < text.Length)
+                    {
+                        obj[key] = nestedFolded;
+                        changed = true;
+                        continue;
+                    }
+                }
+
+                if (text.Length > LargeArgumentFoldMinChars)
+                {
+                    obj[key] = $"[旧工具大参数已折叠以节省上下文：原长 {text.Length} 字符，路径与短参数已保留]";
+                    changed = true;
+                }
+            }
+            else if (depth == 0
+                     && string.Equals(key, "arguments", StringComparison.OrdinalIgnoreCase)
+                     && node is JsonObject nestedObj)
+            {
+                if (FoldLargeStringFields(nestedObj, depth + 1))
+                    changed = true;
+            }
+        }
+        return changed;
+    }
+
+    private static string? FindCaseInsensitiveKey(JsonObject obj, string name)
+    {
+        foreach (var kv in obj)
+        {
+            if (string.Equals(kv.Key, name, StringComparison.OrdinalIgnoreCase))
+                return kv.Key;
+        }
+        return null;
+    }
+
+    private static string? TryGetCaseInsensitiveString(JsonObject obj, string name)
+    {
+        var key = FindCaseInsensitiveKey(obj, name);
+        return key != null && obj[key] is JsonValue val && val.TryGetValue<string>(out var text)
+            ? text
+            : null;
     }
 
     private static bool IsToolResult(ContextMessage message)

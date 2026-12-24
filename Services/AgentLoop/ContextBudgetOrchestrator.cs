@@ -34,6 +34,17 @@ public sealed class ContextBudgetOrchestrator
         _compressionValidator = compressionValidator;
     }
 
+    /// <summary>大上下文（≥120K 阈值）执行 Layer-1 清理的最低净回收字符门槛，防止击穿大 KV 缓存仅换回微小空间。</summary>
+    public const long DefaultMinClearingSavingsChars = 36_000;
+
+    /// <summary>一次 Layer-1 软清理后的滞回冷却步进（token），避免连续数轮反复重写前缀。</summary>
+    public const long DefaultClearingHysteresisStepTokens = 32_000;
+
+    /// <summary>长程探索单回合触发深度收敛的最小循环轮次与再次触发冷却轮次。</summary>
+    public const int LongHorizonRoundThreshold = 50;
+    public const int LongHorizonCooldownRounds = 30;
+    public const long LongHorizonMaxTokenFloor = 120_000;
+
     public sealed class SessionState
     {
         public long? MeasuredTokens { get; set; }
@@ -41,6 +52,25 @@ public sealed class ContextBudgetOrchestrator
         public HashSet<string> NotCompressibleMaterials { get; } = new(StringComparer.Ordinal);
         public bool CompressionPipelineWarningRaised { get; set; }
         public bool CompressionWarningRaised { get; set; }
+        public long NextClearingFloorTokens { get; set; }
+        public int LastCompactionIteration { get; set; }
+    }
+
+    internal static long ResolveMinClearingSavingsChars(long compressionThresholdTokens)
+    {
+        if (compressionThresholdTokens <= 0) return 0;
+        var scaled = (compressionThresholdTokens / 10) * 3;
+        return Math.Clamp(scaled, 256L, DefaultMinClearingSavingsChars);
+    }
+
+    internal static long ResolveClearingHysteresisStepTokens(long compressionThresholdTokens)
+        => Math.Clamp(compressionThresholdTokens / 5, 500L, DefaultClearingHysteresisStepTokens);
+
+    internal static long ResolveLongHorizonTokenFloor(long compressionThresholdTokens)
+    {
+        if (compressionThresholdTokens <= 0) return 0;
+        var threeQuarters = (compressionThresholdTokens / 4) * 3;
+        return Math.Min(threeQuarters, LongHorizonMaxTokenFloor);
     }
 
     public readonly record struct RoundBudgetResult(
@@ -59,7 +89,8 @@ public sealed class ContextBudgetOrchestrator
         string apiRequestId,
         bool forcedByOverflow,
         IAgentLoopObserver observer,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int iteration = 1)
     {
         var runtime = request.Runtime;
         var context = request.Context;
@@ -89,9 +120,11 @@ public sealed class ContextBudgetOrchestrator
         }
 
         var currentTokens = state.MeasuredTokens ?? 0;
+        var hardThreshold = runtime.ContextPolicy.CompressionThresholdTokens;
+        var softThreshold = runtime.ContextPolicy.EffectiveToolResultClearingThresholdTokens;
         Log.Debug(
-            "ContextBudgetDecision RequestId={RequestId} Measured={Measured} Threshold={Threshold}",
-            apiRequestId, state.MeasuredTokens, runtime.ContextPolicy.CompressionThresholdTokens);
+            "ContextBudgetDecision RequestId={RequestId} Iteration={Iteration} Measured={Measured} SoftThreshold={SoftThreshold} HardThreshold={HardThreshold} NextClearingFloor={NextFloor}",
+            apiRequestId, iteration, state.MeasuredTokens, softThreshold, hardThreshold, state.NextClearingFloorTokens);
 
         // 主对话（EnableCompaction=true）关闭 AutoCompress 时，Layer-1 清理与 Layer-2 压缩一并关闭，
         // 避免在用户关闭自动压缩时静默改写请求或吞掉超限错误；子代理保留独立 Layer-1 清理。
@@ -99,22 +132,58 @@ public sealed class ContextBudgetOrchestrator
             ? runtime.ContextPolicy.AutoCompress
             : (policy.EnableToolResultClearing && runtime.ContextPolicy.ToolResultClearingEnabled);
 
-        if (canReduce
-            && (forcedByOverflow
-                || (state.MeasuredTokens != null && currentTokens > runtime.ContextPolicy.CompressionThresholdTokens)))
+        var hasMeasured = state.MeasuredTokens != null;
+        var hardTrigger = forcedByOverflow || (hasMeasured && currentTokens > hardThreshold);
+        var longHorizonFloor = ResolveLongHorizonTokenFloor(hardThreshold);
+        var longHorizonTrigger = policy.EnableCompaction
+                                 && runtime.ContextPolicy.AutoCompress
+                                 && hasMeasured
+                                 && iteration >= LongHorizonRoundThreshold
+                                 && (iteration - state.LastCompactionIteration) >= LongHorizonCooldownRounds
+                                 && longHorizonFloor > 0
+                                 && currentTokens >= longHorizonFloor;
+        var softTrigger = hasMeasured
+                          && !hardTrigger
+                          && !longHorizonTrigger
+                          && currentTokens > softThreshold
+                          && currentTokens >= state.NextClearingFloorTokens;
+
+        if (canReduce && (hardTrigger || longHorizonTrigger || softTrigger))
         {
             if (forcedByOverflow)
                 Log.Warning("The provider reported a context overflow; clearing or compacting once before resending");
+            else if (hardTrigger)
+                Log.Information("Tool-loop token budget exceeded hard threshold ({Tokens} > {Threshold}, measured)",
+                    currentTokens, hardThreshold);
+            else if (longHorizonTrigger)
+                Log.Information("Long-horizon round-depth convergence triggered (iteration={Iteration}, tokens={Tokens} >= {Floor})",
+                    iteration, currentTokens, longHorizonFloor);
             else
-                Log.Information("Tool-loop token budget exceeded threshold ({Tokens} > {Threshold}, measured)",
-                    currentTokens, runtime.ContextPolicy.CompressionThresholdTokens);
+                Log.Information("Tool-loop token budget exceeded soft clearing threshold ({Tokens} > {SoftThreshold}, measured)",
+                    currentTokens, softThreshold);
 
-            // 第 1 层：工具结果清理（零模型成本，只增不减保护前缀缓存）。
+            // 第 1 层：工具结果清理 + 历史大入参折叠（零模型成本，受最低净收益闸门保护，避免高代价击穿 KV 缓存）。
             var clearingEnabled = policy.EnableToolResultClearing && runtime.ContextPolicy.ToolResultClearingEnabled;
-            var newlyCleared = clearingEnabled
+            var candidateCleared = clearingEnabled
                 ? ToolResultClearing.SelectNewlyClearable(
                     context.Messages, context.ClearedToolResultIds, runtime.ContextPolicy.KeepRecentToolResultChars)
                 : [];
+            var reclaimableChars = candidateCleared.Count > 0
+                ? ToolResultClearing.MeasureReclaimableChars(context.Messages, candidateCleared)
+                : 0;
+            var minSavingsChars = ResolveMinClearingSavingsChars(hardThreshold);
+            var canCompact = policy.EnableCompaction && runtime.ContextPolicy.AutoCompress;
+            var skipClearingForDirectCompaction = canCompact
+                                                  && (hardTrigger || longHorizonTrigger)
+                                                  && !forcedByOverflow
+                                                  && reclaimableChars < minSavingsChars;
+            var allowClearing = candidateCleared.Count > 0
+                                && !skipClearingForDirectCompaction
+                                && (reclaimableChars >= minSavingsChars
+                                    || forcedByOverflow
+                                    || (!canCompact && hardTrigger));
+
+            var newlyCleared = allowClearing ? candidateCleared : [];
             var clearedThisPass = newlyCleared.Count > 0;
             if (clearedThisPass)
             {
@@ -124,13 +193,19 @@ public sealed class ContextBudgetOrchestrator
                 else
                     Log.Debug("Tool results were cleared for this request only: the caller registered no onToolResultsCleared listener");
                 Log.Information(
-                    "ToolResultsCleared ConversationId={ConversationId} NewlyCleared={NewlyCleared} TotalCleared={TotalCleared} KeepChars={KeepChars}",
+                    "ToolResultsCleared ConversationId={ConversationId} NewlyCleared={NewlyCleared} TotalCleared={TotalCleared} ReclaimableChars={ReclaimableChars} KeepChars={KeepChars}",
                     context.ConversationId, newlyCleared.Count, context.ClearedToolResultIds.Count,
-                    runtime.ContextPolicy.KeepRecentToolResultChars);
+                    reclaimableChars, runtime.ContextPolicy.KeepRecentToolResultChars);
+            }
+            else if (candidateCleared.Count > 0 && softTrigger)
+            {
+                Log.Debug(
+                    "Soft Layer-1 clearing skipped to preserve KV cache: ReclaimableChars={ReclaimableChars} < MinSavingsChars={MinSavings}",
+                    reclaimableChars, minSavingsChars);
             }
 
-            var compactionNeeded = policy.EnableCompaction
-                                   && runtime.ContextPolicy.AutoCompress
+            var compactionNeeded = canCompact
+                                   && (hardTrigger || longHorizonTrigger)
                                    && (forcedByOverflow || !clearedThisPass || context.CompactionDueAfterClearing);
             if (clearedThisPass && !compactionNeeded)
                 context.PostClearingMeasurePending = true;
@@ -171,6 +246,7 @@ public sealed class ContextBudgetOrchestrator
 
                 context.CompactionDueAfterClearing = false;
                 context.PostClearingMeasurePending = false;
+                var runtimeState = request.GetRuntimeStateSnapshot?.Invoke();
                 var planResult = _compressionPlanner.CreatePlan(new CompressionPlanRequest(
                     context.ConversationId ?? string.Empty,
                     context.Revision,
@@ -182,7 +258,8 @@ public sealed class ContextBudgetOrchestrator
                     runtime.ContextPolicy.SummaryMaxTokens,
                     runtime.ContextPolicy,
                     runtime.CompressionPolicySnapshot.Policy,
-                    ClearedToolResultIds: context.ClearedToolResultIds));
+                    ClearedToolResultIds: context.ClearedToolResultIds,
+                    RuntimeState: runtimeState));
                 var materialKey = planResult.Plan == null
                     ? null
                     : ComputeCompressionMaterialKey(planResult.Plan, runtime);
@@ -258,6 +335,8 @@ public sealed class ContextBudgetOrchestrator
                                     context.ClearedToolResultIds, context.Messages.Select(message => message.Id));
                                 context.PostCompactionMeasurePending = true;
                                 context.AutoCompactionFloorTokens = 0;
+                                state.LastCompactionIteration = iteration;
+                                state.NextClearingFloorTokens = 0;
                                 messages = request.RebuildMessages();
                                 messages.AddRange(rebuildTail);
                                 requestWasRebuilt = true;
@@ -388,6 +467,8 @@ public sealed class ContextBudgetOrchestrator
             if (context.PostClearingMeasurePending)
             {
                 context.PostClearingMeasurePending = false;
+                var hysteresisStep = ResolveClearingHysteresisStepTokens(runtime.ContextPolicy.CompressionThresholdTokens);
+                state.NextClearingFloorTokens = state.MeasuredTokens.Value + hysteresisStep;
                 if (state.MeasuredTokens > runtime.ContextPolicy.CompressionThresholdTokens)
                 {
                     context.CompactionDueAfterClearing = true;

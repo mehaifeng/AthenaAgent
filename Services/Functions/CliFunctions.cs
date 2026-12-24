@@ -22,33 +22,6 @@ public class CliFunctions
     private readonly IConversationSessionAccessor? _sessionAccessor;
     private readonly ILogger _logger;
 
-    // 有一等替代工具的终端命令 → 指名道姓地改派过去。
-    // 只匹配顶层可执行名。`git grep`（command=git）、`bash -c "..."`（command=bash）不受影响，
-    // 组合命令与管道仍走终端——挡的是"本可以用结构化工具做得更好"的那一类。
-    private static readonly Dictionary<string, string> CommandReplacements = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["mkdir"] = "create_directory",
-        ["rm"] = "delete_system_file",
-        ["rmdir"] = "delete_system_file",
-        ["del"] = "delete_system_file",
-        ["erase"] = "delete_system_file",
-        ["ls"] = "list_system_directory",
-        ["dir"] = "list_system_directory",
-        ["cp"] = "invoke_tool(name=\"copy_system_file\", ...)",
-        ["copy"] = "invoke_tool(name=\"copy_system_file\", ...)",
-        ["mv"] = "invoke_tool(name=\"move_system_file\", ...)",
-        ["move"] = "invoke_tool(name=\"move_system_file\", ...)",
-        ["cat"] = "read_system_file",
-        ["type"] = "read_system_file",
-        ["less"] = "read_system_file",
-        ["more"] = "read_system_file",
-        ["grep"] = "search_in_directory (or search_in_file for one file)",
-        ["egrep"] = "search_in_directory (or search_in_file for one file)",
-        ["fgrep"] = "search_in_directory (or search_in_file for one file)",
-        ["findstr"] = "search_in_directory (or search_in_file for one file)",
-        ["rg"] = "search_in_directory (or search_in_file for one file)"
-    };
-
     public CliFunctions(
         IAgentShellSessionService shellSessions,
         IConfigService configService,
@@ -62,11 +35,10 @@ public class CliFunctions
     }
 
     /// <summary>
-    /// 在当前作用域的持久 PTY Shell 中执行命令并捕获输出（stderr 与 stdout 按真实终端语义合流）。
+    /// 在当前作用域的持久 PTY Shell 中直接执行完整命令或脚本（stderr 与 stdout 按真实终端语义合流）。
     /// </summary>
     public async Task<FunctionResult> ExecuteTerminalCommandAsync(
         string command,
-        List<string>? arguments = null,
         string? workingDirectory = null,
         bool waitForExit = true,
         int? timeoutSeconds = null,
@@ -79,14 +51,6 @@ public class CliFunctions
             if (string.IsNullOrWhiteSpace(command))
                 return FunctionResult.FailureResult("Error: the 'command' parameter is required.");
 
-            if (CommandReplacements.TryGetValue(command.Trim(), out var replacement))
-            {
-                return FunctionResult.FailureResult(
-                    $"'{command}' 有专用工具，请改用 {replacement}——它带安全策略、结果分页与上下文预算，"
-                    + $"比裸终端输出更省上下文也更可控。若确实需要 shell 组合（管道、重定向、多命令），"
-                    + $"请把整条命令交给 shell 执行（如 command=\"bash\"、arguments=[\"-c\", \"...\"]）。");
-            }
-
             var cancellationToken = ToolExecutionContext.CurrentCancellationToken;
             var scopeKey = ToolExecutionContext.CurrentShellScopeKey
                 ?? AgentShellSessionService.ConversationScopeKey(_sessionAccessor?.CurrentConversationId);
@@ -94,8 +58,7 @@ public class CliFunctions
 
             var req = new AgentShellCommandRequest(
                 ScopeKey: scopeKey,
-                Command: command.Trim(),
-                Arguments: arguments ?? [],
+                Command: command,
                 WorkingDirectory: string.IsNullOrWhiteSpace(workingDirectory) ? null : workingDirectory.Trim(),
                 DefaultWorkingDirectory: defaultCwd,
                 WaitForExit: waitForExit,
@@ -107,50 +70,41 @@ public class CliFunctions
             var result = await _shellSessions.ExecuteAsync(req, cancellationToken);
             var maxChars = _configService.Load().MaxTerminalOutputChars;
             var output = TerminalOutputTruncator.Process(result.Output, maxChars);
-            var note = TruncationNote(output.OmittedChars, output.CollapsedLines);
+            SpillFileInfo? spill = output.OmittedChars > 0
+                ? ToolOutputSpillStore.TrySpill(scopeKey, "terminal", result.Output)
+                : null;
+            var note = TruncationNote(output.OmittedChars, output.CollapsedLines, spill);
 
             if (result.Backgrounded)
             {
                 var bgMsg = (result.Message ?? $"命令已转入后台任务 ({result.JobId})") + note;
-                return FunctionResult.SuccessResult(bgMsg, new
-                {
-                    stdout = output.Text,
-                    stderr = string.Empty,
-                    stdoutOmitted = output.OmittedChars,
-                    stderrOmitted = 0,
-                    stdoutCollapsedLines = output.CollapsedLines,
-                    stderrCollapsedLines = 0,
-                    runTime = result.RunTime.TotalSeconds + "s",
-                    pid = result.ProcessId,
-                    cwd = result.WorkingDirectory,
-                    sessionReset = result.SessionReset,
-                    backgrounded = true,
-                    isDaemon,
-                    jobId = result.JobId
-                });
+                return FunctionResult.SuccessResult(bgMsg, BuildTerminalData(
+                    output,
+                    spill,
+                    cwd: result.WorkingDirectory,
+                    runTime: result.RunTime,
+                    pid: result.ProcessId,
+                    sessionReset: result.SessionReset,
+                    backgrounded: true,
+                    isDaemon: isDaemon,
+                    jobId: result.JobId));
             }
 
             if (result.IsSuccess)
             {
                 var msg = $"命令执行成功 (ExitCode: {result.ExitCode})" + note;
-                return FunctionResult.SuccessResult(msg, new
-                {
-                    stdout = output.Text,
-                    stderr = string.Empty,
-                    stdoutOmitted = output.OmittedChars,
-                    stderrOmitted = 0,
-                    stdoutCollapsedLines = output.CollapsedLines,
-                    stderrCollapsedLines = 0,
-                    runTime = result.RunTime.TotalSeconds + "s",
-                    pid = result.ProcessId,
-                    cwd = result.WorkingDirectory,
-                    sessionReset = result.SessionReset,
-                    backgrounded = false
-                });
+                return FunctionResult.SuccessResult(msg, BuildTerminalData(
+                    output,
+                    spill,
+                    cwd: result.WorkingDirectory,
+                    runTime: result.RunTime,
+                    pid: result.ProcessId,
+                    sessionReset: result.SessionReset));
             }
 
+            var isTimeout = result.TimedOut || result.ExitCode == -2;
             var failMsg = result.Message
-                ?? (result.TimedOut || result.ExitCode == -2
+                ?? (isTimeout
                     ? "命令执行超时被终止"
                     : $"命令执行失败 (ExitCode: {result.ExitCode})");
             failMsg += note;
@@ -158,18 +112,15 @@ public class CliFunctions
             {
                 Success = false,
                 Message = failMsg,
-                Data = new
-                {
-                    stdout = output.Text,
-                    stderr = string.Empty,
-                    stdoutOmitted = output.OmittedChars,
-                    stderrOmitted = 0,
-                    stdoutCollapsedLines = output.CollapsedLines,
-                    stderrCollapsedLines = 0,
-                    cwd = result.WorkingDirectory,
-                    sessionReset = result.SessionReset,
-                    exitCode = result.ExitCode
-                }
+                ErrorCode = isTimeout
+                    ? "command_timeout"
+                    : (result.ExitCode > 0 ? "command_nonzero_exit" : null),
+                Data = BuildTerminalData(
+                    output,
+                    spill,
+                    cwd: result.WorkingDirectory,
+                    sessionReset: result.SessionReset,
+                    exitCode: result.ExitCode)
             };
         }
         catch (AgentShellCancelledException ex)
@@ -177,7 +128,12 @@ public class CliFunctions
             var partial = ex.PartialResult;
             var maxChars = _configService.Load().MaxTerminalOutputChars;
             var output = TerminalOutputTruncator.Process(partial.Output, maxChars);
-            var note = TruncationNote(output.OmittedChars, output.CollapsedLines);
+            var cancelScopeKey = ToolExecutionContext.CurrentShellScopeKey
+                ?? AgentShellSessionService.ConversationScopeKey(_sessionAccessor?.CurrentConversationId);
+            SpillFileInfo? spill = output.OmittedChars > 0
+                ? ToolOutputSpillStore.TrySpill(cancelScopeKey, "terminal", partial.Output)
+                : null;
+            var note = TruncationNote(output.OmittedChars, output.CollapsedLines, spill);
             var hasOutput = !string.IsNullOrWhiteSpace(output.Text);
             _logger.Information("Terminal command execution cancelled by user stop request (capturedChars={Chars}).", partial.Output.Length);
             var msg = (hasOutput
@@ -187,22 +143,16 @@ public class CliFunctions
             {
                 Success = false,
                 Message = msg,
-                Data = new
-                {
-                    partialProgress = hasOutput,
-                    stopReason = "user_stopped",
-                    stdout = output.Text,
-                    stderr = string.Empty,
-                    stdoutOmitted = output.OmittedChars,
-                    stderrOmitted = 0,
-                    stdoutCollapsedLines = output.CollapsedLines,
-                    stderrCollapsedLines = 0,
-                    runTime = partial.RunTime.TotalSeconds + "s",
-                    pid = partial.ProcessId,
-                    cwd = partial.WorkingDirectory,
-                    sessionReset = partial.SessionReset,
-                    exitCode = partial.ExitCode
-                }
+                Data = BuildTerminalData(
+                    output,
+                    spill,
+                    cwd: partial.WorkingDirectory,
+                    runTime: partial.RunTime,
+                    pid: partial.ProcessId,
+                    sessionReset: partial.SessionReset,
+                    exitCode: partial.ExitCode,
+                    partialProgress: hasOutput,
+                    stopReason: "user_stopped")
             };
         }
         catch (OperationCanceledException)
@@ -235,8 +185,51 @@ public class CliFunctions
         return Environment.CurrentDirectory;
     }
 
-    private static string TruncationNote(int omittedChars, int collapsedLines) =>
-        omittedChars > 0 || collapsedLines > 0
-            ? $" 输出过大，已智能压缩（省略 {omittedChars} 字符、折叠 {collapsedLines} 行重复内容）。如需完整信息，请缩小搜索范围后重试。"
-            : string.Empty;
+    private static Dictionary<string, object?> BuildTerminalData(
+        TerminalOutputTruncator.ProcessResult output,
+        SpillFileInfo? spill,
+        string? cwd,
+        TimeSpan? runTime = null,
+        int? pid = null,
+        bool sessionReset = false,
+        bool backgrounded = false,
+        bool isDaemon = false,
+        string? jobId = null,
+        int? exitCode = null,
+        bool partialProgress = false,
+        string? stopReason = null)
+    {
+        var data = new Dictionary<string, object?>(12)
+        {
+            ["stdout"] = output.Text
+        };
+        if (output.OmittedChars > 0) data["stdoutOmitted"] = output.OmittedChars;
+        if (output.CollapsedLines > 0) data["stdoutCollapsedLines"] = output.CollapsedLines;
+        if (spill is { } spillInfo)
+        {
+            data["fullOutputPath"] = spillInfo.FilePath;
+            data["fullOutputLines"] = spillInfo.TotalLines;
+            data["fullOutputBytes"] = spillInfo.TotalBytes;
+        }
+        if (runTime.HasValue) data["runTime"] = runTime.Value.TotalSeconds + "s";
+        if (pid.HasValue && pid.Value > 0) data["pid"] = pid.Value;
+        if (!string.IsNullOrEmpty(cwd)) data["cwd"] = cwd;
+        if (sessionReset) data["sessionReset"] = true;
+        if (backgrounded) data["backgrounded"] = true;
+        if (isDaemon) data["isDaemon"] = true;
+        if (!string.IsNullOrEmpty(jobId)) data["jobId"] = jobId;
+        if (exitCode.HasValue) data["exitCode"] = exitCode.Value;
+        if (partialProgress) data["partialProgress"] = true;
+        if (!string.IsNullOrEmpty(stopReason)) data["stopReason"] = stopReason;
+        return data;
+    }
+
+    private static string TruncationNote(int omittedChars, int collapsedLines, SpillFileInfo? spill)
+    {
+        if (omittedChars <= 0 && collapsedLines <= 0) return string.Empty;
+        var baseNote = $" 输出过大，已智能压缩（省略 {omittedChars} 字符、折叠 {collapsedLines} 行重复内容）。";
+        return spill is { } spillInfo
+            ? baseNote + $"完整输出已保存至 {spillInfo.FilePath}（{spillInfo.TotalLines} 行，{spillInfo.TotalBytes} 字节），可用 read_system_file 或 search_in_file 按需读取切片。"
+            : baseNote + "如需完整信息，请缩小搜索范围后重试。";
+    }
 }

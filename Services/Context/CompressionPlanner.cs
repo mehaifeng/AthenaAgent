@@ -61,6 +61,9 @@ public sealed class CompressionPlanner : ICompressionPlanner
         var cleared = request.ClearedToolResultIds is { Count: > 0 } ids
             ? new HashSet<string>(ids, StringComparer.Ordinal)
             : null;
+        var clearedCallIds = cleared == null
+            ? null
+            : ToolResultClearing.BuildClearedToolCallIdSet(active, cleared);
         var toolNames = cleared == null
             ? null
             : ToolResultClearing.BuildToolNameIndex(active.Select(message => message.ToolCallsJson));
@@ -73,6 +76,13 @@ public sealed class CompressionPlanner : ICompressionPlanner
                     clearedInSet.Add(message.Id);
                     var name = message.ToolCallId != null && toolNames!.TryGetValue(message.ToolCallId, out var found) ? found : null;
                     return ToMaterial(message, ToolResultClearing.BuildPlaceholder(name, message.Content?.Length ?? 0));
+                }
+                if (clearedCallIds is { Count: > 0 }
+                    && string.Equals(message.Role, "assistant", StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrEmpty(message.ToolCallsJson))
+                {
+                    var foldedCalls = ToolResultClearing.FoldToolCallsJson(message.ToolCallsJson, clearedCallIds);
+                    return ToMaterial(message, message.Content, foldedCalls);
                 }
                 return ToMaterial(message, message.Content);
             })
@@ -99,7 +109,8 @@ public sealed class CompressionPlanner : ICompressionPlanner
             request.CompressionModelPolicy,
             request.PromptVersion,
             string.IsNullOrWhiteSpace(request.FocusInstruction) ? null : request.FocusInstruction.Trim(),
-            clearedInSet));
+            clearedInSet,
+            request.RuntimeState));
     }
 
     /// <summary>
@@ -124,12 +135,12 @@ public sealed class CompressionPlanner : ICompressionPlanner
     private static bool IsToolResult(ChatMessage message)
         => string.Equals(message.Role, "tool", StringComparison.OrdinalIgnoreCase);
 
-    private static CompressionMaterialMessage ToMaterial(ChatMessage message, string content) => new(
+    private static CompressionMaterialMessage ToMaterial(ChatMessage message, string content, string? toolCallsJsonOverride = null) => new(
         message.Id,
         message.Role,
         content,
         message.ToolCallId,
-        message.ToolCallsJson,
+        toolCallsJsonOverride ?? message.ToolCallsJson,
         message.ReasoningContent,
         message.Timestamp,
         message.Attachments.Select(attachment => new CompressionAttachmentReference(

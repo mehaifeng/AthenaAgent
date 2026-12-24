@@ -45,7 +45,7 @@ internal sealed class ApprovalReviewEvidence
             "delete_system_file" => "Removes the specified file or directory.",
             "copy_system_file" => "Copies the source to the destination and may replace an existing file.",
             "move_system_file" => "Moves the source to the destination, removing its old entry.",
-            "execute_terminal_command" => "Runs the specified executable with these arguments and working directory.",
+            "execute_terminal_command" => "Runs the specified shell command in the persistent shell session.",
             "fetch_url_to_file" => "Downloads a public resource and writes it at the destination.",
             "execute_program" => "Starts a bounded in-process JavaScript interpreter with a grant for read-only filesystem tools. Each child call is reviewed before execution.",
             "run_computer_task" => "A computer-use agent can see the current desktop and send foreground keyboard and pointer input across applications, or navigate and interact with HTTP(S) pages in an isolated browser session.",
@@ -147,17 +147,8 @@ internal sealed class ApprovalReviewEvidence
             var value = property.Value;
             if (BodyFields.Contains(name))
                 result[name] = "[body omitted]";
-            else if (terminal && name == "arguments" && value.ValueKind == JsonValueKind.Array)
-            {
-                var command = obj.TryGetProperty("command", out var executable) && executable.ValueKind == JsonValueKind.String
-                    ? Path.GetFileNameWithoutExtension(executable.GetString())?.ToLowerInvariant() : null;
-                if (command is "echo" or "printf" or "write-output")
-                    result[name] = "[arguments contain text omitted from review]";
-                else result[name] = ProjectCommandArguments(value);
-            }
-            else if (terminal && name == "command" && value.ValueKind == JsonValueKind.String
-                && !IsExecutableName(value.GetString()!))
-                result[name] = "[compound command omitted]";
+            else if (terminal && name == "command" && value.ValueKind == JsonValueKind.String)
+                result[name] = ProjectTerminalCommand(value.GetString()!);
             else if (EffectFields.Contains(name) && value.ValueKind == JsonValueKind.String)
                 result[name] = Text(value.GetString());
             else if (name == "tasks" && value.ValueKind == JsonValueKind.Array)
@@ -187,21 +178,33 @@ internal sealed class ApprovalReviewEvidence
         return result;
     }
 
-    private static bool IsExecutableName(string value) =>
-        value.Length > 0 && !value.Any(char.IsControl) &&
-        value.IndexOfAny([';', '|', '&', '`', '$', '<', '>']) < 0 && (!value.Contains(' ') || Path.IsPathFullyQualified(value));
-
-    private JsonArray ProjectCommandArguments(JsonElement args)
+    private string ProjectTerminalCommand(string rawCommand)
     {
-        var result = new JsonArray();
-        bool omitNext = false;
-        foreach (var item in args.EnumerateArray())
+        if (string.IsNullOrWhiteSpace(rawCommand)) return string.Empty;
+        if (rawCommand.Any(char.IsControl) || rawCommand.IndexOfAny([';', '|', '&', '`', '$', '<', '>']) >= 0)
+            return "[compound command omitted]";
+
+        var segments = TerminalCommandRisk.SplitShellSegments(rawCommand);
+        if (segments.Count != 1 || segments[0].Count == 0)
+            return "[compound command omitted]";
+
+        var tokens = segments[0];
+        var executable = Path.GetFileNameWithoutExtension(tokens[0])?.ToLowerInvariant();
+        if (tokens.Count == 1)
+            return Text(tokens[0]) ?? string.Empty;
+
+        if (executable is "echo" or "printf" or "write-output")
+            return $"{Text(tokens[0])} [arguments contain text omitted from review]";
+
+        var projected = new List<string>(tokens.Count) { Text(tokens[0]) ?? string.Empty };
+        var omitNext = false;
+        for (var i = 1; i < tokens.Count; i++)
         {
-            if (--_remainingNodes < 0 || item.ValueKind != JsonValueKind.String) break;
-            var arg = item.GetString()!;
+            if (--_remainingNodes < 0) break;
+            var arg = tokens[i];
             if (omitNext || arg.Contains('\n'))
             {
-                result.Add("[argument omitted]");
+                projected.Add("[argument omitted]");
                 omitNext = false;
                 continue;
             }
@@ -211,17 +214,17 @@ internal sealed class ApprovalReviewEvidence
                 or "--data" or "--data-raw" or "--data-binary" or "-d" or "-h" or "--header" or "-u" or "--user"
                 or "-m" or "--message" or "/c" or "--password" or "--token" or "--access-token" or "--api-key"
                 or "--client-secret" or "--secret" or "--authorization" or "--cookie";
-            if (takesPayload && equals >= 0 || arg.Length > 2 && arg[0] == '-' && "ceHu".Contains(arg[1]))
+            if ((takesPayload && equals >= 0) || (arg.Length > 2 && arg[0] == '-' && "ceHu".Contains(arg[1])))
             {
-                result.Add("[argument omitted]");
+                projected.Add("[argument omitted]");
             }
             else
             {
-                result.Add(Text(arg));
+                projected.Add(Text(arg) ?? string.Empty);
                 omitNext = takesPayload;
             }
         }
-        return result;
+        return string.Join(' ', projected);
     }
 
     private string? Text(string? value)

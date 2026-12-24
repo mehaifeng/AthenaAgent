@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -73,30 +72,110 @@ public static class ShellCommandFraming
         };
     }
 
+    /// <summary>构造优雅退出当前持久 Shell 的命令。</summary>
+    public static string BuildGracefulExitCommand(AgentShellDialect dialect) => dialect switch
+    {
+        AgentShellDialect.Posix => "exit\n",
+        AgentShellDialect.PowerShell => "exit\r\n",
+        _ => throw new ArgumentOutOfRangeException(nameof(dialect))
+    };
+
+    /// <summary>
+    /// 构造将完整 shell 命令作为脱离当前 PTY 会话的独立守护进程启动的命令：
+    /// 继承当前持久 shell 的 cwd 与环境变量，重定向 stdin/stdout/stderr 到独立日志文件（不占用 PTY 从端 FD，
+    /// 避免宿主退出时触发 SIGHUP/SIGPIPE 或 2 秒 PTY 读挂起），并在最后打印 <c>__ATHENA_DAEMON_PID:&lt;pid&gt;</c>。
+    /// </summary>
+    public static string BuildDetachedDaemonCommand(
+        AgentShellDialect dialect,
+        string command,
+        string shellExecutable,
+        string logFilePath,
+        string? workingDirectory = null)
+    {
+        if (string.IsNullOrWhiteSpace(command))
+            throw new ArgumentException("Command is required.", nameof(command));
+        if (command.Contains('\0'))
+            throw new ArgumentException("Command cannot contain NUL characters.", nameof(command));
+        if (string.IsNullOrWhiteSpace(logFilePath))
+            throw new ArgumentException("Log file path is required.", nameof(logFilePath));
+
+        return dialect switch
+        {
+            AgentShellDialect.Posix => BuildPosixDetachedDaemonCommand(command, shellExecutable, logFilePath, workingDirectory),
+            AgentShellDialect.PowerShell => BuildPowerShellDetachedDaemonCommand(command, shellExecutable, logFilePath, workingDirectory),
+            _ => throw new ArgumentOutOfRangeException(nameof(dialect))
+        };
+    }
+
+    private static string BuildPosixDetachedDaemonCommand(
+        string command,
+        string shellExecutable,
+        string logFilePath,
+        string? workingDirectory)
+    {
+        var sh = string.IsNullOrWhiteSpace(shellExecutable) ? "/bin/sh" : shellExecutable.Trim();
+        var cdPrefix = !string.IsNullOrWhiteSpace(workingDirectory)
+            ? $"cd -- {QuotePosix(workingDirectory.Trim())} && "
+            : string.Empty;
+        var pidFilePath = logFilePath + ".pid";
+        var quotedSh = QuotePosix(sh);
+        var quotedLog = QuotePosix(logFilePath);
+        var quotedPid = QuotePosix(pidFilePath);
+        // 双 fork 子 shell ( setsid ... & )：子 shell 立即退出让守护进程在出生时即过继给 PID 1 / subreaper
+        // （彻底隔离持久 PTY 进程树且绝不残留僵尸进程）；在已脱离的新会话内部写出真实 $$ 到 pid 文件。
+        var innerScript = $"printf '%d\\n' \"$$\" > {quotedPid}\n{command}";
+        var quotedInner = QuotePosix(innerScript);
+        return
+            $"{cdPrefix}rm -f {quotedPid}; " +
+            $"( if command -v setsid >/dev/null 2>&1; then " +
+            $"setsid {quotedSh} -c {quotedInner} </dev/null >>{quotedLog} 2>&1 & " +
+            $"else nohup {quotedSh} -c {quotedInner} </dev/null >>{quotedLog} 2>&1 & fi ); " +
+            $"__athena_i=0; " +
+            $"while [ ! -s {quotedPid} ] && [ \"$__athena_i\" -lt 100 ]; do sleep 0.02; __athena_i=$((__athena_i + 1)); done; " +
+            $"if [ -s {quotedPid} ]; then __athena_dpid=$(cat {quotedPid}); rm -f {quotedPid}; else __athena_dpid=0; fi; " +
+            "printf '__ATHENA_DAEMON_PID:%s\\n' \"$__athena_dpid\"";
+    }
+
+    private static string BuildPowerShellDetachedDaemonCommand(
+        string command,
+        string shellExecutable,
+        string logFilePath,
+        string? workingDirectory)
+    {
+        var sh = string.IsNullOrWhiteSpace(shellExecutable) ? "pwsh" : shellExecutable.Trim();
+        var cdPrefix = !string.IsNullOrWhiteSpace(workingDirectory)
+            ? $"Set-Location -LiteralPath {QuotePowerShell(workingDirectory.Trim())}; "
+            : string.Empty;
+        var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(command));
+        var quotedSh = QuotePowerShell(sh);
+        var quotedLog = QuotePowerShell(logFilePath);
+        return
+            $"{cdPrefix}$__p = Start-Process -FilePath {quotedSh} -ArgumentList @('-NoLogo','-NoProfile','-EncodedCommand','{encoded}') " +
+            $"-WorkingDirectory (Get-Location).ProviderPath -RedirectStandardOutput {quotedLog} -RedirectStandardError {quotedLog} -PassThru; " +
+            "Write-Output ('__ATHENA_DAEMON_PID:' + $__p.Id)";
+    }
+
     /// <summary>
     /// 构造带 128-bit 随机 nonce 起止哨兵的命令帧。
-    /// 在 POSIX 下使用 <c>if ...; then ...; fi</c> 保持当前 shell 作用域（不派生 subshell，
-    /// 使 <c>cd</c>/<c>export</c> 持久生效）同时免疫 <c>set -e</c> 意外退出；
-    /// 超过 canonical PTY 单行安全阈值时自动折行 heredoc base64 以绕开 Linux MAX_CANON=4096 截断。
+    /// 直接在当前持久 Shell 作用域执行完整命令/脚本（不派生子 shell，使 <c>cd</c>/<c>export</c>/<c>source</c> 持久生效）
+    /// 同时免疫 <c>set -e</c> 意外退出；含换行、注释、尾部后台符或超长时自动走 base64 投递绕开 PTY 行长限制。
     /// </summary>
     public static string BuildFramedCommand(
         AgentShellDialect dialect,
         string nonce,
         string command,
-        IReadOnlyList<string> arguments,
         string? workingDirectory = null)
     {
         ValidateNonce(nonce);
         if (string.IsNullOrWhiteSpace(command))
             throw new ArgumentException("Command is required.", nameof(command));
-        if (command.IndexOfAny(['\0', '\r', '\n']) >= 0)
-            throw new ArgumentException("Command cannot contain NUL or newline characters.", nameof(command));
-        ArgumentNullException.ThrowIfNull(arguments);
+        if (command.Contains('\0'))
+            throw new ArgumentException("Command cannot contain NUL characters.", nameof(command));
 
         return dialect switch
         {
-            AgentShellDialect.Posix => BuildPosixFrame(nonce, command.Trim(), arguments, workingDirectory),
-            AgentShellDialect.PowerShell => BuildPowerShellFrame(nonce, command.Trim(), arguments, workingDirectory),
+            AgentShellDialect.Posix => BuildPosixFrame(nonce, command, workingDirectory),
+            AgentShellDialect.PowerShell => BuildPowerShellFrame(nonce, command, workingDirectory),
             _ => throw new ArgumentOutOfRangeException(nameof(dialect))
         };
     }
@@ -104,29 +183,40 @@ public static class ShellCommandFraming
     private static string BuildPosixFrame(
         string nonce,
         string command,
-        IReadOnlyList<string> arguments,
         string? workingDirectory)
     {
-        var inv = new StringBuilder();
-        if (!string.IsNullOrWhiteSpace(workingDirectory))
+        var trimmed = command.Trim();
+        var hasNewline = command.IndexOfAny(['\r', '\n']) >= 0;
+        var needsMultilineWrap = hasNewline
+                                 || trimmed.Contains('#')
+                                 || trimmed.EndsWith('&')
+                                 || trimmed.EndsWith(';');
+
+        string script;
+        if (!needsMultilineWrap)
         {
-            inv.Append("cd -- ").Append(QuotePosix(workingDirectory.Trim())).Append(" && ");
-        }
-        inv.Append(QuotePosix(command));
-        foreach (var arg in arguments)
-        {
-            inv.Append(' ').Append(QuotePosix(arg ?? string.Empty));
+            var body = !string.IsNullOrWhiteSpace(workingDirectory)
+                ? $"cd -- {QuotePosix(workingDirectory.Trim())} && {{ {trimmed}; }}"
+                : $"{{ {trimmed}; }}";
+            script =
+                $"printf '\\n%s%s__\\n' '{StartPrefix}' '{nonce}'; " +
+                $"if {body}; then __athena_ec=0; else __athena_ec=$?; fi; " +
+                $"printf '\\n%s%s__:%d:%s__\\n' '{EndPrefix}' '{nonce}' \"$__athena_ec\" \"$(pwd -P | base64 2>/dev/null | tr -d '\\r\\n')\"\n";
+
+            if (Encoding.UTF8.GetByteCount(script) <= PosixCanonicalSafeLineBytes)
+                return script;
         }
 
-        var script =
-            $"printf '\\n%s%s__\\n' '{StartPrefix}' '{nonce}'; " +
-            $"if {inv}; then __athena_ec=0; else __athena_ec=$?; fi; " +
+        // 多行脚本、heredoc、含注释/后台符或超长命令：用多行组命令 + 76 列折行 base64 heredoc 在当前 shell 中 eval 执行。
+        var normalizedCommand = command.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        var multilineBody = !string.IsNullOrWhiteSpace(workingDirectory)
+            ? $"cd -- {QuotePosix(workingDirectory.Trim())} && {{\n{normalizedCommand}\n}}"
+            : $"{{\n{normalizedCommand}\n}}";
+        script =
+            $"printf '\\n%s%s__\\n' '{StartPrefix}' '{nonce}'\n" +
+            $"if {multilineBody}; then __athena_ec=0; else __athena_ec=$?; fi\n" +
             $"printf '\\n%s%s__:%d:%s__\\n' '{EndPrefix}' '{nonce}' \"$__athena_ec\" \"$(pwd -P | base64 2>/dev/null | tr -d '\\r\\n')\"\n";
 
-        if (Encoding.UTF8.GetByteCount(script) <= PosixCanonicalSafeLineBytes)
-            return script;
-
-        // 超过 Linux PTY 规范模式 4096 字节行上限时，用按 76 列折行的 base64 heredoc 在当前 shell 中执行。
         var b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(script));
         var marker = $"__ATHENA_EOF_{nonce}__";
         var sb = new StringBuilder(b64.Length + 160);
@@ -142,19 +232,23 @@ public static class ShellCommandFraming
     private static string BuildPowerShellFrame(
         string nonce,
         string command,
-        IReadOnlyList<string> arguments,
         string? workingDirectory)
     {
-        var inv = new StringBuilder();
-        inv.Append("& ").Append(QuotePowerShell(command));
-        foreach (var arg in arguments)
+        var hasNewline = command.IndexOfAny(['\r', '\n']) >= 0;
+        string invocation;
+        if (hasNewline || Encoding.UTF8.GetByteCount(command) > PosixCanonicalSafeLineBytes)
         {
-            inv.Append(' ').Append(QuotePowerShell(arg ?? string.Empty));
+            var b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(command));
+            invocation = $"Invoke-Expression ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}')))";
+        }
+        else
+        {
+            invocation = $". {{ {command.Trim()} }}";
         }
 
         var body = !string.IsNullOrWhiteSpace(workingDirectory)
-            ? $"$global:LASTEXITCODE=0; Set-Location -LiteralPath {QuotePowerShell(workingDirectory.Trim())}; if ($?) {{ {inv}; $__athena_ok=$? }} else {{ $__athena_ok=$false }}"
-            : $"$global:LASTEXITCODE=0; {inv}; $__athena_ok=$?";
+            ? $"$global:LASTEXITCODE=0; Set-Location -LiteralPath {QuotePowerShell(workingDirectory.Trim())}; if ($?) {{ {invocation}; $__athena_ok=$? }} else {{ $__athena_ok=$false }}"
+            : $"$global:LASTEXITCODE=0; {invocation}; $__athena_ok=$?";
 
         return
             $"Write-Output (\"`n\" + '{StartPrefix}' + '{nonce}' + '__'); " +

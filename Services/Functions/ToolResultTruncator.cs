@@ -49,7 +49,7 @@ public static class ToolResultTruncator
     /// 把一份序列化后的工具结果压进 <paramref name="budgetChars"/> 预算。未超预算时原样返回，
     /// 不做任何解析/重排，保证绝大多数调用零开销。
     /// </summary>
-    public static Outcome Apply(string resultJson, int budgetChars)
+    public static Outcome Apply(string resultJson, int budgetChars, SpillFileInfo? spill = null)
     {
         if (budgetChars <= 0 || string.IsNullOrEmpty(resultJson) || resultJson.Length <= budgetChars)
             return new Outcome(resultJson, 0, false);
@@ -87,7 +87,8 @@ public static class ToolResultTruncator
                 // JSON 结构本身（键名、标点、数字）占掉的部分不可压缩，字符串预算是剩下的。
                 long stringChars = lengths.Sum(static value => (long)value);
                 long overhead = Math.Max(0, afterArrays.Length - stringChars);
-                long allowance = budgetChars - overhead - NoteReserve;
+                long extraSpillReserve = spill.HasValue ? spill.Value.FilePath.Length + 120 : 0;
+                long allowance = budgetChars - overhead - NoteReserve - extraSpillReserve;
                 int cap = allowance <= 0
                     ? MinStringCap
                     : Math.Max(MinStringCap, WaterFillCap(lengths, allowance));
@@ -97,10 +98,23 @@ public static class ToolResultTruncator
 
         if (root is JsonObject rootObject)
         {
-            rootObject["truncationNote"] =
-                $"结果过大已压缩（原始 {originalLength} 字符，上限 {budgetChars}）。"
-                + "被省略的部分都带有显式标记；如需完整内容，请缩小范围重新调用"
-                + "（分页参数、更精确的过滤条件，或先把内容导出到文件再分段读取）。";
+            if (spill is { } spillInfo)
+            {
+                rootObject["fullOutputPath"] = spillInfo.FilePath;
+                rootObject["fullOutputLines"] = spillInfo.TotalLines;
+                rootObject["fullOutputBytes"] = spillInfo.TotalBytes;
+                rootObject["truncationNote"] =
+                    $"结果过大已压缩（原始 {originalLength} 字符，上限 {budgetChars}）。"
+                    + $"完整输出已保存至 {spillInfo.FilePath}（{spillInfo.TotalLines} 行，{spillInfo.TotalBytes} 字节）；"
+                    + "请使用 read_system_file 或 search_in_file 按需读取切片，无需重复运行。";
+            }
+            else
+            {
+                rootObject["truncationNote"] =
+                    $"结果过大已压缩（原始 {originalLength} 字符，上限 {budgetChars}）。"
+                    + "被省略的部分都带有显式标记；如需完整内容，请缩小范围重新调用"
+                    + "（分页参数、更精确的过滤条件，或先把内容导出到文件再分段读取）。";
+            }
         }
 
         var json = root.ToJsonString(SerializerOptions);
