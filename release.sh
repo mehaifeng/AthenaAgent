@@ -379,6 +379,11 @@ PLIST
     # (including .dll, .pdb, .json, .dylib, updater/*) as a nested code object.
     # Sign them inside-out (without following symlinks such as AthenaData/Skills
     # and without running --deep over CEF.framework) before sealing Athena.app.
+    # Strip existing .dylib signatures before ad-hoc re-signing: codesign validates
+    # the signature it replaces and aborts on .NET 10.0.16 osx-arm64 libclrgc.dylib
+    # ("timestamps differ by 182 seconds - check your system clock").
+    find "$app_bundle/Contents/MacOS" -type f -name '*.dylib' \
+      -exec codesign --remove-signature {} \; 2>/dev/null || true
     find "$app_bundle/Contents/MacOS" -type f \
       ! -path "$app_bundle/Contents/MacOS/Athena.UI" \
       -exec codesign --force --sign - {} + || \
