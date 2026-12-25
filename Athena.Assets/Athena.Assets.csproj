@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>Athena.Assets</AssemblyName>
+    <RootNamespace>Athena.Assets</RootNamespace>
+    <!-- Keep Athena.Assets.dll bit-for-bit identical across releases unless static assets change,
+         even when release.sh passes global -p:Version / -p:InformationalVersion to dotnet publish. -->
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <Deterministic>true</Deterministic>
+    <PublishReadyToRun>false</PublishReadyToRun>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.2.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AvaloniaResource Include="../Assets/Preview/**" Link="Assets/Preview/%(RecursiveDir)%(Filename)%(Extension)" />
+    <AvaloniaResource Include="../Assets/Pets/**" Link="Assets/Pets/%(RecursiveDir)%(Filename)%(Extension)" />
+    <AvaloniaResource Include="../Assets/SubAgents/**" Link="Assets/SubAgents/%(RecursiveDir)%(Filename)%(Extension)" />
+    <AvaloniaResource Include="../Assets/Polis/**" Exclude="../Assets/Polis/CLAUDE.md" Link="Assets/Polis/%(RecursiveDir)%(Filename)%(Extension)" />
+    <AvaloniaResource Include="../Assets/Portal/**" Link="Assets/Portal/%(RecursiveDir)%(Filename)%(Extension)" />
+    <AvaloniaResource Include="../Assets/*.webp" Link="Assets/%(Filename)%(Extension)" />
+    <AvaloniaResource Include="../Assets/EmptyConversationLogo.png" Link="Assets/EmptyConversationLogo.png" />
+    <AvaloniaResource Include="../Assets/AthenaAgent-256.png" Link="Assets/AthenaAgent-256.png" />
+  </ItemGroup>
+</Project>

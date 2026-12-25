@@ -106,7 +106,7 @@
                 <Border Width="50" Height="50" CornerRadius="26"
                         BorderBrush="{DynamicResource SemiColorText0}" BorderThickness="1"
                         ClipToBounds="True">
-                    <Image Source="avares://Athena.UI/Assets/AthenaAgent.png" Width="54" Height="54" Stretch="Fill"/>
+                    <Image Source="avares://Athena.Assets/Assets/AthenaAgent-256.png" Width="54" Height="54" Stretch="Fill"/>
                 </Border>
                 <StackPanel VerticalAlignment="Center" Spacing="2">
                     <TextBlock Text="{loc:Loc Onboarding.BrandTitle}" FontSize="{DynamicResource App.FontSize.Brand}" FontWeight="SemiBold" LetterSpacing="1"/>

@@ -16,7 +16,9 @@ internal static class AppUpdateTests
         await VerifySignedDirectMirrorIncrementalAndFullUpdatesAsync();
         await VerifyTamperedManifestRejectedAndFallbackWorksAsync();
         await VerifyRangeResumeAndMirror503FailoverAsync();
-        Console.WriteLine("[PASS] AppUpdateService verifies ECDSA-P256 signed manifests, selects incremental vs runtime updates, resumes HTTP Range downloads, and fails over cleanly");
+        await VerifyFileLevelHttpRangeDeltaAndFallbackAsync();
+        VerifyZipPreservesUnixExecutableMode();
+        Console.WriteLine("[PASS] AppUpdateService verifies ECDSA-P256 signed manifests, file-level HTTP Range delta updates, fallback, and Unix +x zip extraction");
     }
 
     private static void VerifyEmbeddedPublicKeyParses()
@@ -373,11 +375,346 @@ internal static class AppUpdateTests
         }
     }
 
+    private static async Task VerifyFileLevelHttpRangeDeltaAndFallbackAsync()
+    {
+        using var signingKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var pubPem = signingKey.ExportSubjectPublicKeyInfoPem();
+
+        var root = Directory.CreateTempSubdirectory("athena-update-delta-");
+        var preparedDirs = new List<string>();
+        try
+        {
+            var updaterName = OperatingSystem.IsWindows() ? "Athena.Updater.exe" : "Athena.Updater";
+            // Use incompressible pseudo-random bytes so Assets/Dep stay large in compressed form
+            // and delta savings are dramatic (>90%).
+            var rng = new Random(1337);
+            var bigAssetsBytes = new byte[220_000];
+            var bigDepBytes = new byte[180_000];
+            rng.NextBytes(bigAssetsBytes);
+            rng.NextBytes(bigDepBytes);
+            var updaterBytes = Encoding.UTF8.GetBytes("unchanged-trimmed-updater-binary");
+            var newAppDllBytes = Encoding.UTF8.GetBytes("changed-athena-ui-v2-" + new string('X', 2048));
+            var newBridgeBytes = Encoding.UTF8.GetBytes("changed-cef-bridge-v2");
+            var skippedSkillBytes = Encoding.UTF8.GetBytes("builtin-skill-preserved");
+
+            var (appZipBytes, indexGzBytes) = BuildIndexedZip(new Dictionary<string, (byte[] Data, int Mode)>
+            {
+                ["Athena.Assets.dll"] = (bigAssetsBytes, 0x1A4),
+                ["Athena.UI.dll"] = (newAppDllBytes, 0x1A4),
+                ["AthenaData/Skills/demo/SKILL.md"] = (skippedSkillBytes, 0x1A4),
+                ["CefBridge/libathena_cef_bridge.so"] = (newBridgeBytes, 0x1A4),
+                ["LargeDep.dll"] = (bigDepBytes, 0x1A4),
+                [$"updater/{updaterName}"] = (updaterBytes, 0x1ED),
+            });
+
+            var appSha = Sha256Hex(appZipBytes);
+            var idxSha = Sha256Hex(indexGzBytes);
+            var manifestBytes = BuildManifestBytes(
+                version: "1.13.5",
+                tag: "1.13.5",
+                packageKey: "linux-x64",
+                appFileName: "Athena-app-linux-x64.zip",
+                appSha: appSha,
+                appSize: appZipBytes.Length,
+                runtimeStamp: "cef-sdk-v2",
+                runtimeFileName: "Athena-runtime-linux-x64.tar.gz",
+                runtimeSha: "unused",
+                runtimeSize: 100_000,
+                appIndexFileName: "Athena-app-linux-x64.index.json.gz",
+                appIndexSha: idxSha,
+                appIndexSize: indexGzBytes.Length);
+            var sigBase64 = SignDerBase64(signingKey, manifestBytes);
+
+            // Populate local installDir with unchanged Assets/Dep/updater, old Athena.UI.dll & old bridge, and an obsolete file.
+            var installDir = Path.Combine(root.FullName, "install");
+            Directory.CreateDirectory(Path.Combine(installDir, "BrowserRuntime"));
+            Directory.CreateDirectory(Path.Combine(installDir, "updater"));
+            File.WriteAllBytes(Path.Combine(installDir, "Athena.Assets.dll"), bigAssetsBytes);
+            File.WriteAllBytes(Path.Combine(installDir, "LargeDep.dll"), bigDepBytes);
+            File.WriteAllBytes(Path.Combine(installDir, "updater", updaterName), updaterBytes);
+            File.WriteAllBytes(Path.Combine(installDir, "Athena.UI.dll"), Encoding.UTF8.GetBytes("old-athena-ui-v1"));
+            File.WriteAllBytes(Path.Combine(installDir, "BrowserRuntime", ".cef-stamp"), Encoding.UTF8.GetBytes("cef-sdk-v2"));
+            File.WriteAllBytes(Path.Combine(installDir, "BrowserRuntime", "libathena_cef_bridge.so"), Encoding.UTF8.GetBytes("old-bridge-v1"));
+            File.WriteAllBytes(Path.Combine(installDir, "ObsoleteOld.dll"), Encoding.UTF8.GetBytes("removed-in-v2"));
+            File.WriteAllText(Path.Combine(installDir, ".athena-installed-files.json"),
+                JsonSerializer.Serialize(new { format = 1, version = "1.13.4", files = new[] { "Athena.Assets.dll", "Athena.UI.dll", "LargeDep.dll", "ObsoleteOld.dll", $"updater/{updaterName}" } }));
+
+            // Case 1: Mirror supports HTTP 206 Range -> downloads ONLY changed byte ranges!
+            long totalRangeBytesSent = 0;
+            var fullZipHits = 0;
+            var rangeHits = 0;
+            using var rangeHandler = new StubHttpHandler(req =>
+            {
+                var u = req.RequestUri!.AbsoluteUri;
+                if (u.EndsWith("/update-manifest.json", StringComparison.Ordinal))
+                    return BytesResponse(manifestBytes, "application/json");
+                if (u.EndsWith("/update-manifest.json.sig", StringComparison.Ordinal))
+                    return TextResponse(sigBase64);
+                if (u.EndsWith("/Athena-app-linux-x64.index.json.gz", StringComparison.Ordinal))
+                    return BytesResponse(indexGzBytes, "application/gzip");
+                if (u.EndsWith("/Athena-app-linux-x64.zip", StringComparison.Ordinal))
+                {
+                    var range = req.Headers.Range?.Ranges.FirstOrDefault();
+                    if (range is { From: { } from, To: { } to })
+                    {
+                        rangeHits++;
+                        var slice = appZipBytes[(int)from..((int)to + 1)];
+                        totalRangeBytesSent += slice.Length;
+                        var resp = new HttpResponseMessage(HttpStatusCode.PartialContent)
+                        {
+                            Content = new ByteArrayContent(slice)
+                        };
+                        resp.Content.Headers.ContentRange = new ContentRangeHeaderValue(from, to, appZipBytes.Length);
+                        resp.Content.Headers.ContentLength = slice.Length;
+                        return resp;
+                    }
+                    fullZipHits++;
+                    return BytesResponse(appZipBytes, "application/zip");
+                }
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+
+            using var deltaSvc = new AppUpdateService(
+                Log.Logger,
+                primaryManifestUrl: "http://mirror.invalid/latest/update-manifest.json",
+                githubLatestReleaseApiUrl: null,
+                publicSigningKeyPem: pubPem,
+                installDirectoryOverride: installDir,
+                currentVersionOverride: "1.13.4",
+                packageKeyOverride: "linux-x64",
+                browserRuntimeValidator: _ => true,
+                httpHandler: rangeHandler,
+                launchUpdaterProcess: false);
+
+            var check = await deltaSvc.CheckForUpdatesAsync();
+            Assert(check.IsSuccess && check.IsUpdateAvailable, $"Delta check failed: {check.ErrorMessage}");
+            Assert(check.IsIncrementalUpdate && check.IsFileDeltaUpdate, "Delta check must detect file-level incremental update.");
+            Assert(check.DownloadBytes is > 0 && check.DownloadBytes < appZipBytes.Length / 10,
+                $"Delta DownloadBytes ({check.DownloadBytes}) must be < 10% of full app zip ({appZipBytes.Length}).");
+
+            var apply = await deltaSvc.PrepareAndLaunchUpdateAsync(check);
+            if (!string.IsNullOrEmpty(deltaSvc.LastPreparedSessionPath))
+                preparedDirs.Add(Path.GetDirectoryName(deltaSvc.LastPreparedSessionPath)!);
+            Assert(apply.IsSuccess, $"Delta prepare failed: {apply.ErrorMessage}");
+            Assert(fullZipHits == 0 && rangeHits >= 1, $"Delta must use HTTP Range exclusively (rangeHits={rangeHits}, fullZipHits={fullZipHits}).");
+            Assert(totalRangeBytesSent < appZipBytes.Length / 10,
+                $"Transferred range bytes ({totalRangeBytesSent}) must be far smaller than full zip ({appZipBytes.Length}).");
+
+            var session = JsonSerializer.Deserialize<UpdateSession>(File.ReadAllText(deltaSvc.LastPreparedSessionPath!))!;
+            Assert(session.IsDeltaStaging, "Session must mark IsDeltaStaging=true.");
+            Assert(File.ReadAllBytes(Path.Combine(session.StagingDirectory, "Athena.UI.dll")).SequenceEqual(newAppDllBytes),
+                "Changed Athena.UI.dll must be extracted cleanly into staging.");
+            Assert(File.ReadAllBytes(Path.Combine(session.StagingDirectory, "CefBridge", "libathena_cef_bridge.so")).SequenceEqual(newBridgeBytes),
+                "Changed CefBridge binary must be staged.");
+            Assert(!File.Exists(Path.Combine(session.StagingDirectory, "Athena.Assets.dll")),
+                "Unchanged Athena.Assets.dll must not be downloaded into delta staging.");
+            Assert(!File.Exists(Path.Combine(session.StagingDirectory, "LargeDep.dll")),
+                "Unchanged LargeDep.dll must not be downloaded into delta staging.");
+            Assert(File.ReadAllBytes(Path.Combine(session.StagingDirectory, "updater", updaterName)).SequenceEqual(updaterBytes),
+                "Unchanged updater must be copied locally from installDir into staging.");
+            Assert(session.DeleteRelativePaths.Contains("ObsoleteOld.dll", StringComparer.Ordinal),
+                "Removed file from previous manifest must be scheduled in DeleteRelativePaths.");
+
+            // Case 2: Tampered Range payload must fail SHA-256 verification cleanly.
+            using var tamperHandler = new StubHttpHandler(req =>
+            {
+                var u = req.RequestUri!.AbsoluteUri;
+                if (u.EndsWith("/update-manifest.json", StringComparison.Ordinal))
+                    return BytesResponse(manifestBytes, "application/json");
+                if (u.EndsWith("/update-manifest.json.sig", StringComparison.Ordinal))
+                    return TextResponse(sigBase64);
+                if (u.EndsWith("/Athena-app-linux-x64.index.json.gz", StringComparison.Ordinal))
+                    return BytesResponse(indexGzBytes, "application/gzip");
+                if (u.EndsWith("/Athena-app-linux-x64.zip", StringComparison.Ordinal) && req.Headers.Range?.Ranges.FirstOrDefault() is { From: { } f, To: { } t })
+                {
+                    var corrupted = appZipBytes[(int)f..((int)t + 1)].ToArray();
+                    corrupted[^1] ^= 0xFF;
+                    var resp = new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = new ByteArrayContent(corrupted) };
+                    resp.Content.Headers.ContentRange = new ContentRangeHeaderValue(f, t, appZipBytes.Length);
+                    resp.Content.Headers.ContentLength = corrupted.Length;
+                    return resp;
+                }
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+            using var tamperSvc = new AppUpdateService(
+                Log.Logger,
+                primaryManifestUrl: "http://mirror.invalid/latest/update-manifest.json",
+                githubLatestReleaseApiUrl: null,
+                publicSigningKeyPem: pubPem,
+                installDirectoryOverride: installDir,
+                currentVersionOverride: "1.13.4",
+                packageKeyOverride: "linux-x64",
+                browserRuntimeValidator: _ => true,
+                httpHandler: tamperHandler,
+                launchUpdaterProcess: false);
+            var tamperCheck = await tamperSvc.CheckForUpdatesAsync();
+            var tamperApply = await tamperSvc.PrepareAndLaunchUpdateAsync(tamperCheck);
+            Assert(!tamperApply.IsSuccess, "Corrupted Range chunk must fail verification.");
+
+            // Case 3: Mirror ignores Range (returns 200 OK) -> automatically falls back to full app zip and succeeds!
+            var fallbackFullHits = 0;
+            using var noRangeHandler = new StubHttpHandler(req =>
+            {
+                var u = req.RequestUri!.AbsoluteUri;
+                if (u.EndsWith("/update-manifest.json", StringComparison.Ordinal))
+                    return BytesResponse(manifestBytes, "application/json");
+                if (u.EndsWith("/update-manifest.json.sig", StringComparison.Ordinal))
+                    return TextResponse(sigBase64);
+                if (u.EndsWith("/Athena-app-linux-x64.index.json.gz", StringComparison.Ordinal))
+                    return BytesResponse(indexGzBytes, "application/gzip");
+                if (u.EndsWith("/Athena-app-linux-x64.zip", StringComparison.Ordinal))
+                {
+                    if (req.Headers.Range == null) fallbackFullHits++;
+                    return BytesResponse(appZipBytes, "application/zip");
+                }
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+            using var noRangeSvc = new AppUpdateService(
+                Log.Logger,
+                primaryManifestUrl: "http://mirror.invalid/latest/update-manifest.json",
+                githubLatestReleaseApiUrl: null,
+                publicSigningKeyPem: pubPem,
+                installDirectoryOverride: installDir,
+                currentVersionOverride: "1.13.4",
+                packageKeyOverride: "linux-x64",
+                browserRuntimeValidator: _ => true,
+                httpHandler: noRangeHandler,
+                launchUpdaterProcess: false);
+            var fbCheck = await noRangeSvc.CheckForUpdatesAsync();
+            var fbApply = await noRangeSvc.PrepareAndLaunchUpdateAsync(fbCheck);
+            if (!string.IsNullOrEmpty(noRangeSvc.LastPreparedSessionPath))
+                preparedDirs.Add(Path.GetDirectoryName(noRangeSvc.LastPreparedSessionPath)!);
+            Assert(fbApply.IsSuccess && fallbackFullHits == 1,
+                $"200 OK response to Range must fall back cleanly to full zip (ok={fbApply.IsSuccess}, fullHits={fallbackFullHits}, err={fbApply.ErrorMessage}).");
+            var fbSession = JsonSerializer.Deserialize<UpdateSession>(File.ReadAllText(noRangeSvc.LastPreparedSessionPath!))!;
+            Assert(!fbSession.IsDeltaStaging, "Fallback to full zip must set IsDeltaStaging=false.");
+        }
+        finally
+        {
+            foreach (var dir in preparedDirs) { try { Directory.Delete(dir, recursive: true); } catch { } }
+            try { root.Delete(recursive: true); } catch { }
+        }
+    }
+
+    private static void VerifyZipPreservesUnixExecutableMode()
+    {
+        if (OperatingSystem.IsWindows()) return;
+
+        var root = Directory.CreateTempSubdirectory("athena-zip-mode-");
+        try
+        {
+            var zipPath = Path.Combine(root.FullName, "app.zip");
+            var extractDir = Path.Combine(root.FullName, "out");
+            using (var fs = File.Create(zipPath))
+            using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+            {
+                var entry = zip.CreateEntry("updater/Athena.Updater");
+                entry.ExternalAttributes = unchecked((int)((0x8000 | 0x1ED) << 16));
+                using var w = new StreamWriter(entry.Open(), Encoding.UTF8);
+                w.Write("#!/bin/sh\necho ok\n");
+            }
+
+            ZipFile.ExtractToDirectory(zipPath, extractDir, true);
+            var extracted = Path.Combine(extractDir, "updater", "Athena.Updater");
+            var mode = File.GetUnixFileMode(extracted);
+            Assert((mode & UnixFileMode.UserExecute) != 0,
+                $"ZipFile.ExtractToDirectory must restore Unix +x for 1.13.4 updater compatibility (got {mode}).");
+        }
+        finally
+        {
+            try { root.Delete(recursive: true); } catch { }
+        }
+    }
+
+    private static (byte[] ZipBytes, byte[] IndexGzBytes) BuildIndexedZip(Dictionary<string, (byte[] Data, int Mode)> files)
+    {
+        byte[] zipBytes;
+        using (var ms = new MemoryStream())
+        {
+            using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                foreach (var (path, (data, mode)) in files.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+                {
+                    var entry = zip.CreateEntry(path, CompressionLevel.Optimal);
+                    entry.ExternalAttributes = unchecked((int)((0x8000 | mode) << 16));
+                    using var s = entry.Open();
+                    s.Write(data, 0, data.Length);
+                }
+            }
+            zipBytes = ms.ToArray();
+        }
+
+        // Parse local file headers sequentially from the generated zip to build an exact format-1 index.
+        var indexEntries = new List<object>();
+        var pos = 0;
+        while (pos + 30 <= zipBytes.Length && BitConverter.ToUInt32(zipBytes, pos) == 0x04034B50)
+        {
+            var method = BitConverter.ToUInt16(zipBytes, pos + 8);
+            var compSize = BitConverter.ToUInt32(zipBytes, pos + 18);
+            var uncompSize = BitConverter.ToUInt32(zipBytes, pos + 22);
+            var nameLen = BitConverter.ToUInt16(zipBytes, pos + 26);
+            var extraLen = BitConverter.ToUInt16(zipBytes, pos + 28);
+            var name = Encoding.UTF8.GetString(zipBytes, pos + 30, nameLen);
+            var dataOffset = pos + 30 + nameLen + extraLen;
+
+            // ZipArchive with non-seekable/data-descriptor flags may zero sizes in LFH; use actual zip central dir via ZipArchive.
+            if (compSize == 0 && uncompSize == 0 && files.TryGetValue(name, out var known) && known.Data.Length > 0)
+            {
+                throw new InvalidOperationException("Unexpected data descriptor in seekable MemoryStream zip.");
+            }
+
+            var meta = files[name];
+            indexEntries.Add(new
+            {
+                path = name,
+                sha256 = Sha256Hex(meta.Data),
+                size = (long)meta.Data.Length,
+                offset = (long)dataOffset,
+                compressedSize = (long)compSize,
+                method = (int)method,
+                mode = meta.Mode
+            });
+            pos = dataOffset + (int)compSize;
+        }
+
+        var indexJson = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            format = 1,
+            archive = "Athena-app-linux-x64.zip",
+            archiveSha256 = Sha256Hex(zipBytes),
+            archiveSize = (long)zipBytes.Length,
+            files = indexEntries
+        });
+
+        using var gzMs = new MemoryStream();
+        using (var gz = new GZipStream(gzMs, CompressionLevel.Optimal, leaveOpen: true))
+        {
+            gz.Write(indexJson, 0, indexJson.Length);
+        }
+        return (zipBytes, gzMs.ToArray());
+    }
+
     private static byte[] BuildManifestBytes(
         string version, string tag, string packageKey,
         string appFileName, string appSha, long appSize,
-        string runtimeStamp, string runtimeFileName, string runtimeSha, long runtimeSize)
+        string runtimeStamp, string runtimeFileName, string runtimeSha, long runtimeSize,
+        string? appIndexFileName = null, string? appIndexSha = null, long? appIndexSize = null)
     {
+        var pkg = new Dictionary<string, object>
+        {
+            ["url"] = $"https://github.com/mehaifeng/AthenaAgent/releases/download/{tag}/Athena-{packageKey}.zip",
+            ["sha256"] = appSha,
+            ["size"] = appSize + runtimeSize,
+            ["archiveType"] = "zip",
+            ["entryExecutable"] = "Athena.UI",
+            ["app"] = new { url = appFileName, sha256 = appSha, size = appSize, archiveType = "zip" },
+            ["runtime"] = new { version = "158.0.6", stamp = runtimeStamp, url = runtimeFileName, sha256 = runtimeSha, size = runtimeSize, archiveType = "zip" }
+        };
+        if (!string.IsNullOrWhiteSpace(appIndexFileName) && !string.IsNullOrWhiteSpace(appIndexSha) && appIndexSize.HasValue)
+        {
+            pkg["appIndex"] = new { url = appIndexFileName, sha256 = appIndexSha, size = appIndexSize.Value };
+        }
+
         var json = JsonSerializer.Serialize(new
         {
             schemaVersion = 2,
@@ -387,19 +724,7 @@ internal static class AppUpdateTests
             releaseNotes = "## Test release",
             releaseNotesUrl = $"https://github.com/mehaifeng/AthenaAgent/releases/tag/{tag}",
             preservePaths = new[] { "AthenaData" },
-            packages = new Dictionary<string, object>
-            {
-                [packageKey] = new
-                {
-                    url = $"https://github.com/mehaifeng/AthenaAgent/releases/download/{tag}/Athena-{packageKey}.zip",
-                    sha256 = appSha,
-                    size = appSize + runtimeSize,
-                    archiveType = "zip",
-                    entryExecutable = "Athena.UI",
-                    app = new { url = appFileName, sha256 = appSha, size = appSize, archiveType = "zip" },
-                    runtime = new { version = "158.0.6", stamp = runtimeStamp, url = runtimeFileName, sha256 = runtimeSha, size = runtimeSize, archiveType = "zip" }
-                }
-            }
+            packages = new Dictionary<string, object> { [packageKey] = pkg }
         });
         return Encoding.UTF8.GetBytes(json);
     }

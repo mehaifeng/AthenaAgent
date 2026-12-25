@@ -28,7 +28,7 @@ internal static class OwlAnimationTests
             var hashes = new HashSet<string>();
             for (var i = 0; i < clip.Durations.Count; i++)
             {
-                using var stream = AssetLoader.Open(new Uri($"avares://Athena.UI/Assets/SubAgents/V2/{action.ToString().ToLowerInvariant()}/{i + 1:D2}.png"));
+                using var stream = AssetLoader.Open(new Uri($"avares://Athena.Assets/Assets/SubAgents/V2/{action.ToString().ToLowerInvariant()}/{i + 1:D2}.png"));
                 using var bitmap = SKBitmap.Decode(stream);
                 Require(bitmap.Width == 256 && bitmap.Height == 256, $"{action}/{i}: 画布不统一");
                 var occupied = 0;

@@ -671,7 +671,7 @@ public partial class MainWindow : Window
         {
             return _glassBackdropCache.GetOrAdd(key, static k =>
             {
-                using var stream = AssetLoader.Open(new Uri($"avares://Athena.UI/Assets/{k}.webp"));
+                using var stream = AssetLoader.Open(new Uri($"avares://Athena.Assets/Assets/{k}.webp"));
                 return Bitmap.DecodeToWidth(stream, ShellMaterial.GlassBackdropDecodeWidth);
             });
         }
@@ -978,7 +978,7 @@ public partial class MainWindow : Window
         var key = theme == "Light" ? "Light" : "Dark";
         return _splashBitmapCache.GetOrAdd(key, static k =>
         {
-            var assetPath = $"avares://Athena.UI/Assets/{k}.webp";
+            var assetPath = $"avares://Athena.Assets/Assets/{k}.webp";
             using var stream = AssetLoader.Open(new Uri(assetPath));
             return Bitmap.DecodeToWidth(stream, SplashDecodeWidth);
         });

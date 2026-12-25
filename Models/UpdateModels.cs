@@ -17,8 +17,12 @@ public sealed class UpdateCheckResult
     public string ManifestSignatureUrl { get; init; } = string.Empty;
     public string SourceName { get; init; } = string.Empty;
     public bool IsIncrementalUpdate { get; init; }
+    public bool IsFileDeltaUpdate { get; init; }
+    public int? DeltaChangedFileCount { get; init; }
+    public int? DeltaTotalFileCount { get; init; }
     public long? DownloadBytes { get; init; }
     public UpdateManifest? Manifest { get; init; }
+    internal UpdateFileIndex? AppFileIndex { get; init; }
     public string ErrorMessage { get; init; } = string.Empty;
 }
 
@@ -86,7 +90,28 @@ public sealed class UpdatePackageEntry
     public string ArchiveType { get; init; } = string.Empty;
     public string EntryExecutable { get; init; } = string.Empty;
     public UpdateArchiveArtifact? App { get; init; }
+    public UpdateArchiveArtifact? AppIndex { get; init; }
     public UpdateRuntimeArtifact? Runtime { get; init; }
+}
+
+public sealed class UpdateFileIndex
+{
+    public int Format { get; init; }
+    public string Archive { get; init; } = string.Empty;
+    public string ArchiveSha256 { get; init; } = string.Empty;
+    public long ArchiveSize { get; init; }
+    public List<UpdateFileIndexEntry> Files { get; init; } = new();
+}
+
+public sealed class UpdateFileIndexEntry
+{
+    public string Path { get; init; } = string.Empty;
+    public string Sha256 { get; init; } = string.Empty;
+    public long Size { get; init; }
+    public long Offset { get; init; }
+    public long CompressedSize { get; init; }
+    public int Method { get; init; }
+    public int Mode { get; init; }
 }
 
 public sealed class UpdateSession
@@ -112,4 +137,10 @@ public sealed class UpdateSession
     public bool ReplaceBrowserRuntime { get; init; }
 
     public List<string> PreservePaths { get; init; } = new();
+
+    public bool IsDeltaStaging { get; init; }
+
+    public List<string> DeleteRelativePaths { get; init; } = new();
+
+    public List<string> InstalledRelativePaths { get; init; } = new();
 }

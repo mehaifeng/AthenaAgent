@@ -2670,12 +2670,12 @@ partial class Program
     static void TestOfficePreviewAndPackagedAssets()
     {
         // ---- Office 预览：预览资源已嵌入 + 服务器会话/令牌 URL + Range 解析 ----
-        using (var previewStream = Avalonia.Platform.AssetLoader.Open(new Uri("avares://Athena.UI/Assets/Preview/index.html")))
+        using (var previewStream = Avalonia.Platform.AssetLoader.Open(new Uri("avares://Athena.Assets/Assets/Preview/index.html")))
         {
             if (previewStream == null || previewStream.Length == 0)
                 throw new InvalidOperationException("Office preview index.html was not embedded in the assembly.");
         }
-        using (var previewWorker = Avalonia.Platform.AssetLoader.Open(new Uri("avares://Athena.UI/Assets/Preview/lib/pdf.worker.min.mjs")))
+        using (var previewWorker = Avalonia.Platform.AssetLoader.Open(new Uri("avares://Athena.Assets/Assets/Preview/lib/pdf.worker.min.mjs")))
         {
             if (previewWorker == null || previewWorker.Length == 0)
                 throw new InvalidOperationException("Office preview worker was not embedded in the assembly.");
@@ -2730,15 +2730,18 @@ partial class Program
             if (soul == null || soul.Length == 0)
                 throw new InvalidOperationException("The prompt and Knowledge Base fallback require the separate AthenaSoul manifest resource.");
         }
-        foreach (var retiredResource in new[] { "AthenaSoul.md", "Polis/CLAUDE.md", "owl.webp", "owl2.webp", "AthenaLogo.webp", "SubAgents/owl-fly-01.png" })
+        foreach (var retiredResource in new[] { "AthenaSoul.md", "Polis/CLAUDE.md", "owl.webp", "owl2.webp", "AthenaLogo.webp", "SubAgents/owl-fly-01.png", "Athena.icns", "AthenaAgent.png" })
         {
-            if (Avalonia.Platform.AssetLoader.Exists(new Uri($"avares://Athena.UI/Assets/{retiredResource}")))
+            if (Avalonia.Platform.AssetLoader.Exists(new Uri($"avares://Athena.UI/Assets/{retiredResource}"))
+                || Avalonia.Platform.AssetLoader.Exists(new Uri($"avares://Athena.Assets/Assets/{retiredResource}")))
                 throw new InvalidOperationException($"Unused resource is still shipped through Avalonia: {retiredResource}");
         }
-        foreach (var runtimeResource in new[] { "Polis/index.html", "DarkLogo.webp", "LightLogo.webp" })
+        foreach (var runtimeResource in new[] { "Polis/index.html", "DarkLogo.webp", "LightLogo.webp", "EmptyConversationLogo.png", "AthenaAgent-256.png" })
         {
-            if (!Avalonia.Platform.AssetLoader.Exists(new Uri($"avares://Athena.UI/Assets/{runtimeResource}")))
-                throw new InvalidOperationException($"Missing runtime asset: {runtimeResource}");
+            if (!Avalonia.Platform.AssetLoader.Exists(new Uri($"avares://Athena.Assets/Assets/{runtimeResource}")))
+                throw new InvalidOperationException($"Missing runtime asset in Athena.Assets: {runtimeResource}");
+            if (Avalonia.Platform.AssetLoader.Exists(new Uri($"avares://Athena.UI/Assets/{runtimeResource}")))
+                throw new InvalidOperationException($"Heavy static asset duplicated into Athena.UI: {runtimeResource}");
         }
         Console.WriteLine("[PASS] the packaged asset list keeps runtime entry points and omits retired or redundant resources");
     }
@@ -4884,7 +4887,7 @@ partial class Program
         {
             byte[] spriteBytes;
             using (var spriteStream = Avalonia.Platform.AssetLoader.Open(
-                       new Uri("avares://Athena.UI/Assets/Pets/boba/spritesheet.webp")))
+                       new Uri("avares://Athena.Assets/Assets/Pets/boba/spritesheet.webp")))
             using (var copy = new MemoryStream())
             {
                 await spriteStream.CopyToAsync(copy);

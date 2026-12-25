@@ -212,7 +212,7 @@ internal static class ThemeContrastTests
                 ?? throw new InvalidOperationException("The switch veil logo was not created.");
             var original = (Bitmap)App.GetColorSchemeDictionaries("Default").Dark[EmptyConversationLogo.ResourceKey]!;
             var originalPixels = ReadLogoPixels(original);
-            using var stream = AssetLoader.Open(new Uri("avares://Athena.UI/Assets/EmptyConversationLogo.png"));
+            using var stream = AssetLoader.Open(new Uri("avares://Athena.Assets/Assets/EmptyConversationLogo.png"));
             using var decoded = WriteableBitmap.DecodeToWidth(stream, original.PixelSize.Width, BitmapInterpolationMode.HighQuality);
             Check(originalPixels.AsSpan().SequenceEqual(ReadLogoPixels(decoded)), "Default must render the approved logo");
 

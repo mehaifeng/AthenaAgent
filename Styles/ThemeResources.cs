@@ -444,7 +444,7 @@ internal static class ThemeResources
     private static Bitmap Image(string name)
     {
         if (Images.TryGetValue(name, out var cached)) return cached;
-        using var stream = AssetLoader.Open(new Uri("avares://Athena.UI/Assets/" + name));
+        using var stream = AssetLoader.Open(new Uri("avares://Athena.Assets/Assets/" + name));
         return Images[name] = new Bitmap(stream);
     }
 }

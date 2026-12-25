@@ -287,6 +287,14 @@ public partial class AboutViewModel : ViewModelBase
         }
 
         var sizeText = FormatMegabytes(result.DownloadBytes.Value);
+        if (result.IsFileDeltaUpdate && result.IsIncrementalUpdate)
+        {
+            return string.Format(
+                CultureInfo.CurrentCulture,
+                GetString("About.Update.Available.SizeDelta", "Download size: {0} (incremental update)"),
+                sizeText);
+        }
+
         return result.IsIncrementalUpdate
             ? string.Format(
                 CultureInfo.CurrentCulture,

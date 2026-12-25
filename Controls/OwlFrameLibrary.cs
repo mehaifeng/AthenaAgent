@@ -24,7 +24,7 @@ public static class OwlFrameLibrary
             for (var i = 0; i < frames.Length; i++)
             {
                 using var stream = AssetLoader.Open(new Uri(
-                    $"avares://Athena.UI/Assets/SubAgents/V2/{action.ToString().ToLowerInvariant()}/{i + 1:D2}.png"));
+                    $"avares://Athena.Assets/Assets/SubAgents/V2/{action.ToString().ToLowerInvariant()}/{i + 1:D2}.png"));
                 frames[i] = new Bitmap(stream);
                 if (frames[i].PixelSize.Width != 256 || frames[i].PixelSize.Height != 256)
                     throw new InvalidOperationException($"Owl frame {action}/{i + 1} must be 256×256.");

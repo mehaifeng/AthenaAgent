@@ -37,6 +37,10 @@ public sealed class AppUpdateService : IUpdateService, IDisposable
     private const string ManifestSignatureAssetName = "update-manifest.json.sig";
     private const string CustomFeedEnvVar = "ATHENA_UPDATE_FEED_URL";
     private const int MaxDownloadAttempts = 3;
+    private const int MaxFileIndexBytes = 4 * 1024 * 1024;
+    private const long DeltaMaxGapBytes = 64 * 1024;
+    private const long DeltaMaxBatchBytes = 8 * 1024 * 1024;
+    private const string InstalledFilesManifestName = ".athena-installed-files.json";
     private static readonly TimeSpan MetadataTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan DownloadReadIdleTimeout = TimeSpan.FromSeconds(45);
 
@@ -251,65 +255,168 @@ public sealed class AppUpdateService : IUpdateService, IDisposable
                     : manifest.Version;
             var manifestBaseUri = new Uri(checkResult.ManifestDownloadUrl, UriKind.Absolute);
 
-            var plan = BuildDownloadPlan(installDir, packageKey, package, manifestBaseUri, releaseTag);
-            if (plan.Items.Count == 0)
-            {
-                return new UpdateApplyResult
-                {
-                    IsSuccess = false,
-                    ErrorMessage = $"No downloadable update package for current platform ({packageKey})."
-                };
-            }
+            var preservePaths = manifest.PreservePaths?.Count > 0
+                ? new List<string>(manifest.PreservePaths)
+                : new List<string> { "AthenaData" };
 
-            var combinedTotalBytes = plan.Items.All(item => item.ExpectedSize is > 0)
-                ? plan.Items.Sum(item => item.ExpectedSize!.Value)
-                : (long?)null;
-
-            var downloadedFiles = new List<(DownloadPlanItem Item, string LocalPath)>(plan.Items.Count);
-            long completedBytes = 0;
-
-            foreach (var item in plan.Items)
-            {
-                var localPath = Path.Combine(workRoot, item.FileName);
-                await DownloadWithFallbackAndResumeAsync(
-                    item.CandidateUrls,
-                    localPath,
-                    item.FileName,
-                    completedBytes,
-                    combinedTotalBytes,
-                    progress,
-                    cancellationToken);
-
-                if (string.IsNullOrWhiteSpace(item.Sha256))
-                {
-                    return new UpdateApplyResult
-                    {
-                        IsSuccess = false,
-                        ErrorMessage = $"Update manifest entry '{item.FileName}' is missing a SHA-256 digest."
-                    };
-                }
-
-                ReportProgress(progress, UpdateProgressStage.VerifyingPackage, 1, item.FileName);
-                var checksum = await ComputeSha256Async(localPath, cancellationToken);
-                if (!string.Equals(checksum, item.Sha256, StringComparison.OrdinalIgnoreCase))
-                {
-                    return new UpdateApplyResult
-                    {
-                        IsSuccess = false,
-                        ErrorMessage = $"Checksum mismatch for {item.FileName}. Expected {item.Sha256}, got {checksum}."
-                    };
-                }
-
-                completedBytes += new FileInfo(localPath).Length;
-                downloadedFiles.Add((item, localPath));
-            }
+            var needsRuntime = NeedsBrowserRuntimeUpdate(installDir, package.Runtime);
+            var appFileIndex = checkResult.AppFileIndex
+                ?? await TryFetchAppFileIndexAsync(package, manifestBaseUri, releaseTag, cancellationToken);
+            var deltaPlan = (appFileIndex != null && package.App != null && !string.IsNullOrWhiteSpace(package.App.Url))
+                ? ComputeDeltaPlan(installDir, appFileIndex, preservePaths, package.App.Size)
+                : null;
 
             var stagingDir = Path.Combine(workRoot, "staging");
             Directory.CreateDirectory(stagingDir);
-            foreach (var (item, localPath) in downloadedFiles)
+
+            var usedFileDelta = false;
+            var replaceBrowserRuntime = needsRuntime;
+            long completedBytes = 0;
+
+            if (deltaPlan is { UseFileDelta: true } && appFileIndex != null && package.App != null)
             {
-                ReportProgress(progress, UpdateProgressStage.ExtractingPackage, null, item.FileName);
-                await ExtractPackageAsync(localPath, item.ArchiveType, stagingDir, cancellationToken);
+                var runtimeBytes = needsRuntime && package.Runtime?.Size is > 0 ? package.Runtime.Size.Value : 0L;
+                var deltaCombinedTotal = deltaPlan.EstimatedDownloadBytes + runtimeBytes;
+                var deltaOutcome = await TryStageAppDeltaAsync(
+                    installDir,
+                    package,
+                    packageKey,
+                    appFileIndex,
+                    deltaPlan,
+                    manifestBaseUri,
+                    releaseTag,
+                    workRoot,
+                    stagingDir,
+                    deltaCombinedTotal > 0 ? deltaCombinedTotal : null,
+                    progress,
+                    cancellationToken);
+
+                if (deltaOutcome.ChecksumError != null)
+                {
+                    return new UpdateApplyResult
+                    {
+                        IsSuccess = false,
+                        ErrorMessage = deltaOutcome.ChecksumError
+                    };
+                }
+
+                if (deltaOutcome.Succeeded)
+                {
+                    usedFileDelta = true;
+                    completedBytes = deltaOutcome.BytesDownloaded;
+
+                    if (needsRuntime && package.Runtime != null && !string.IsNullOrWhiteSpace(package.Runtime.Url))
+                    {
+                        var runtimeFile = ExtractFileName(package.Runtime.Url, $"{packageKey}-runtime.pkg");
+                        var runtimeItem = new DownloadPlanItem(
+                            FileName: runtimeFile,
+                            CandidateUrls: BuildCandidateUrls(manifestBaseUri, package.Runtime.Url, releaseTag, runtimeFile),
+                            Sha256: package.Runtime.Sha256,
+                            ArchiveType: !string.IsNullOrWhiteSpace(package.Runtime.ArchiveType) ? package.Runtime.ArchiveType : package.ArchiveType,
+                            ExpectedSize: package.Runtime.Size);
+
+                        var runtimePath = Path.Combine(workRoot, runtimeItem.FileName);
+                        await DownloadWithFallbackAndResumeAsync(
+                            runtimeItem.CandidateUrls,
+                            runtimePath,
+                            runtimeItem.FileName,
+                            completedBytes,
+                            deltaCombinedTotal > 0 ? deltaCombinedTotal : null,
+                            progress,
+                            cancellationToken);
+
+                        if (string.IsNullOrWhiteSpace(runtimeItem.Sha256))
+                        {
+                            return new UpdateApplyResult
+                            {
+                                IsSuccess = false,
+                                ErrorMessage = $"Update manifest entry '{runtimeItem.FileName}' is missing a SHA-256 digest."
+                            };
+                        }
+
+                        ReportProgress(progress, UpdateProgressStage.VerifyingPackage, 1, runtimeItem.FileName);
+                        var checksum = await ComputeSha256Async(runtimePath, cancellationToken);
+                        if (!string.Equals(checksum, runtimeItem.Sha256, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return new UpdateApplyResult
+                            {
+                                IsSuccess = false,
+                                ErrorMessage = $"Checksum mismatch for {runtimeItem.FileName}. Expected {runtimeItem.Sha256}, got {checksum}."
+                            };
+                        }
+
+                        ReportProgress(progress, UpdateProgressStage.ExtractingPackage, null, runtimeItem.FileName);
+                        await ExtractPackageAsync(runtimePath, runtimeItem.ArchiveType, stagingDir, cancellationToken);
+                    }
+                }
+                else
+                {
+                    // Server did not honor HTTP 206 Range; wipe partial delta staging and fall back to full archive.
+                    ResetDirectory(stagingDir);
+                }
+            }
+
+            if (!usedFileDelta)
+            {
+                var plan = BuildDownloadPlan(installDir, packageKey, package, manifestBaseUri, releaseTag);
+                if (plan.Items.Count == 0)
+                {
+                    return new UpdateApplyResult
+                    {
+                        IsSuccess = false,
+                        ErrorMessage = $"No downloadable update package for current platform ({packageKey})."
+                    };
+                }
+
+                replaceBrowserRuntime = plan.ReplaceBrowserRuntime;
+                var combinedTotalBytes = plan.Items.All(item => item.ExpectedSize is > 0)
+                    ? plan.Items.Sum(item => item.ExpectedSize!.Value)
+                    : (long?)null;
+
+                var downloadedFiles = new List<(DownloadPlanItem Item, string LocalPath)>(plan.Items.Count);
+                completedBytes = 0;
+
+                foreach (var item in plan.Items)
+                {
+                    var localPath = Path.Combine(workRoot, item.FileName);
+                    await DownloadWithFallbackAndResumeAsync(
+                        item.CandidateUrls,
+                        localPath,
+                        item.FileName,
+                        completedBytes,
+                        combinedTotalBytes,
+                        progress,
+                        cancellationToken);
+
+                    if (string.IsNullOrWhiteSpace(item.Sha256))
+                    {
+                        return new UpdateApplyResult
+                        {
+                            IsSuccess = false,
+                            ErrorMessage = $"Update manifest entry '{item.FileName}' is missing a SHA-256 digest."
+                        };
+                    }
+
+                    ReportProgress(progress, UpdateProgressStage.VerifyingPackage, 1, item.FileName);
+                    var checksum = await ComputeSha256Async(localPath, cancellationToken);
+                    if (!string.Equals(checksum, item.Sha256, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return new UpdateApplyResult
+                        {
+                            IsSuccess = false,
+                            ErrorMessage = $"Checksum mismatch for {item.FileName}. Expected {item.Sha256}, got {checksum}."
+                        };
+                    }
+
+                    completedBytes += new FileInfo(localPath).Length;
+                    downloadedFiles.Add((item, localPath));
+                }
+
+                foreach (var (item, localPath) in downloadedFiles)
+                {
+                    ReportProgress(progress, UpdateProgressStage.ExtractingPackage, null, item.FileName);
+                    await ExtractPackageAsync(localPath, item.ArchiveType, stagingDir, cancellationToken);
+                }
             }
 
             var payloadRoot = ResolvePayloadRoot(stagingDir);
@@ -325,14 +432,13 @@ public sealed class AppUpdateService : IUpdateService, IDisposable
                 };
             }
 
+            TryEnsureExecutableMode(updaterPath);
+
             var entryExecutable = string.IsNullOrWhiteSpace(package.EntryExecutable)
                 ? (OperatingSystem.IsWindows() ? "Athena.UI.exe" : "Athena.UI")
                 : package.EntryExecutable;
 
-            var preservePaths = manifest.PreservePaths?.Count > 0
-                ? new List<string>(manifest.PreservePaths)
-                : new List<string> { "AthenaData" };
-            if (!plan.ReplaceBrowserRuntime && !preservePaths.Any(p => p.Equals("BrowserRuntime", StringComparison.OrdinalIgnoreCase)))
+            if (!replaceBrowserRuntime && !preservePaths.Any(p => p.Equals("BrowserRuntime", StringComparison.OrdinalIgnoreCase)))
             {
                 preservePaths.Add("BrowserRuntime");
             }
@@ -345,8 +451,11 @@ public sealed class AppUpdateService : IUpdateService, IDisposable
                 EntryExecutable = entryExecutable,
                 // 清单里的版本优先：它是发布时写进 Info.plist 的那个值。
                 Version = !string.IsNullOrWhiteSpace(manifest.Version) ? manifest.Version : checkResult.LatestVersion,
-                ReplaceBrowserRuntime = plan.ReplaceBrowserRuntime,
-                PreservePaths = preservePaths
+                ReplaceBrowserRuntime = replaceBrowserRuntime,
+                PreservePaths = preservePaths,
+                IsDeltaStaging = usedFileDelta,
+                DeleteRelativePaths = deltaPlan?.DeleteRelativePaths ?? new List<string>(),
+                InstalledRelativePaths = deltaPlan?.InstalledRelativePaths ?? new List<string>()
             };
 
             var sessionFile = Path.Combine(workRoot, "update-session.json");
@@ -371,9 +480,10 @@ public sealed class AppUpdateService : IUpdateService, IDisposable
             }
 
             _logger.Information(
-                "Updater prepared. Version={Version}, Incremental={Incremental}, Source={Source}, Session={SessionFile}",
+                "Updater prepared. Version={Version}, Incremental={Incremental}, FileDelta={FileDelta}, Source={Source}, Session={SessionFile}",
                 checkResult.LatestVersion,
-                !plan.ReplaceBrowserRuntime,
+                !replaceBrowserRuntime,
+                usedFileDelta,
                 checkResult.SourceName,
                 sessionFile);
             return new UpdateApplyResult { IsSuccess = true };
@@ -434,7 +544,9 @@ public sealed class AppUpdateService : IUpdateService, IDisposable
             var latestVersion = NormalizeVersion(rawVersion);
             var releaseTag = string.IsNullOrWhiteSpace(manifest.Tag) ? latestVersion : manifest.Tag;
             var isUpdateAvailable = IsLatestNewer(currentVersion, latestVersion);
-            var (isIncremental, downloadBytes) = EstimateDownloadFootprint(manifest);
+            var footprint = isUpdateAvailable
+                ? await EstimateDownloadFootprintAsync(manifest, new Uri(manifestUrl, UriKind.Absolute), releaseTag, cancellationToken)
+                : new FootprintEstimate(false, false, null, null, null, null);
 
             return new UpdateCheckResult
             {
@@ -449,9 +561,13 @@ public sealed class AppUpdateService : IUpdateService, IDisposable
                 ManifestDownloadUrl = manifestUrl,
                 ManifestSignatureUrl = sigUrl,
                 SourceName = "Direct Mirror",
-                IsIncrementalUpdate = isIncremental,
-                DownloadBytes = downloadBytes,
-                Manifest = manifest
+                IsIncrementalUpdate = footprint.IsIncremental,
+                IsFileDeltaUpdate = footprint.IsFileDelta,
+                DeltaChangedFileCount = footprint.ChangedFiles,
+                DeltaTotalFileCount = footprint.TotalFiles,
+                DownloadBytes = footprint.DownloadBytes,
+                Manifest = manifest,
+                AppFileIndex = footprint.AppFileIndex
             };
         }
         catch (Exception ex)
@@ -556,7 +672,11 @@ public sealed class AppUpdateService : IUpdateService, IDisposable
             }
 
             var manifest = fetched.Manifest;
-            var (isIncremental, downloadBytes) = EstimateDownloadFootprint(manifest);
+            var footprint = await EstimateDownloadFootprintAsync(
+                manifest,
+                new Uri(manifestAsset.BrowserDownloadUrl, UriKind.Absolute),
+                release.TagName,
+                cancellationToken);
 
             return new UpdateCheckResult
             {
@@ -571,9 +691,13 @@ public sealed class AppUpdateService : IUpdateService, IDisposable
                 ManifestDownloadUrl = manifestAsset.BrowserDownloadUrl,
                 ManifestSignatureUrl = sigUrl,
                 SourceName = "GitHub",
-                IsIncrementalUpdate = isIncremental,
-                DownloadBytes = downloadBytes,
-                Manifest = manifest
+                IsIncrementalUpdate = footprint.IsIncremental,
+                IsFileDeltaUpdate = footprint.IsFileDelta,
+                DeltaChangedFileCount = footprint.ChangedFiles,
+                DeltaTotalFileCount = footprint.TotalFiles,
+                DownloadBytes = footprint.DownloadBytes,
+                Manifest = manifest,
+                AppFileIndex = footprint.AppFileIndex
             };
         }
         catch (Exception ex)
@@ -654,29 +778,827 @@ public sealed class AppUpdateService : IUpdateService, IDisposable
         }
     }
 
-    private (bool IsIncremental, long? DownloadBytes) EstimateDownloadFootprint(UpdateManifest manifest)
+    private async Task<FootprintEstimate> EstimateDownloadFootprintAsync(
+        UpdateManifest manifest,
+        Uri manifestBaseUri,
+        string releaseTag,
+        CancellationToken cancellationToken)
     {
         var packageKey = ResolvePackageKey();
         if (!manifest.Packages.TryGetValue(packageKey, out var package))
         {
-            return (false, null);
+            return new FootprintEstimate(false, false, null, null, null, null);
         }
 
         if (package.App != null && !string.IsNullOrWhiteSpace(package.App.Url))
         {
-            var needsRuntime = NeedsBrowserRuntimeUpdate(ResolveInstallDirectory(), package.Runtime);
+            var installDir = ResolveInstallDirectory();
+            var needsRuntime = NeedsBrowserRuntimeUpdate(installDir, package.Runtime);
+            var runtimeBytes = needsRuntime ? package.Runtime?.Size : 0L;
+
+            var preservePaths = manifest.PreservePaths?.Count > 0
+                ? (IReadOnlyList<string>)manifest.PreservePaths
+                : new[] { "AthenaData" };
+
+            var fileIndex = await TryFetchAppFileIndexAsync(package, manifestBaseUri, releaseTag, cancellationToken);
+            if (fileIndex != null)
+            {
+                var delta = ComputeDeltaPlan(installDir, fileIndex, preservePaths, package.App.Size);
+                if (delta.UseFileDelta)
+                {
+                    long? combined = needsRuntime
+                        ? (runtimeBytes is > 0 ? delta.EstimatedDownloadBytes + runtimeBytes.Value : (long?)null)
+                        : delta.EstimatedDownloadBytes;
+                    return new FootprintEstimate(
+                        IsIncremental: !needsRuntime,
+                        IsFileDelta: true,
+                        DownloadBytes: combined,
+                        ChangedFiles: delta.ChangedFiles.Count,
+                        TotalFiles: delta.ConsideredFileCount,
+                        AppFileIndex: fileIndex);
+                }
+            }
+
             if (!needsRuntime)
             {
-                return (true, package.App.Size);
+                return new FootprintEstimate(true, false, package.App.Size, null, null, fileIndex);
             }
 
             var total = package.App.Size.HasValue && package.Runtime?.Size is > 0
                 ? package.App.Size.Value + package.Runtime.Size.Value
                 : (long?)null;
-            return (false, total);
+            return new FootprintEstimate(false, false, total, null, null, fileIndex);
         }
 
-        return (false, package.Size);
+        return new FootprintEstimate(false, false, package.Size, null, null, null);
+    }
+
+    private async Task<UpdateFileIndex?> TryFetchAppFileIndexAsync(
+        UpdatePackageEntry package,
+        Uri manifestBaseUri,
+        string releaseTag,
+        CancellationToken cancellationToken)
+    {
+        var indexArt = package.AppIndex;
+        if (indexArt == null || string.IsNullOrWhiteSpace(indexArt.Url) || string.IsNullOrWhiteSpace(indexArt.Sha256))
+        {
+            return null;
+        }
+
+        var fileName = ExtractFileName(indexArt.Url, "app.index.json.gz");
+        var candidates = BuildCandidateUrls(manifestBaseUri, indexArt.Url, releaseTag, fileName);
+        foreach (var url in candidates)
+        {
+            try
+            {
+                using var response = await _metadataClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                if (!response.IsSuccessStatusCode)
+                {
+                    continue;
+                }
+
+                if (response.Content.Headers.ContentLength is > MaxFileIndexBytes)
+                {
+                    _logger.Warning("Update file index {Url} exceeds safety limit ({Bytes} B); ignoring.", url, response.Content.Headers.ContentLength);
+                    continue;
+                }
+
+                var gzBytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
+                if (gzBytes.Length == 0 || gzBytes.Length > MaxFileIndexBytes)
+                {
+                    continue;
+                }
+
+                var actualSha = Convert.ToHexString(SHA256.HashData(gzBytes));
+                if (!string.Equals(actualSha, indexArt.Sha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    _logger.Warning("Update file index SHA-256 mismatch from {Url}; trying fallback.", url);
+                    continue;
+                }
+
+                using var compressed = new MemoryStream(gzBytes, writable: false);
+                using var gzip = new GZipStream(compressed, CompressionMode.Decompress);
+                using var decompressed = new MemoryStream();
+                await gzip.CopyToAsync(decompressed, cancellationToken);
+                var parsed = ParseFileIndex(decompressed.ToArray());
+                if (parsed != null)
+                {
+                    return parsed;
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.Warning(ex, "Failed to fetch update file index from {Url}; falling back if available.", url);
+            }
+        }
+
+        return null;
+    }
+
+    internal static UpdateFileIndex? ParseFileIndex(byte[] utf8Bytes)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(utf8Bytes);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            var format = root.TryGetProperty("format", out var fmtEl) && fmtEl.TryGetInt32(out var f) ? f : 0;
+            if (format != 1)
+            {
+                return null;
+            }
+
+            var archive = GetOptionalString(root, "archive");
+            var archiveSha = GetOptionalString(root, "archiveSha256");
+            var archiveSize = GetOptionalLong(root, "archiveSize") ?? 0;
+            if (archiveSize <= 0 || !root.TryGetProperty("files", out var filesEl) || filesEl.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            var entries = new List<UpdateFileIndexEntry>();
+            foreach (var item in filesEl.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object)
+                {
+                    return null;
+                }
+
+                var path = NormalizeIndexPath(GetOptionalString(item, "path"));
+                var sha = GetOptionalString(item, "sha256");
+                var size = GetOptionalLong(item, "size") ?? -1;
+                var offset = GetOptionalLong(item, "offset") ?? -1;
+                var compSize = GetOptionalLong(item, "compressedSize") ?? -1;
+                var method = item.TryGetProperty("method", out var mEl) && mEl.TryGetInt32(out var m) ? m : -1;
+                var mode = item.TryGetProperty("mode", out var modeEl) && modeEl.TryGetInt32(out var md) ? md : 0x1A4;
+
+                if (string.IsNullOrEmpty(path)
+                    || string.IsNullOrWhiteSpace(sha)
+                    || size < 0
+                    || offset < 0
+                    || compSize < 0
+                    || offset + compSize > archiveSize
+                    || (method != 0 && method != 8))
+                {
+                    return null;
+                }
+
+                entries.Add(new UpdateFileIndexEntry
+                {
+                    Path = path,
+                    Sha256 = sha,
+                    Size = size,
+                    Offset = offset,
+                    CompressedSize = compSize,
+                    Method = method,
+                    Mode = mode
+                });
+            }
+
+            return entries.Count == 0
+                ? null
+                : new UpdateFileIndex
+                {
+                    Format = format,
+                    Archive = archive,
+                    ArchiveSha256 = archiveSha,
+                    ArchiveSize = archiveSize,
+                    Files = entries
+                };
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static string NormalizeIndexPath(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return string.Empty;
+        }
+
+        var normalized = raw.Replace('\\', '/').Trim();
+        while (normalized.StartsWith("./", StringComparison.Ordinal))
+        {
+            normalized = normalized[2..];
+        }
+
+        if (normalized.Length == 0 || normalized.StartsWith('/') || normalized.EndsWith('/'))
+        {
+            return string.Empty;
+        }
+
+        var segments = normalized.Split('/');
+        if (segments.Any(seg => seg.Length == 0 || seg == "." || seg == ".."))
+        {
+            return string.Empty;
+        }
+
+        return normalized;
+    }
+
+    private DeltaPlan ComputeDeltaPlan(
+        string installDir,
+        UpdateFileIndex index,
+        IReadOnlyList<string> preservePaths,
+        long? fullAppArchiveSize)
+    {
+        var preserveRoots = new HashSet<string>(
+            preservePaths.Select(p => p.Replace('\\', '/').Trim('/')).Where(p => p.Length > 0),
+            StringComparer.OrdinalIgnoreCase);
+
+        var changed = new List<UpdateFileIndexEntry>();
+        var unchangedUpdaterFiles = new List<UpdateFileIndexEntry>();
+        var installedManagedPaths = new List<string>();
+        var newPathSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var consideredCount = 0;
+
+        var macBundleRoot = ResolveMacBundleRoot(installDir);
+
+        foreach (var entry in index.Files)
+        {
+            if (IsUnderPreserveRoot(entry.Path, preserveRoots))
+            {
+                continue;
+            }
+
+            consideredCount++;
+            var isCefBridge = entry.Path.StartsWith("CefBridge/", StringComparison.OrdinalIgnoreCase);
+            if (!isCefBridge)
+            {
+                installedManagedPaths.Add(entry.Path);
+                newPathSet.Add(entry.Path);
+            }
+
+            var installedPath = ResolveInstalledPathForIndexEntry(installDir, macBundleRoot, entry.Path);
+            var isUpToDate = installedPath != null && FileMatchesSha256(installedPath, entry.Size, entry.Sha256);
+            if (!isUpToDate)
+            {
+                changed.Add(entry);
+            }
+            else if (entry.Path.StartsWith("updater/", StringComparison.OrdinalIgnoreCase))
+            {
+                unchangedUpdaterFiles.Add(entry);
+            }
+        }
+
+        // Compute obsolete files from the previous update's recorded manifest.
+        var deletePaths = new List<string>();
+        var previousManifestPath = Path.Combine(installDir, InstalledFilesManifestName);
+        if (File.Exists(previousManifestPath))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(previousManifestPath));
+                if (doc.RootElement.TryGetProperty("files", out var prevFiles) && prevFiles.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var el in prevFiles.EnumerateArray())
+                    {
+                        var prevPath = NormalizeIndexPath(el.GetString() ?? string.Empty);
+                        if (string.IsNullOrEmpty(prevPath)
+                            || prevPath.Equals(InstalledFilesManifestName, StringComparison.OrdinalIgnoreCase)
+                            || prevPath.StartsWith("CefBridge/", StringComparison.OrdinalIgnoreCase)
+                            || IsUnderPreserveRoot(prevPath, preserveRoots)
+                            || newPathSet.Contains(prevPath))
+                        {
+                            continue;
+                        }
+
+                        deletePaths.Add(prevPath);
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+            {
+                _logger.Debug(ex, "Ignoring unreadable installed-files manifest at {Path}.", previousManifestPath);
+            }
+        }
+
+        var batches = BuildRangeBatches(changed);
+        var estimatedBytes = batches.Sum(b => b.EndInclusive - b.Start + 1);
+        var fullSize = fullAppArchiveSize is > 0 ? fullAppArchiveSize.Value : index.ArchiveSize;
+        var useDelta = consideredCount > 0
+            && (changed.Count == 0 || (fullSize > 0 && estimatedBytes < (fullSize * 3) / 4));
+
+        return new DeltaPlan(
+            UseFileDelta: useDelta,
+            ChangedFiles: changed,
+            UnchangedUpdaterFiles: unchangedUpdaterFiles,
+            Batches: batches,
+            EstimatedDownloadBytes: estimatedBytes,
+            ConsideredFileCount: consideredCount,
+            DeleteRelativePaths: deletePaths,
+            InstalledRelativePaths: installedManagedPaths);
+    }
+
+    private static List<RangeBatch> BuildRangeBatches(List<UpdateFileIndexEntry> changedFiles)
+    {
+        var batches = new List<RangeBatch>();
+        if (changedFiles.Count == 0)
+        {
+            return batches;
+        }
+
+        var sorted = changedFiles.OrderBy(e => e.Offset).ToList();
+        var currentEntries = new List<UpdateFileIndexEntry> { sorted[0] };
+        var batchStart = sorted[0].Offset;
+        var batchEnd = sorted[0].Offset + Math.Max(0, sorted[0].CompressedSize - 1);
+
+        for (var i = 1; i < sorted.Count; i++)
+        {
+            var entry = sorted[i];
+            var entryStart = entry.Offset;
+            var entryEnd = entry.Offset + Math.Max(0, entry.CompressedSize - 1);
+            var gap = entryStart - (batchEnd + 1);
+            var mergedLen = Math.Max(batchEnd, entryEnd) - batchStart + 1;
+
+            if (gap <= DeltaMaxGapBytes && mergedLen <= DeltaMaxBatchBytes)
+            {
+                currentEntries.Add(entry);
+                if (entryEnd > batchEnd)
+                {
+                    batchEnd = entryEnd;
+                }
+            }
+            else
+            {
+                batches.Add(new RangeBatch(batchStart, batchEnd, currentEntries));
+                currentEntries = new List<UpdateFileIndexEntry> { entry };
+                batchStart = entryStart;
+                batchEnd = entryEnd;
+            }
+        }
+
+        batches.Add(new RangeBatch(batchStart, batchEnd, currentEntries));
+        return batches;
+    }
+
+    private async Task<DeltaStageOutcome> TryStageAppDeltaAsync(
+        string installDir,
+        UpdatePackageEntry package,
+        string packageKey,
+        UpdateFileIndex index,
+        DeltaPlan deltaPlan,
+        Uri manifestBaseUri,
+        string releaseTag,
+        string workRoot,
+        string stagingDir,
+        long? combinedTotalBytes,
+        IProgress<UpdateProgressInfo>? progress,
+        CancellationToken cancellationToken)
+    {
+        var appFile = ExtractFileName(package.App!.Url, $"{packageKey}-app.zip");
+        var candidateUrls = BuildCandidateUrls(manifestBaseUri, package.App.Url, releaseTag, appFile);
+        long bytesDownloaded = 0;
+
+        for (var batchIndex = 0; batchIndex < deltaPlan.Batches.Count; batchIndex++)
+        {
+            var batch = deltaPlan.Batches[batchIndex];
+            var batchLen = batch.EndInclusive - batch.Start + 1;
+            var tempBatchPath = Path.Combine(workRoot, $"delta-batch-{batchIndex}.bin");
+            try
+            {
+                if (batchLen > 0)
+                {
+                    await DownloadRangeBatchWithFallbackAsync(
+                        candidateUrls,
+                        batch.Start,
+                        batch.EndInclusive,
+                        tempBatchPath,
+                        appFile,
+                        bytesDownloaded,
+                        combinedTotalBytes,
+                        progress,
+                        cancellationToken);
+                }
+                else
+                {
+                    await File.WriteAllBytesAsync(tempBatchPath, Array.Empty<byte>(), cancellationToken);
+                }
+
+                await using (var batchStream = File.OpenRead(tempBatchPath))
+                {
+                    foreach (var entry in batch.Entries)
+                    {
+                        var destPath = Path.Combine(stagingDir, entry.Path.Replace('/', Path.DirectorySeparatorChar));
+                        Directory.CreateDirectory(Path.GetDirectoryName(destPath) ?? stagingDir);
+
+                        var localOffset = entry.Offset - batch.Start;
+                        var actualSha = await ExtractIndexedEntryAsync(batchStream, localOffset, entry, destPath, cancellationToken);
+                        if (!string.Equals(actualSha, entry.Sha256, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return new DeltaStageOutcome(
+                                Succeeded: false,
+                                BytesDownloaded: bytesDownloaded,
+                                ChecksumError: $"Checksum mismatch for {entry.Path}. Expected {entry.Sha256}, got {actualSha}.");
+                        }
+
+                        ApplyUnixModeIfNeeded(destPath, entry.Mode);
+                    }
+                }
+
+                bytesDownloaded += batchLen;
+            }
+            catch (RangeNotSupportedException ex)
+            {
+                _logger.Information("Range delta unavailable ({Reason}); falling back to full app archive.", ex.Message);
+                return new DeltaStageOutcome(Succeeded: false, BytesDownloaded: 0, ChecksumError: null);
+            }
+            finally
+            {
+                try { if (File.Exists(tempBatchPath)) File.Delete(tempBatchPath); } catch { }
+            }
+        }
+
+        // Reuse unchanged updater/* files from the current install so updater still launches from staging/ with 0 B downloaded.
+        foreach (var entry in deltaPlan.UnchangedUpdaterFiles)
+        {
+            var srcPath = Path.Combine(installDir, entry.Path.Replace('/', Path.DirectorySeparatorChar));
+            var dstPath = Path.Combine(stagingDir, entry.Path.Replace('/', Path.DirectorySeparatorChar));
+            if (!File.Exists(srcPath))
+            {
+                return new DeltaStageOutcome(Succeeded: false, BytesDownloaded: 0, ChecksumError: null);
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(dstPath) ?? stagingDir);
+            File.Copy(srcPath, dstPath, overwrite: true);
+            var actualSha = await ComputeSha256Async(dstPath, cancellationToken);
+            if (!string.Equals(actualSha, entry.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                return new DeltaStageOutcome(Succeeded: false, BytesDownloaded: 0, ChecksumError: null);
+            }
+
+            ApplyUnixModeIfNeeded(dstPath, entry.Mode);
+        }
+
+        return new DeltaStageOutcome(Succeeded: true, BytesDownloaded: bytesDownloaded, ChecksumError: null);
+    }
+
+    private async Task DownloadRangeBatchWithFallbackAsync(
+        IReadOnlyList<string> candidateUrls,
+        long rangeStart,
+        long rangeEndInclusive,
+        string destinationPath,
+        string itemName,
+        long bytesBeforeBatch,
+        long? combinedTotalBytes,
+        IProgress<UpdateProgressInfo>? progress,
+        CancellationToken cancellationToken)
+    {
+        Exception? lastException = null;
+        var allRejectedRange = true;
+
+        foreach (var url in candidateUrls)
+        {
+            try
+            {
+                await DownloadSingleRangeBatchAsync(
+                    url,
+                    rangeStart,
+                    rangeEndInclusive,
+                    destinationPath,
+                    itemName,
+                    bytesBeforeBatch,
+                    combinedTotalBytes,
+                    progress,
+                    cancellationToken);
+                return;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (RangeNotSupportedException ex)
+            {
+                lastException = ex;
+                _logger.Warning("Mirror {Url} did not return HTTP 206 Partial Content; trying next source.", url);
+            }
+            catch (Exception ex)
+            {
+                allRejectedRange = false;
+                lastException = ex;
+                _logger.Warning(ex, "Range download failed from {Url}; trying fallback if available.", url);
+            }
+        }
+
+        if (allRejectedRange && lastException is RangeNotSupportedException rns)
+        {
+            throw rns;
+        }
+
+        throw lastException ?? new RangeNotSupportedException($"Failed to download byte range {rangeStart}-{rangeEndInclusive} for {itemName}.");
+    }
+
+    private async Task DownloadSingleRangeBatchAsync(
+        string url,
+        long rangeStart,
+        long rangeEndInclusive,
+        string destinationPath,
+        string itemName,
+        long bytesBeforeBatch,
+        long? combinedTotalBytes,
+        IProgress<UpdateProgressInfo>? progress,
+        CancellationToken cancellationToken)
+    {
+        var expectedBatchLen = rangeEndInclusive - rangeStart + 1;
+        Exception? lastException = null;
+
+        for (var attempt = 1; attempt <= MaxDownloadAttempts; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                long existingBytes = File.Exists(destinationPath) ? new FileInfo(destinationPath).Length : 0;
+                if (existingBytes > expectedBatchLen)
+                {
+                    File.Delete(destinationPath);
+                    existingBytes = 0;
+                }
+
+                if (existingBytes == expectedBatchLen)
+                {
+                    return;
+                }
+
+                var reqStart = rangeStart + existingBytes;
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                request.Headers.Range = new RangeHeaderValue(reqStart, rangeEndInclusive);
+
+                using var headerTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                headerTimeout.CancelAfter(MetadataTimeout);
+                using var response = await _downloadClient.SendAsync(
+                    request,
+                    HttpCompletionOption.ResponseHeadersRead,
+                    headerTimeout.Token);
+
+                if (response.StatusCode == HttpStatusCode.ServiceUnavailable)
+                {
+                    throw new HttpRequestException($"Mirror busy (HTTP 503) for {url}.", null, response.StatusCode);
+                }
+
+                if (response.StatusCode == HttpStatusCode.OK)
+                {
+                    throw new RangeNotSupportedException($"Server returned HTTP 200 instead of 206 for {url}.");
+                }
+
+                if (response.StatusCode != HttpStatusCode.PartialContent)
+                {
+                    response.EnsureSuccessStatusCode();
+                    throw new RangeNotSupportedException($"Unexpected status {(int)response.StatusCode} for range request to {url}.");
+                }
+
+                var contentRange = response.Content.Headers.ContentRange;
+                if (contentRange is { From: { } crFrom, To: { } crTo } && (crFrom != reqStart || crTo != rangeEndInclusive))
+                {
+                    throw new RangeNotSupportedException(
+                        $"Server returned Content-Range {crFrom}-{crTo} instead of requested {reqStart}-{rangeEndInclusive}.");
+                }
+
+                var remainingExpected = rangeEndInclusive - reqStart + 1;
+                await using var sourceStream = await response.Content.ReadAsStreamAsync(cancellationToken);
+                await using var destStream = new FileStream(
+                    destinationPath,
+                    existingBytes > 0 ? FileMode.Append : FileMode.Create,
+                    FileAccess.Write,
+                    FileShare.None,
+                    bufferSize: 81920,
+                    useAsync: true);
+
+                var buffer = new byte[81920];
+                long receivedInAttempt = 0;
+                while (receivedInAttempt < remainingExpected)
+                {
+                    var toRead = (int)Math.Min(buffer.Length, remainingExpected - receivedInAttempt);
+                    using var readTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    readTimeout.CancelAfter(DownloadReadIdleTimeout);
+                    var bytesRead = await sourceStream.ReadAsync(buffer.AsMemory(0, toRead), readTimeout.Token);
+                    if (bytesRead == 0)
+                    {
+                        break;
+                    }
+
+                    await destStream.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken);
+                    receivedInAttempt += bytesRead;
+                    var totalReceived = bytesBeforeBatch + existingBytes + receivedInAttempt;
+                    ReportProgress(
+                        progress,
+                        UpdateProgressStage.DownloadingPackage,
+                        combinedTotalBytes is > 0 ? Math.Min(1d, (double)totalReceived / combinedTotalBytes.Value) : null,
+                        itemName,
+                        totalReceived,
+                        combinedTotalBytes);
+                }
+
+                if (receivedInAttempt < remainingExpected)
+                {
+                    throw new IOException($"Range batch truncated at {existingBytes + receivedInAttempt}/{expectedBatchLen} bytes.");
+                }
+
+                return;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (RangeNotSupportedException)
+            {
+                throw;
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.ServiceUnavailable or HttpStatusCode.NotFound or HttpStatusCode.Forbidden)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                lastException = ex;
+                if (attempt < MaxDownloadAttempts)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(500 * attempt), cancellationToken);
+                }
+            }
+        }
+
+        throw lastException ?? new IOException($"Failed to download range {rangeStart}-{rangeEndInclusive} from {url}.");
+    }
+
+    private static async Task<string> ExtractIndexedEntryAsync(
+        Stream batchStream,
+        long localOffset,
+        UpdateFileIndexEntry entry,
+        string destinationPath,
+        CancellationToken cancellationToken)
+    {
+        batchStream.Seek(localOffset, SeekOrigin.Begin);
+        using var bounded = new BoundedReadStream(batchStream, entry.CompressedSize);
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+
+        await using var outStream = new FileStream(
+            destinationPath,
+            FileMode.Create,
+            FileAccess.Write,
+            FileShare.None,
+            bufferSize: 81920,
+            useAsync: true);
+
+        using var deflate = entry.Method == 8
+            ? new DeflateStream(bounded, CompressionMode.Decompress, leaveOpen: true)
+            : null;
+        Stream payloadStream = deflate is not null ? deflate : bounded;
+
+        var buffer = new byte[81920];
+        long totalWritten = 0;
+        while (true)
+        {
+            var read = await payloadStream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken);
+            if (read == 0)
+            {
+                break;
+            }
+
+            hasher.AppendData(buffer, 0, read);
+            await outStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+            totalWritten += read;
+        }
+
+        if (totalWritten != entry.Size)
+        {
+            return $"SIZE_MISMATCH({totalWritten}!={entry.Size})";
+        }
+
+        return Convert.ToHexString(hasher.GetHashAndReset());
+    }
+
+    private static bool FileMatchesSha256(string path, long expectedSize, string expectedSha256)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || info.LinkTarget != null || info.Length != expectedSize)
+            {
+                return false;
+            }
+
+            using var stream = File.OpenRead(path);
+            var hash = SHA256.HashData(stream);
+            return string.Equals(Convert.ToHexString(hash), expectedSha256, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static string? ResolveInstalledPathForIndexEntry(string installDir, string? macBundleRoot, string indexPath)
+    {
+        const string bridgePrefix = "CefBridge/";
+        if (indexPath.StartsWith(bridgePrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            var sub = indexPath[bridgePrefix.Length..];
+            const string fwPrefix = "Frameworks/";
+            if (macBundleRoot != null && sub.StartsWith(fwPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                var fwSub = sub[fwPrefix.Length..];
+                return Path.Combine(macBundleRoot, "Contents", "Frameworks", fwSub.Replace('/', Path.DirectorySeparatorChar));
+            }
+
+            return Path.Combine(installDir, "BrowserRuntime", sub.Replace('/', Path.DirectorySeparatorChar));
+        }
+
+        return Path.Combine(installDir, indexPath.Replace('/', Path.DirectorySeparatorChar));
+    }
+
+    private static string? ResolveMacBundleRoot(string installDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(installDirectory))
+        {
+            return null;
+        }
+
+        var macOsDir = Path.GetFullPath(installDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (!string.Equals(Path.GetFileName(macOsDir), "MacOS", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var contentsDir = Path.GetDirectoryName(macOsDir);
+        if (contentsDir == null || !string.Equals(Path.GetFileName(contentsDir), "Contents", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var bundleRoot = Path.GetDirectoryName(contentsDir);
+        if (bundleRoot == null || !Path.GetFileName(bundleRoot).EndsWith(".app", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        return File.Exists(Path.Combine(contentsDir, "Info.plist")) ? bundleRoot : null;
+    }
+
+    private static bool IsUnderPreserveRoot(string relativePath, HashSet<string> preserveRoots) =>
+        preserveRoots.Any(root =>
+            relativePath.Equals(root, StringComparison.OrdinalIgnoreCase)
+            || relativePath.StartsWith(root + "/", StringComparison.OrdinalIgnoreCase));
+
+    private static void ResetDirectory(string path)
+    {
+        if (Directory.Exists(path))
+        {
+            Directory.Delete(path, recursive: true);
+        }
+
+        Directory.CreateDirectory(path);
+    }
+
+    private static void ApplyUnixModeIfNeeded(string filePath, int unixMode)
+    {
+        if (OperatingSystem.IsWindows() || unixMode <= 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var mode = (UnixFileMode)(unixMode & 0x1FF);
+            if (mode != UnixFileMode.None)
+            {
+                File.SetUnixFileMode(filePath, mode);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+        }
+    }
+
+    private static void TryEnsureExecutableMode(string filePath)
+    {
+        if (OperatingSystem.IsWindows() || !File.Exists(filePath))
+        {
+            return;
+        }
+
+        try
+        {
+            var current = File.GetUnixFileMode(filePath);
+            var desired = current | UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
+            if (desired != current)
+            {
+                File.SetUnixFileMode(filePath, desired);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+        }
     }
 
     private DownloadPlan BuildDownloadPlan(
@@ -1158,6 +2080,17 @@ public sealed class AppUpdateService : IUpdateService, IDisposable
                         };
                     }
 
+                    UpdateArchiveArtifact? appIndexArtifact = null;
+                    if (value.TryGetProperty("appIndex", out var appIndexEl) && appIndexEl.ValueKind == JsonValueKind.Object)
+                    {
+                        appIndexArtifact = new UpdateArchiveArtifact
+                        {
+                            Url = GetOptionalString(appIndexEl, "url"),
+                            Sha256 = GetOptionalString(appIndexEl, "sha256"),
+                            Size = GetOptionalLong(appIndexEl, "size")
+                        };
+                    }
+
                     UpdateRuntimeArtifact? runtimeArtifact = null;
                     if (value.TryGetProperty("runtime", out var rtEl) && rtEl.ValueKind == JsonValueKind.Object)
                     {
@@ -1180,6 +2113,7 @@ public sealed class AppUpdateService : IUpdateService, IDisposable
                         ArchiveType = GetOptionalString(value, "archiveType"),
                         EntryExecutable = GetOptionalString(value, "entryExecutable"),
                         App = appArtifact,
+                        AppIndex = appIndexArtifact,
                         Runtime = runtimeArtifact
                     };
                 }
@@ -1341,6 +2275,68 @@ public sealed class AppUpdateService : IUpdateService, IDisposable
     private sealed record DownloadPlan(
         IReadOnlyList<DownloadPlanItem> Items,
         bool ReplaceBrowserRuntime);
+
+    private sealed record FootprintEstimate(
+        bool IsIncremental,
+        bool IsFileDelta,
+        long? DownloadBytes,
+        int? ChangedFiles,
+        int? TotalFiles,
+        UpdateFileIndex? AppFileIndex);
+
+    private sealed record RangeBatch(
+        long Start,
+        long EndInclusive,
+        List<UpdateFileIndexEntry> Entries);
+
+    private sealed record DeltaPlan(
+        bool UseFileDelta,
+        List<UpdateFileIndexEntry> ChangedFiles,
+        List<UpdateFileIndexEntry> UnchangedUpdaterFiles,
+        List<RangeBatch> Batches,
+        long EstimatedDownloadBytes,
+        int ConsideredFileCount,
+        List<string> DeleteRelativePaths,
+        List<string> InstalledRelativePaths);
+
+    private sealed record DeltaStageOutcome(
+        bool Succeeded,
+        long BytesDownloaded,
+        string? ChecksumError);
+
+    private sealed class RangeNotSupportedException(string message) : Exception(message);
+
+    private sealed class BoundedReadStream(Stream inner, long remaining) : Stream
+    {
+        private long _remaining = Math.Max(0, remaining);
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_remaining <= 0) return 0;
+            var toRead = (int)Math.Min(count, _remaining);
+            var read = inner.Read(buffer, offset, toRead);
+            _remaining -= read;
+            return read;
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_remaining <= 0) return 0;
+            var toRead = (int)Math.Min(buffer.Length, _remaining);
+            var read = await inner.ReadAsync(buffer[..toRead], cancellationToken);
+            _remaining -= read;
+            return read;
+        }
+    }
 
     private sealed class GitHubReleaseDto
     {

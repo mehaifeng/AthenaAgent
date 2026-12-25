@@ -9,7 +9,8 @@
     <!-- supportedOS 清单：缺失时 Windows 套用兼容层，NativeControlHost（WebView2）创建子窗口失败 -->
     <ApplicationManifest>app.manifest</ApplicationManifest>
 
-    <!-- macOS 打包配置 -->
+    <!-- macOS 打包配置 & 确定性构建 -->
+    <Deterministic>true</Deterministic>
     <PublishReadyToRun Condition="'$(Configuration)' == 'Release' And '$(RuntimeIdentifier)' != '' And '$(PublishReadyToRun)' == ''">true</PublishReadyToRun>
     <CFBundleName>Athena</CFBundleName>
     <CFBundleDisplayName>Athena</CFBundleDisplayName>
@@ -30,8 +31,14 @@
       <DependentUpon>%(Filename)</DependentUpon>
     </Compile>
     <None Remove="**/*.axaml" />
-    <!-- AthenaSoul has its own manifest resource; the Polis guide is for source maintenance. -->
-    <AvaloniaResource Include="Assets/**" Exclude="Assets/AthenaSoul.md;Assets/Polis/CLAUDE.md" />
+    <!-- Heavy static media/JS bundles live in Athena.Assets.dll (fixed version, deterministic)
+         so normal C#/XAML updates never re-download ~32 MiB of unchanged assets.
+         Keep only locales, tiny JSON catalogs, and Athena.ico in Athena.UI.dll. -->
+    <AvaloniaResource Include="Assets/Locales/**" />
+    <AvaloniaResource Include="Assets/Providers/**" />
+    <AvaloniaResource Include="Assets/ModelMetadata/**" />
+    <AvaloniaResource Include="Assets/Athena.ico" />
+    <Compile Remove="Athena.Assets/**/*.cs" />
     <Compile Remove="Athena.Archive.Tests/**/*.cs" />
     <Compile Remove="Athena.Updater/**/*.cs" />
     <Compile Remove="Athena.UI.HeadlessTests/**/*.cs" />
@@ -166,6 +173,10 @@
     <Copy SourceFiles="@(BuiltInSkillForPublish)" DestinationFiles="$(BuiltInSkillsPublishTarget)/%(RecursiveDir)%(Filename)%(Extension)" SkipUnchangedFiles="true" />
     <Message Text="Built-in Skills copied to publish output $(BuiltInSkillsPublishTarget)" Importance="high" />
   </Target>
+
+  <ItemGroup>
+    <ProjectReference Include="Athena.Assets/Athena.Assets.csproj" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- Avalonia UI -->

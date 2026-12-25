@@ -695,7 +695,7 @@ public sealed class ModePortalCanvas : Control
     {
         try
         {
-            using var stream = AssetLoader.Open(new Uri("avares://Athena.UI/Assets/" + relativeAsset));
+            using var stream = AssetLoader.Open(new Uri("avares://Athena.Assets/Assets/" + relativeAsset));
             using var bitmap = SKBitmap.Decode(stream);
             if (bitmap == null) return null;
             bitmap.SetImmutable();

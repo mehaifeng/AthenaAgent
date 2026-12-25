@@ -741,6 +741,7 @@
     <system:String x:Key="About.Update.UpToDate.Message">当前已是最新版本（{0}）。</system:String>
     <system:String x:Key="About.Update.Available.Title">发现新版本</system:String>
     <system:String x:Key="About.Update.Available.Message">当前版本：{0}\n最新版本：{1}\n发布时间：{2}\n\n{3}\n\n是否立即下载并安装？</system:String>
+    <system:String x:Key="About.Update.Available.SizeDelta">下载大小：约 {0}（增量更新）</system:String>
     <system:String x:Key="About.Update.Available.SizeIncremental">下载大小：约 {0}（增量更新，免重下浏览器内核）</system:String>
     <system:String x:Key="About.Update.Available.SizeFull">下载大小：约 {0}</system:String>
     <system:String x:Key="About.Update.PermissionDenied.Title">权限不足</system:String>

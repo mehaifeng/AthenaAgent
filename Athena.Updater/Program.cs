@@ -22,10 +22,7 @@ internal static class Program
             }
 
             var sessionJson = await File.ReadAllTextAsync(sessionPath);
-            var session = JsonSerializer.Deserialize<UpdaterSession>(sessionJson, new JsonSerializerOptions
-            {
-                PropertyNameCaseInsensitive = true
-            });
+            var session = JsonSerializer.Deserialize(sessionJson, UpdaterJsonContext.Default.UpdaterSession);
             if (session == null)
             {
                 Console.Error.WriteLine("Invalid session payload.");
@@ -119,6 +116,24 @@ internal static class Program
             if (File.Exists(cefHelper))
             {
                 TryEnsureExecutable(cefHelper);
+            }
+
+            var bundleRoot = MacAppBundle.ResolveBundleRoot(session.InstallDirectory);
+            if (bundleRoot != null)
+            {
+                var frameworksDir = Path.Combine(bundleRoot, "Contents", "Frameworks");
+                if (Directory.Exists(frameworksDir))
+                {
+                    foreach (var helperApp in Directory.GetDirectories(frameworksDir, "Athena Helper*.app"))
+                    {
+                        var helperName = Path.GetFileNameWithoutExtension(helperApp);
+                        var helperBin = Path.Combine(helperApp, "Contents", "MacOS", helperName);
+                        if (File.Exists(helperBin))
+                        {
+                            TryEnsureExecutable(helperBin);
+                        }
+                    }
+                }
             }
         }
 

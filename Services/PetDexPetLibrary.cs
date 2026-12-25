@@ -200,7 +200,7 @@ public static class PetDexPetLibrary
 
     private static PetDexPetDefinition LoadBuiltIn(string slug)
     {
-        var root = $"avares://Athena.UI/Assets/Pets/{slug}/";
+        var root = $"avares://Athena.Assets/Assets/Pets/{slug}/";
         using var metadataStream = AssetLoader.Open(new Uri(root + "pet.json"));
         var metadata = ReadMetadata(metadataStream, slug);
         var spritePath = SafeSpriteFileName(metadata.SpritesheetPath);

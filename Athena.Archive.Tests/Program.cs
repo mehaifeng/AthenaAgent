@@ -220,6 +220,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("an in-app update writes the installed version into the bundle's Info.plist", TestUpdaterRewritesBundleVersionAsync),
     ("an in-app update backfills missing macOS Info.plist privacy usage descriptions without breaking DOCTYPE", TestUpdaterEnsuresBundlePrivacyDescriptionsAsync),
     ("the updater preserves BrowserRuntime on incremental updates and cleanly swaps CEF + symlinks on runtime updates", TestUpdaterIncrementalAndRuntimeSwapAsync),
+    ("the updater overlays CefBridge without touching CEF, cleans obsolete files safely, and uses source-gen JSON", TestUpdaterCefBridgeOverlayAndDeltaCleanupAsync),
     ("OrcaRouter PKCE material is S256-derived, url-safe and never reused", TestOrcaRouterPkceAsync),
     ("the shipped OrcaRouter endpoints parse, and a foreign host or plaintext url does not", TestOrcaRouterEndpointsAsync),
     ("an OrcaRouter connection is bound once per host and never repoints a chosen model", TestOrcaRouterProviderBindingAsync),
@@ -10230,6 +10231,142 @@ partial class Program
                 var currentLink = new DirectoryInfo(Path.Combine(frameworksDir, "Chromium Embedded Framework.framework", "Versions", "Current"));
                 AssertEqual("A", currentLink.LinkTarget ?? string.Empty, "macOS .app CEF 框架符号链接必须原样保留");
             }
+
+            return Task.CompletedTask;
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(root, true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    static Task TestUpdaterCefBridgeOverlayAndDeltaCleanupAsync()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"athena-updater-delta-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            // 1. Source-generated JSON round-trip with both legacy minimal JSON and full delta fields.
+            var legacyJson = """{"MainProcessId":42,"InstallDirectory":"/tmp/a","StagingDirectory":"/tmp/s","EntryExecutable":"Athena.UI","ReplaceBrowserRuntime":false,"PreservePaths":["AthenaData"]}""";
+            var legacyParsed = System.Text.Json.JsonSerializer.Deserialize(legacyJson, Athena.Updater.UpdaterJsonContext.Default.UpdaterSession);
+            AssertTrue(legacyParsed != null && legacyParsed.MainProcessId == 42 && !legacyParsed.IsDeltaStaging && legacyParsed.DeleteRelativePaths == null,
+                "源生成 JSON 反序列化必须兼容旧版最小会话");
+
+            // 2. Flat install: incremental update with BrowserRuntime preserved (1.13.4-compatible session) STILL overlays CefBridge.
+            var flatInstall = Path.Combine(root, "flat");
+            Directory.CreateDirectory(Path.Combine(flatInstall, "AthenaData"));
+            Directory.CreateDirectory(Path.Combine(flatInstall, "BrowserRuntime"));
+            Directory.CreateDirectory(Path.Combine(flatInstall, "obsolete-dir"));
+            var outsideFile = Path.Combine(root, "outside-must-stay.txt");
+            File.WriteAllText(outsideFile, "do-not-delete");
+            File.WriteAllText(Path.Combine(flatInstall, "AthenaData", "config.json"), "keep-config");
+            File.WriteAllText(Path.Combine(flatInstall, "BrowserRuntime", ".cef-stamp"), "sdk-stamp-v2");
+            File.WriteAllText(Path.Combine(flatInstall, "BrowserRuntime", "libcef.so"), "huge-cef-binary");
+            File.WriteAllText(Path.Combine(flatInstall, "BrowserRuntime", "libathena_cef_bridge.so"), "bridge-v1");
+            File.WriteAllText(Path.Combine(flatInstall, "BrowserRuntime", "athena_cef_helper"), "helper-v1");
+            File.WriteAllText(Path.Combine(flatInstall, "obsolete-dir", "OldLib.dll"), "stale-dll");
+            File.WriteAllText(Path.Combine(flatInstall, "Athena.UI.dll"), "app-v1");
+
+            var deltaStaging = Path.Combine(root, "delta-staging");
+            Directory.CreateDirectory(Path.Combine(deltaStaging, "CefBridge"));
+            File.WriteAllText(Path.Combine(deltaStaging, "Athena.UI.dll"), "app-v2");
+            File.WriteAllText(Path.Combine(deltaStaging, "CefBridge", "libathena_cef_bridge.so"), "bridge-v2");
+            File.WriteAllText(Path.Combine(deltaStaging, "CefBridge", "athena_cef_helper"), "helper-v2");
+            File.WriteAllText(Path.Combine(deltaStaging, "CefBridge", ".bridge-stamp"), "bridge-stamp-v2");
+
+            Athena.Updater.UpdateApplier.ApplyUpdate(new Athena.Updater.UpdaterSession
+            {
+                InstallDirectory = flatInstall,
+                StagingDirectory = deltaStaging,
+                EntryExecutable = "Athena.UI",
+                Version = "1.13.5",
+                ReplaceBrowserRuntime = false,
+                PreservePaths = ["AthenaData", "BrowserRuntime"],
+                IsDeltaStaging = true,
+                DeleteRelativePaths =
+                [
+                    "obsolete-dir/OldLib.dll",
+                    "AthenaData/config.json",
+                    "BrowserRuntime/libcef.so",
+                    "../outside-must-stay.txt"
+                ],
+                InstalledRelativePaths = ["Athena.UI.dll", "Athena.Assets.dll"]
+            });
+
+            AssertEqual("app-v2", File.ReadAllText(Path.Combine(flatInstall, "Athena.UI.dll")), "增量更新应覆盖变更的主程序");
+            AssertEqual("huge-cef-binary", File.ReadAllText(Path.Combine(flatInstall, "BrowserRuntime", "libcef.so")), "CefBridge 叠加不得动到 libcef.so");
+            AssertEqual("sdk-stamp-v2", File.ReadAllText(Path.Combine(flatInstall, "BrowserRuntime", ".cef-stamp")), "CefBridge 叠加不得动到 .cef-stamp");
+            AssertEqual("bridge-v2", File.ReadAllText(Path.Combine(flatInstall, "BrowserRuntime", "libathena_cef_bridge.so")), "增量更新必须通过 CefBridge 更新桥接库");
+            AssertEqual("helper-v2", File.ReadAllText(Path.Combine(flatInstall, "BrowserRuntime", "athena_cef_helper")), "增量更新必须通过 CefBridge 更新 helper");
+            AssertFalse(File.Exists(Path.Combine(flatInstall, "obsolete-dir", "OldLib.dll")), "废弃文件应被删除");
+            AssertFalse(Directory.Exists(Path.Combine(flatInstall, "obsolete-dir")), "废弃文件删除后空目录应被清理");
+            AssertEqual("keep-config", File.ReadAllText(Path.Combine(flatInstall, "AthenaData", "config.json")), "PreservePaths 下的文件严禁被 DeleteRelativePaths 删除");
+            AssertTrue(File.Exists(outsideFile), "路径逃逸的 DeleteRelativePaths 必须被拒绝");
+            AssertFalse(Directory.Exists(Path.Combine(flatInstall, "CefBridge")), "InstallDirectory 下不应残留独立的 CefBridge 目录");
+            var recorded = File.ReadAllText(Path.Combine(flatInstall, Athena.Updater.UpdateApplier.InstalledFilesManifestName));
+            AssertTrue(recorded.Contains("Athena.Assets.dll", StringComparison.Ordinal), "应用更新后应落盘 .athena-installed-files.json");
+
+            // 3. Flat install: runtime upgrade with BOTH BrowserRuntime and CefBridge applies CefBridge AFTER replacing BrowserRuntime.
+            var rtStaging = Path.Combine(root, "rt-staging");
+            Directory.CreateDirectory(Path.Combine(rtStaging, "BrowserRuntime"));
+            Directory.CreateDirectory(Path.Combine(rtStaging, "CefBridge"));
+            File.WriteAllText(Path.Combine(rtStaging, "BrowserRuntime", "libcef.so"), "huge-cef-binary-v3");
+            File.WriteAllText(Path.Combine(rtStaging, "BrowserRuntime", ".cef-stamp"), "sdk-stamp-v3");
+            File.WriteAllText(Path.Combine(rtStaging, "CefBridge", "libathena_cef_bridge.so"), "bridge-v3");
+            File.WriteAllText(Path.Combine(rtStaging, "CefBridge", "athena_cef_helper"), "helper-v3");
+
+            Athena.Updater.UpdateApplier.ApplyUpdate(new Athena.Updater.UpdaterSession
+            {
+                InstallDirectory = flatInstall,
+                StagingDirectory = rtStaging,
+                EntryExecutable = "Athena.UI",
+                Version = "1.14.0",
+                ReplaceBrowserRuntime = true,
+                PreservePaths = ["AthenaData"]
+            });
+
+            AssertEqual("huge-cef-binary-v3", File.ReadAllText(Path.Combine(flatInstall, "BrowserRuntime", "libcef.so")), "运行时替换应写入新 libcef.so");
+            AssertEqual("bridge-v3", File.ReadAllText(Path.Combine(flatInstall, "BrowserRuntime", "libathena_cef_bridge.so")), "运行时替换后必须叠加新 CefBridge");
+
+            // 4. macOS .app bundle: incremental CefBridge update swaps only Helper .app and bridge dylib, leaving CEF.framework intact.
+            var macBundle = Path.Combine(root, "Athena.app");
+            var macOsDir = Path.Combine(macBundle, "Contents", "MacOS");
+            var fwDir = Path.Combine(macBundle, "Contents", "Frameworks");
+            Directory.CreateDirectory(Path.Combine(macOsDir, "BrowserRuntime"));
+            Directory.CreateDirectory(Path.Combine(fwDir, "Chromium Embedded Framework.framework"));
+            Directory.CreateDirectory(Path.Combine(fwDir, "Athena Helper.app", "Contents", "MacOS"));
+            File.WriteAllText(Path.Combine(macBundle, "Contents", "Info.plist"), "<plist><dict></dict></plist>");
+            File.WriteAllText(Path.Combine(fwDir, "Chromium Embedded Framework.framework", "CEF"), "untouched-cef");
+            File.WriteAllText(Path.Combine(fwDir, "Athena Helper.app", "Contents", "MacOS", "Athena Helper"), "helper-v1");
+            File.WriteAllText(Path.Combine(macOsDir, "BrowserRuntime", "libathena_cef_bridge.dylib"), "bridge-v1");
+
+            var macStaging = Path.Combine(root, "mac-bridge-staging");
+            Directory.CreateDirectory(Path.Combine(macStaging, "CefBridge", "Frameworks", "Athena Helper.app", "Contents", "MacOS"));
+            File.WriteAllText(Path.Combine(macStaging, "CefBridge", "Frameworks", "Athena Helper.app", "Contents", "MacOS", "Athena Helper"), "helper-v2");
+            File.WriteAllText(Path.Combine(macStaging, "CefBridge", "libathena_cef_bridge.dylib"), "bridge-v2");
+
+            Athena.Updater.UpdateApplier.ApplyUpdate(new Athena.Updater.UpdaterSession
+            {
+                InstallDirectory = macOsDir,
+                StagingDirectory = macStaging,
+                EntryExecutable = "Athena.UI",
+                Version = "1.13.5",
+                ReplaceBrowserRuntime = false,
+                PreservePaths = ["AthenaData", "BrowserRuntime"]
+            });
+
+            AssertEqual("untouched-cef", File.ReadAllText(Path.Combine(fwDir, "Chromium Embedded Framework.framework", "CEF")),
+                "macOS 增量更新 CefBridge 不得触碰 CEF.framework");
+            AssertEqual("helper-v2", File.ReadAllText(Path.Combine(fwDir, "Athena Helper.app", "Contents", "MacOS", "Athena Helper")),
+                "macOS 增量更新应替换 Contents/Frameworks/Athena Helper.app");
+            AssertEqual("bridge-v2", File.ReadAllText(Path.Combine(macOsDir, "BrowserRuntime", "libathena_cef_bridge.dylib")),
+                "macOS 增量更新应更新 Contents/MacOS/BrowserRuntime/libathena_cef_bridge.dylib");
 
             return Task.CompletedTask;
         }

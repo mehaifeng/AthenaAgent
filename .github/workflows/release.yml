@@ -71,7 +71,8 @@ jobs:
           name: release-linux-x64
           path: |
             release-artifacts/linux-x64/Athena-linux-x64.tar.gz
-            release-artifacts/linux-x64/Athena-app-linux-x64.tar.gz
+            release-artifacts/linux-x64/Athena-app-linux-x64.zip
+            release-artifacts/linux-x64/Athena-app-linux-x64.index.json.gz
             release-artifacts/linux-x64/Athena-runtime-linux-x64.tar.gz
             release-artifacts/linux-x64/update-manifest.json
 
@@ -118,7 +119,8 @@ jobs:
           name: release-osx-arm64
           path: |
             release-artifacts/osx-arm64/Athena-osx-arm64.tar.gz
-            release-artifacts/osx-arm64/Athena-app-osx-arm64.tar.gz
+            release-artifacts/osx-arm64/Athena-app-osx-arm64.zip
+            release-artifacts/osx-arm64/Athena-app-osx-arm64.index.json.gz
             release-artifacts/osx-arm64/Athena-runtime-osx-arm64.tar.gz
             release-artifacts/osx-arm64/Athena-*.dmg
             release-artifacts/osx-arm64/update-manifest.json
@@ -158,21 +160,33 @@ jobs:
         run: |
           $tag = "${{ steps.options.outputs.tag }}"
           $version = $tag -replace '^v', ''
+          $root = (Get-Location).Path
           "TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
           $out = "publish/win-x64"
+          $fullOut = "publish/win-x64-full"
           dotnet publish Athena.UI.csproj -c Release -r win-x64 --self-contained true `
             -p:Version=$version -p:InformationalVersion=$version `
             -p:FileVersion=$version -p:AssemblyVersion=$version `
-            -p:PublishSingleFile=false -p:UseAppHost=true -o $out
+            -p:PublishSingleFile=false -p:UseAppHost=true `
+            -p:DebugType=none -p:DebugSymbols=false `
+            -p:Deterministic=true -p:ContinuousIntegrationBuild=true `
+            -p:PathMap="$root=/src/" -o $out
           dotnet publish Athena.Updater/Athena.Updater.csproj -c Release -r win-x64 --self-contained true `
-            -p:Version=$version -p:InformationalVersion=$version `
-            -p:FileVersion=$version -p:AssemblyVersion=$version `
-            -p:PublishSingleFile=false -p:UseAppHost=true -o "$out/updater"
+            -p:PublishSingleFile=true -p:PublishTrimmed=true -p:TrimMode=full `
+            -p:InvariantGlobalization=true -p:UseAppHost=true `
+            -p:DebugType=none -p:DebugSymbols=false `
+            -p:Deterministic=true -p:ContinuousIntegrationBuild=true `
+            -p:PathMap="$root=/src/" -o "$out/updater"
+          Get-ChildItem -Path $out -Recurse -Filter "*.pdb" | Remove-Item -Force
           if (-not (Test-Path "$out/Athena.UI.exe")) { throw "Athena.UI.exe missing in publish output" }
           if (-not (Test-Path "$out/updater/Athena.Updater.exe")) { throw "Athena.Updater.exe missing in publish output" }
-          python Scripts/stage-browser-runtime.py win-x64 $out
+          python Scripts/stage-browser-runtime.py win-x64 $out --bridge-output "$out/CefBridge"
           if ($LASTEXITCODE -ne 0) { throw "Bundled CEF browser runtime failed to build or stage" }
+          if (Test-Path $fullOut) { Remove-Item -Recurse -Force $fullOut }
+          Copy-Item -Path $out -Destination $fullOut -Recurse -Force
+          Remove-Item -Recurse -Force "$fullOut/CefBridge"
+          Copy-Item -Path "$out/CefBridge/*" -Destination "$fullOut/BrowserRuntime" -Recurse -Force
           New-Item -ItemType Directory -Force -Path "release-artifacts/win-x64" | Out-Null
 
       - name: Install Inno Setup
@@ -196,7 +210,7 @@ jobs:
           $root = (Get-Location).Path
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" `
             "/DMyAppVersion=$env:VERSION" `
-            "/DSourceDir=$root\publish\win-x64" `
+            "/DSourceDir=$root\publish\win-x64-full" `
             "/DRepoRoot=$root" `
             "/O$root\release-artifacts\win-x64" `
             "$root\Scripts\windows-installer.iss"
@@ -205,6 +219,16 @@ jobs:
       - name: Archive full and split win-x64 packages and generate manifest
         shell: bash
         run: |
+          python Scripts/build-update-index.py pack \
+            publish/win-x64 \
+            release-artifacts/win-x64/Athena-app-win-x64.zip \
+            release-artifacts/win-x64/Athena-app-win-x64.index.json.gz \
+            --exclude BrowserRuntime
+          python Scripts/build-update-index.py pack-runtime \
+            publish/win-x64/BrowserRuntime \
+            release-artifacts/win-x64/Athena-runtime-win-x64.zip \
+            --type zip
+
           python - <<'PY'
           import datetime
           import hashlib
@@ -217,6 +241,7 @@ jobs:
           version = os.environ["VERSION"]
           repo = os.environ["GITHUB_REPOSITORY"]
           out_dir = Path("publish/win-x64").resolve()
+          full_dir = Path("publish/win-x64-full").resolve()
           art_dir = Path("release-artifacts/win-x64").resolve()
           art_dir.mkdir(parents=True, exist_ok=True)
 
@@ -227,12 +252,12 @@ jobs:
                       h.update(chunk)
               return h.hexdigest()
 
-          def make_zip(zip_path: Path, include_fn) -> tuple[str, int]:
+          def make_zip(base_dir: Path, zip_path: Path, include_fn) -> tuple[str, int]:
               if zip_path.exists():
                   zip_path.unlink()
               with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-                  for item in sorted(out_dir.rglob("*")):
-                      rel = item.relative_to(out_dir)
+                  for item in sorted(base_dir.rglob("*")):
+                      rel = item.relative_to(base_dir)
                       if not include_fn(rel):
                           continue
                       if item.is_file():
@@ -241,11 +266,13 @@ jobs:
 
           full_zip = art_dir / "Athena-win-x64.zip"
           app_zip = art_dir / "Athena-app-win-x64.zip"
+          app_idx = art_dir / "Athena-app-win-x64.index.json.gz"
           rt_zip = art_dir / "Athena-runtime-win-x64.zip"
 
-          full_sha, full_size = make_zip(full_zip, lambda rel: True)
-          app_sha, app_size = make_zip(app_zip, lambda rel: rel.parts[0].lower() != "browserruntime")
-          rt_sha, rt_size = make_zip(rt_zip, lambda rel: rel.parts[0].lower() == "browserruntime")
+          full_sha, full_size = make_zip(full_dir, full_zip, lambda rel: True)
+          app_sha, app_size = sha256_file(app_zip), app_zip.stat().st_size
+          idx_sha, idx_size = sha256_file(app_idx), app_idx.stat().st_size
+          rt_sha, rt_size = sha256_file(rt_zip), rt_zip.stat().st_size
 
           stamp_file = out_dir / "BrowserRuntime" / ".cef-stamp"
           assert stamp_file.is_file(), f"Missing {stamp_file}"
@@ -279,6 +306,11 @@ jobs:
                           "size": app_size,
                           "archiveType": "zip",
                       },
+                      "appIndex": {
+                          "url": "Athena-app-win-x64.index.json.gz",
+                          "sha256": idx_sha,
+                          "size": idx_size,
+                      },
                       "runtime": {
                           "version": cef_ver,
                           "stamp": cef_stamp,
@@ -299,7 +331,7 @@ jobs:
               },
           }
           (art_dir / "update-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-          print(f"Created full={full_size}B app={app_size}B runtime={rt_size}B installer={setup_size}B")
+          print(f"Created full={full_size}B app={app_size}B index={idx_size}B runtime={rt_size}B installer={setup_size}B")
           PY
 
       - name: Upload Windows release artifacts
@@ -309,6 +341,7 @@ jobs:
           path: |
             release-artifacts/win-x64/Athena-win-x64.zip
             release-artifacts/win-x64/Athena-app-win-x64.zip
+            release-artifacts/win-x64/Athena-app-win-x64.index.json.gz
             release-artifacts/win-x64/Athena-runtime-win-x64.zip
             release-artifacts/win-x64/Athena-*-win-x64-setup.exe
             release-artifacts/win-x64/update-manifest.json

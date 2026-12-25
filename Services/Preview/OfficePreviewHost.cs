@@ -18,8 +18,8 @@ namespace Athena.UI.Services.Preview;
 /// </summary>
 public sealed class OfficePreviewHost : IDisposable
 {
-    private const string AssetPrefix = "avares://Athena.UI/Assets/Preview/";
-    private const string PolisAssetPrefix = "avares://Athena.UI/Assets/Polis/";
+    private const string AssetPrefix = "avares://Athena.Assets/Assets/Preview/";
+    private const string PolisAssetPrefix = "avares://Athena.Assets/Assets/Polis/";
     private const int MaxStartAttempts = 5;
     private readonly OfficePreviewSessionStore _store = new();
     private readonly object _startGate = new();

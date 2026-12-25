@@ -14,7 +14,7 @@ internal static class EmptyConversationLogo
     private const double TintStrength = 0.58;
     private static readonly Lazy<WriteableBitmap> Original = new(() =>
     {
-        using var stream = AssetLoader.Open(new Uri("avares://Athena.UI/Assets/EmptyConversationLogo.png"));
+        using var stream = AssetLoader.Open(new Uri("avares://Athena.Assets/Assets/EmptyConversationLogo.png"));
         return WriteableBitmap.DecodeToWidth(stream, BitmapWidth, BitmapInterpolationMode.HighQuality);
     });
 

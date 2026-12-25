@@ -131,7 +131,41 @@ publish_project() {
     -p:AssemblyVersion="$VERSION" \
     -p:PublishSingleFile=false \
     -p:UseAppHost=true \
+    -p:DebugType=none \
+    -p:DebugSymbols=false \
+    -p:Deterministic=true \
+    -p:ContinuousIntegrationBuild=true \
+    -p:PathMap="$REPO_ROOT=/src/" \
     -o "$output_dir"
+
+  # Strip stray .pdb files copied from native NuGet packages (e.g. SkiaSharp/HarfBuzzSharp).
+  find "$output_dir" -type f -name '*.pdb' -delete
+}
+
+publish_updater() {
+  local project="$1"
+  local rid="$2"
+  local output_dir="$3"
+
+  # Keep Athena.Updater's fixed version from Athena.Updater.csproj so unchanged updater binaries
+  # stay bit-for-bit identical across app releases (0 B downloaded during file-level delta updates).
+  dotnet publish "$project" \
+    -c Release \
+    -r "$rid" \
+    --self-contained true \
+    -p:PublishSingleFile=true \
+    -p:PublishTrimmed=true \
+    -p:TrimMode=full \
+    -p:InvariantGlobalization=true \
+    -p:UseAppHost=true \
+    -p:DebugType=none \
+    -p:DebugSymbols=false \
+    -p:Deterministic=true \
+    -p:ContinuousIntegrationBuild=true \
+    -p:PathMap="$REPO_ROOT=/src/" \
+    -o "$output_dir"
+
+  find "$output_dir" -type f -name '*.pdb' -delete
 }
 
 # A Linux tarball with no launcher leaves the application list showing the
@@ -151,9 +185,16 @@ package_desktop_integration() {
   elif command -v convert >/dev/null 2>&1; then
     convert "$REPO_ROOT/Assets/AthenaAgent.png" -background none -resize 512x512 -strip \
       "$package_dir/icons/athena.png"
+  elif python3 -c '
+import sys
+from PIL import Image
+with Image.open(sys.argv[1]) as img:
+    img.convert("RGBA").resize((512, 512), Image.Resampling.LANCZOS).save(sys.argv[2], format="PNG", optimize=True, compress_level=9)
+' "$REPO_ROOT/Assets/AthenaAgent.png" "$package_dir/icons/athena.png" 2>/dev/null; then
+    :
+  elif [ -f "$REPO_ROOT/Assets/AthenaAgent-256.png" ]; then
+    cp "$REPO_ROOT/Assets/AthenaAgent-256.png" "$package_dir/icons/athena.png"
   else
-    # install.sh will still install whatever it is handed; the full-size master only
-    # costs tarball size, and hicolor handles the downscale at lookup time.
     cp "$REPO_ROOT/Assets/AthenaAgent.png" "$package_dir/icons/athena.png"
   fi
 }
@@ -190,31 +231,6 @@ archive_package() {
   )
 }
 
-archive_app_only_package() {
-  local rid="$1"
-  local package_dir="$2"
-  local archive_path="$3"
-  local archive_type
-
-  archive_type="$(archive_type_for_rid "$rid")"
-  rm -f "$archive_path"
-
-  if [ "$archive_type" = "zip" ]; then
-    require_command zip
-    (
-      cd "$package_dir"
-      zip -qr "$archive_path" . -x 'BrowserRuntime/*' 'BrowserRuntime'
-    )
-    return
-  fi
-
-  require_command tar
-  (
-    cd "$package_dir"
-    find . -mindepth 1 -maxdepth 1 ! -name 'BrowserRuntime' -print0 | tar -czf "$archive_path" --null -T -
-  )
-}
-
 archive_runtime_only_package() {
   local rid="$1"
   local package_dir="$2"
@@ -224,21 +240,8 @@ archive_runtime_only_package() {
   [ -d "$package_dir/BrowserRuntime" ] || die "Missing BrowserRuntime directory in $package_dir"
   archive_type="$(archive_type_for_rid "$rid")"
   rm -f "$archive_path"
-
-  if [ "$archive_type" = "zip" ]; then
-    require_command zip
-    (
-      cd "$package_dir"
-      zip -qr "$archive_path" BrowserRuntime
-    )
-    return
-  fi
-
-  require_command tar
-  (
-    cd "$package_dir"
-    tar -czf "$archive_path" BrowserRuntime
-  )
+  python3 "$REPO_ROOT/Scripts/build-update-index.py" pack-runtime \
+    "$package_dir/BrowserRuntime" "$archive_path" --type "$archive_type"
 }
 
 generate_icns() {
@@ -590,33 +593,37 @@ for rid in "${PLATFORMS[@]}"; do
   app_dir="$platform_root/app"
   updater_dir="$platform_root/updater"
   package_dir="$platform_root/package"
+  full_dir="$platform_root/full"
   archive_type="$(archive_type_for_rid "$rid")"
   archive_name="Athena-$rid.$archive_type"
   archive_path="$OUTPUT_DIR/$archive_name"
-  app_archive_name="Athena-app-$rid.$archive_type"
+  app_archive_name="Athena-app-$rid.zip"
   app_archive_path="$OUTPUT_DIR/$app_archive_name"
+  app_index_name="Athena-app-$rid.index.json.gz"
+  app_index_path="$OUTPUT_DIR/$app_index_name"
   runtime_archive_name="Athena-runtime-$rid.$archive_type"
   runtime_archive_path="$OUTPUT_DIR/$runtime_archive_name"
   entry_executable="$(entry_executable_for_rid "$rid")"
   updater_executable="$(updater_executable_for_rid "$rid")"
 
   rm -rf "$platform_root"
-  mkdir -p "$app_dir" "$updater_dir" "$package_dir"
+  mkdir -p "$app_dir" "$updater_dir" "$package_dir" "$full_dir"
 
   echo
   echo "Publishing $rid"
   publish_project "$REPO_ROOT/Athena.UI.csproj" "$rid" "$app_dir"
-  publish_project "$REPO_ROOT/Athena.Updater/Athena.Updater.csproj" "$rid" "$updater_dir"
+  publish_updater "$REPO_ROOT/Athena.Updater/Athena.Updater.csproj" "$rid" "$updater_dir"
 
   cp -R "$app_dir"/. "$package_dir"/
   mkdir -p "$package_dir/updater"
   cp -R "$updater_dir"/. "$package_dir/updater"/
   require_command python3
-  python3 "$REPO_ROOT/Scripts/stage-browser-runtime.py" "$rid" "$package_dir"
+  python3 "$REPO_ROOT/Scripts/stage-browser-runtime.py" "$rid" "$package_dir" --bridge-output "$package_dir/CefBridge"
 
   [ -f "$package_dir/$entry_executable" ] || die "Missing entry executable for $rid: $entry_executable"
   [ -f "$package_dir/updater/$updater_executable" ] || die "Missing updater executable for $rid: $updater_executable"
   [ -f "$package_dir/BrowserRuntime/.cef-stamp" ] || die "Missing BrowserRuntime/.cef-stamp for $rid"
+  [ -f "$package_dir/CefBridge/.bridge-stamp" ] || die "Missing CefBridge/.bridge-stamp for $rid"
   cef_stamp="$(tr -d '[:space:]' < "$package_dir/BrowserRuntime/.cef-stamp")"
 
   case "$rid" in
@@ -624,6 +631,9 @@ for rid in "${PLATFORMS[@]}"; do
       ;;
     *)
       chmod +x "$package_dir/$entry_executable" "$package_dir/updater/$updater_executable"
+      if [ -f "$package_dir/CefBridge/athena_cef_helper" ]; then
+        chmod +x "$package_dir/CefBridge/athena_cef_helper"
+      fi
       ;;
   esac
 
@@ -631,19 +641,29 @@ for rid in "${PLATFORMS[@]}"; do
     linux-*) package_desktop_integration "$package_dir" ;;
   esac
 
+  # Assemble merged layout for first-time install full archive & macOS DMG:
+  # overlay CefBridge into BrowserRuntime/ (and macOS BrowserRuntime/Frameworks/) without leaving a separate CefBridge dir.
+  cp -RP "$package_dir"/. "$full_dir"/
+  rm -rf "$full_dir/CefBridge"
+  cp -RP "$package_dir/CefBridge"/. "$full_dir/BrowserRuntime"/
+
   # --- Full archive (backward compat for <=1.11.0 updaters + Linux first-install) ---
-  archive_package "$rid" "$package_dir" "$archive_path"
+  archive_package "$rid" "$full_dir" "$archive_path"
   sha256="$(sha256_file "$archive_path")"
   full_size="$(file_size_bytes "$archive_path")"
   asset_url="https://github.com/$REPO/releases/download/$TAG/$archive_name"
   ASSET_PATHS+=("$archive_path")
 
-  # --- Split incremental archives (app-only + BrowserRuntime-only) ---
-  archive_app_only_package "$rid" "$package_dir" "$app_archive_path"
+  # --- Split incremental app zip (includes CefBridge/, excludes BrowserRuntime/) + HTTP Range file index ---
+  python3 "$REPO_ROOT/Scripts/build-update-index.py" pack \
+    "$package_dir" "$app_archive_path" "$app_index_path" --exclude BrowserRuntime
   app_sha256="$(sha256_file "$app_archive_path")"
   app_size="$(file_size_bytes "$app_archive_path")"
-  ASSET_PATHS+=("$app_archive_path")
+  app_index_sha256="$(sha256_file "$app_index_path")"
+  app_index_size="$(file_size_bytes "$app_index_path")"
+  ASSET_PATHS+=("$app_archive_path" "$app_index_path")
 
+  # --- Pure upstream BrowserRuntime archive (never invalidated by CefBridge edits) ---
   archive_runtime_only_package "$rid" "$package_dir" "$runtime_archive_path"
   runtime_sha256="$(sha256_file "$runtime_archive_path")"
   runtime_size="$(file_size_bytes "$runtime_archive_path")"
@@ -651,6 +671,7 @@ for rid in "${PLATFORMS[@]}"; do
 
   echo "Created $archive_name ($full_size bytes, sha256 $sha256)"
   echo "Created $app_archive_name ($app_size bytes, sha256 $app_sha256)"
+  echo "Created $app_index_name ($app_index_size bytes, sha256 $app_index_sha256)"
   echo "Created $runtime_archive_name ($runtime_size bytes, sha256 $runtime_sha256, stamp ${cef_stamp:0:12})"
 
   installer_name=""
@@ -663,7 +684,7 @@ for rid in "${PLATFORMS[@]}"; do
       osx-*)
         dmg_name="Athena-$VERSION-$rid.dmg"
         dmg_path="$OUTPUT_DIR/$dmg_name"
-        create_dmg "$rid" "$package_dir" "$dmg_path" "$VERSION"
+        create_dmg "$rid" "$full_dir" "$dmg_path" "$VERSION"
         ASSET_PATHS+=("$dmg_path")
         installer_name="$dmg_name"
         installer_sha256="$(sha256_file "$dmg_path")"
@@ -687,6 +708,7 @@ for rid in "${PLATFORMS[@]}"; do
   python3 - "$MANIFEST_PATH" "$rid" \
     "$asset_url" "$sha256" "$full_size" "$archive_type" "$entry_executable" \
     "$app_archive_name" "$app_sha256" "$app_size" \
+    "$app_index_name" "$app_index_sha256" "$app_index_size" \
     "$CEF_VERSION" "$cef_stamp" "$runtime_archive_name" "$runtime_sha256" "$runtime_size" \
     "$installer_name" "$installer_sha256" "$installer_size" <<'PY'
 import json, pathlib, sys
@@ -694,9 +716,10 @@ import json, pathlib, sys
     manifest_path, rid,
     full_url, full_sha, full_size, archive_type, entry_exe,
     app_name, app_sha, app_size,
+    idx_name, idx_sha, idx_size,
     cef_ver, cef_stamp, rt_name, rt_sha, rt_size,
     inst_name, inst_sha, inst_size,
-) = sys.argv[1:19]
+) = sys.argv[1:22]
 p = pathlib.Path(manifest_path)
 data = json.loads(p.read_text(encoding="utf-8"))
 data["packages"][rid] = {
@@ -709,7 +732,12 @@ data["packages"][rid] = {
         "url": app_name,
         "sha256": app_sha,
         "size": int(app_size),
-        "archiveType": archive_type,
+        "archiveType": "zip",
+    },
+    "appIndex": {
+        "url": idx_name,
+        "sha256": idx_sha,
+        "size": int(idx_size),
     },
     "runtime": {
         "version": cef_ver,
