@@ -26,6 +26,7 @@ internal static class AppUpdateTests
         await VerifyFileLevelHttpRangeDeltaAndFallbackAsync();
         VerifyZipPreservesUnixExecutableMode();
         await VerifyAutoCheckConfigPersistenceAndServiceFlowAsync();
+        await VerifyDesktopForegroundProbeIsCrossThreadSafeAsync();
         await VerifyAutoUpdatePromptUiAndDialogFlowAsync();
         Console.WriteLine("[PASS] AppUpdateService verifies ECDSA-P256 signed manifests, file-level HTTP Range delta updates, fallback, Unix +x zip extraction, auto-check updates, and update dialog UI");
     }
@@ -882,6 +883,45 @@ internal static class AppUpdateTests
             var failedAuto = await autoSvc.CheckNowAsync(isAutomatic: true);
             Assert(failedAuto is { IsSuccess: false } && autoSvc.AvailableUpdate?.LatestVersion == "1.15.0",
                 "Failed automatic check must fail silently without wiping existing valid update state.");
+        }
+        finally
+        {
+            try { tempDir.Delete(recursive: true); } catch { /* temporary test dir cleanup */ }
+        }
+    }
+
+    private static async Task VerifyDesktopForegroundProbeIsCrossThreadSafeAsync()
+    {
+        var probe = new Athena.UI.Services.Platform.DesktopAppForegroundProbe();
+        // Reading IsForeground from a background ThreadPool thread must never throw Avalonia VerifyAccess.
+        var backgroundRead = await Task.Run(() => probe.IsForeground);
+        Assert(!backgroundRead || backgroundRead, "Background read must complete without throwing.");
+
+        var tempDir = Directory.CreateTempSubdirectory("athena-probe-thread-");
+        try
+        {
+            var configService = new ConfigService(new TempPlatformPathService(tempDir.FullName));
+            var stubUpdate = new StubUpdateService("1.13.4")
+            {
+                NextCheckResult = MakeAvailableResult("1.13.4", "1.14.0", "## Release")
+            };
+            var stubNotifications = new RecordingSystemNotificationService();
+            using var autoSvc = new AutoUpdateCheckService(
+                stubUpdate,
+                configService,
+                Log.Logger,
+                stubNotifications,
+                probe,
+                localizationService: null,
+                startupDelay: TimeSpan.FromMilliseconds(15),
+                checkInterval: TimeSpan.FromHours(6),
+                reEnableDelay: TimeSpan.FromMilliseconds(15));
+
+            autoSvc.Start();
+            await WaitForConditionAsync(() => autoSvc.AvailableUpdate?.LatestVersion == "1.14.0",
+                TimeSpan.FromSeconds(5),
+                "Background timer check with real DesktopAppForegroundProbe must succeed without cross-thread UI errors.");
+            Assert(autoSvc.IsPromptVisible, "Prompt card must become visible after background timer check with real DesktopAppForegroundProbe.");
         }
         finally
         {

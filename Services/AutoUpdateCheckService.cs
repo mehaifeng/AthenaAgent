@@ -347,6 +347,7 @@ public sealed class AutoUpdateCheckService : IAutoUpdateCheckService
 
     private void ApplyCheckResult(UpdateCheckResult result, bool isAutomatic)
     {
+        var isForeground = TryReadIsForeground();
         var shouldNotifyOs = false;
         var shouldWithdrawOs = false;
         var stateChanged = false;
@@ -384,7 +385,7 @@ public sealed class AutoUpdateCheckService : IAutoUpdateCheckService
 
                 if (isAutomatic
                     && _notifications != null
-                    && _foregroundProbe?.IsForeground != true
+                    && !isForeground
                     && !string.Equals(_notifiedVersion, result.LatestVersion, StringComparison.OrdinalIgnoreCase))
                 {
                     _notifiedVersion = result.LatestVersion;
@@ -413,6 +414,20 @@ public sealed class AutoUpdateCheckService : IAutoUpdateCheckService
         if (stateChanged)
         {
             RaiseStateChanged();
+        }
+    }
+
+    private bool TryReadIsForeground()
+    {
+        if (_foregroundProbe == null) return false;
+        try
+        {
+            return _foregroundProbe.IsForeground;
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(ex, "Could not query foreground state for update notification; treating window as foreground.");
+            return true;
         }
     }
 
