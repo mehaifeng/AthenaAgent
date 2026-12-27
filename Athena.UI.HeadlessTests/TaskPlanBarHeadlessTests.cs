@@ -25,7 +25,8 @@ internal static class TaskPlanBarHeadlessTests
         VerifyRegistryVisibilityAndPromptInjection();
         VerifyEndToEndDockedPlanBarLifecycle();
         VerifyInterruptedPauseIsolationRewindAndLocalization();
-        Console.WriteLine("[PASS] docked task plan bar (update_steps): visibility/prompt isolation, live step progression, manual collapse memory, auto-collapse on completion, auto-clear on new turn, pause on stop, session isolation, theme icons & bilingual switch");
+        VerifyThreeLayerContextAwarenessEndToEnd();
+        Console.WriteLine("[PASS] docked task plan bar (update_steps): visibility/prompt isolation, live step progression, manual collapse memory, auto-collapse on completion, auto-clear on new turn, pause on stop, session isolation, theme icons, bilingual switch & 3-layer KV-safe context sync");
     }
 
     private static void VerifyRegistryVisibilityAndPromptInjection()
@@ -277,6 +278,113 @@ internal static class TaskPlanBarHeadlessTests
         }
     }
 
+    private static void VerifyThreeLayerContextAwarenessEndToEnd()
+    {
+        var root = CreateTempRoot("context-sync");
+        using var model = new ScriptedContextSyncModel();
+        var config = BuildTestConfig(model.BaseUrl, ProviderProtocol.ChatCompletions, ToolApprovalMode.Balanced);
+        var provider = BuildServiceProvider(root, config);
+
+        try
+        {
+            var sessionFactory = provider.GetRequiredService<ChatSessionFactory>();
+            using var chat = sessionFactory.Create();
+
+            // 回合 1：Round 1 调用 update_steps -> Round 2 调用失败工具 -> Round 3 收到尾部 <task_plan_reminder> 后直接收尾（未完成，进入 Paused）
+            chat.InputText = "开始三步排查";
+            var turn1 = chat.SendMessageCommand.ExecuteAsync(null);
+            PumpUntil(() => turn1.IsCompleted, 10000, "等待三层同步回合 1 完成超时");
+            turn1.GetAwaiter().GetResult();
+            Dispatcher.UIThread.RunJobs();
+
+            Check(model.CapturedRequestBodies.Count == 3, $"回合 1 应发送 3 次模型请求，实际：{model.CapturedRequestBodies.Count}");
+            var sys1 = ExtractFirstSystemMessage(model.CapturedRequestBodies[0]);
+            var sys3 = ExtractFirstSystemMessage(model.CapturedRequestBodies[2]);
+            Check(string.Equals(sys1, sys3, StringComparison.Ordinal),
+                "单回合内尾部提醒不得修改 SystemChatMessage，以保护 KV 前缀缓存");
+            Check(model.CapturedRequestBodies[2].Contains("<task_plan_reminder>", StringComparison.Ordinal)
+                  && model.CapturedRequestBodies[2].Contains("tool call failed", StringComparison.Ordinal)
+                  && model.CapturedRequestBodies[2].Contains("检查配置", StringComparison.Ordinal),
+                $"工具失败后的下一轮请求应包含 <task_plan_reminder> 与当前步骤：{model.CapturedRequestBodies[2]}");
+            Check(chat.Messages.All(m => !(m.Content?.Contains("<task_plan_reminder>", StringComparison.Ordinal) ?? false)),
+                "瞬态 <task_plan_reminder> 不得污染可见消息列表或落盘归档");
+            Check(chat.TaskPlan.IsPaused, "回合 1 结束但步骤未全部完成时看板应进入 Paused 态");
+
+            // 回合 2：用户说「继续」，请求尾部的 user 消息应携带 <task_plan_state>（state=paused）且 SystemChatMessage 依然字节一致
+            chat.InputText = "继续";
+            var turn2 = chat.SendMessageCommand.ExecuteAsync(null);
+            PumpUntil(() => turn2.IsCompleted, 10000, "等待三层同步回合 2 完成超时");
+            turn2.GetAwaiter().GetResult();
+            Dispatcher.UIThread.RunJobs();
+
+            var reqTurn2 = model.CapturedRequestBodies[3];
+            Check(string.Equals(sys1, ExtractFirstSystemMessage(reqTurn2), StringComparison.Ordinal),
+                "跨回合同步 <task_plan_state> 不得改写 SystemChatMessage");
+            Check(reqTurn2.Contains("<task_plan_state>", StringComparison.Ordinal)
+                  && reqTurn2.Contains("state=paused", StringComparison.Ordinal)
+                  && reqTurn2.Contains("1. [in_progress] 检查配置", StringComparison.Ordinal),
+                $"回合 2 用户消息附录应包含当前暂停中的看板步骤：{reqTurn2}");
+
+            // 回合 3：用户手动关闭看板后发新消息，应把「已被关闭」增量通知给模型
+            chat.TaskPlan.DismissCommand.Execute(null);
+            Dispatcher.UIThread.RunJobs();
+            Check(!chat.TaskPlan.HasPlan, "手动关闭后看板应立即隐藏");
+
+            chat.InputText = "换个方向聊聊";
+            var turn3 = chat.SendMessageCommand.ExecuteAsync(null);
+            PumpUntil(() => turn3.IsCompleted, 10000, "等待三层同步回合 3 完成超时");
+            turn3.GetAwaiter().GetResult();
+            Dispatcher.UIThread.RunJobs();
+
+            var reqTurn3 = model.CapturedRequestBodies[4];
+            Check(reqTurn3.Contains("cleared or dismissed", StringComparison.Ordinal),
+                $"用户手动关闭看板后，下一轮应向模型通报看板已清空：{reqTurn3}");
+
+            // 回合 4：看板状态未再变化，最新用户消息不应重复注入 <task_plan_state>
+            chat.InputText = "再确认一句";
+            var turn4 = chat.SendMessageCommand.ExecuteAsync(null);
+            PumpUntil(() => turn4.IsCompleted, 10000, "等待三层同步回合 4 完成超时");
+            turn4.GetAwaiter().GetResult();
+            Dispatcher.UIThread.RunJobs();
+
+            var lastUserMsgTurn4 = ExtractLastUserMessage(model.CapturedRequestBodies[5]);
+            Check(!lastUserMsgTurn4.Contains("<task_plan_state>", StringComparison.Ordinal),
+                $"看板状态无变化时不应重复注入 <task_plan_state>：{lastUserMsgTurn4}");
+        }
+        finally
+        {
+            DisposeProvider(provider);
+            CleanupRoot(root);
+        }
+    }
+
+    private static string ExtractFirstSystemMessage(string requestBody)
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(requestBody);
+        foreach (var msg in doc.RootElement.GetProperty("messages").EnumerateArray())
+        {
+            if (msg.GetProperty("role").GetString() == "system")
+            {
+                return msg.GetProperty("content").GetString() ?? string.Empty;
+            }
+        }
+        return string.Empty;
+    }
+
+    private static string ExtractLastUserMessage(string requestBody)
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(requestBody);
+        var last = string.Empty;
+        foreach (var msg in doc.RootElement.GetProperty("messages").EnumerateArray())
+        {
+            if (msg.GetProperty("role").GetString() == "user")
+            {
+                last = msg.GetProperty("content").GetString() ?? string.Empty;
+            }
+        }
+        return last;
+    }
+
     private static ServiceProvider BuildServiceProvider(
         string root,
         AppConfig config,
@@ -510,6 +618,97 @@ internal static class TaskPlanBarHeadlessTests
             _stopping = true;
             try { _listener.Stop(); _listener.Close(); } catch { }
             _gate.Dispose();
+        }
+    }
+
+    private sealed class ScriptedContextSyncModel : IDisposable
+    {
+        private readonly HttpListener _listener = new();
+        private readonly Task _pump;
+        private bool _stopping;
+        private int _requestIndex;
+
+        public string BaseUrl { get; }
+        public List<string> CapturedRequestBodies { get; } = [];
+
+        public ScriptedContextSyncModel()
+        {
+            using var probe = new TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+
+            BaseUrl = $"http://127.0.0.1:{port}/v1";
+            _listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+            _listener.Start();
+            _pump = Task.Run(ServeLoopAsync);
+        }
+
+        private async Task ServeLoopAsync()
+        {
+            while (!_stopping)
+            {
+                HttpListenerContext ctx;
+                try { ctx = await _listener.GetContextAsync(); }
+                catch { break; }
+
+                try
+                {
+                    string body;
+                    using (var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8))
+                    {
+                        body = await reader.ReadToEndAsync();
+                    }
+                    lock (CapturedRequestBodies)
+                    {
+                        CapturedRequestBodies.Add(body);
+                    }
+
+                    var idx = Interlocked.Increment(ref _requestIndex);
+                    var sse = idx switch
+                    {
+                        1 => BuildToolSse("c_sync_1", "update_steps", """{"title":"三步排查","steps":[{"title":"检查配置","status":"in_progress"},{"title":"修改逻辑","status":"pending"},{"title":"回归测试","status":"pending"}]}"""),
+                        2 => BuildToolSse("c_sync_2", "read_system_file", """{"path":"/nonexistent/path/for-sync-test.txt"}"""),
+                        3 => BuildTextSse("读取遇到一点问题，我先停在这里等确认。"),
+                        _ => BuildTextSse("收到，已同步当前状态。")
+                    };
+
+                    var bytes = Encoding.UTF8.GetBytes(sse);
+                    ctx.Response.StatusCode = 200;
+                    ctx.Response.ContentType = "text/event-stream; charset=utf-8";
+                    ctx.Response.ContentLength64 = bytes.Length;
+                    await ctx.Response.OutputStream.WriteAsync(bytes);
+                    ctx.Response.OutputStream.Close();
+                }
+                catch
+                {
+                    try { ctx.Response.Abort(); } catch { }
+                }
+            }
+        }
+
+        private static string BuildToolSse(string callId, string toolName, string argsJson)
+        {
+            var escapedArgs = System.Text.Json.JsonSerializer.Serialize(argsJson);
+            return
+                $"data: {{\"id\":\"chatcmpl-{callId}\",\"object\":\"chat.completion.chunk\",\"created\":1760000000,\"model\":\"task-plan-model\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"tool_calls\":[{{\"index\":0,\"id\":\"{callId}\",\"type\":\"function\",\"function\":{{\"name\":\"{toolName}\",\"arguments\":{escapedArgs}}}}}]}},\"finish_reason\":null}}]}}\n\n" +
+                $"data: {{\"id\":\"chatcmpl-{callId}\",\"object\":\"chat.completion.chunk\",\"created\":1760000000,\"model\":\"task-plan-model\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}],\"usage\":{{\"prompt_tokens\":120,\"completion_tokens\":30,\"total_tokens\":150}}}}\n\n" +
+                "data: [DONE]\n\n";
+        }
+
+        private static string BuildTextSse(string text)
+        {
+            var escaped = System.Text.Json.JsonSerializer.Serialize(text);
+            return
+                $"data: {{\"id\":\"chatcmpl-text\",\"object\":\"chat.completion.chunk\",\"created\":1760000000,\"model\":\"task-plan-model\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"content\":{escaped}}},\"finish_reason\":null}}]}}\n\n" +
+                $"data: {{\"id\":\"chatcmpl-text\",\"object\":\"chat.completion.chunk\",\"created\":1760000000,\"model\":\"task-plan-model\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":140,\"completion_tokens\":20,\"total_tokens\":160}}}}\n\n" +
+                "data: [DONE]\n\n";
+        }
+
+        public void Dispose()
+        {
+            _stopping = true;
+            try { _listener.Stop(); _listener.Close(); } catch { }
         }
     }
 }

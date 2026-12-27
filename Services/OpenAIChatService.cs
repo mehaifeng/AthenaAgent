@@ -65,6 +65,7 @@ public class OpenAIChatService : IChatService
     private readonly AgentLoopEngine _loopEngine;
     private readonly IBackgroundJobService? _backgroundJobService;
     private readonly IAgentShellSessionService? _agentShellSessionService;
+    private readonly ITaskPlanService? _taskPlanService;
     private readonly ConversationExecutionCoordinator? _executionCoordinator;
     private static readonly TimeSpan BackgroundWakeupCoalesceWindow = TimeSpan.FromMilliseconds(150);
     private AppConfig _config;
@@ -101,7 +102,8 @@ public class OpenAIChatService : IChatService
         IBackgroundJobService? backgroundJobService = null,
         ConversationExecutionCoordinator? executionCoordinator = null,
         IUserProfileService? userProfileService = null,
-        IAgentShellSessionService? agentShellSessionService = null)
+        IAgentShellSessionService? agentShellSessionService = null,
+        ITaskPlanService? taskPlanService = null)
     {
         _config = config;
         _clientIdentity = OpenAiModelRuntimeFactory.ComputeClientIdentity(
@@ -131,6 +133,7 @@ public class OpenAIChatService : IChatService
             new ModelStreamExecutor(_providerErrorClassifier));
         _backgroundJobService = backgroundJobService;
         _agentShellSessionService = agentShellSessionService;
+        _taskPlanService = taskPlanService;
         _executionCoordinator = executionCoordinator;
         InitializeClient();
     }
@@ -980,6 +983,9 @@ public class OpenAIChatService : IChatService
             HasExternalCompressionCommitter = !isSideChat && effectiveCompressionCommitter != null,
             HasToolResultsClearedListener = !isSideChat && onToolResultsCleared != null,
             GetRuntimeStateSnapshot = isSideChat ? null : () => BuildRuntimeStateSnapshot(context.ConversationId),
+            BuildMidTurnTaskPlanReminder = !isSideChat && _taskPlanService != null && !string.IsNullOrWhiteSpace(context.ConversationId)
+                ? (hadFailure, roundsSinceUpdate) => BuildMidTurnTaskPlanReminder(context.ConversationId, hadFailure, roundsSinceUpdate)
+                : null,
             AccumulatedContentBuilder = contentBuilder,
             EnterToolScope = isSideChat
                 ? scopeReq => EnterSideChatToolScope(scopeReq, context)
@@ -1585,7 +1591,21 @@ public class OpenAIChatService : IChatService
                 entries.Add($"active_job: {job.JobId} | {job.Kind} | {role} | {title}");
             }
         }
+
+        if (_taskPlanService != null && !string.IsNullOrWhiteSpace(conversationId))
+        {
+            entries.AddRange(TaskPlanContextFormatter.FormatRuntimeStateEntries(_taskPlanService.GetPlan(conversationId)));
+        }
         return entries;
+    }
+
+    private string? BuildMidTurnTaskPlanReminder(string conversationId, bool hadToolFailure, int roundsSinceLastPlanUpdate)
+    {
+        var snapshot = _taskPlanService?.GetPlan(conversationId);
+        if (snapshot is null || snapshot.RunState != TaskPlanRunState.Active || snapshot.IsAllCompleted)
+            return null;
+
+        return TaskPlanContextFormatter.FormatMidTurnReminder(snapshot, hadToolFailure, roundsSinceLastPlanUpdate);
     }
 
     private static void SanitizeToolCallPairing(List<OpenAI.Chat.ChatMessage> messages)

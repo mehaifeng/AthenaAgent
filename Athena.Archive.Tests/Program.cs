@@ -301,7 +301,8 @@ var tests = new (string Name, Func<Task> Run)[]
     ("task-plan: normalizer validates bounds/statuses/details, collapses whitespace, and formats summary", TestTaskPlanNormalizationAndDisplayAsync),
     ("task-plan: TaskPlanService enforces per-conversation isolation, full replacement, pause/complete transitions, and auto-clear", TestTaskPlanServiceLifecycleAndIsolationAsync),
     ("task-plan: update_steps bypasses approval only in interactive mode, allows read-only turns, denies unattended/side-chat paths, and stays serial", TestTaskPlanApprovalParallelismAndFunctionsBoundariesAsync),
-    ("task-plan: zh-CN and en-US locale dictionaries maintain exact key parity for TaskPlan keys", TestLocaleParityForTaskPlanKeysAsync)
+    ("task-plan: zh-CN and en-US locale dictionaries maintain exact key parity for TaskPlan keys", TestLocaleParityForTaskPlanKeysAsync),
+    ("task-plan: three-layer context sync covers cross-turn wire delta, compaction runtime_state, Layer-1 latest preservation, and mid-turn reminders", TestTaskPlanThreeLayerContextSyncAsync)
 };
 
 var failures = new List<string>();

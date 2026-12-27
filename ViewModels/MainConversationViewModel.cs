@@ -809,6 +809,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     private SessionUserProfileState? _userProfileState;
     private string? _lastDeliveredMountDigest;
     private string? _lastDeliveredRuntimeStateDigest;
+    private string? _lastDeliveredTaskPlanDigest;
 
     // 每轮结束从请求上下文取回压缩防抖状态，随会话保存，也带入下一轮请求。
     private long _autoCompactionFloorTokens;
@@ -1639,10 +1640,17 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         }
 
         var previousTurnWasReadOnly = turnToolPolicy == TurnToolPolicy.Default && WasPreviousUserTurnReadOnly();
+        // 新一轮用户消息发车前先清理上一轮已全部完成的绿色完成条，使下方任务看板状态增量与界面所见完全一致；
+        // 已完成自动收场不算用户手动关闭，同步清零上次投递指纹避免误报「已被用户关闭」。
+        if (_taskPlanService?.ClearCompletedPlan(_conversationId) == true)
+        {
+            _lastDeliveredTaskPlanDigest = string.Empty;
+        }
         var (workspaceKnowledgeUpdated, updatedWorkspaceKnowledge) = PrepareWorkspaceKnowledgeForTurn();
         var (userProfileUpdated, updatedUserProfile) = PrepareUserProfileForTurn();
         var sessionContextDelta = PrepareSessionContextDeltaForTurn();
         var runtimeStateDelta = PrepareRuntimeStateDeltaForTurn();
+        var taskPlanStateDelta = PrepareTaskPlanStateDeltaForTurn();
         var enableSkills = _configService?.Load().EnableSkills ?? true;
         var compiledAppendix = TurnWireAppendixBuilder.Build(
             activeTurnDirective: activeTurnDirective,
@@ -1655,7 +1663,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             userProfileUpdated: userProfileUpdated,
             updatedUserProfile: updatedUserProfile,
             sessionContextDelta: sessionContextDelta,
-            runtimeStateDelta: runtimeStateDelta);
+            runtimeStateDelta: runtimeStateDelta,
+            taskPlanStateDelta: taskPlanStateDelta);
 
         var userMessage = new ChatMessage
         {
@@ -1814,6 +1823,22 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
 
         _lastDeliveredRuntimeStateDigest = digest;
         return payload;
+    }
+
+    private string? PrepareTaskPlanStateDeltaForTurn()
+    {
+        if (_taskPlanService == null || string.IsNullOrWhiteSpace(_conversationId))
+            return null;
+
+        var snapshot = _taskPlanService.GetPlan(_conversationId);
+        var digest = TaskPlanContextFormatter.ComputeDigest(snapshot);
+        var previous = _lastDeliveredTaskPlanDigest ?? string.Empty;
+        if (string.Equals(digest, previous, StringComparison.Ordinal))
+            return null;
+
+        var hadPrevious = !string.IsNullOrEmpty(previous);
+        _lastDeliveredTaskPlanDigest = digest;
+        return TaskPlanContextFormatter.FormatWireState(snapshot, hadPrevious);
     }
 
     private ComposerQueryContext BuildComposerQueryContext(string text, int caretIndex)
@@ -2714,6 +2739,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
 
         InputText = message.Content;
         _taskPlanService?.ClearPlan(_conversationId);
+        _lastDeliveredTaskPlanDigest = null;
 
         UpdateConversationContext();
         await ReconcileImageGenerationSessionAsync();
@@ -3465,6 +3491,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         _userProfileState = null;
         _lastDeliveredMountDigest = null;
         _lastDeliveredRuntimeStateDigest = null;
+        _lastDeliveredTaskPlanDigest = null;
         ReplaceMountedContexts(null);
         _currentContext.SessionMode = SessionMode;
         _autoCompactionFloorTokens = 0;
@@ -5169,6 +5196,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         _userProfileState = null;
         _lastDeliveredMountDigest = null;
         _lastDeliveredRuntimeStateDigest = null;
+        _lastDeliveredTaskPlanDigest = null;
         UpdateConversationContext();
         // 摘要的实测 output tokens 是待测期间唯一可信的数字：显示成「≥N」，而不是一个空横杠。
         MarkContextUsagePending(transition.SummaryTokens);
@@ -5443,6 +5471,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         _userProfileState = history.UserProfileState;
         _lastDeliveredMountDigest = history.LastDeliveredMountDigest;
         _lastDeliveredRuntimeStateDigest = history.LastDeliveredRuntimeStateDigest;
+        _lastDeliveredTaskPlanDigest = null;
         // 防抖门槛与待测标记随会话落盘：重启后压缩刚提交的事实不变，该等的实测照样要等，
         // 否则第一次超阈值会在没有门槛的情况下立刻再压一轮。
         _autoCompactionFloorTokens = history.AutoCompactionFloorTokens;
@@ -5688,6 +5717,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         _userProfileState = snapshot.UserProfileState;
         _lastDeliveredMountDigest = snapshot.LastDeliveredMountDigest;
         _lastDeliveredRuntimeStateDigest = snapshot.LastDeliveredRuntimeStateDigest;
+        _lastDeliveredTaskPlanDigest = null;
         // 防抖门槛与待测标记随草稿落盘：重启后压缩刚提交的事实不变，该等的实测照样要等。
         _autoCompactionFloorTokens = snapshot.AutoCompactionFloorTokens;
         _postCompactionMeasurePending = snapshot.PostCompactionMeasurePending;

@@ -54,6 +54,8 @@ public static class ToolResultClearing
         var newly = new List<string>();
         long retained = 0;
         IReadOnlyDictionary<string, string>? toolNames = null;
+        string? latestTaskPlanResultId = null;
+        var latestTaskPlanLookupDone = false;
         for (var i = activeMessages.Count - 1; i >= 0; i--)
         {
             var message = activeMessages[i];
@@ -63,9 +65,15 @@ public static class ToolResultClearing
             // 判定放在累加之前，所以横跨边界的那一条仍算保留。
             if (retained >= keep)
             {
-                // 纯人机澄清通道（ask_user）返回的是不可再生的用户决策，体量小且绝不能换成「请重新调用该工具」。
+                // 纯人机澄清通道（ask_user）返回不可再生的用户决策；
+                // 最新一条 update_steps 结果承载当前屏幕上的任务步骤看板快照，同样豁免清理（更早被覆盖的旧更新照常清理）。
                 toolNames ??= BuildToolNameIndex(activeMessages);
-                if (IsPreservedToolResult(message, toolNames)) continue;
+                if (!latestTaskPlanLookupDone)
+                {
+                    latestTaskPlanResultId = FindLatestTaskPlanResultId(activeMessages, cleared, toolNames);
+                    latestTaskPlanLookupDone = true;
+                }
+                if (IsPreservedToolResult(message, toolNames, latestTaskPlanResultId)) continue;
                 newly.Add(message.Id);
                 continue;
             }
@@ -402,10 +410,43 @@ public static class ToolResultClearing
     private static bool IsToolResult(ContextMessage message)
         => string.Equals(message.Role, "tool", StringComparison.Ordinal);
 
-    private static bool IsPreservedToolResult(ContextMessage message, IReadOnlyDictionary<string, string> toolNames)
-        => !string.IsNullOrEmpty(message.ToolCallId)
-           && toolNames.TryGetValue(message.ToolCallId, out var toolName)
-           && ToolRiskClassifier.IsUserInteractionChannel(toolName);
+    private static string? FindLatestTaskPlanResultId(
+        IReadOnlyList<ContextMessage> activeMessages,
+        HashSet<string> cleared,
+        IReadOnlyDictionary<string, string> toolNames)
+    {
+        for (var i = activeMessages.Count - 1; i >= 0; i--)
+        {
+            var msg = activeMessages[i];
+            if (!IsToolResult(msg) || cleared.Contains(msg.Id)) continue;
+            if (!string.IsNullOrEmpty(msg.ToolCallId)
+                && toolNames.TryGetValue(msg.ToolCallId, out var name)
+                && ToolRiskClassifier.IsUiProgressChannel(name))
+            {
+                return msg.Id;
+            }
+        }
+        return null;
+    }
+
+    private static bool IsPreservedToolResult(
+        ContextMessage message,
+        IReadOnlyDictionary<string, string> toolNames,
+        string? latestTaskPlanResultId)
+    {
+        if (string.IsNullOrEmpty(message.ToolCallId)
+            || !toolNames.TryGetValue(message.ToolCallId, out var toolName))
+        {
+            return false;
+        }
+
+        if (ToolRiskClassifier.IsUserInteractionChannel(toolName))
+            return true;
+
+        return ToolRiskClassifier.IsUiProgressChannel(toolName)
+            && !string.IsNullOrEmpty(latestTaskPlanResultId)
+            && string.Equals(message.Id, latestTaskPlanResultId, StringComparison.Ordinal);
+    }
 
     private static string? TryUnwrapInvokeToolName(string? argumentsJson)
     {

@@ -75,6 +75,12 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
     /// <summary>本轮已提前启动的流式只读调用数（供诊断与测试断言）。</summary>
     public int EarlyLaunchedCount => _earlySlots.Count;
 
+    /// <summary>本工具轮是否成功调用过 <c>update_steps</c>。</summary>
+    public bool CalledTaskPlanUpdate { get; private set; }
+
+    /// <summary>本工具轮是否存在非 Steer 跳过的失败工具调用。</summary>
+    public bool HadToolFailure { get; private set; }
+
     /// <summary>在 SSE 流解析期间，某个工具调用参数已完整到达时调用。</summary>
     public void OnToolCallReady(int index, ToolCallInfo call, long modelSpanId)
     {
@@ -196,6 +202,15 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
 
         void EmitToolResult(ToolCallInfo toolCall, int callIndex, FunctionResult result, bool recordObserver)
         {
+            if (ToolRiskClassifier.IsUiProgressChannel(toolCall.FunctionName) && result.Success)
+            {
+                CalledTaskPlanUpdate = true;
+            }
+            else if (!result.Success && !string.Equals(result.ErrorCode, "tool_skipped_by_steer", StringComparison.Ordinal))
+            {
+                HadToolFailure = true;
+            }
+
             var resultJson = result.ToJson();
             Log.Information("Tool {Name} execution completed | result preview: {Result}",
                 toolCall.FunctionName,

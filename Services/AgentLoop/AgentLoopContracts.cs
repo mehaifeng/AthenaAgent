@@ -387,8 +387,13 @@ public sealed class AgentLoopRequest
     public CancellationToken SkipCompressionToken { get; init; }
     public bool HasExternalCompressionCommitter { get; init; }
     public bool HasToolResultsClearedListener { get; init; }
-    /// <summary>压缩时注入确定性 <c>[runtime_state]</c> 附录的轻量只读快照回调（当前 PTY shell cwd 与活跃后台任务）。</summary>
+    /// <summary>压缩时注入确定性 <c>[runtime_state]</c> 附录的轻量只读快照回调（当前 PTY shell cwd、活跃后台任务与多步任务看板）。</summary>
     public Func<IReadOnlyList<string>>? GetRuntimeStateSnapshot { get; init; }
+    /// <summary>
+    /// 单回合多轮工具调用后的多步看板防漂移提醒回调（入参：本轮是否发生工具失败、距上次 update_steps 的工具轮数）。
+    /// 返回非空文本时由引擎作为瞬态尾部提醒追加到本轮请求列表（不入归档、不改前缀缓存、不进审批委托任务）。
+    /// </summary>
+    public Func<bool, int, string?>? BuildMidTurnTaskPlanReminder { get; init; }
     public System.Text.StringBuilder? AccumulatedContentBuilder { get; init; }
 }
 

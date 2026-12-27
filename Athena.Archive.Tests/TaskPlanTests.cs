@@ -8,6 +8,8 @@ using System.Threading.Tasks;
 using System.Xml.Linq;
 using Athena.UI.Models;
 using Athena.UI.Services;
+using Athena.UI.Services.Composer;
+using Athena.UI.Services.Context;
 using Athena.UI.Services.Functions;
 using Athena.UI.Services.Interfaces;
 using Athena.UI.Services.TaskPlan;
@@ -325,6 +327,105 @@ partial class Program
             AssertTrue(en.TryGetValue(key, out var enVal) && !string.IsNullOrWhiteSpace(enVal),
                 $"Locale.en-US.axaml 缺少或为空：{key}");
         }
+
+        return Task.CompletedTask;
+    }
+
+    static Task TestTaskPlanThreeLayerContextSyncAsync()
+    {
+        var snap = new TaskPlanSnapshot(
+            ConversationId: "conv-sync",
+            Title: "同步测试",
+            Steps:
+            [
+                new TaskStepItem(1, "排查入口", TaskStepStatus.Done, null),
+                new TaskStepItem(2, "修改逻辑", TaskStepStatus.InProgress, "正在修改 2 个文件"),
+                new TaskStepItem(3, "运行测试", TaskStepStatus.Pending, null)
+            ],
+            RunState: TaskPlanRunState.Paused,
+            UpdatedAtUtc: DateTimeOffset.UtcNow,
+            Version: 2);
+
+        // 1) 跨回合尾部附录：指纹稳定、变更敏感、关闭通知与无历史静默
+        AssertEqual(string.Empty, TaskPlanContextFormatter.ComputeDigest(null), "空快照指纹应为空");
+        var d1 = TaskPlanContextFormatter.ComputeDigest(snap);
+        var d2 = TaskPlanContextFormatter.ComputeDigest(snap with { Version = 99 });
+        var d3 = TaskPlanContextFormatter.ComputeDigest(snap with { RunState = TaskPlanRunState.Active });
+        AssertTrue(!string.IsNullOrEmpty(d1) && d1 == d2, "仅版本号变化不应改变内容指纹");
+        AssertTrue(d1 != d3, "RunState 变化必须改变内容指纹");
+
+        var wireState = TaskPlanContextFormatter.FormatWireState(snap, hadPreviouslyDeliveredPlan: false);
+        AssertTrue(wireState != null
+            && wireState.Contains("state=paused", StringComparison.Ordinal)
+            && wireState.Contains("2. [in_progress] 修改逻辑 — 正在修改 2 个文件", StringComparison.Ordinal),
+            $"跨回合状态文本应含当前状态与步骤明细：{wireState}");
+        var compiled = TurnWireAppendixBuilder.Build(taskPlanStateDelta: wireState);
+        AssertTrue(compiled != null
+            && compiled.Contains(TurnWireAppendixBuilder.TaskPlanStateOpenTag, StringComparison.Ordinal)
+            && compiled.Contains(TurnWireAppendixBuilder.TaskPlanStateCloseTag, StringComparison.Ordinal),
+            $"TurnWireAppendixBuilder 应包裹 <task_plan_state> 标签：{compiled}");
+
+        var dismissed = TaskPlanContextFormatter.FormatWireState(null, hadPreviouslyDeliveredPlan: true);
+        AssertTrue(dismissed != null && dismissed.Contains("cleared or dismissed", StringComparison.Ordinal),
+            $"用户关闭看板后应产出明确清空提示：{dismissed}");
+        AssertTrue(TaskPlanContextFormatter.FormatWireState(null, hadPreviouslyDeliveredPlan: false) == null,
+            "既无看板也无历史投递时不应产出任何附录");
+
+        // 2) 上下文压缩 [runtime_state] 保活：确定性条目固定 2 行可经 CompressionAppendix 往返保留
+        var runtimeEntries = TaskPlanContextFormatter.FormatRuntimeStateEntries(snap);
+        AssertEqual(2, runtimeEntries.Count, "应固定输出 1 条总览 + 1 条步骤汇总（永不触发 MaxRuntimeStateEntries 截断）");
+        AssertTrue(runtimeEntries[0].StartsWith("task_plan: state=Paused | progress=1/3", StringComparison.Ordinal),
+            $"总览条目格式不符：{runtimeEntries[0]}");
+        AssertTrue(runtimeEntries[1].Contains("2:[in_progress] 修改逻辑 (正在修改 2 个文件)", StringComparison.Ordinal),
+            $"步骤汇总条目格式不符：{runtimeEntries[1]}");
+
+        var mergedText = CompressionAppendix.Build("压缩摘要正文", [], [], [], runtimeEntries);
+        var parsedAppendix = CompressionAppendix.Parse(mergedText);
+        AssertTrue(parsedAppendix.RuntimeState != null
+            && parsedAppendix.RuntimeState.Any(l => l.Contains("2:[in_progress] 修改逻辑", StringComparison.Ordinal)),
+            "CompressionAppendix 往返后必须完整保留 task_plan 步骤条目");
+
+        // 3) Layer-1 工具结果清理：保留最新一条 update_steps 结果，照常清理被覆盖的旧 update_steps 与普通旧工具结果
+        var active = new List<ContextMessage>
+        {
+            new() { Id = "u1", Role = "user", Content = "开始" },
+            new()
+            {
+                Id = "a1", Role = "assistant",
+                ToolCallsJson = JsonSerializer.Serialize(new[]
+                {
+                    new { Id = "c_read_old", FunctionName = "read_system_file", Arguments = "{}" },
+                    new { Id = "c_plan_old", FunctionName = "update_steps", Arguments = "{}" }
+                })
+            },
+            new() { Id = "t_read_old", Role = "tool", ToolCallId = "c_read_old", Content = new string('r', 500) },
+            new() { Id = "t_plan_old", Role = "tool", ToolCallId = "c_plan_old", Content = "{\"success\":true,\"message\":\"old plan\"}" },
+            new()
+            {
+                Id = "a2", Role = "assistant",
+                ToolCallsJson = JsonSerializer.Serialize(new[]
+                {
+                    new { Id = "c_plan_latest", FunctionName = "update_steps", Arguments = "{}" },
+                    new { Id = "c_read_new", FunctionName = "read_system_file", Arguments = "{}" }
+                })
+            },
+            new() { Id = "t_plan_latest", Role = "tool", ToolCallId = "c_plan_latest", Content = "{\"success\":true,\"message\":\"latest plan\"}" },
+            new() { Id = "t_read_new", Role = "tool", ToolCallId = "c_read_new", Content = new string('n', 800) }
+        };
+        var cleared = ToolResultClearing.SelectNewlyClearable(active, alreadyCleared: null, keepRecentChars: 500);
+        CollectionAssert(["t_read_old", "t_plan_old"], cleared,
+            "Layer-1 清理应保留最新一条 update_steps 结果（t_plan_latest），同时清理更早的旧 update_steps（t_plan_old）与旧普通工具结果");
+
+        // 4) 回合内防漂移/失败提醒文本格式
+        var failReminder = TaskPlanContextFormatter.FormatMidTurnReminder(snap with { RunState = TaskPlanRunState.Active }, hadToolFailure: true, roundsSinceLastPlanUpdate: 1);
+        AssertTrue(failReminder.Contains("<task_plan_reminder>", StringComparison.Ordinal)
+            && failReminder.Contains("tool call failed", StringComparison.Ordinal)
+            && failReminder.Contains("2. [in_progress] 修改逻辑", StringComparison.Ordinal),
+            $"失败提醒应包含标签、失败说明与最新步骤：{failReminder}");
+
+        var driftReminder = TaskPlanContextFormatter.FormatMidTurnReminder(snap with { RunState = TaskPlanRunState.Active }, hadToolFailure: false, roundsSinceLastPlanUpdate: 3);
+        AssertTrue(driftReminder.Contains("3 tool rounds", StringComparison.Ordinal),
+            $"多轮防漂移提醒应写明间隔轮数：{driftReminder}");
 
         return Task.CompletedTask;
     }

@@ -58,6 +58,7 @@ public sealed class AgentLoopEngine
             : new List<OpenAI.Chat.ChatMessage>(request.InitialRebuildTail);
 
         var iteration = 0;
+        var roundsSinceTaskPlanUpdate = 0;
         var disabledToolCallRetries = 0;
         var truncatedToolCallRetries = 0;
         var contentlessTruncationRetries = 0;
@@ -448,11 +449,13 @@ public sealed class AgentLoopEngine
                 cancellationToken);
 
             // —— 步边界消息注入（用户 Steer 或后台任务完成通知） ——
+            var injectedBoundaryMessage = false;
             if (!cancellationToken.IsCancellationRequested && request.BoundaryInjector is not null)
             {
                 var boundaryMessages = request.BoundaryInjector.DequeueBoundaryMessages();
                 if (boundaryMessages.Count > 0)
                 {
+                    injectedBoundaryMessage = true;
                     ApplyBoundaryMessages(
                         boundaryMessages,
                         request.BoundaryInjector,
@@ -463,6 +466,27 @@ public sealed class AgentLoopEngine
                         ref repeatedToolFailures,
                         ref executionTimeline);
                     Log.Information("Injected {Count} boundary message(s) at tool round boundary", boundaryMessages.Count);
+                }
+            }
+
+            // —— 单回合多步任务看板防漂移提醒（纯尾部瞬态追加，不落盘、不改前缀缓存、不与 Steer/后台通知生成相邻双 user） ——
+            if (streamingExecutor.CalledTaskPlanUpdate)
+            {
+                roundsSinceTaskPlanUpdate = 0;
+            }
+            else if (!cancellationToken.IsCancellationRequested && request.BuildMidTurnTaskPlanReminder is not null)
+            {
+                roundsSinceTaskPlanUpdate++;
+                var shouldRemind = streamingExecutor.HadToolFailure
+                                   || roundsSinceTaskPlanUpdate >= TaskPlanContextFormatter.MidTurnDriftReminderRounds;
+                if (shouldRemind && !injectedBoundaryMessage)
+                {
+                    var reminder = request.BuildMidTurnTaskPlanReminder(streamingExecutor.HadToolFailure, roundsSinceTaskPlanUpdate);
+                    if (!string.IsNullOrWhiteSpace(reminder))
+                    {
+                        messages.Add(new UserChatMessage(reminder));
+                        roundsSinceTaskPlanUpdate = 0;
+                    }
                 }
             }
         }

@@ -1643,7 +1643,8 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetRequiredService<IBackgroundJobService>(),
                 sp.GetRequiredService<ConversationExecutionCoordinator>(),
                 sp.GetService<IUserProfileService>(),
-                sp.GetService<IAgentShellSessionService>());
+                sp.GetService<IAgentShellSessionService>(),
+                sp.GetService<ITaskPlanService>());
             return service;
         });
 

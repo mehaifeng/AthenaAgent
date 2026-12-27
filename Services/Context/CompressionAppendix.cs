@@ -165,7 +165,7 @@ public static class CompressionAppendix
                         facts.TryAdd(kind + "\u001f" + value, new CompressionHardAnchor(kind, value));
                     else if (mode == Mode.Files && kind == "file" && value.Length > 0)
                         files.Add(value);
-                    else if (mode == Mode.RuntimeState && (kind is "shell_cwd" or "active_job") && value.Length > 0)
+                    else if (mode == Mode.RuntimeState && (kind is "shell_cwd" or "active_job" or "task_plan" or "task_plan_steps") && value.Length > 0)
                         runtimeStates.Add(entry);
                     else
                         mode = Mode.None; // 遇到不认识的行：附录之后可能还跟着别的内容，停下，不去正文里乱抓

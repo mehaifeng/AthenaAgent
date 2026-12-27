@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -270,5 +272,140 @@ public static class TaskPlanNormalizer
             }
         }
         return new string(buffer, 0, write);
+    }
+}
+
+/// <summary>
+/// 多步任务看板的上下文状态格式化与指纹计算（零 UI 依赖）：
+/// 分别服务于跨回合尾部附录（<c>&lt;task_plan_state&gt;</c>）、压缩附录（<c>[runtime_state]</c>）与回合内防漂移提醒（<c>&lt;task_plan_reminder&gt;</c>）。
+/// </summary>
+public static class TaskPlanContextFormatter
+{
+    public const int MidTurnDriftReminderRounds = 3;
+
+    public static string ComputeDigest(TaskPlanSnapshot? snapshot)
+    {
+        if (snapshot is null || snapshot.TotalCount == 0)
+            return string.Empty;
+
+        var sb = new StringBuilder(256);
+        sb.Append(snapshot.RunState).Append('|').Append(snapshot.Title ?? string.Empty).Append('\n');
+        foreach (var step in snapshot.Steps)
+        {
+            sb.Append(step.Index).Append('|')
+              .Append(step.Status).Append('|')
+              .Append(step.Title).Append('|')
+              .Append(step.Detail ?? string.Empty).Append('\n');
+        }
+
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()));
+        return Convert.ToHexString(hash)[..16];
+    }
+
+    /// <summary>构造附着在用户消息尾部的跨回合状态文本；既无当前看板也无已投递历史时返回 null。</summary>
+    public static string? FormatWireState(TaskPlanSnapshot? snapshot, bool hadPreviouslyDeliveredPlan)
+    {
+        if (snapshot is null || snapshot.TotalCount == 0)
+        {
+            return hadPreviouslyDeliveredPlan
+                ? "The docked task plan was cleared or dismissed by the user (no active plan on screen)."
+                : null;
+        }
+
+        var sb = new StringBuilder(320);
+        var stateLabel = snapshot.RunState switch
+        {
+            TaskPlanRunState.Completed => "completed",
+            TaskPlanRunState.Paused => "paused",
+            _ => "active"
+        };
+        sb.Append($"Current docked task plan visible to the user (state={stateLabel}, {snapshot.ResolvedCount}/{snapshot.TotalCount} done):");
+        if (!string.IsNullOrWhiteSpace(snapshot.Title))
+        {
+            sb.Append('\n').Append("Title: ").Append(snapshot.Title);
+        }
+
+        AppendStepsList(sb, snapshot.Steps);
+        sb.Append("\nKeep this checklist synchronized with `update_steps` whenever a step progresses, fails/blocks, or finishes.");
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// 构造写入压缩附录 <c>[runtime_state]</c> 的紧凑条目（固定 2 行：总览 + 全部步骤汇总），
+    /// 确保满 12 步任务在 <see cref="Athena.UI.Services.Context.CompressionAppendix.MaxRuntimeStateEntries"/> 上限内也不被截断。
+    /// </summary>
+    public static IReadOnlyList<string> FormatRuntimeStateEntries(TaskPlanSnapshot? snapshot)
+    {
+        if (snapshot is null || snapshot.TotalCount == 0)
+            return [];
+
+        var header = $"task_plan: state={snapshot.RunState} | progress={snapshot.ResolvedCount}/{snapshot.TotalCount}";
+        if (!string.IsNullOrWhiteSpace(snapshot.Title))
+            header += $" | title={SanitizeSingleLine(snapshot.Title, 60)}";
+
+        var stepParts = new List<string>(snapshot.TotalCount);
+        foreach (var step in snapshot.Steps)
+        {
+            var item = $"{step.Index}:[{FormatStatusToken(step.Status)}] {SanitizeSingleLine(step.Title, 60)}";
+            if (!string.IsNullOrWhiteSpace(step.Detail))
+                item += $" ({SanitizeSingleLine(step.Detail, 60)})";
+            stepParts.Add(item);
+        }
+
+        return [header, "task_plan_steps: " + string.Join("; ", stepParts)];
+    }
+
+    /// <summary>构造单回合多轮工具调用后的尾部防漂移提醒（不修改历史消息、不写入归档）。</summary>
+    public static string FormatMidTurnReminder(
+        TaskPlanSnapshot snapshot,
+        bool hadToolFailure,
+        int roundsSinceLastPlanUpdate)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        var sb = new StringBuilder(320);
+        sb.AppendLine("<task_plan_reminder>");
+        sb.Append($"Live docked task plan on screen ({snapshot.ResolvedCount}/{snapshot.TotalCount} done, state={snapshot.RunState.ToString().ToLowerInvariant()}):");
+        if (!string.IsNullOrWhiteSpace(snapshot.Title))
+        {
+            sb.Append(" [").Append(snapshot.Title).Append(']');
+        }
+
+        AppendStepsList(sb, snapshot.Steps);
+        sb.Append('\n');
+        sb.Append(hadToolFailure
+            ? "Note: A tool call failed in the preceding round. If the current step is blocked, failed, or needs re-planning, update the checklist via `update_steps`."
+            : $"Note: {roundsSinceLastPlanUpdate} tool rounds have elapsed since the last `update_steps` update. Call `update_steps` if progress has moved forward or before finishing.");
+        sb.Append("\n</task_plan_reminder>");
+        return sb.ToString();
+    }
+
+    private static void AppendStepsList(StringBuilder sb, IReadOnlyList<TaskStepItem> steps)
+    {
+        foreach (var step in steps)
+        {
+            sb.Append('\n')
+              .Append(step.Index).Append(". [")
+              .Append(FormatStatusToken(step.Status)).Append("] ")
+              .Append(step.Title);
+            if (!string.IsNullOrWhiteSpace(step.Detail))
+            {
+                sb.Append(" — ").Append(step.Detail);
+            }
+        }
+    }
+
+    private static string FormatStatusToken(TaskStepStatus status) => status switch
+    {
+        TaskStepStatus.InProgress => "in_progress",
+        TaskStepStatus.Done => "done",
+        TaskStepStatus.Skipped => "skipped",
+        TaskStepStatus.Failed => "failed",
+        _ => "pending"
+    };
+
+    private static string SanitizeSingleLine(string text, int maxLen)
+    {
+        var single = text.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        return single.Length <= maxLen ? single : single[..(maxLen - 1)].TrimEnd() + "…";
     }
 }

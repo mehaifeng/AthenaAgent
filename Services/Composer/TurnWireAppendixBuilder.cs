@@ -31,6 +31,8 @@ public static class TurnWireAppendixBuilder
     public const string SessionContextUpdatedCloseTag = "</session_context_updated>";
     public const string RuntimeStateUpdatedOpenTag = "<runtime_state_updated>";
     public const string RuntimeStateUpdatedCloseTag = "</runtime_state_updated>";
+    public const string TaskPlanStateOpenTag = "<task_plan_state>";
+    public const string TaskPlanStateCloseTag = "</task_plan_state>";
     public const string SideChatModeOpenTag = "<side_chat_mode scope=\"side_chat_session\">";
     public const string SideChatModeCloseTag = "</side_chat_mode>";
 
@@ -46,7 +48,8 @@ public static class TurnWireAppendixBuilder
         bool userProfileUpdated = false,
         string? updatedUserProfile = null,
         string? sessionContextDelta = null,
-        string? runtimeStateDelta = null)
+        string? runtimeStateDelta = null,
+        string? taskPlanStateDelta = null)
     {
         var blocks = new List<string>(6);
 
@@ -94,6 +97,11 @@ public static class TurnWireAppendixBuilder
         if (!string.IsNullOrWhiteSpace(runtimeStateDelta))
         {
             blocks.Add($"{RuntimeStateUpdatedOpenTag}\n{runtimeStateDelta.Trim()}\n{RuntimeStateUpdatedCloseTag}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(taskPlanStateDelta))
+        {
+            blocks.Add($"{TaskPlanStateOpenTag}\n{taskPlanStateDelta.Trim()}\n{TaskPlanStateCloseTag}");
         }
 
         if (!string.IsNullOrWhiteSpace(activeTurnUserAppendix))

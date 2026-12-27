@@ -96,7 +96,7 @@ internal static class AgentLoopHeadlessTests
             Console.WriteLine(
                 $"[METRIC] agent-loop catalog (all enabled flags): core={core.Length} tools ({fullCoreChars} chars / {fullCoreBytes} UTF-8 bytes) vs all={all.Length} tools ({fullAllChars} chars / {fullAllBytes} UTF-8 bytes), reduction={reductionPct:F1}%");
 
-            Check(core.Length == 20, $"expected 20 core tools when all flags enabled, got {core.Length}: {string.Join(", ", core.Select(t => t.FunctionName))}");
+            Check(core.Length == 21, $"expected 21 core tools when all flags enabled, got {core.Length}: {string.Join(", ", core.Select(t => t.FunctionName))}");
             Check(all.Length >= 53, $"expected >= 53 total registered tools, got {all.Length}");
             Check(fullCoreBytes < fullAllBytes * 0.5, $"expected >50% schema byte reduction, got {reductionPct:F1}%");
 
