@@ -26,8 +26,8 @@ public static class ToolRiskClassifier
         // 统一工具目录只读发现元工具 + 技能读取 + 跨模式只读会话归档检索：无副作用。
         "search_tools", "get_tool_schema", "activate_skill", "read_skill_resource",
         "list_conversations", "search_conversations", "read_conversation",
-        // 纯人机澄清通道：无本地或外部副作用，仅在交互式对话弹出卡片向用户提问。
-        "ask_user"
+        // 纯人机澄清通道与界面任务进度通道：无本地或外部副作用，仅作用于交互式主对话卡片。
+        "ask_user", "update_steps"
     };
 
     // 破坏性且不可逆：始终高危对待（终端命令单独走命令级评估）。
@@ -74,6 +74,17 @@ public static class ToolRiskClassifier
         string.Equals(functionName, "ask_user", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
+    /// 是否为纯界面进度通道（<c>update_steps</c>）：仅更新当前主对话停靠步骤看板，无文件/终端/网络副作用。
+    /// Interactive 主对话全模式免审批直通，只读回合（/plan、/ask、/review）放行，无人值守/子代理/侧边询问硬性拒绝。
+    /// </summary>
+    public static bool IsUiProgressChannel(string functionName) =>
+        string.Equals(functionName, "update_steps", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>是否属于仅限交互式主对话使用的纯界面工具（<c>ask_user</c> / <c>update_steps</c>）。</summary>
+    public static bool IsInteractiveUiOnlyTool(string functionName) =>
+        IsUserInteractionChannel(functionName) || IsUiProgressChannel(functionName);
+
+    /// <summary>
     /// 判定工具是否属于只读回合（/plan、/ask、/review）允许声明与执行的严格只读集合。
     /// 刻意排除 execute_terminal_command 以及一切写入、删除、外部写 MCP、子代理、定时任务写和电脑操作工具；
     /// get_document_outline 在参数需要远端上传时同样拒绝。
@@ -111,7 +122,7 @@ public static class ToolRiskClassifier
     public static bool IsAllowedInSideChat(string functionName, string? argumentsJson = null)
     {
         if (string.IsNullOrEmpty(functionName)) return false;
-        if (IsUserInteractionChannel(functionName)) return false;
+        if (IsInteractiveUiOnlyTool(functionName)) return false;
         if (string.Equals(functionName, "execute_program", StringComparison.OrdinalIgnoreCase))
             return false;
         if (string.Equals(functionName, ToolCatalogFunctions.InvokeToolName, StringComparison.OrdinalIgnoreCase))

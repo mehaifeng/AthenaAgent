@@ -116,6 +116,7 @@
     <StaticResource x:Key="AthenaIconTaskCreate" ResourceKey="GnomeIconClockPlus"/>
     <StaticResource x:Key="AthenaIconSubAgents" ResourceKey="GnomeIconPeople"/>
     <StaticResource x:Key="AthenaIconClarification" ResourceKey="GnomeIconFaq"/>
+    <StaticResource x:Key="AthenaIconTaskSteps" ResourceKey="GnomeIconViewListOrdered"/>
 
     <!-- Composer slash commands and context references -->
     <StaticResource x:Key="AthenaIconCommandSlash" ResourceKey="GnomeIconCode"/>

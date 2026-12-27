@@ -99,6 +99,10 @@
     <Compile Include="../Services/Interfaces/IBackgroundJobService.cs" Link="Source/Services/Interfaces/IBackgroundJobService.cs" />
     <Compile Include="../Services/BackgroundJobs/BackgroundJobService.cs" Link="Source/Services/BackgroundJobs/BackgroundJobService.cs" />
     <Compile Include="../Services/Functions/BackgroundJobFunctions.cs" Link="Source/Services/Functions/BackgroundJobFunctions.cs" />
+    <Compile Include="../Models/TaskPlanModels.cs" Link="Source/Models/TaskPlanModels.cs" />
+    <Compile Include="../Services/Interfaces/ITaskPlanService.cs" Link="Source/Services/Interfaces/ITaskPlanService.cs" />
+    <Compile Include="../Services/TaskPlan/TaskPlanService.cs" Link="Source/Services/TaskPlan/TaskPlanService.cs" />
+    <Compile Include="../Services/Functions/TaskPlanFunctions.cs" Link="Source/Services/Functions/TaskPlanFunctions.cs" />
     <Compile Include="../Services/Interfaces/IAgentShellSessionService.cs" Link="Source/Services/Interfaces/IAgentShellSessionService.cs" />
     <Compile Include="../Services/TerminalSession.cs" Link="Source/Services/TerminalSession.cs" />
     <Compile Include="../Services/Shell/*.cs" Link="Source/Services/Shell/%(Filename)%(Extension)" />

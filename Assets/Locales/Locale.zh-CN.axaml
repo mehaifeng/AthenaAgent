@@ -1927,6 +1927,7 @@
     <system:String x:Key="Notification.Clarification.BodyMultiple">{0}（另有 {1} 个会话在等待）</system:String>
     <system:String x:Key="Session.Status.WaitingForClarification">等待你回答</system:String>
     <system:String x:Key="Tool.Name.AskUser">向你确认</system:String>
+    <system:String x:Key="Tool.Name.UpdateSteps">更新任务步骤</system:String>
     <system:String x:Key="Timeline.Kind.Clarification">等待用户澄清</system:String>
 
     <!-- 输入指令与上下文引用（/、$、@） -->
@@ -2020,6 +2021,23 @@
     <system:String x:Key="Chat.BackgroundJobs.DaemonBadge">常驻服务</system:String>
     <system:String x:Key="Chat.BackgroundJobs.StopJob">停止此后台任务</system:String>
     <system:String x:Key="Chat.BackgroundJobs.StopAll">全部停止</system:String>
+
+    <!-- 多步任务步骤看板（输入框上方停靠） -->
+    <system:String x:Key="Chat.TaskPlan.HeaderDefault">任务规划（{0}/{1}）</system:String>
+    <system:String x:Key="Chat.TaskPlan.HeaderActiveStep">第 {0}/{1} 步 · {2}</system:String>
+    <system:String x:Key="Chat.TaskPlan.HeaderFailedStep">第 {0}/{1} 步失败 · {2}</system:String>
+    <system:String x:Key="Chat.TaskPlan.HeaderPausedStep">已暂停 · 第 {0}/{1} 步 · {2}</system:String>
+    <system:String x:Key="Chat.TaskPlan.HeaderPaused">任务已暂停（{0}/{1}）</system:String>
+    <system:String x:Key="Chat.TaskPlan.HeaderCompleted">任务已完成</system:String>
+    <system:String x:Key="Chat.TaskPlan.Collapse">收起步骤清单</system:String>
+    <system:String x:Key="Chat.TaskPlan.Expand">展开步骤清单</system:String>
+    <system:String x:Key="Chat.TaskPlan.Dismiss">关闭任务步骤看板</system:String>
+    <system:String x:Key="Chat.TaskPlan.Status.Pending">待开始</system:String>
+    <system:String x:Key="Chat.TaskPlan.Status.InProgress">进行中</system:String>
+    <system:String x:Key="Chat.TaskPlan.Status.Paused">已暂停</system:String>
+    <system:String x:Key="Chat.TaskPlan.Status.Done">已完成</system:String>
+    <system:String x:Key="Chat.TaskPlan.Status.Skipped">已跳过</system:String>
+    <system:String x:Key="Chat.TaskPlan.Status.Failed">失败</system:String>
     <system:String x:Key="Chat.Queue.AddTooltip">加入待发队列（Enter），等当前回复完成后自动发送</system:String>
     <system:String x:Key="Chat.Queue.SteerTooltip">立即引导（{0}），当前步骤完成后发给助手调整方向</system:String>
     <system:String x:Key="Chat.Queue.HeaderActive">待发队列（{0}）</system:String>

@@ -55,7 +55,8 @@ public class FunctionRegistry : IFunctionRegistry
         McpManagementFunctions? mcpManagementFunctions = null,
         SkillFunctions? skillFunctions = null,
         BackgroundJobFunctions? backgroundJobFunctions = null,
-        ConversationHistoryFunctions? conversationHistoryFunctions = null)
+        ConversationHistoryFunctions? conversationHistoryFunctions = null,
+        TaskPlanFunctions? taskPlanFunctions = null)
     {
         _computerUseFunctions = computerUseFunctions;
         _configService = configService;
@@ -116,6 +117,38 @@ public class FunctionRegistry : IFunctionRegistry
                 },
                 required = new[] { "questions" }
             });
+
+        if (taskPlanFunctions != null)
+        {
+            RegisterFunction("update_steps", taskPlanFunctions.UpdateStepsAsync, TaskPlanFunctions.Description,
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        title = new { type = "string", minLength = 1, maxLength = TaskPlanNormalizer.MaxTitleLength, description = "Optional short heading for the overall multi-step task." },
+                        steps = new
+                        {
+                            type = "array",
+                            minItems = TaskPlanNormalizer.MinSteps,
+                            maxItems = TaskPlanNormalizer.MaxSteps,
+                            description = "Full ordered list of steps (1-12). Replaces the previous list on each call.",
+                            items = new
+                            {
+                                type = "object",
+                                properties = new
+                                {
+                                    title = new { type = "string", minLength = 1, maxLength = TaskPlanNormalizer.MaxStepTitleLength, description = "Short imperative step title in plain language (2-10 words)." },
+                                    status = new { type = "string", @enum = new[] { "pending", "in_progress", "done", "skipped", "failed" }, description = "Current lifecycle status of the step." },
+                                    detail = new { type = "string", minLength = 1, maxLength = TaskPlanNormalizer.MaxStepDetailLength, description = "Optional brief 1-line progress note, skip reason, or failure cause." }
+                                },
+                                required = new[] { "title", "status" }
+                            }
+                        }
+                    },
+                    required = new[] { "steps" }
+                });
+        }
 
         RegisterFunction("execute_program", ptcFunctions.ExecuteProgramAsync, PtcFunctions.Description,
             new
@@ -1147,7 +1180,7 @@ public class FunctionRegistry : IFunctionRegistry
         return FilterTools(
             _tools.Where(chatTool =>
                 chatTool.FunctionName != "execute_program"
-                && !ToolRiskClassifier.IsUserInteractionChannel(chatTool.FunctionName)
+                && !ToolRiskClassifier.IsInteractiveUiOnlyTool(chatTool.FunctionName)
                 && nameSet.Contains(chatTool.FunctionName)),
             coreOnly: false,
             allowInteractiveTools: false,
@@ -1450,7 +1483,7 @@ public class FunctionRegistry : IFunctionRegistry
             .Select(t => t.FunctionName)
             .Where(name =>
                 (!readOnlyOnly || ToolRiskClassifier.IsAllowedInReadOnlyTurn(name))
-                && (allowInteractive || !ToolRiskClassifier.IsUserInteractionChannel(name))
+                && (allowInteractive || !ToolRiskClassifier.IsInteractiveUiOnlyTool(name))
                 && IsToolEnabledByConfig(name, config));
         return ToolNameSuggestion.FindClosest(requested, activeNames);
     }
@@ -1518,7 +1551,7 @@ public class FunctionRegistry : IFunctionRegistry
             if (readOnlyTurnOnly && !ToolRiskClassifier.IsAllowedInReadOnlyTurn(name))
                 continue;
 
-            if (!allowInteractiveTools && ToolRiskClassifier.IsUserInteractionChannel(name))
+            if (!allowInteractiveTools && ToolRiskClassifier.IsInteractiveUiOnlyTool(name))
                 continue;
 
             if (!IsToolEnabledByConfig(name, config))

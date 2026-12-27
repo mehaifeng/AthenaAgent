@@ -59,6 +59,7 @@ public static class SubAgentZones
         ["dispatch_subagents"] = SubAgentZone.Workshop,
         ["run_computer_task"] = SubAgentZone.Workshop,
         ["ask_user"] = SubAgentZone.Workshop,
+        ["update_steps"] = SubAgentZone.Workshop,
         ["view_self_configuration"] = SubAgentZone.Workshop,
         ["execute_program"] = SubAgentZone.Workshop,
         ["modify_self_configuration"] = SubAgentZone.Workshop,

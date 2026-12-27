@@ -297,7 +297,11 @@ var tests = new (string Name, Func<Task> Run)[]
     ("context-convergence: CompressionAppendix runtime_state round-trips and overwrites stale state on re-compaction", TestCompressionAppendixRuntimeStateRoundTripAsync),
     ("context-convergence: ToolOutputSpillStore writes lossless spill files, enforces read-only allowlist, and exposes fullOutputPath", TestToolOutputSpillStoreAndTruncationPointerAsync),
     ("context-convergence: unknown tool fuzzy suggestions respect active tools and prompt hygiene removes stale CLI contradiction", TestUnknownToolFuzzySuggestionAndPromptHygieneAsync),
-    ("sidebar-sessions: relative time bounds, yyyy-MM-dd HH:mm, bound directory/NULL, directory index mounts, and locale/icon parity", SidebarSessionEnhancementsTests.RunAsync)
+    ("sidebar-sessions: relative time bounds, yyyy-MM-dd HH:mm, bound directory/NULL, directory index mounts, and locale/icon parity", SidebarSessionEnhancementsTests.RunAsync),
+    ("task-plan: normalizer validates bounds/statuses/details, collapses whitespace, and formats summary", TestTaskPlanNormalizationAndDisplayAsync),
+    ("task-plan: TaskPlanService enforces per-conversation isolation, full replacement, pause/complete transitions, and auto-clear", TestTaskPlanServiceLifecycleAndIsolationAsync),
+    ("task-plan: update_steps bypasses approval only in interactive mode, allows read-only turns, denies unattended/side-chat paths, and stays serial", TestTaskPlanApprovalParallelismAndFunctionsBoundariesAsync),
+    ("task-plan: zh-CN and en-US locale dictionaries maintain exact key parity for TaskPlan keys", TestLocaleParityForTaskPlanKeysAsync)
 };
 
 var failures = new List<string>();

@@ -740,6 +740,7 @@ public class OpenAIChatService : IChatService
             .ToArray();
         var functionCallingEnabled = tools.Length > 0;
         var includeClarificationPolicy = tools.Any(tool => ToolRiskClassifier.IsUserInteractionChannel(tool.FunctionName));
+        var includeTaskPlanPolicy = tools.Any(tool => ToolRiskClassifier.IsUiProgressChannel(tool.FunctionName));
         var toolFingerprint = AgentLoopEngine.ComputeToolFingerprint(tools);
         var promptCacheKey = ComputeOfficialPromptCacheKey(mainModel, context.ConversationId, externalModelId, toolFingerprint);
         var enableOpenRouterAnthropicCacheControl = ChatCompletionsTransport.ShouldEnableOpenRouterAnthropicCacheControl(mainModel, metadata);
@@ -768,6 +769,7 @@ public class OpenAIChatService : IChatService
             context,
             functionCallingEnabled,
             includeClarificationPolicy,
+            includeTaskPlanPolicy,
             enableMcp,
             enableSkills,
             workspaceKnowledgeBudget);
@@ -1288,14 +1290,16 @@ public class OpenAIChatService : IChatService
         var config = _configService?.Load() ?? _config;
         var functionCallingEnabled = IsFunctionCallingEnabled();
         var allowInteractiveTools = context.ScheduledInstruction is null;
-        var includeClarificationPolicy = functionCallingEnabled
-            && _functionRegistry!.GetToolDefinitions(allowInteractiveTools, readOnlyTurnOnly: false)
-                .OfType<ChatTool>()
-                .Any(tool => ToolRiskClassifier.IsUserInteractionChannel(tool.FunctionName));
+        var declaredTools = functionCallingEnabled
+            ? _functionRegistry!.GetToolDefinitions(allowInteractiveTools, readOnlyTurnOnly: false).OfType<ChatTool>().ToArray()
+            : [];
+        var includeClarificationPolicy = declaredTools.Any(tool => ToolRiskClassifier.IsUserInteractionChannel(tool.FunctionName));
+        var includeTaskPlanPolicy = declaredTools.Any(tool => ToolRiskClassifier.IsUiProgressChannel(tool.FunctionName));
         var baseSystemPrompt = BuildBaseSystemPrompt(
             context,
             functionCallingEnabled,
             includeClarificationPolicy,
+            includeTaskPlanPolicy,
             config.EnableMcp,
             config.EnableSkills,
             config.WorkspaceKnowledgeCharBudget);
@@ -1317,6 +1321,7 @@ public class OpenAIChatService : IChatService
         ConversationContext context,
         bool functionCallingEnabled,
         bool includeClarificationPolicy,
+        bool includeTaskPlanPolicy,
         bool enableMcp,
         bool enableSkills,
         int workspaceKnowledgeCharBudget)
@@ -1355,6 +1360,10 @@ public class OpenAIChatService : IChatService
         if (includeClarificationPolicy)
         {
             baseSystemParts.Add(PromptTemplates.ClarificationPolicy);
+        }
+        if (includeTaskPlanPolicy)
+        {
+            baseSystemParts.Add(PromptTemplates.TaskPlanPolicy);
         }
         baseSystemParts.Add(GetPlatformContextMessage(functionCallingEnabled));
         var toolCatalogPrompt = BuildToolCatalogSummaryPrompt(functionCallingEnabled, enableMcp);

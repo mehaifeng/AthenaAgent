@@ -42,14 +42,14 @@ public sealed class ToolCatalogFunctions
         "execute_terminal_command", "manage_background_jobs",
         // 记忆检索与联网搜索 (2)
         "recall_from_memory", "web_search",
-        // 编排、技能与人机澄清 (4)
-        "ask_user", "dispatch_subagents", "execute_program", "activate_skill"
+        // 编排、技能、人机澄清与多步任务看板 (5)
+        "ask_user", "update_steps", "dispatch_subagents", "execute_program", "activate_skill"
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>禁止经 invoke_tool 递归包装的目标工具，防止套娃或规避直接协议约束。</summary>
     public static readonly IReadOnlySet<string> ForbiddenInvokeTargets = new[]
     {
-        SearchToolsName, GetToolSchemaName, InvokeToolName, "execute_program", "ask_user"
+        SearchToolsName, GetToolSchemaName, InvokeToolName, "execute_program", "ask_user", "update_steps"
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Office OOXML 15 个内置工具名（受 AppConfig.OfficeToolsMode != Off 开关管辖）。</summary>

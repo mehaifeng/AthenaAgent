@@ -1926,6 +1926,7 @@
     <system:String x:Key="Notification.Clarification.BodyMultiple">{0} (and {1} more waiting)</system:String>
     <system:String x:Key="Session.Status.WaitingForClarification">Awaiting your answer</system:String>
     <system:String x:Key="Tool.Name.AskUser">Clarify with you</system:String>
+    <system:String x:Key="Tool.Name.UpdateSteps">Update task steps</system:String>
     <system:String x:Key="Timeline.Kind.Clarification">clarification wait</system:String>
 
     <!-- Composer commands and context references (/, $, @) -->
@@ -2019,6 +2020,23 @@
     <system:String x:Key="Chat.BackgroundJobs.DaemonBadge">Service</system:String>
     <system:String x:Key="Chat.BackgroundJobs.StopJob">Stop this background task</system:String>
     <system:String x:Key="Chat.BackgroundJobs.StopAll">Stop all</system:String>
+
+    <!-- Multi-step task plan bar (docked above composer) -->
+    <system:String x:Key="Chat.TaskPlan.HeaderDefault">Task plan ({0}/{1})</system:String>
+    <system:String x:Key="Chat.TaskPlan.HeaderActiveStep">Step {0}/{1} · {2}</system:String>
+    <system:String x:Key="Chat.TaskPlan.HeaderFailedStep">Step {0}/{1} failed · {2}</system:String>
+    <system:String x:Key="Chat.TaskPlan.HeaderPausedStep">Paused · Step {0}/{1} · {2}</system:String>
+    <system:String x:Key="Chat.TaskPlan.HeaderPaused">Task paused ({0}/{1})</system:String>
+    <system:String x:Key="Chat.TaskPlan.HeaderCompleted">Task completed</system:String>
+    <system:String x:Key="Chat.TaskPlan.Collapse">Collapse steps</system:String>
+    <system:String x:Key="Chat.TaskPlan.Expand">Expand steps</system:String>
+    <system:String x:Key="Chat.TaskPlan.Dismiss">Dismiss task plan</system:String>
+    <system:String x:Key="Chat.TaskPlan.Status.Pending">Pending</system:String>
+    <system:String x:Key="Chat.TaskPlan.Status.InProgress">In progress</system:String>
+    <system:String x:Key="Chat.TaskPlan.Status.Paused">Paused</system:String>
+    <system:String x:Key="Chat.TaskPlan.Status.Done">Done</system:String>
+    <system:String x:Key="Chat.TaskPlan.Status.Skipped">Skipped</system:String>
+    <system:String x:Key="Chat.TaskPlan.Status.Failed">Failed</system:String>
     <system:String x:Key="Chat.Queue.AddTooltip">Add to queue (Enter) — sends automatically after the current reply</system:String>
     <system:String x:Key="Chat.Queue.SteerTooltip">Steer now ({0}) — delivers after the current step to adjust direction</system:String>
     <system:String x:Key="Chat.Queue.HeaderActive">Queued messages ({0})</system:String>

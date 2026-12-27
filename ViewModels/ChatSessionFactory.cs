@@ -46,6 +46,7 @@ public sealed class ChatSessionFactory
     private readonly AppConfigurationSession _configurationSession;
     private readonly ToolApprovalModePickerViewModel _approvalModePicker;
     private readonly IBackgroundJobService _backgroundJobService;
+    private readonly ITaskPlanService _taskPlanService;
     private readonly IUserProfileService? _userProfileService;
     private readonly IConversationReflectionService? _reflectionService;
     private readonly IMcpToolHost? _mcpToolHost;
@@ -82,6 +83,7 @@ public sealed class ChatSessionFactory
         AppConfigurationSession configurationSession,
         ToolApprovalModePickerViewModel approvalModePicker,
         IBackgroundJobService backgroundJobService,
+        ITaskPlanService taskPlanService,
         IUserProfileService? userProfileService = null,
         IConversationReflectionService? reflectionService = null,
         IMcpToolHost? mcpToolHost = null)
@@ -117,6 +119,7 @@ public sealed class ChatSessionFactory
         _configurationSession = configurationSession ?? throw new System.ArgumentNullException(nameof(configurationSession));
         _approvalModePicker = approvalModePicker ?? throw new System.ArgumentNullException(nameof(approvalModePicker));
         _backgroundJobService = backgroundJobService ?? throw new System.ArgumentNullException(nameof(backgroundJobService));
+        _taskPlanService = taskPlanService ?? throw new System.ArgumentNullException(nameof(taskPlanService));
         _userProfileService = userProfileService;
         _reflectionService = reflectionService;
         _mcpToolHost = mcpToolHost;
@@ -160,6 +163,7 @@ public sealed class ChatSessionFactory
             _backgroundJobService,
             _userProfileService,
             _reflectionService,
-            _mcpToolHost);
+            _mcpToolHost,
+            _taskPlanService);
     }
 }

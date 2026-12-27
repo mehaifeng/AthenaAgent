@@ -96,6 +96,22 @@ public static class PromptTemplates
         """;
 
     /// <summary>
+    /// Multi-step task plan progress bar policy injected only when update_steps is present in the turn's tool set.
+    /// Kept separate from the persona so custom personas cannot drop it and unattended turns pay zero tokens.
+    /// </summary>
+    public const string TaskPlanPolicy = """
+        # Multi-Step Task Progress (`update_steps`)
+
+        For complex tasks with 3 to 12 distinct ordered steps (such as executing an approved plan, multi-file refactoring, or multi-stage research and deliverable creation), call `update_steps` to show a live visual checklist above the user's composer.
+
+        Rules:
+        - **Only when genuinely multi-step**: Skip `update_steps` for simple 1–2 step requests, quick lookups, or casual conversation. Never invent filler steps.
+        - **Always send the full ordered list**: Each call replaces the previous list cleanly—when re-planning or splitting steps, send the updated list in execution order.
+        - **Keep status in sync with zero extra latency**: Emit `update_steps` in the same round alongside the first tool call of a step. Mark the active step(s) `in_progress` (multiple may be `in_progress` during parallel work), transition finished steps to `done` and the next step to `in_progress` in the same call, and mark all steps terminal (`done`, `skipped`, or `failed`) before your final reply.
+        - **Plain-language titles**: Write concise step titles (2–10 words) in the user's language without numbering prefixes ("Step 1:") or internal IDs.
+        """;
+
+    /// <summary>
     /// /plan 模式回合指令：引导先只读调研、遇到关键设计分支时使用 ask_user 对齐、最终输出可执行方案。
     /// 与 TurnToolPolicy.ReadOnlyWithClarification 搭配，确保本回合绝不发生写盘或副作用调用。
     /// </summary>

@@ -101,6 +101,24 @@ public class ToolApprovalService : IToolApprovalService
             return interactionDecision;
         }
 
+        // 纯界面任务进度通道（update_steps）：仅更新当前主对话停靠步骤看板，无文件/终端/网络副作用。
+        // Interactive 下免于 Strict/Automatic 审批弹窗与模型评审开销，所有非交互路径（含 Off 模式）一律拒绝。
+        if (ToolRiskClassifier.IsUiProgressChannel(functionName))
+        {
+            barrier?.MarkNoPromptNeeded();
+            if (cancellationToken.IsCancellationRequested)
+            {
+                var cancelled = ToolApprovalDecision.Cancelled(CancelReason(barrier, "本轮已取消"));
+                Audit(functionName, ToolRisk.ReadOnly, execMode, cancelled);
+                return cancelled;
+            }
+            var progressDecision = execMode == ToolApprovalContext.ExecutionMode.Interactive
+                ? ToolApprovalDecision.AllowOnce("界面任务进度通道：仅交互式对话直通，无副作用")
+                : ToolApprovalDecision.Deny($"'{functionName}' 仅限交互式对话，非交互路径（{execMode}）一律拒绝");
+            Audit(functionName, ToolRisk.ReadOnly, execMode, progressDecision);
+            return progressDecision;
+        }
+
         // 侧边询问（Side Chat）硬边界：优先级高于所有全局审批模式（Off / Balanced / Strict / Automatic）。
         // - 白名单内的只读探索工具免审批直接放行（仍受 FileSystemService 读黑名单与路径安全约束）；
         // - 非只读工具、ask_user、PTC、终端命令与外部 MCP 一律结构性硬拒绝，且绝不向主对话弹审批窗。

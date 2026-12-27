@@ -245,6 +245,11 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "clarification
     ClarificationHeadlessTests.Run();
     Environment.Exit(0);
 }
+if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "task-plan")
+{
+    TaskPlanBarHeadlessTests.Run();
+    Environment.Exit(0);
+}
 if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "composer-commands")
 {
     ComposerCommandHeadlessTests.Run();
@@ -364,6 +369,7 @@ Task.Run(PtcTests.RunAsync).GetAwaiter().GetResult();
 PtcTests.VerifyUiProjection();
 ExecutionTimelineHeadlessTests.Run();
 ClarificationHeadlessTests.Run();
+TaskPlanBarHeadlessTests.Run();
 ComposerCommandHeadlessTests.Run();
 PromptQueueHeadlessTests.Run();
 AgentLoopHeadlessTests.Run();

@@ -1,0 +1,290 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Athena.UI.ViewModels"
+             xmlns:loc="using:Athena.UI.Markup"
+             x:Class="Athena.UI.Views.TaskPlanBarView"
+             x:DataType="vm:TaskPlanBarViewModel">
+    <UserControl.Styles>
+        <Style Selector="Border.plan-card">
+            <Setter Property="Background" Value="{DynamicResource App.PanelVeilBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.SurfaceBorder}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="ClipToBounds" Value="True"/>
+        </Style>
+        <Style Selector="Border.plan-card.paused">
+            <Setter Property="BorderBrush" Value="{DynamicResource App.WarningForeground}"/>
+        </Style>
+        <Style Selector="Border.plan-card.completed">
+            <Setter Property="BorderBrush" Value="{DynamicResource App.SuccessForeground}"/>
+        </Style>
+
+        <Style Selector="Button.plan-header-toggle">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="10,6"/>
+            <Setter Property="MinHeight" Value="0"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="CornerRadius" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style Selector="Button.plan-header-toggle:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource App.HoverOverlayFaded}"/>
+        </Style>
+        <Style Selector="Button.plan-header-toggle:pressed /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource App.PressOverlay}"/>
+        </Style>
+
+        <Style Selector="ProgressBar.plan-progress">
+            <Setter Property="MinWidth" Value="48"/>
+            <Setter Property="Width" Value="56"/>
+            <Setter Property="Height" Value="4"/>
+            <Setter Property="MinHeight" Value="4"/>
+            <Setter Property="CornerRadius" Value="2"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.EmphasisForeground}"/>
+            <Setter Property="Background" Value="{DynamicResource App.SurfaceBorder}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style Selector="ProgressBar.plan-progress.paused">
+            <Setter Property="Foreground" Value="{DynamicResource App.WarningForeground}"/>
+        </Style>
+        <Style Selector="ProgressBar.plan-progress.completed">
+            <Setter Property="Foreground" Value="{DynamicResource App.SuccessForeground}"/>
+        </Style>
+
+        <Style Selector="Border.plan-step-row">
+            <Setter Property="Padding" Value="10,5"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.SurfaceBorder}"/>
+            <Setter Property="BorderThickness" Value="0,1,0,0"/>
+            <Setter Property="Background" Value="Transparent"/>
+        </Style>
+        <Style Selector="Border.plan-step-row.active">
+            <Setter Property="Background" Value="{DynamicResource App.SelectedBackground}"/>
+        </Style>
+        <Style Selector="Border.plan-step-row.failed">
+            <Setter Property="Background" Value="{DynamicResource App.DangerBackground}"/>
+        </Style>
+
+        <Style Selector="TextBlock.plan-step-title">
+            <Setter Property="Foreground" Value="{DynamicResource App.TextPrimary}"/>
+            <Setter Property="FontWeight" Value="Normal"/>
+        </Style>
+        <Style Selector="TextBlock.plan-step-title.active">
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style Selector="TextBlock.plan-step-title.pending">
+            <Setter Property="Foreground" Value="{DynamicResource App.TextMuted}"/>
+        </Style>
+        <Style Selector="TextBlock.plan-step-title.skipped">
+            <Setter Property="Foreground" Value="{DynamicResource App.TextMuted}"/>
+            <Setter Property="TextDecorations" Value="Strikethrough"/>
+        </Style>
+
+        <Style Selector="TextBlock.plan-step-status">
+            <Setter Property="Foreground" Value="{DynamicResource App.TextMuted}"/>
+            <Setter Property="FontWeight" Value="Normal"/>
+        </Style>
+        <Style Selector="TextBlock.plan-step-status.active">
+            <Setter Property="Foreground" Value="{DynamicResource App.EmphasisForeground}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style Selector="TextBlock.plan-step-status.paused">
+            <Setter Property="Foreground" Value="{DynamicResource App.WarningForeground}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style Selector="TextBlock.plan-step-status.done">
+            <Setter Property="Foreground" Value="{DynamicResource App.SuccessForeground}"/>
+        </Style>
+        <Style Selector="TextBlock.plan-step-status.failed">
+            <Setter Property="Foreground" Value="{DynamicResource App.DangerForeground}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+    </UserControl.Styles>
+
+    <Border x:Name="TaskPlanBarCard"
+            Classes="plan-card"
+            Classes.paused="{Binding IsPaused}"
+            Classes.completed="{Binding IsCompleted}">
+        <!-- 内层采用 7px 圆角裁剪，避免顶栏背景与活动行高亮覆盖外层 1px 圆角描边。 -->
+        <Border CornerRadius="7" ClipToBounds="True">
+            <Grid RowDefinitions="Auto,*">
+                <!-- 顶栏：点击任意区域可展开/收起；右侧保留独立关闭按钮（完成或暂停态可见）。 -->
+                <Border Grid.Row="0"
+                        CornerRadius="7,7,0,0"
+                        Background="{DynamicResource App.SectionBg}">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <Button Grid.Column="0"
+                                x:Name="TaskPlanHeaderButton"
+                                Classes="plan-header-toggle"
+                                Command="{Binding ToggleExpandedCommand}"
+                                ToolTip.Tip="{Binding ToggleTooltipText}"
+                                AutomationProperties.Name="{Binding HeaderTitleText}">
+                            <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="8">
+                                <Panel Grid.Column="0" VerticalAlignment="Center" Width="13" Height="13">
+                                    <PathIcon Data="{StaticResource AthenaIconLoading}"
+                                              Classes.SlowSpin="{Binding IsActive}"
+                                              IsVisible="{Binding IsActive}"
+                                              Width="13" Height="13"
+                                              Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                    <PathIcon Data="{StaticResource AthenaIconTaskPause}"
+                                              IsVisible="{Binding IsPaused}"
+                                              Width="12" Height="12"
+                                              Foreground="{DynamicResource App.WarningForeground}"/>
+                                    <PathIcon Data="{StaticResource AthenaIconSuccess}"
+                                              IsVisible="{Binding IsCompleted}"
+                                              Width="13" Height="13"
+                                              Foreground="{DynamicResource App.SuccessForeground}"/>
+                                </Panel>
+
+                                <TextBlock Grid.Column="1"
+                                           x:Name="TaskPlanHeaderText"
+                                           Text="{Binding HeaderTitleText}"
+                                           FontSize="{DynamicResource App.FontSize.Caption}"
+                                           FontWeight="SemiBold"
+                                           Foreground="{DynamicResource App.TextPrimary}"
+                                           TextTrimming="CharacterEllipsis"
+                                           VerticalAlignment="Center"/>
+
+                                <ProgressBar Grid.Column="2"
+                                             x:Name="TaskPlanProgressBar"
+                                             Classes="plan-progress"
+                                             Classes.paused="{Binding IsPaused}"
+                                             Classes.completed="{Binding IsCompleted}"
+                                             Minimum="0"
+                                             Maximum="100"
+                                             Value="{Binding ProgressPercent}"/>
+
+                                <TextBlock Grid.Column="3"
+                                           x:Name="TaskPlanCounterText"
+                                           Text="{Binding ProgressCounterText}"
+                                           FontFamily="Consolas, 'Courier New', monospace"
+                                           FontSize="{DynamicResource App.FontSize.Caption}"
+                                           Foreground="{DynamicResource App.TextMuted}"
+                                           VerticalAlignment="Center"/>
+
+                                <Panel Grid.Column="4" VerticalAlignment="Center" Width="12" Height="12">
+                                    <PathIcon Data="{StaticResource AthenaIconChevronDown}"
+                                              IsVisible="{Binding IsExpanded}"
+                                              Width="11" Height="11"
+                                              Foreground="{DynamicResource App.TextMuted}"/>
+                                    <PathIcon Data="{StaticResource AthenaIconChevronUp}"
+                                              IsVisible="{Binding !IsExpanded}"
+                                              Width="11" Height="11"
+                                              Foreground="{DynamicResource App.TextMuted}"/>
+                                </Panel>
+                            </Grid>
+                        </Button>
+
+                        <Button Grid.Column="1"
+                                x:Name="DismissTaskPlanButton"
+                                Classes="btn-icon compact"
+                                Margin="0,0,6,0"
+                                VerticalAlignment="Center"
+                                IsVisible="{Binding ShowDismissButton}"
+                                Command="{Binding DismissCommand}"
+                                ToolTip.Tip="{loc:Loc Chat.TaskPlan.Dismiss}"
+                                AutomationProperties.Name="{loc:Loc Chat.TaskPlan.Dismiss}">
+                            <PathIcon Data="{StaticResource AthenaIconClose}"
+                                      Width="11" Height="11"
+                                      Foreground="{DynamicResource App.TextMuted}"/>
+                        </Button>
+                    </Grid>
+                </Border>
+
+                <!-- 展开态步骤清单：限高滚动，避免长步骤清单挤压主消息区。 -->
+                <ScrollViewer Grid.Row="1"
+                              x:Name="TaskPlanStepsHost"
+                              IsVisible="{Binding IsExpanded}"
+                              MaxHeight="184"
+                              HorizontalScrollBarVisibility="Disabled"
+                              VerticalScrollBarVisibility="Auto">
+                    <ItemsControl x:Name="TaskPlanStepsItemsControl"
+                                  ItemsSource="{Binding Steps}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:TaskStepItemViewModel">
+                                <Border Classes="plan-step-row"
+                                        Classes.active="{Binding IsInProgress}"
+                                        Classes.failed="{Binding IsFailed}"
+                                        ToolTip.Tip="{Binding TooltipText}">
+                                    <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
+                                        <!-- 状态图标 -->
+                                        <Panel Grid.Column="0" Width="14" Height="14" VerticalAlignment="Top" Margin="0,2,0,0">
+                                            <PathIcon Data="{StaticResource AthenaIconSuccess}"
+                                                      IsVisible="{Binding IsDone}"
+                                                      Width="13" Height="13"
+                                                      Foreground="{DynamicResource App.SuccessForeground}"/>
+                                            <PathIcon Data="{StaticResource AthenaIconLoading}"
+                                                      Classes.SlowSpin="{Binding IsActivelyRunning}"
+                                                      IsVisible="{Binding IsActivelyRunning}"
+                                                      Width="13" Height="13"
+                                                      Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                            <PathIcon Data="{StaticResource AthenaIconTaskPause}"
+                                                      IsVisible="{Binding IsPausedInProgress}"
+                                                      Width="12" Height="12"
+                                                      Foreground="{DynamicResource App.WarningForeground}"/>
+                                            <PathIcon Data="{StaticResource AthenaIconFailure}"
+                                                      IsVisible="{Binding IsFailed}"
+                                                      Width="13" Height="13"
+                                                      Foreground="{DynamicResource App.DangerForeground}"/>
+                                            <PathIcon Data="{StaticResource AthenaIconRemove}"
+                                                      IsVisible="{Binding IsSkipped}"
+                                                      Width="11" Height="11"
+                                                      Foreground="{DynamicResource App.TextMuted}"/>
+                                            <Ellipse Width="10" Height="10"
+                                                     IsVisible="{Binding IsPending}"
+                                                     Stroke="{DynamicResource App.TextMuted}"
+                                                     StrokeThickness="1.3"
+                                                     Fill="Transparent"
+                                                     HorizontalAlignment="Center"
+                                                     VerticalAlignment="Center"/>
+                                        </Panel>
+
+                                        <!-- 序号 -->
+                                        <TextBlock Grid.Column="1"
+                                                   Text="{Binding StepNumberText}"
+                                                   MinWidth="16"
+                                                   FontFamily="Consolas, 'Courier New', monospace"
+                                                   FontSize="{DynamicResource App.FontSize.Caption}"
+                                                   Foreground="{DynamicResource App.TextMuted}"
+                                                   VerticalAlignment="Top"
+                                                   Margin="0,2,0,0"/>
+
+                                        <!-- 步骤标题与可选单行备注 -->
+                                        <StackPanel Grid.Column="2" Spacing="2" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Title}"
+                                                       Classes="plan-step-title"
+                                                       Classes.active="{Binding IsInProgress}"
+                                                       Classes.pending="{Binding IsPending}"
+                                                       Classes.skipped="{Binding IsSkipped}"
+                                                       FontSize="{DynamicResource App.FontSize.Body}"
+                                                       TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{Binding Detail}"
+                                                       IsVisible="{Binding ShowDetail}"
+                                                       FontSize="{DynamicResource App.FontSize.Caption}"
+                                                       Foreground="{DynamicResource App.TextMuted}"
+                                                       TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+
+                                        <!-- 右侧状态文字 -->
+                                        <TextBlock Grid.Column="3"
+                                                   Text="{Binding StatusText}"
+                                                   Classes="plan-step-status"
+                                                   Classes.active="{Binding IsActivelyRunning}"
+                                                   Classes.paused="{Binding IsPausedInProgress}"
+                                                   Classes.done="{Binding IsDone}"
+                                                   Classes.failed="{Binding IsFailed}"
+                                                   FontSize="{DynamicResource App.FontSize.Caption}"
+                                                   VerticalAlignment="Top"
+                                                   Margin="0,2,0,0"/>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </Grid>
+        </Border>
+    </Border>
+</UserControl>

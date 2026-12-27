@@ -58,6 +58,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     private readonly AppConfigurationSession? _configurationSession;
     private readonly ToolApprovalModePickerViewModel? _approvalModePicker;
     private readonly IBackgroundJobService? _backgroundJobService;
+    private readonly ITaskPlanService? _taskPlanService;
     private readonly IUserProfileService? _userProfileService;
     private readonly IConversationReflectionService? _reflectionService;
     private readonly IMcpToolHost? _mcpToolHost;
@@ -70,6 +71,9 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
 
     /// <summary>单会话纯内存后台任务状态栏（展示运行中任务、被动唤醒等待态与停止控制）。</summary>
     public BackgroundJobBarViewModel BackgroundJobs { get; }
+
+    /// <summary>单会话纯内存多步任务步骤看板（输入框上方停靠，展示阶段进展、折叠与中断态）。</summary>
+    public TaskPlanBarViewModel TaskPlan { get; }
 
     /// <summary>当前会话是否正挂起等待工具审批或结构化澄清（由窗口 ViewModel 同步，用于 Steer 提示）。</summary>
     public bool IsWaitingForUserInteraction { get; set; }
@@ -1298,7 +1302,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         IBackgroundJobService? backgroundJobService = null,
         IUserProfileService? userProfileService = null,
         IConversationReflectionService? reflectionService = null,
-        IMcpToolHost? mcpToolHost = null)
+        IMcpToolHost? mcpToolHost = null,
+        ITaskPlanService? taskPlanService = null)
     {
         _notifications = notifications;
         _foregroundProbe = foregroundProbe;
@@ -1308,6 +1313,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         _configurationSession = configurationSession;
         _approvalModePicker = approvalModePicker;
         _backgroundJobService = backgroundJobService;
+        _taskPlanService = taskPlanService;
         _userProfileService = userProfileService;
         _reflectionService = reflectionService;
         _mcpToolHost = mcpToolHost;
@@ -1344,6 +1350,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             onSteerPromoted: _ => NotifySteerWaitingIfNeeded());
         BackgroundJobs = new BackgroundJobBarViewModel(_backgroundJobService, GetString);
         BackgroundJobs.SetConversationId(_conversationId);
+        TaskPlan = new TaskPlanBarViewModel(_taskPlanService, GetString);
+        TaskPlan.SetConversationId(_conversationId);
         _promptService = promptService;
         _functionRegistry = functionRegistry;
         _tokenService = tokenService;
@@ -1406,6 +1414,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         Pet.RefreshLocalization();
         PromptQueue.RefreshLocalizedText();
         BackgroundJobs.RefreshLocalization();
+        TaskPlan.RefreshLocalization();
         RefreshToolCallSummaries();
         ReasoningEffortPicker.Refresh(_effectiveContextPolicy?.Metadata);
         OnPropertyChanged(nameof(StopButtonTooltip));
@@ -2704,6 +2713,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         }
 
         InputText = message.Content;
+        _taskPlanService?.ClearPlan(_conversationId);
 
         UpdateConversationContext();
         await ReconcileImageGenerationSessionAsync();
@@ -3430,10 +3440,12 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         }
         var previousConversationId = _conversationId;
         StopAllConversationBackgroundJobs(previousConversationId);
+        _taskPlanService?.ClearPlan(previousConversationId);
         _currentContext.Reset();
         _conversationId = Guid.NewGuid().ToString("N");
         _currentContext.ConversationId = _conversationId;
         BackgroundJobs.SetConversationId(_conversationId);
+        TaskPlan.SetConversationId(_conversationId);
         _currentHistoryId = null;
         _initialConversationSignature = null;
         _revision = 0;
@@ -3526,6 +3538,9 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         // 只看异常的话这一轮就是「成功」：cron 因此把一次上游故障记成 succeeded 并弹了
         // 「已完成」通知，而流水线其实停在半路。这个字段是那条被吞掉的失败信号。
         ChatTurnFailure? providerFailure = null;
+
+        // 新一轮对话开始时自动收场上一轮已全部完成的绿色完成条；未完成的暂停看板则保留供续跑。
+        _taskPlanService?.ClearCompletedPlan(_conversationId);
 
         IsSending = true;
         ConversationExecutionCoordinator.Lease? executionLease = null;
@@ -4096,6 +4111,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             // 否则「跳过压缩」或「等待后台任务」提示会永久亮在那里。
             IsContextMaintenanceRunning = false;
             BackgroundJobs.SetWaitingForWakeup(false);
+            _taskPlanService?.MarkTurnEnded(requestContext.ConversationId);
 
             var shouldScheduleQueueDrain = false;
             if (IsCurrentConversationEpoch(epoch))
@@ -5403,6 +5419,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             : history.ConversationId;
         _currentContext.ConversationId = _conversationId;
         BackgroundJobs.SetConversationId(_conversationId);
+        TaskPlan.SetConversationId(_conversationId);
         _currentHistoryId = history.Id;
         _revision = Math.Max(0, history.Revision);
         _forkedFromConversationId = history.ForkedFromConversationId;
@@ -5642,6 +5659,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             : snapshot.ConversationId;
         _currentContext.ConversationId = _conversationId;
         BackgroundJobs.SetConversationId(_conversationId);
+        TaskPlan.SetConversationId(_conversationId);
         _currentHistoryId = snapshot.CurrentHistoryId;
         _revision = Math.Max(0, snapshot.Revision);
         // Older drafts stored the complete serialized projection as their signature.
@@ -6456,6 +6474,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         PromptQueue.Clear();
         StopAllConversationBackgroundJobs(_conversationId);
         BackgroundJobs.Dispose();
+        _taskPlanService?.ClearPlan(_conversationId);
+        TaskPlan.Dispose();
         Pet.FilesDropped -= OnPetFilesDropped;
         Pet.HideRequested -= OnPetHideRequested;
         Pet.Dispose();

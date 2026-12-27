@@ -66,6 +66,7 @@ public static class ToolCallDisplay
         "view_self_configuration" => "AthenaIconSettings",
         "modify_self_configuration" => "AthenaIconSettings",
         "ask_user" => "AthenaIconClarification",
+        "update_steps" => "AthenaIconTaskSteps",
 
         _ => "AthenaIconToolGeneric"
     };
@@ -122,6 +123,7 @@ public static class ToolCallDisplay
             "run_task_now" or "cancel_task" => Str(args, "taskId"),
             "create_new_memory" => Str(args, "content") ?? Str(args, "intent"),
             "ask_user" => SummarizeClarification(args, localizationService),
+            "update_steps" => SummarizeTaskPlan(args),
             _ => FirstStringValue(args)
         };
 
@@ -161,7 +163,8 @@ public static class ToolCallDisplay
     /// </summary>
     public static (bool success, string preview) ParseResult(string? functionName, string? resultJson)
     {
-        if (string.Equals(functionName, "ask_user", System.StringComparison.OrdinalIgnoreCase)
+        if ((string.Equals(functionName, "ask_user", System.StringComparison.OrdinalIgnoreCase)
+                || string.Equals(functionName, "update_steps", System.StringComparison.OrdinalIgnoreCase))
             && !string.IsNullOrWhiteSpace(resultJson))
         {
             try
@@ -267,6 +270,7 @@ public static class ToolCallDisplay
             "invoke_tool" => ("Tool.Name.InvokeTool", "Invoke tool"),
             "manage_background_jobs" => ("Tool.Name.ManageBackgroundJobs", "Background jobs"),
             "ask_user" => ("Tool.Name.AskUser", "Clarify with you"),
+            "update_steps" => ("Tool.Name.UpdateSteps", "Update task steps"),
             _ => (string.Empty, functionName)
         };
 
@@ -301,6 +305,46 @@ public static class ToolCallDisplay
         }
 
         return lead;
+    }
+
+    private static string? SummarizeTaskPlan(JsonObject? args)
+    {
+        if (args is null) return null;
+        var steps = args["steps"] as JsonArray;
+        if (steps is null || steps.Count == 0)
+        {
+            return Str(args, "title");
+        }
+
+        int total = steps.Count;
+        int resolved = 0;
+        string? activeTitle = null;
+        string? failedTitle = null;
+        foreach (var node in steps)
+        {
+            if (node is not JsonObject step) continue;
+            var statusText = Str(step, "status");
+            if (TaskPlanNormalizer.TryParseStatus(statusText, out var parsed))
+            {
+                if (parsed is TaskStepStatus.Done or TaskStepStatus.Skipped)
+                {
+                    resolved++;
+                }
+                else if (parsed == TaskStepStatus.InProgress && activeTitle == null)
+                {
+                    activeTitle = Str(step, "title");
+                }
+                else if (parsed == TaskStepStatus.Failed && failedTitle == null)
+                {
+                    failedTitle = Str(step, "title");
+                }
+            }
+        }
+
+        var focus = activeTitle ?? failedTitle ?? Str(args, "title");
+        return string.IsNullOrWhiteSpace(focus)
+            ? $"{resolved}/{total}"
+            : $"{resolved}/{total} · {focus}";
     }
 
     private static string? Str(JsonObject? args, string key)

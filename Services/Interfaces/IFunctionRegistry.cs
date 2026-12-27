@@ -104,13 +104,13 @@ public interface IFunctionRegistry
         => readOnlyTurnOnly
             ? GetToolDefinitions()
                 .Where(tool => tool is OpenAI.Chat.ChatTool chatTool
-                    && (allowInteractiveTools || !ToolRiskClassifier.IsUserInteractionChannel(chatTool.FunctionName))
+                    && (allowInteractiveTools || !ToolRiskClassifier.IsInteractiveUiOnlyTool(chatTool.FunctionName))
                     && ToolRiskClassifier.IsAllowedInReadOnlyTurn(chatTool.FunctionName))
             : allowInteractiveTools
                 ? GetToolDefinitions()
                 : GetToolDefinitions()
                     .Where(tool => tool is OpenAI.Chat.ChatTool chatTool
-                        && !ToolRiskClassifier.IsUserInteractionChannel(chatTool.FunctionName));
+                        && !ToolRiskClassifier.IsInteractiveUiOnlyTool(chatTool.FunctionName));
 
     /// <summary>根据显式名称列表获取工具定义（子代理预设、知识库维护、PTC 授权交集）。</summary>
     IEnumerable<object> GetToolDefinitions(IEnumerable<string> toolNames);

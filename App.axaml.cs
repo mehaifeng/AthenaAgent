@@ -1278,6 +1278,16 @@ public partial class App : Application, IAsyncDisposable
             new Athena.UI.Services.BackgroundJobs.BackgroundJobService(
                 Log.ForContext<Athena.UI.Services.BackgroundJobs.BackgroundJobService>()));
 
+        services.AddSingleton<ITaskPlanService>(_ =>
+            new Athena.UI.Services.TaskPlan.TaskPlanService(
+                Log.ForContext<Athena.UI.Services.TaskPlan.TaskPlanService>()));
+
+        services.AddSingleton<TaskPlanFunctions>(sp =>
+            new TaskPlanFunctions(
+                sp.GetRequiredService<ITaskPlanService>(),
+                sp.GetRequiredService<IConversationSessionAccessor>(),
+                Log.ForContext<TaskPlanFunctions>()));
+
         services.AddSingleton<BackgroundJobFunctions>(sp =>
             new BackgroundJobFunctions(
                 sp.GetRequiredService<IBackgroundJobService>(),
@@ -1469,9 +1479,10 @@ public partial class App : Application, IAsyncDisposable
             var skillFunctions = sp.GetService<SkillFunctions>();
             var backgroundJobFunctions = sp.GetRequiredService<BackgroundJobFunctions>();
             var conversationHistoryFunctions = sp.GetService<ConversationHistoryFunctions>();
+            var taskPlanFunctions = sp.GetRequiredService<TaskPlanFunctions>();
             var logger = Log.ForContext<FunctionRegistry>();
 
-            return new FunctionRegistry(cronTaskFunctions, knowledgeFunctions, configFunctions, fileSystemFunctions, cliFunctions, webSearchFunctions, webFetchFunctions, imageGenerationFunctions, computerUseFunctions, subAgentFunctions, documentParserFunctions, spreadsheetFunctions, documentFunctions, presentationFunctions, sp.GetRequiredService<PtcFunctions>(), sp.GetRequiredService<ClarificationFunctions>(), configService, logger, approvalService, mcpToolHost, mcpManagementFunctions, skillFunctions, backgroundJobFunctions, conversationHistoryFunctions);
+            return new FunctionRegistry(cronTaskFunctions, knowledgeFunctions, configFunctions, fileSystemFunctions, cliFunctions, webSearchFunctions, webFetchFunctions, imageGenerationFunctions, computerUseFunctions, subAgentFunctions, documentParserFunctions, spreadsheetFunctions, documentFunctions, presentationFunctions, sp.GetRequiredService<PtcFunctions>(), sp.GetRequiredService<ClarificationFunctions>(), configService, logger, approvalService, mcpToolHost, mcpManagementFunctions, skillFunctions, backgroundJobFunctions, conversationHistoryFunctions, taskPlanFunctions);
         });
 
         // 统一 Agent Loop 编排引擎（主对话、子代理、知识库维护共用；无 UI 类型依赖）。

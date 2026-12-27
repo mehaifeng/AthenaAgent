@@ -23,8 +23,8 @@ public static class ToolCallParallelism
     /// </summary>
     public static bool IsReadOnlySchedulable(string functionName, string? argumentsJson, SensitiveLocations sensitiveLocations)
     {
-        // 纯人机交互工具必须独占串行批次，避免与相邻只读工具或其他提问并发竞态。
-        if (ToolRiskClassifier.IsUserInteractionChannel(functionName)) return false;
+        // 纯界面交互/进度工具必须串行执行且禁用流式抢跑，防止并发竞态或流截断时看板闪现假进度。
+        if (ToolRiskClassifier.IsInteractiveUiOnlyTool(functionName)) return false;
         return ToolRiskClassifier.Classify(functionName, argumentsJson, sensitiveLocations).Risk == ToolRisk.ReadOnly;
     }
 
