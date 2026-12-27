@@ -523,6 +523,8 @@ public partial class App : Application, IAsyncDisposable
 
         // 启动知识库定期整理后台服务（单例惰性创建，须显式解析以启动计时器）
         Services!.GetRequiredService<IKnowledgeBaseMaintenanceService>().Start();
+        // 启动应用自动检查更新后台服务（默认开启，启动后延迟静默检测，不阻塞首屏）
+        Services!.GetRequiredService<IAutoUpdateCheckService>().Start();
 
         // 若配置未手动选择过模式（或设置了调试覆盖环境变量），仅触发一次模式选择门廊。
         var portalShown = mainViewModel.TryActivateStartupModePortal();
@@ -956,7 +958,12 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetRequiredService<Athena.UI.Services.GameMode.IPolisAiEngine>(),
                 sp.GetRequiredService<ILocalizationService>(),
                 sp.GetRequiredService<Athena.UI.Services.GameMode.PolisAssetStore>()));
-        services.AddSingleton<AboutViewModel>();
+        services.AddSingleton<AboutViewModel>(sp =>
+            new AboutViewModel(
+                sp.GetService<ILocalizationService>(),
+                sp.GetService<IUpdateService>(),
+                sp.GetRequiredService<AppConfigurationSession>(),
+                sp.GetService<IAutoUpdateCheckService>()));
         services.AddSingleton<ToolApprovalModePickerViewModel>();
         services.AddTransient<AppSettingsViewModel>();
         services.AddTransient<ProviderModelsViewModel>();
@@ -1143,6 +1150,15 @@ public partial class App : Application, IAsyncDisposable
             var logger = Log.ForContext<AppUpdateService>();
             return new AppUpdateService(logger);
         });
+
+        services.AddSingleton<IAutoUpdateCheckService>(sp =>
+            new AutoUpdateCheckService(
+                sp.GetRequiredService<IUpdateService>(),
+                sp.GetRequiredService<IConfigService>(),
+                Log.ForContext<AutoUpdateCheckService>(),
+                sp.GetService<ISystemNotificationService>(),
+                sp.GetService<IAppForegroundProbe>(),
+                sp.GetService<ILocalizationService>()));
 
         services.AddSingleton<IAttachmentStoreService>(sp =>
         {
@@ -1716,7 +1732,9 @@ public partial class App : Application, IAsyncDisposable
                 () => sp.GetRequiredService<ProviderModelsViewModel>(),
                 sp.GetRequiredService<ToolApprovalModePickerViewModel>(),
                 sp.GetRequiredService<EmbeddedBrowserViewModel>(),
-                sp.GetRequiredService<ClarificationQueueViewModel>());
+                sp.GetRequiredService<ClarificationQueueViewModel>(),
+                sp.GetService<IAutoUpdateCheckService>(),
+                sp.GetService<IUpdateService>());
         });
 
         Log.Debug("Dependency injection services configured");

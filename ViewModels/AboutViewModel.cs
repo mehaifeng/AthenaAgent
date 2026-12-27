@@ -1,26 +1,33 @@
 using CommunityToolkit.Mvvm.Input;
 using CommunityToolkit.Mvvm.ComponentModel;
+using Athena.UI.Services;
 using Athena.UI.Services.Interfaces;
-using Avalonia.Controls.ApplicationLifetimes;
+using Athena.UI.Views;
+using Avalonia.Threading;
 using Ursa.Controls;
 using Serilog;
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
-using System.Linq;
 using System.Threading.Tasks;
 using Athena.UI.Models;
 
 namespace Athena.UI.ViewModels;
 
-public partial class AboutViewModel : ViewModelBase
+public partial class AboutViewModel : ViewModelBase, IDisposable
 {
     private const string RepositoryUrl = "https://github.com/mehaifeng/AthenaAgent";
     private const string EnglishGuideUrl = "https://github.com/mehaifeng/AthenaAgent/blob/main/Docs/Athena_User_Guide_EN.md";
     private const string ChineseGuideUrl = "https://github.com/mehaifeng/AthenaAgent/blob/main/Docs/Athena_User_Guide_CN.md";
     private readonly ILocalizationService? _localizationService;
     private readonly IUpdateService? _updateService;
+    private readonly AppConfigurationSession? _configurationSession;
+    private readonly IAutoUpdateCheckService? _autoUpdateCheckService;
+    private readonly Func<UpdateCheckResult, Task>? _openUpdateDialogAsync;
     private readonly ILogger _logger = Log.ForContext<AboutViewModel>();
+    private AppConfig? _trackedConfig;
+    private bool _disposed;
 
     [ObservableProperty]
     private bool _isCheckingUpdates;
@@ -28,40 +35,94 @@ public partial class AboutViewModel : ViewModelBase
     [ObservableProperty]
     private string _currentVersion;
 
-    [ObservableProperty]
-    private bool _isUpdateProgressVisible;
-
-    [ObservableProperty]
-    private bool _isUpdateProgressIndeterminate;
-
-    [ObservableProperty]
-    private double _updateProgressValue;
-
-    [ObservableProperty]
-    private string _updateProgressStatus = string.Empty;
-
     /// <summary>本次启动耗时文案（如 "486 ms"）；设计时或未记录时为 "—"。</summary>
     [ObservableProperty]
     private string _startupDurationText;
 
     public bool CanCheckForUpdates => !IsCheckingUpdates;
 
+    public bool CanToggleAutoCheckUpdates => _configurationSession != null;
+
+    public bool AutoCheckUpdates
+    {
+        get => _configurationSession?.Current.AutoCheckUpdates ?? true;
+        set
+        {
+            if (_configurationSession == null) return;
+            if (_configurationSession.Current.AutoCheckUpdates == value) return;
+            _configurationSession.Current.AutoCheckUpdates = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public UpdateCheckResult? AvailableUpdate => _autoUpdateCheckService?.AvailableUpdate;
+
+    public bool HasAvailableUpdate => AvailableUpdate != null;
+
+    public string AvailableUpdateSummary => AvailableUpdate == null
+        ? string.Empty
+        : string.Format(
+            CultureInfo.CurrentCulture,
+            GetString("About.Update.Banner.Summary", "New version {0} is available."),
+            AvailableUpdate.LatestVersion);
+
+    public string AvailableUpdateDetail => AvailableUpdate == null
+        ? string.Empty
+        : UpdateDisplayFormatter.FormatDownloadSizeSummary(AvailableUpdate, _localizationService);
+
+    public bool HasAvailableUpdateDetail => !string.IsNullOrWhiteSpace(AvailableUpdateDetail);
+
     public AboutViewModel() : this(null, null) { }
 
-    public AboutViewModel(ILocalizationService? localizationService, IUpdateService? updateService = null)
+    public AboutViewModel(
+        ILocalizationService? localizationService,
+        IUpdateService? updateService = null,
+        AppConfigurationSession? configurationSession = null,
+        IAutoUpdateCheckService? autoUpdateCheckService = null,
+        Func<UpdateCheckResult, Task>? openUpdateDialogAsync = null)
     {
         _localizationService = localizationService;
         _updateService = updateService;
+        _configurationSession = configurationSession;
+        _autoUpdateCheckService = autoUpdateCheckService;
+        _openUpdateDialogAsync = openUpdateDialogAsync;
         _currentVersion = _updateService?.GetCurrentVersion() ?? "0.0.0";
         _startupDurationText = App.StartupDuration is { } duration
             ? $"{duration.TotalMilliseconds:0} ms"
             : "—";
+
+        if (_configurationSession != null)
+        {
+            _configurationSession.CurrentChanged += OnConfigurationCurrentChanged;
+            TrackConfig(_configurationSession.Current);
+        }
+
+        if (_autoUpdateCheckService != null)
+        {
+            _autoUpdateCheckService.StateChanged += OnAutoUpdateStateChanged;
+        }
+
+        if (_localizationService != null)
+        {
+            _localizationService.LanguageChanged += OnLanguageChanged;
+        }
     }
 
     partial void OnIsCheckingUpdatesChanged(bool value)
     {
         OnPropertyChanged(nameof(CanCheckForUpdates));
         CheckForUpdatesCommand.NotifyCanExecuteChanged();
+    }
+
+    [RelayCommand]
+    private async Task OpenAvailableUpdateAsync()
+    {
+        var available = AvailableUpdate;
+        if (available == null || _updateService == null) return;
+
+        _autoUpdateCheckService?.DismissPromptForCurrentVersion();
+        _autoUpdateCheckService?.WithdrawSystemNotification();
+        await OpenUpdateDialogAsync(available);
     }
 
     [RelayCommand(CanExecute = nameof(CanCheckForUpdates))]
@@ -95,6 +156,8 @@ public partial class AboutViewModel : ViewModelBase
                 return;
             }
 
+            _autoUpdateCheckService?.ReportManualCheckResult(checkResult);
+
             if (!checkResult.IsUpdateAvailable)
             {
                 await MessageBox.ShowAsync(
@@ -108,68 +171,7 @@ public partial class AboutViewModel : ViewModelBase
                 return;
             }
 
-            var publishedAt = checkResult.PublishedAt?.LocalDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.CurrentCulture)
-                ?? GetString("About.Update.UnknownDate", "Unknown");
-            var releaseNotes = BuildReleaseNotesPreview(checkResult.ReleaseNotes);
-            var sizeNote = FormatDownloadSizeSummary(checkResult);
-            var details = string.IsNullOrEmpty(sizeNote)
-                ? releaseNotes
-                : $"{sizeNote}\n\n{releaseNotes}";
-            var confirmMessage = string.Format(
-                CultureInfo.CurrentCulture,
-                GetString(
-                    "About.Update.Available.Message",
-                    "Current: {0}\nLatest: {1}\nPublished: {2}\n\n{3}\n\nDownload and apply this update now?"),
-                checkResult.CurrentVersion,
-                checkResult.LatestVersion,
-                publishedAt,
-                details);
-
-            var confirmResult = await MessageBox.ShowAsync(
-                message: confirmMessage,
-                title: GetString("About.Update.Available.Title", "Update Available"),
-                button: MessageBoxButton.OKCancel,
-                icon: MessageBoxIcon.Information);
-
-            if (confirmResult != MessageBoxResult.OK)
-            {
-                return;
-            }
-
-            ResetUpdateProgress();
-            var progress = new Progress<UpdateProgressInfo>(UpdateProgress);
-            var applyResult = await _updateService.PrepareAndLaunchUpdateAsync(checkResult, progress);
-            if (!applyResult.IsSuccess)
-            {
-                if (applyResult.IsPermissionDenied)
-                {
-                    await MessageBox.ShowAsync(
-                        message: GetString(
-                            "About.Update.PermissionDenied.Message",
-                            "Cannot write to the install directory. Please restart Athena with administrator/root privileges, then try again."),
-                        title: GetString("About.Update.PermissionDenied.Title", "Permission Required"),
-                        button: MessageBoxButton.OK,
-                        icon: MessageBoxIcon.Warning);
-                }
-                else
-                {
-                    await MessageBox.ShowAsync(
-                        message: string.Format(
-                            CultureInfo.CurrentCulture,
-                            GetString("About.Update.Error.WithReason", "Failed to check updates: {0}"),
-                            applyResult.ErrorMessage),
-                        title: GetString("About.Update.Error.Title", "Update Error"),
-                        button: MessageBoxButton.OK,
-                        icon: MessageBoxIcon.Error);
-                }
-
-                return;
-            }
-
-            if (Avalonia.Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
-            {
-                desktop.Shutdown();
-            }
+            await OpenUpdateDialogAsync(checkResult);
         }
         catch (Exception ex)
         {
@@ -185,7 +187,6 @@ public partial class AboutViewModel : ViewModelBase
         }
         finally
         {
-            ResetUpdateProgress();
             IsCheckingUpdates = false;
         }
     }
@@ -231,110 +232,85 @@ public partial class AboutViewModel : ViewModelBase
         }
     }
 
+    private Task OpenUpdateDialogAsync(UpdateCheckResult checkResult)
+    {
+        if (_openUpdateDialogAsync != null)
+        {
+            return _openUpdateDialogAsync(checkResult);
+        }
+
+        if (_updateService == null) return Task.CompletedTask;
+        return UpdateDialogWindow.ShowModalAsync(checkResult, _updateService, _localizationService);
+    }
+
+    private void TrackConfig(AppConfig? config)
+    {
+        if (_trackedConfig != null)
+        {
+            _trackedConfig.PropertyChanged -= OnConfigPropertyChanged;
+        }
+
+        _trackedConfig = config;
+        if (_trackedConfig != null)
+        {
+            _trackedConfig.PropertyChanged += OnConfigPropertyChanged;
+        }
+    }
+
+    private void OnConfigurationCurrentChanged(object? sender, AppConfig config)
+    {
+        TrackConfig(config);
+        OnPropertyChanged(nameof(AutoCheckUpdates));
+    }
+
+    private void OnConfigPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(AppConfig.AutoCheckUpdates))
+        {
+            OnPropertyChanged(nameof(AutoCheckUpdates));
+        }
+    }
+
+    private void OnAutoUpdateStateChanged(object? sender, EventArgs e)
+    {
+        if (_disposed) return;
+        if (Dispatcher.UIThread.CheckAccess()) RaiseAvailableUpdateChanged();
+        else Dispatcher.UIThread.Post(RaiseAvailableUpdateChanged);
+    }
+
+    private void OnLanguageChanged(object? sender, EventArgs e) => RaiseAvailableUpdateChanged();
+
+    private void RaiseAvailableUpdateChanged()
+    {
+        if (_disposed) return;
+        OnPropertyChanged(nameof(AvailableUpdate));
+        OnPropertyChanged(nameof(HasAvailableUpdate));
+        OnPropertyChanged(nameof(AvailableUpdateSummary));
+        OnPropertyChanged(nameof(AvailableUpdateDetail));
+        OnPropertyChanged(nameof(HasAvailableUpdateDetail));
+    }
+
     private string GetString(string key, string fallback)
     {
         return _localizationService?.GetString(key, fallback) ?? fallback;
     }
 
-    private void UpdateProgress(UpdateProgressInfo progress)
+    public void Dispose()
     {
-        IsUpdateProgressVisible = true;
-        IsUpdateProgressIndeterminate = !progress.Progress.HasValue;
-        UpdateProgressValue = progress.Progress.HasValue
-            ? Math.Clamp(progress.Progress.Value * 100d, 0d, 100d)
-            : 0d;
-
-        UpdateProgressStatus = progress.Stage switch
+        if (_disposed) return;
+        _disposed = true;
+        TrackConfig(null);
+        if (_configurationSession != null)
         {
-            UpdateProgressStage.Preparing => GetString("About.Update.Progress.Preparing", "Preparing update..."),
-            UpdateProgressStage.DownloadingManifest => GetString("About.Update.Progress.Manifest", "Downloading update metadata..."),
-            UpdateProgressStage.DownloadingPackage => FormatDownloadStatus(progress),
-            UpdateProgressStage.VerifyingPackage => GetString("About.Update.Progress.Verifying", "Verifying package..."),
-            UpdateProgressStage.ExtractingPackage => GetString("About.Update.Progress.Extracting", "Extracting update package..."),
-            UpdateProgressStage.LaunchingUpdater => GetString("About.Update.Progress.Launching", "Launching updater..."),
-            _ => string.Empty
-        };
-    }
-
-    private string FormatDownloadStatus(UpdateProgressInfo progress)
-    {
-        if (progress.Progress.HasValue && progress.BytesReceived.HasValue && progress.TotalBytes is > 0)
-        {
-            return string.Format(
-                CultureInfo.CurrentCulture,
-                GetString("About.Update.Progress.Downloading.WithBytes", "Downloading update… {0:0}% ({1} / {2})"),
-                progress.Progress.Value * 100d,
-                FormatMegabytes(progress.BytesReceived.Value),
-                FormatMegabytes(progress.TotalBytes.Value));
+            _configurationSession.CurrentChanged -= OnConfigurationCurrentChanged;
         }
-
-        if (progress.Progress.HasValue)
+        if (_autoUpdateCheckService != null)
         {
-            return string.Format(
-                CultureInfo.CurrentCulture,
-                GetString("About.Update.Progress.Downloading.WithPercent", "Downloading update package... {0:0}%"),
-                progress.Progress.Value * 100d);
+            _autoUpdateCheckService.StateChanged -= OnAutoUpdateStateChanged;
         }
-
-        return GetString("About.Update.Progress.Downloading", "Downloading update package...");
-    }
-
-    private string FormatDownloadSizeSummary(UpdateCheckResult result)
-    {
-        if (result.DownloadBytes is not > 0)
+        if (_localizationService != null)
         {
-            return string.Empty;
+            _localizationService.LanguageChanged -= OnLanguageChanged;
         }
-
-        var sizeText = FormatMegabytes(result.DownloadBytes.Value);
-        if (result.IsFileDeltaUpdate && result.IsIncrementalUpdate)
-        {
-            return string.Format(
-                CultureInfo.CurrentCulture,
-                GetString("About.Update.Available.SizeDelta", "Download size: {0} (incremental update)"),
-                sizeText);
-        }
-
-        return result.IsIncrementalUpdate
-            ? string.Format(
-                CultureInfo.CurrentCulture,
-                GetString("About.Update.Available.SizeIncremental", "Download size: {0} (incremental update, BrowserRuntime unchanged)"),
-                sizeText)
-            : string.Format(
-                CultureInfo.CurrentCulture,
-                GetString("About.Update.Available.SizeFull", "Download size: {0}"),
-                sizeText);
-    }
-
-    private static string FormatMegabytes(long bytes)
-    {
-        var mb = bytes / (1024d * 1024d);
-        return mb >= 10d
-            ? string.Format(CultureInfo.InvariantCulture, "{0:0.0} MB", mb)
-            : string.Format(CultureInfo.InvariantCulture, "{0:0.00} MB", mb);
-    }
-
-    private void ResetUpdateProgress()
-    {
-        IsUpdateProgressVisible = false;
-        IsUpdateProgressIndeterminate = false;
-        UpdateProgressValue = 0;
-        UpdateProgressStatus = string.Empty;
-    }
-
-    private static string BuildReleaseNotesPreview(string releaseNotes)
-    {
-        if (string.IsNullOrWhiteSpace(releaseNotes))
-        {
-            return "No release notes.";
-        }
-
-        var lines = releaseNotes
-            .Split('\n', StringSplitOptions.TrimEntries)
-            .Where(line => !string.IsNullOrWhiteSpace(line))
-            .Take(30)
-            .ToArray();
-        var preview = string.Join(Environment.NewLine, lines);
-        return preview.Length <= 3000 ? preview : $"{preview[..3000]}...";
     }
 }

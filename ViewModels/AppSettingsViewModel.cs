@@ -4,12 +4,15 @@ using Athena.UI.Services.ComputerUse;
 using CommunityToolkit.Mvvm.ComponentModel;
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 
 namespace Athena.UI.ViewModels;
 
 public sealed partial class AppSettingsViewModel : ViewModelBase, IDisposable
 {
     private readonly AppSettingsState _state;
+    private readonly AboutViewModel _about;
+    private readonly AppSettingsSection _aboutSection;
     private readonly ILocalizationService? _localizationService;
     private bool _disposed;
 
@@ -29,6 +32,7 @@ public sealed partial class AppSettingsViewModel : ViewModelBase, IDisposable
         ModelRoleProbeService? roleProbes = null)
     {
         _localizationService = localizationService;
+        _about = about;
         _state = new AppSettingsState(configurationSession);
         General = new GeneralSettingsViewModel(_state, petDexCatalogService, localizationService);
         ConversationContext = new ConversationContextSettingsViewModel(
@@ -46,6 +50,11 @@ public sealed partial class AppSettingsViewModel : ViewModelBase, IDisposable
             metadataCatalog,
             userInteractionService);
 
+        _aboutSection = new("Settings.Nav.About", "About & updates", "AthenaIconAbout", about, localizationService)
+        {
+            HasBadge = about.HasAvailableUpdate
+        };
+
         Sections =
         [
             new("Settings.Nav.General", "General", "AthenaIconSettings", General, localizationService),
@@ -54,9 +63,10 @@ public sealed partial class AppSettingsViewModel : ViewModelBase, IDisposable
             new("Settings.Nav.AgentRuntime", "Execution & concurrency", "AthenaIconAgentRuntime", AgentRuntime, localizationService),
             new("Settings.Nav.EmbeddedBrowser", "Built-in browser", "AthenaIconFileWeb", Browser, localizationService),
             new("Settings.Nav.RuntimeDiagnostics", "Runtime diagnostics", "AthenaIconDiagnostics", RuntimeDiagnostics, localizationService),
-            new("Settings.Nav.About", "About & updates", "AthenaIconAbout", about, localizationService)
+            _aboutSection
         ];
         _selectedSection = Sections[0];
+        _about.PropertyChanged += OnAboutPropertyChanged;
         Browser.OpenInMainRequested += OnBrowserOpenInMainRequested;
         if (_localizationService != null)
             _localizationService.LanguageChanged += OnLanguageChanged;
@@ -84,6 +94,7 @@ public sealed partial class AppSettingsViewModel : ViewModelBase, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _about.PropertyChanged -= OnAboutPropertyChanged;
         Browser.OpenInMainRequested -= OnBrowserOpenInMainRequested;
         if (_localizationService != null)
             _localizationService.LanguageChanged -= OnLanguageChanged;
@@ -92,6 +103,14 @@ public sealed partial class AppSettingsViewModel : ViewModelBase, IDisposable
         General.Dispose();
         Browser.Dispose();
         _state.Dispose();
+    }
+
+    private void OnAboutPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(AboutViewModel.HasAvailableUpdate))
+        {
+            _aboutSection.HasBadge = _about.HasAvailableUpdate;
+        }
     }
 
     private void OnLanguageChanged(object? sender, EventArgs e)
@@ -123,6 +142,9 @@ public sealed partial class AppSettingsSection : ViewModelBase
 
     [ObservableProperty]
     private string _title;
+
+    [ObservableProperty]
+    private bool _hasBadge;
 
     /// <summary>左侧导航项图标的 AppIcons 资源 key；在 XAML 中经 ToolIconKeyToGeometryConverter 解析为 StreamGeometry。</summary>
     public string? IconKey { get; }

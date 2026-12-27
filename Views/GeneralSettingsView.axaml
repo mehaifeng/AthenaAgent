@@ -153,6 +153,10 @@
                               Content="{loc:Loc Settings.General.SystemNotifications}"
                               ToolTip.Tip="{loc:Loc Settings.General.SystemNotificationsHint}"
                               IsChecked="{Binding State.Config.SystemNotificationsEnabled}"/>
+                    <CheckBox x:Name="AutoCheckUpdatesCheckBox"
+                              Content="{loc:Loc Settings.General.AutoCheckUpdates}"
+                              ToolTip.Tip="{loc:Loc Settings.General.AutoCheckUpdatesHint}"
+                              IsChecked="{Binding State.Config.AutoCheckUpdates}"/>
                     <CheckBox x:Name="VirtualPetEnabledCheckBox"
                               Content="{loc:Loc Settings.General.VirtualPet}"
                               ToolTip.Tip="{loc:Loc Settings.General.VirtualPetHint}"

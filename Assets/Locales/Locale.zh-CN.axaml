@@ -419,7 +419,9 @@
     <system:String x:Key="Settings.General.AutoExpandReasoning">自动展开思考内容</system:String>
     <system:String x:Key="Settings.General.AutoExpandReasoningHint">启用后，模型每次开始输出新一轮推理内容时会自动展开思考区域；推理结束后仍会自动收起。</system:String>
     <system:String x:Key="Settings.General.SystemNotifications">应用不在前台时发送系统通知</system:String>
-    <system:String x:Key="Settings.General.SystemNotificationsHint">涵盖工具调用等待确认、回复结束、定时任务跑完三种情况。定时任务自身的「成功时提示」开关仍在此之上生效。macOS 上通知经由「脚本编辑器」发出，需要在系统设置中允许一次。</system:String>
+    <system:String x:Key="Settings.General.SystemNotificationsHint">涵盖工具调用等待确认、回复结束、定时任务跑完与发现新版本四种情况。定时任务自身的「成功时提示」开关仍在此之上生效。macOS 上通知经由「脚本编辑器」发出，需要在系统设置中允许一次。</system:String>
+    <system:String x:Key="Settings.General.AutoCheckUpdates">自动检查应用更新</system:String>
+    <system:String x:Key="Settings.General.AutoCheckUpdatesHint">默认开启。应用启动后及运行期间会在后台静默检测新版本；检测到更新时在主窗口右下角提示，可一键打开更新弹窗。关闭后仍可在「关于与更新」中手动检查。</system:String>
     <system:String x:Key="Settings.Context.Title">对话与上下文</system:String>
     <system:String x:Key="Settings.Context.Description">管理应用级上下文默认策略；具体会话状态与摘要不在此修改。</system:String>
     <system:String x:Key="Settings.Context.Budget">上下文预算</system:String>
@@ -755,6 +757,19 @@
     <system:String x:Key="About.Update.Progress.Verifying">正在校验更新…</system:String>
     <system:String x:Key="About.Update.Progress.Extracting">正在解压更新…</system:String>
     <system:String x:Key="About.Update.Progress.Launching">正在启动更新程序…</system:String>
+    <system:String x:Key="About.Update.Banner.Summary">发现新版本 {0}，可直接打开更新弹窗查看详情并安装。</system:String>
+    <system:String x:Key="Notification.Update.Title">Athena 发现新版本</system:String>
+    <system:String x:Key="Notification.Update.Body">新版本 {0} 已发布，切回 Athena 即可查看更新内容并一键升级。</system:String>
+    <system:String x:Key="Update.Prompt.Title">发现新版本</system:String>
+    <system:String x:Key="Update.Prompt.DetailFallback">点击查看更新内容并一键安装。</system:String>
+    <system:String x:Key="Update.Prompt.ViewUpdate">查看更新</system:String>
+    <system:String x:Key="Update.Prompt.Later">稍后</system:String>
+    <system:String x:Key="Update.Prompt.Dismiss">暂不提醒</system:String>
+    <system:String x:Key="Update.Settings.BadgeTooltip">{0}（发现新版本 {1}）</system:String>
+    <system:String x:Key="Update.Dialog.ReleaseNotesHeader">更新内容</system:String>
+    <system:String x:Key="Update.Dialog.NoReleaseNotes">暂无更新说明。</system:String>
+    <system:String x:Key="Update.Dialog.ViewFullNotes">浏览器查看详情</system:String>
+    <system:String x:Key="Update.Dialog.InstallNow">立即更新</system:String>
 
 
 

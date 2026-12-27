@@ -83,6 +83,9 @@ public partial class MainWindow : Window
     public static readonly DirectProperty<MainWindow, WorkspaceWorkbenchSection> ActiveWorkbenchSectionProperty =
         AvaloniaProperty.RegisterDirect<MainWindow, WorkspaceWorkbenchSection>(nameof(ActiveWorkbenchSection), o => o.ActiveWorkbenchSection);
 
+    public static readonly DirectProperty<MainWindow, Thickness> UpdatePromptCardMarginProperty =
+        AvaloniaProperty.RegisterDirect<MainWindow, Thickness>(nameof(UpdatePromptCardMargin), o => o.UpdatePromptCardMargin);
+
     private double _titleBarHeight = AppTitleBar.StandardHeight;
     private Thickness _leftBrandMacPadding;
     private Thickness _rightCollapsedBrandMargin = new(10, 0, 4, 0);
@@ -90,6 +93,7 @@ public partial class MainWindow : Window
     private Thickness _rightHeaderReservedMargin;
     private Thickness _centerHeaderReservedMargin;
     private WorkspaceWorkbenchSection _activeWorkbenchSection = WorkspaceWorkbenchSection.Files;
+    private Thickness _updatePromptCardMargin = new(0, 0, 18, 18);
     private bool? _isMacOSLayoutOverride;
     private bool _syncingTitleBarChrome;
 
@@ -108,6 +112,7 @@ public partial class MainWindow : Window
     private ColumnDefinition? _rightSplitterColumn;
     private GridSplitter? _rightSideSplitter;
     private Border? _leftPanel;
+    private Grid? _rightPanelGrid;
     private Border? _leftTitleBar;
     private Border? _rightTitleBar;
     private Border? _modalTitleBarShield;
@@ -166,6 +171,12 @@ public partial class MainWindow : Window
         private set => SetAndRaise(ActiveWorkbenchSectionProperty, ref _activeWorkbenchSection, value);
     }
 
+    public Thickness UpdatePromptCardMargin
+    {
+        get => _updatePromptCardMargin;
+        private set => SetAndRaise(UpdatePromptCardMarginProperty, ref _updatePromptCardMargin, value);
+    }
+
     internal bool IsMacOSLayout => _isMacOSLayoutOverride ?? OperatingSystem.IsMacOS();
 
     internal bool? IsMacOSLayoutOverride
@@ -203,6 +214,7 @@ public partial class MainWindow : Window
         _rightSplitterColumn = _mainShellGrid?.ColumnDefinitions[3];
         _rightShellColumn = _mainShellGrid?.ColumnDefinitions[4];
         _leftPanel = this.FindControl<Border>("LeftPanel");
+        _rightPanelGrid = this.FindControl<Grid>("RightPanelGrid");
         _leftTitleBar = this.FindControl<Border>("LeftTitleBar");
         _rightTitleBar = this.FindControl<Border>("RightTitleBar");
         _modalTitleBarShield = this.FindControl<Border>("ModalTitleBarShield");
@@ -224,6 +236,8 @@ public partial class MainWindow : Window
 
         if (_topRightChromeCluster != null)
             _topRightChromeCluster.SizeChanged += (_, _) => UpdateHeaderReservedMargins();
+        if (_rightPanelGrid != null)
+            _rightPanelGrid.SizeChanged += (_, _) => UpdatePromptCardPosition();
 
         if (_rightSideSplitter != null)
         {
@@ -249,6 +263,7 @@ public partial class MainWindow : Window
         {
             _viewModel?.ApprovalQueue?.WithdrawApprovalNotification();
             _viewModel?.ClarificationQueue?.WithdrawClarificationNotification();
+            _viewModel?.WithdrawUpdateNotification();
         };
         Deactivated += (_, _) => _viewModel?.MainConversationViewModel?.DisarmStopEscape();
         AddHandler(KeyDownEvent, OnWindowKeyDownBubble, RoutingStrategies.Bubble, handledEventsToo: false);
@@ -342,6 +357,19 @@ public partial class MainWindow : Window
             RightPaneTabKind.FileEditor => WorkspaceWorkbenchSection.Editor,
             _ => WorkspaceWorkbenchSection.Files
         };
+    }
+
+    private void UpdatePromptCardPosition()
+    {
+        const double edgeMargin = 18;
+        if (_viewModel?.IsRightPaneNativeOccludingBottomRight == true
+            && _rightPanelGrid is { IsVisible: true, Bounds.Width: > 0 } rightGrid)
+        {
+            UpdatePromptCardMargin = new Thickness(0, 0, rightGrid.Bounds.Width + edgeMargin, edgeMargin);
+            return;
+        }
+
+        UpdatePromptCardMargin = new Thickness(0, 0, edgeMargin, edgeMargin);
     }
 
     private void OnMinimizeClick(object? sender, RoutedEventArgs e)
@@ -482,10 +510,12 @@ public partial class MainWindow : Window
             ApplyShellPanelMaterial();
             UpdateGameRenderVisibility();
             UpdateModalBackdropState();
+            UpdatePromptCardPosition();
         }
         else
         {
             UpdateModalBackdropState();
+            UpdatePromptCardPosition();
         }
     }
 
@@ -495,6 +525,7 @@ public partial class MainWindow : Window
             or nameof(RightPaneViewModel.IsLauncherActive))
         {
             SyncActiveWorkbenchSection();
+            UpdatePromptCardPosition();
         }
     }
 
@@ -561,6 +592,12 @@ public partial class MainWindow : Window
         {
             ApplySavedLayout();
             UpdateHeaderReservedMargins();
+            UpdatePromptCardPosition();
+        }
+        else if (e.PropertyName is nameof(MainWindowViewModel.IsRightPaneNativeOccludingBottomRight)
+                 or nameof(MainWindowViewModel.ShowUpdatePromptCard))
+        {
+            UpdatePromptCardPosition();
         }
         else if (e.PropertyName is nameof(MainWindowViewModel.ShellPanelOpacity)
                  or nameof(MainWindowViewModel.PanelGlassEnabled))

@@ -419,7 +419,9 @@
     <system:String x:Key="Settings.General.AutoExpandReasoning">Automatically expand reasoning</system:String>
     <system:String x:Key="Settings.General.AutoExpandReasoningHint">When enabled, the reasoning area expands whenever the model starts a new reasoning round. It still collapses when that round finishes.</system:String>
     <system:String x:Key="Settings.General.SystemNotifications">Send system notifications while Athena is in the background</system:String>
-    <system:String x:Key="Settings.General.SystemNotificationsHint">Covers a tool call waiting for your approval, a finished reply, and a scheduled task that has run. A scheduled task's own "notify when it succeeds" switch still applies on top of this. On macOS the notification is delivered through Script Editor and must be allowed there once.</system:String>
+    <system:String x:Key="Settings.General.SystemNotificationsHint">Covers a tool call waiting for your approval, a finished reply, a scheduled task that has run, and a newly detected app update. A scheduled task's own "notify when it succeeds" switch still applies on top of this. On macOS the notification is delivered through Script Editor and must be allowed there once.</system:String>
+    <system:String x:Key="Settings.General.AutoCheckUpdates">Automatically check for updates</system:String>
+    <system:String x:Key="Settings.General.AutoCheckUpdatesHint">Enabled by default. Quietly checks for new versions in the background after startup and while running, showing a non-intrusive card in the bottom-right corner that opens the update dialog directly. You can still check manually in About &amp; updates when disabled.</system:String>
     <system:String x:Key="Settings.Context.Title">Conversation &amp; context</system:String>
     <system:String x:Key="Settings.Context.Description">Manage application-wide context defaults. Conversation state and summaries are not edited here.</system:String>
     <system:String x:Key="Settings.Context.Budget">Context budget</system:String>
@@ -755,6 +757,19 @@
     <system:String x:Key="About.Update.Progress.Verifying">Verifying update…</system:String>
     <system:String x:Key="About.Update.Progress.Extracting">Extracting update…</system:String>
     <system:String x:Key="About.Update.Progress.Launching">Launching updater…</system:String>
+    <system:String x:Key="About.Update.Banner.Summary">New version {0} is available. Open the update dialog to review details and install.</system:String>
+    <system:String x:Key="Notification.Update.Title">New Athena version available</system:String>
+    <system:String x:Key="Notification.Update.Body">Version {0} is available. Return to Athena to review release notes and update.</system:String>
+    <system:String x:Key="Update.Prompt.Title">New version available</system:String>
+    <system:String x:Key="Update.Prompt.DetailFallback">Click to review release notes and install.</system:String>
+    <system:String x:Key="Update.Prompt.ViewUpdate">View update</system:String>
+    <system:String x:Key="Update.Prompt.Later">Later</system:String>
+    <system:String x:Key="Update.Prompt.Dismiss">Dismiss</system:String>
+    <system:String x:Key="Update.Settings.BadgeTooltip">{0} (New version {1} available)</system:String>
+    <system:String x:Key="Update.Dialog.ReleaseNotesHeader">What's new</system:String>
+    <system:String x:Key="Update.Dialog.NoReleaseNotes">No release notes.</system:String>
+    <system:String x:Key="Update.Dialog.ViewFullNotes">View in browser</system:String>
+    <system:String x:Key="Update.Dialog.InstallNow">Update now</system:String>
 
 
 

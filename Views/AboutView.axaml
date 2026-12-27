@@ -20,6 +20,39 @@
                        FontWeight="SemiBold"
                        FontSize="{DynamicResource App.FontSize.PageTitle}"/>
 
+            <!-- 检测到新版本时的快捷入口卡片 -->
+            <Border x:Name="AboutAvailableUpdateBanner"
+                    Background="{DynamicResource App.SelectedBackground}"
+                    BorderBrush="{DynamicResource App.CardSelectedBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="16,12"
+                    IsVisible="{Binding HasAvailableUpdate}">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                    <PathIcon Grid.Column="0"
+                              Data="{StaticResource AthenaIconUpdate}"
+                              Width="18" Height="18"
+                              VerticalAlignment="Center"
+                              Foreground="{DynamicResource App.IconAccentForeground}"/>
+                    <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding AvailableUpdateSummary}"
+                                   FontWeight="SemiBold"
+                                   FontSize="{DynamicResource App.FontSize.Body}"/>
+                        <TextBlock Text="{Binding AvailableUpdateDetail}"
+                                   Foreground="{DynamicResource App.TextMuted}"
+                                   FontSize="{DynamicResource App.FontSize.Caption}"
+                                   IsVisible="{Binding HasAvailableUpdateDetail}"
+                                   TextWrapping="Wrap"/>
+                    </StackPanel>
+                    <Button x:Name="AboutOpenUpdateDialogButton"
+                            Grid.Column="2"
+                            Classes="btn-primary compact"
+                            VerticalAlignment="Center"
+                            Command="{Binding OpenAvailableUpdateCommand}"
+                            Content="{loc:Loc Update.Prompt.ViewUpdate}"/>
+                </Grid>
+            </Border>
+
             <Border Background="{DynamicResource App.SectionBg}"
                     BorderBrush="{DynamicResource SemiGreyLowBrush}"
                     BorderThickness="1"
@@ -63,6 +96,19 @@
                 </StackPanel>
             </Border>
 
+            <!-- 更新偏好 -->
+            <Border Background="{DynamicResource App.SectionBg}"
+                    BorderBrush="{DynamicResource SemiGreyLowBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="18,14"
+                    IsVisible="{Binding CanToggleAutoCheckUpdates}">
+                <CheckBox x:Name="AboutAutoCheckUpdatesCheckBox"
+                          Content="{loc:Loc Settings.General.AutoCheckUpdates}"
+                          ToolTip.Tip="{loc:Loc Settings.General.AutoCheckUpdatesHint}"
+                          IsChecked="{Binding AutoCheckUpdates}"/>
+            </Border>
+
             <Border Background="{DynamicResource App.AssistantBubbleBg}"
                     CornerRadius="8"
                     Padding="14">
@@ -102,24 +148,6 @@
                     </StackPanel>
                 </Button>
             </WrapPanel>
-
-            <Border Background="{DynamicResource App.SectionBg}"
-                    BorderBrush="{DynamicResource SemiGreyLowBrush}"
-                    BorderThickness="1"
-                    CornerRadius="10"
-                    Padding="12"
-                    IsVisible="{Binding IsUpdateProgressVisible}">
-                <StackPanel Spacing="8">
-                    <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding UpdateProgressStatus}"
-                               FontSize="{DynamicResource App.FontSize.Body}"
-                               TextWrapping="Wrap"/>
-                    <ProgressBar Minimum="0"
-                                 Maximum="100"
-                                 Value="{Binding UpdateProgressValue}"
-                                 IsIndeterminate="{Binding IsUpdateProgressIndeterminate}"
-                                 Height="6"/>
-                </StackPanel>
-            </Border>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

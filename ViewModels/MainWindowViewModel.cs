@@ -17,6 +17,7 @@ using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -51,6 +52,9 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     private readonly Func<AppSettingsViewModel>? _appSettingsFactory;
     private readonly Func<ProviderModelsViewModel>? _providerModelsFactory;
     private readonly IConversationTitleGenerator? _titleGenerator;
+    private readonly IAutoUpdateCheckService? _autoUpdateCheckService;
+    private readonly IUpdateService? _updateService;
+    private readonly Func<UpdateCheckResult, Task>? _openUpdateDialogAsync;
     private bool _disposed;
     private int _logRefreshPosted;
     private int _logQueryGeneration;
@@ -66,6 +70,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     [NotifyPropertyChangedFor(nameof(IsPolisMode))]
     [NotifyPropertyChangedFor(nameof(IsGameModeActive))]
     [NotifyPropertyChangedFor(nameof(ShowTopRightChatControls))]
+    [NotifyPropertyChangedFor(nameof(ShowUpdatePromptCard))]
     private AppMode _activeAppMode = AppMode.Ergasterion;
 
     public bool IsGameModeEnabled => (Config ?? _configService?.Load())?.GameModeEnabled == true;
@@ -80,6 +85,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     /// <summary>启动模式选择门廊是否可见（默认关闭，仅在桌面启动门禁命中时开启，避免干扰无头测试）。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowTopRightChatControls))]
+    [NotifyPropertyChangedFor(nameof(ShowUpdatePromptCard))]
     [NotifyPropertyChangedFor(nameof(IsBrowserPreviewActive))]
     [NotifyPropertyChangedFor(nameof(IsNativeOfficePreviewSuppressed))]
     private bool _isModePortalVisible;
@@ -158,6 +164,66 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         || IsModePortalVisible
         || IsRightPanelCollapsed
         || (Workbench?.SelectedEditorTab?.Mode == WorkspaceEditorMode.Office && !RightPane.ShowEditorContent);
+
+    /// <summary>当右栏以非全宽分屏展示原生 CEF 或 Office WebView 时，右下角会被原生视图遮挡，用于把更新提示卡片避让到纯 XAML 区域。</summary>
+    public bool IsRightPaneNativeOccludingBottomRight =>
+        !IsRightPanelCollapsed
+        && !IsRightPanelExpanded
+        && IsConversationPageActive
+        && !IsModePortalVisible
+        && (RightPane.ShowBrowserContent || RightPane.IsOfficePreviewActive);
+
+    public bool HasUnreadUpdateBadge => _autoUpdateCheckService?.HasUnreadUpdateBadge == true;
+
+    public bool IsUpdatePromptVisible => _autoUpdateCheckService?.IsPromptVisible == true;
+
+    public bool ShowUpdatePromptCard =>
+        IsUpdatePromptVisible
+        && IsConversationPageActive
+        && !IsModePortalVisible
+        && !IsPolisMode;
+
+    public string UpdatePromptTitle => L("Update.Prompt.Title", "New version available");
+
+    public string UpdatePromptVersionText
+    {
+        get
+        {
+            var latest = _autoUpdateCheckService?.AvailableUpdate?.LatestVersion;
+            if (string.IsNullOrWhiteSpace(latest)) return string.Empty;
+            var trimmed = latest.Trim();
+            return trimmed.StartsWith('v') || trimmed.StartsWith('V') ? $"v{trimmed[1..]}" : $"v{trimmed}";
+        }
+    }
+
+    public string UpdatePromptDetailText
+    {
+        get
+        {
+            var available = _autoUpdateCheckService?.AvailableUpdate;
+            if (available == null) return string.Empty;
+            var sizeSummary = UpdateDisplayFormatter.FormatDownloadSizeSummary(available, _localizationService);
+            return string.IsNullOrWhiteSpace(sizeSummary)
+                ? L("Update.Prompt.DetailFallback", "Click to view release notes and install.")
+                : sizeSummary;
+        }
+    }
+
+    public string SettingsButtonToolTip
+    {
+        get
+        {
+            var baseTip = L("Settings.Window.Title", "App Settings");
+            var latest = _autoUpdateCheckService?.AvailableUpdate?.LatestVersion;
+            if (!HasUnreadUpdateBadge || string.IsNullOrWhiteSpace(latest))
+                return baseTip;
+            return string.Format(
+                CultureInfo.CurrentCulture,
+                L("Update.Settings.BadgeTooltip", "{0} (New version {1} available)"),
+                baseTip,
+                latest);
+        }
+    }
     public bool IsPetSuppressedByExpandedRight => IsRightPanelExpanded && (RightPane.ShowBrowserContent || RightPane.IsOfficePreviewActive);
 
     public string LeftPanelToggleTip => IsLeftPanelCollapsed
@@ -782,8 +848,16 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         Func<ProviderModelsViewModel>? providerModelsFactory = null,
         ToolApprovalModePickerViewModel? approvalModePicker = null,
         EmbeddedBrowserViewModel? browser = null,
-        ClarificationQueueViewModel? clarificationQueue = null)
+        ClarificationQueueViewModel? clarificationQueue = null,
+        IAutoUpdateCheckService? autoUpdateCheckService = null,
+        IUpdateService? updateService = null,
+        Func<UpdateCheckResult, Task>? openUpdateDialogAsync = null)
     {
+        _autoUpdateCheckService = autoUpdateCheckService;
+        _updateService = updateService;
+        _openUpdateDialogAsync = openUpdateDialogAsync;
+        if (_autoUpdateCheckService != null)
+            _autoUpdateCheckService.StateChanged += OnAutoUpdateStateChanged;
         GameMode = gameMode;
         if (GameMode != null)
         {
@@ -927,6 +1001,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     {
         OnPropertyChanged(nameof(IsBrowserPreviewActive));
         OnPropertyChanged(nameof(IsNativeOfficePreviewSuppressed));
+        OnPropertyChanged(nameof(IsRightPaneNativeOccludingBottomRight));
         SyncPolisHostSuppression();
         OnPropertyChanged(nameof(IsPetSuppressedByExpandedRight));
     }
@@ -1159,7 +1234,56 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         OnPropertyChanged(nameof(RightPanelToggleTip));
         OnPropertyChanged(nameof(RightPanelExpandTip));
         OnPropertyChanged(nameof(OpenModePortalTooltip));
+        RaiseAutoUpdatePromptPropertiesChanged();
     }
+
+    private void OnAutoUpdateStateChanged(object? sender, EventArgs e)
+    {
+        if (_disposed) return;
+        if (Dispatcher.UIThread.CheckAccess()) RaiseAutoUpdatePromptPropertiesChanged();
+        else Dispatcher.UIThread.Post(RaiseAutoUpdatePromptPropertiesChanged);
+    }
+
+    private void RaiseAutoUpdatePromptPropertiesChanged()
+    {
+        if (_disposed) return;
+        OnPropertyChanged(nameof(HasUnreadUpdateBadge));
+        OnPropertyChanged(nameof(IsUpdatePromptVisible));
+        OnPropertyChanged(nameof(ShowUpdatePromptCard));
+        OnPropertyChanged(nameof(UpdatePromptTitle));
+        OnPropertyChanged(nameof(UpdatePromptVersionText));
+        OnPropertyChanged(nameof(UpdatePromptDetailText));
+        OnPropertyChanged(nameof(SettingsButtonToolTip));
+    }
+
+    internal void WithdrawUpdateNotification() => _autoUpdateCheckService?.WithdrawSystemNotification();
+
+    [RelayCommand]
+    private async Task OpenAvailableUpdateDialogAsync()
+    {
+        var available = _autoUpdateCheckService?.AvailableUpdate;
+        if (available == null) return;
+
+        _autoUpdateCheckService?.DismissPromptForCurrentVersion();
+        _autoUpdateCheckService?.WithdrawSystemNotification();
+
+        if (_openUpdateDialogAsync != null)
+        {
+            await _openUpdateDialogAsync(available);
+            return;
+        }
+
+        if (_updateService == null)
+        {
+            _logger.Warning("Cannot open update dialog: IUpdateService is not configured.");
+            return;
+        }
+
+        await UpdateDialogWindow.ShowModalAsync(available, _updateService, _localizationService, MainOwner);
+    }
+
+    [RelayCommand]
+    private void DismissUpdatePrompt() => _autoUpdateCheckService?.DismissPromptForCurrentVersion();
 
     private void OnLogsChanged()
     {
@@ -1899,8 +2023,10 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         OnPropertyChanged(nameof(ActivePageIconKey));
         OnPropertyChanged(nameof(IsConversationPageActive));
         OnPropertyChanged(nameof(ShowTopRightChatControls));
+        OnPropertyChanged(nameof(ShowUpdatePromptCard));
         OnPropertyChanged(nameof(IsBrowserPreviewActive));
         OnPropertyChanged(nameof(IsNativeOfficePreviewSuppressed));
+        OnPropertyChanged(nameof(IsRightPaneNativeOccludingBottomRight));
         SyncPolisHostSuppression();
 
         if (previousPage is IDisposable disposable
@@ -1994,6 +2120,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         OnPropertyChanged(nameof(RightPanelExpandTip));
         OnPropertyChanged(nameof(IsBrowserPreviewActive));
         OnPropertyChanged(nameof(IsNativeOfficePreviewSuppressed));
+        OnPropertyChanged(nameof(IsRightPaneNativeOccludingBottomRight));
         SyncPolisHostSuppression();
         OnPropertyChanged(nameof(IsPetSuppressedByExpandedRight));
     }
@@ -2469,6 +2596,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         _historySearch?.Cancel();
 
         SetActivePage(null);
+        if (_autoUpdateCheckService != null)
+            _autoUpdateCheckService.StateChanged -= OnAutoUpdateStateChanged;
         if (_localizationService != null)
             _localizationService.LanguageChanged -= OnLanguageChanged;
         if (_approvalQueue != null)

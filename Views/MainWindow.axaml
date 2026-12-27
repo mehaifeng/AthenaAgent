@@ -863,10 +863,23 @@
                                             Grid.Column="3"
                                             Classes="icon-plain"
                                             Command="{Binding OpenAppSettingsCommand}"
-                                            ToolTip.Tip="{loc:Loc Settings.Window.Title}">
-                                        <PathIcon Data="{StaticResource AthenaIconSettings}"
-                                                  Width="16" Height="16"
-                                                  Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                            ToolTip.Tip="{Binding SettingsButtonToolTip}">
+                                        <Panel>
+                                            <PathIcon Data="{StaticResource AthenaIconSettings}"
+                                                      Width="16" Height="16"
+                                                      Foreground="{DynamicResource App.IconAccentForeground}"/>
+                                            <Border x:Name="SettingsUpdateBadge"
+                                                    Width="8" Height="8"
+                                                    CornerRadius="4"
+                                                    HorizontalAlignment="Right"
+                                                    VerticalAlignment="Top"
+                                                    Margin="0,-2,-2,0"
+                                                    Background="{DynamicResource SemiRed5}"
+                                                    BorderBrush="{DynamicResource App.SurfaceBackground}"
+                                                    BorderThickness="1"
+                                                    IsHitTestVisible="False"
+                                                    IsVisible="{Binding HasUnreadUpdateBadge}"/>
+                                        </Panel>
                                     </Button>
                                 </Grid>
                             </Border>
@@ -1081,6 +1094,85 @@
                            ZIndex="180"
                            DataContext="{Binding GameMode}"
                            IsVisible="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).IsPolisMode, FallbackValue=False}"/>
+
+            <!-- 应用内自动检测更新非打扰提示卡片（主窗口右下角；右栏显示原生浏览器/预览时自动避让至纯 XAML 区域） -->
+            <Border x:Name="UpdatePromptCard"
+                    Grid.Row="1"
+                    ZIndex="190"
+                    Width="320"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Bottom"
+                    Margin="{Binding #MainWindowRoot.UpdatePromptCardMargin}"
+                    Background="{DynamicResource App.PanelVeilBrush}"
+                    BorderBrush="{DynamicResource App.ModalBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    BoxShadow="{DynamicResource App.ModalShadow}"
+                    Padding="14,12"
+                    IsVisible="{Binding ShowUpdatePromptCard, FallbackValue=False}">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                        <Border Grid.Column="0"
+                                Width="30" Height="30"
+                                CornerRadius="8"
+                                Background="{DynamicResource App.SelectedBackground}"
+                                BorderBrush="{DynamicResource App.SurfaceBorder}"
+                                BorderThickness="1"
+                                VerticalAlignment="Center">
+                            <PathIcon Data="{StaticResource AthenaIconUpdate}"
+                                      Width="15" Height="15"
+                                      Foreground="{DynamicResource App.IconAccentForeground}"/>
+                        </Border>
+                        <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <TextBlock x:Name="UpdatePromptTitleText"
+                                           Text="{Binding UpdatePromptTitle}"
+                                           FontSize="{DynamicResource App.FontSize.Body}"
+                                           FontWeight="SemiBold"
+                                           VerticalAlignment="Center"/>
+                                <Border Padding="6,1"
+                                        CornerRadius="5"
+                                        Background="{DynamicResource App.SelectedBackground}"
+                                        BorderBrush="{DynamicResource App.SurfaceBorder}"
+                                        BorderThickness="1"
+                                        VerticalAlignment="Center">
+                                    <TextBlock x:Name="UpdatePromptVersionBadge"
+                                               Text="{Binding UpdatePromptVersionText}"
+                                               FontSize="{DynamicResource App.FontSize.Micro}"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource App.EmphasisForeground}"/>
+                                </Border>
+                            </StackPanel>
+                            <TextBlock x:Name="UpdatePromptDetailTextBlock"
+                                       Text="{Binding UpdatePromptDetailText}"
+                                       Foreground="{DynamicResource App.TextMuted}"
+                                       FontSize="{DynamicResource App.FontSize.Caption}"
+                                       TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <Button x:Name="UpdatePromptCloseButton"
+                                Grid.Column="2"
+                                Classes="icon-plain"
+                                VerticalAlignment="Top"
+                                Command="{Binding DismissUpdatePromptCommand}"
+                                ToolTip.Tip="{loc:Loc Update.Prompt.Dismiss}"
+                                AutomationProperties.Name="{loc:Loc Update.Prompt.Dismiss}">
+                            <PathIcon Data="{StaticResource AthenaIconClose}"
+                                      Width="11" Height="11"
+                                      Foreground="{DynamicResource App.IconMutedForeground}"/>
+                        </Button>
+                    </Grid>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                        <Button x:Name="UpdatePromptLaterButton"
+                                Classes="btn-secondary compact"
+                                Command="{Binding DismissUpdatePromptCommand}"
+                                Content="{loc:Loc Update.Prompt.Later}"/>
+                        <Button x:Name="UpdatePromptViewButton"
+                                Classes="btn-primary compact"
+                                Command="{Binding OpenAvailableUpdateDialogCommand}"
+                                Content="{loc:Loc Update.Prompt.ViewUpdate}"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
 
             <!-- 模态弹窗覆盖层：严格位于顶部标题栏下方（Grid.Row="1"），不遮挡顶部窗口控制区 -->
             <Grid x:Name="MainPageOverlay"

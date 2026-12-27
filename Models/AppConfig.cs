@@ -223,6 +223,10 @@ public partial class AppConfig : ObservableObject
     [ObservableProperty]
     private bool _systemNotificationsEnabled = true;
 
+    // 启动及运行期间自动在后台静默检查应用更新（默认开启）。字段缺省即默认值，老配置无需迁移。
+    [ObservableProperty]
+    private bool _autoCheckUpdates = true;
+
     // 窗口内常驻的 PetDex 宠物；Owl Village 保持独立的原始精灵资源。
     [ObservableProperty]
     private bool _virtualPetEnabled;
