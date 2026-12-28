@@ -25,6 +25,14 @@ public sealed class SkillCatalogService : ISkillCatalogService
     private const long MaxImportBytes = 20L * 1024 * 1024;
     private const long MaxImportFileBytes = 4L * 1024 * 1024;
     private const int DescriptionModelLimit = 480;
+    private static readonly HashSet<string> BuiltInSkillNameSet = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "documentation",
+        "docx",
+        "pptx",
+        "skill-creator",
+        "xlsx"
+    };
     private readonly IPlatformPathService _paths;
     private readonly IConfigService _configService;
     private readonly IWorkspaceService? _workspaceService;
@@ -45,6 +53,9 @@ public sealed class SkillCatalogService : ISkillCatalogService
     }
 
     public string ApplicationSkillsDirectory { get; }
+
+    public bool IsBuiltInSkillName(string name)
+        => !string.IsNullOrWhiteSpace(name) && BuiltInSkillNameSet.Contains(name.Trim());
 
     public SkillCatalogSnapshot GetSnapshot(string? workspaceDirectory = null, bool forceRefresh = false)
         => GetSnapshotForDirectories(
@@ -139,9 +150,19 @@ public sealed class SkillCatalogService : ISkillCatalogService
         finally { prepared.Dispose(); }
     }
 
-    public async Task<SkillImportValidationResult> ImportAsync(string sourcePath, bool isArchive)
+    public Task<SkillImportValidationResult> ImportAsync(string sourcePath, bool isArchive)
+        => ImportToScopeAsync(sourcePath, isArchive, SkillSourceScope.Application, workspaceDirectory: null, overwriteExisting: false);
+
+    public async Task<SkillImportValidationResult> ImportToScopeAsync(
+        string sourcePath,
+        bool isArchive,
+        SkillSourceScope scope,
+        string? workspaceDirectory = null,
+        bool overwriteExisting = false)
     {
         var prepared = await PrepareImportAsync(sourcePath, isArchive).ConfigureAwait(false);
+        string? stagedTarget = null;
+        string? backupDir = null;
         string? destination = null;
         try
         {
@@ -149,23 +170,94 @@ public sealed class SkillCatalogService : ISkillCatalogService
                 return prepared.Result;
 
             var name = prepared.Skill.Name;
-            destination = Path.Combine(ApplicationSkillsDirectory, name);
             if (!IsSafeImportName(name))
                 return new SkillImportValidationResult(false, "The Skill name is not safe to use as an import directory.");
-            if (Directory.Exists(destination) || File.Exists(destination))
-                return new SkillImportValidationResult(false, $"A Skill named '{name}' already exists in Athena Skills.", name);
 
-            CopyValidatedDirectory(prepared.RootDirectory, destination);
-            return prepared.Result with { Message = $"Imported Skill '{name}'." };
+            string targetRoot;
+            if (scope == SkillSourceScope.Project)
+            {
+                var projectRoot = GetProjectSkillsDirectory(workspaceDirectory);
+                if (string.IsNullOrWhiteSpace(projectRoot))
+                    return new SkillImportValidationResult(false, "Select an active workspace before installing a project Skill.");
+                targetRoot = projectRoot;
+            }
+            else
+            {
+                if (IsBuiltInSkillName(name))
+                {
+                    return new SkillImportValidationResult(
+                        false,
+                        $"'{name}' conflicts with a built-in Athena Skill. Install it into a workspace instead if you want to override it there.",
+                        name,
+                        prepared.Result.FileCount,
+                        prepared.Result.TotalBytes,
+                        ConflictKind: SkillInstallConflictKind.BuiltInSkill);
+                }
+                targetRoot = ApplicationSkillsDirectory;
+            }
+
+            Directory.CreateDirectory(targetRoot);
+            destination = Path.Combine(targetRoot, name);
+            var exists = Directory.Exists(destination) || File.Exists(destination);
+            if (exists && !overwriteExisting)
+            {
+                return new SkillImportValidationResult(
+                    false,
+                    $"A Skill named '{name}' already exists in this scope.",
+                    name,
+                    prepared.Result.FileCount,
+                    prepared.Result.TotalBytes,
+                    ConflictKind: SkillInstallConflictKind.AlreadyExistsDifferentSource);
+            }
+
+            if (exists && IsReparsePoint(destination))
+            {
+                return new SkillImportValidationResult(false, "Cannot overwrite a symbolic link Skill path.", name);
+            }
+
+            // 原子落盘：先拷入同级临时目录，再替换，失败自动回滚。
+            stagedTarget = Path.Combine(targetRoot, $".{name}.installing.{Guid.NewGuid():N}");
+            CopyValidatedDirectory(prepared.RootDirectory, stagedTarget);
+
+            if (exists)
+            {
+                backupDir = Path.Combine(targetRoot, $".{name}.backup.{Guid.NewGuid():N}");
+                Directory.Move(destination, backupDir);
+            }
+
+            Directory.Move(stagedTarget, destination);
+            stagedTarget = null;
+
+            if (!string.IsNullOrEmpty(backupDir) && Directory.Exists(backupDir))
+            {
+                try { Directory.Delete(backupDir, recursive: true); }
+                catch (Exception cleanupEx) { _logger.Debug(cleanupEx, "Could not clean backup directory {Path}", backupDir); }
+                backupDir = null;
+            }
+
+            var installedManifest = Path.Combine(destination, "SKILL.md");
+            var installedDescriptor = WithState(
+                ParseSkill(installedManifest, destination, scope, _configService.Load()),
+                isEffective: true);
+
+            return prepared.Result with
+            {
+                Message = overwriteExisting && exists ? $"Updated Skill '{name}'." : $"Imported Skill '{name}'.",
+                InstalledSkill = installedDescriptor,
+                ConflictKind = SkillInstallConflictKind.None
+            };
         }
         catch (Exception ex)
         {
-            if (!string.IsNullOrEmpty(destination) && Directory.Exists(destination))
+            if (!string.IsNullOrEmpty(stagedTarget) && Directory.Exists(stagedTarget))
             {
-                // 尽力清掉半成品目录。这里已在外层 catch 内，清理失败不能盖过
-                // 真正的导入错误——那才是要报给用户的东西。
-                try { Directory.Delete(destination, recursive: true); }
-                catch (Exception cleanupEx) { _logger.Debug(cleanupEx, "Could not remove the partial Skill import at {Path}", destination); }
+                try { Directory.Delete(stagedTarget, recursive: true); }
+                catch (Exception cleanupEx) { _logger.Debug(cleanupEx, "Could not remove staged Skill import at {Path}", stagedTarget); }
+            }
+            if (!string.IsNullOrEmpty(backupDir) && Directory.Exists(backupDir) && !string.IsNullOrEmpty(destination) && !Directory.Exists(destination))
+            {
+                try { Directory.Move(backupDir, destination); }
+                catch (Exception rollbackEx) { _logger.Warning(rollbackEx, "Failed to rollback Skill backup {Backup} to {Dest}", backupDir, destination); }
             }
             _logger.Warning(ex, "Failed to import Skill from {Source}", sourcePath);
             return new SkillImportValidationResult(false, $"Import failed: {ex.Message}");
@@ -372,6 +464,7 @@ public sealed class SkillCatalogService : ISkillCatalogService
                 RootDirectory = Path.GetFullPath(root),
                 SkillFilePath = skillPath,
                 SourceScope = scope,
+                IsBuiltIn = scope == SkillSourceScope.Application && IsBuiltInSkillName(name),
                 StableKey = stableKey,
                 Compatibility = GetScalar("compatibility"),
                 AllowedTools = GetScalar("allowed-tools"),
@@ -408,6 +501,7 @@ public sealed class SkillCatalogService : ISkillCatalogService
         SkillFilePath = skill.SkillFilePath,
         RootDirectory = skill.RootDirectory,
         SourceScope = skill.SourceScope,
+        IsBuiltIn = skill.IsBuiltIn,
         StableKey = skill.StableKey,
         Compatibility = skill.Compatibility,
         AllowedTools = skill.AllowedTools,

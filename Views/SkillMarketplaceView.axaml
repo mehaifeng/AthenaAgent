@@ -1,0 +1,419 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Athena.UI.ViewModels"
+             xmlns:loc="using:Athena.UI.Markup"
+             xmlns:lmd="clr-namespace:LiveMarkdown.Avalonia;assembly=LiveMarkdown.Avalonia"
+             x:Name="SkillMarketRoot"
+             x:Class="Athena.UI.Views.SkillMarketplaceView"
+             x:DataType="vm:SkillMarketplaceViewModel">
+    <UserControl.Styles>
+        <Style Selector="Button.market-chip">
+            <Setter Property="Background" Value="{DynamicResource App.SurfaceBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.SurfaceBorder}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="12"/>
+            <Setter Property="Padding" Value="9,3"/>
+            <Setter Property="MinHeight" Value="24"/>
+            <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Caption}"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.TextSecondary}"/>
+        </Style>
+        <Style Selector="Button.market-chip.selected">
+            <Setter Property="Background" Value="{DynamicResource App.SelectedBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.SelectedBorderBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.EmphasisForeground}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style Selector="Border.market-card">
+            <Setter Property="Background" Value="{DynamicResource App.CanvasBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.SurfaceBorder}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Padding" Value="11,9"/>
+        </Style>
+        <Style Selector="Border.market-card.selected">
+            <Setter Property="Background" Value="{DynamicResource App.SelectedBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.SelectedBorderBrush}"/>
+        </Style>
+    </UserControl.Styles>
+
+    <Grid RowDefinitions="Auto,Auto,*" RowSpacing="10" Margin="0,12,0,16">
+        <!-- 工具栏：搜索 + 排序 + 刷新 -->
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
+            <TextBox x:Name="MarketSearchBox"
+                     Grid.Column="0"
+                     Text="{Binding SearchQuery, Mode=TwoWay}"
+                     PlaceholderText="{loc:Loc Skills.Market.SearchPlaceholder}"
+                     KeyDown="OnSearchBoxKeyDown"/>
+            <TextBlock Grid.Column="1"
+                       Text="{loc:Loc Skills.Market.SourceLabel}"
+                       FontSize="{DynamicResource App.FontSize.Caption}"
+                       Foreground="{DynamicResource App.TextMuted}"
+                       VerticalAlignment="Center"
+                       Margin="4,0"/>
+            <ComboBox x:Name="MarketSortCombo"
+                      Grid.Column="2"
+                      MinWidth="132"
+                      IsEnabled="{Binding !IsSearchActive}"
+                      ItemsSource="{Binding SortOptions}"
+                      SelectedItem="{Binding SelectedSort}">
+                <ComboBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:MarketSortOptionViewModel">
+                        <TextBlock Text="{Binding Label}"/>
+                    </DataTemplate>
+                </ComboBox.ItemTemplate>
+            </ComboBox>
+            <Button Grid.Column="3"
+                    Classes="btn-secondary compact"
+                    Command="{Binding RefreshCommand}"
+                    IsEnabled="{Binding !IsLoadingList}">
+                <StackPanel Orientation="Horizontal" Spacing="5">
+                    <PathIcon Data="{StaticResource AthenaIconRefresh}" Width="12" Height="12"/>
+                    <TextBlock Text="{loc:Loc Skills.Refresh}" VerticalAlignment="Center"/>
+                </StackPanel>
+            </Button>
+        </Grid>
+
+        <!-- 分类筛选条 -->
+        <ScrollViewer Grid.Row="1"
+                      HorizontalScrollBarVisibility="Auto"
+                      VerticalScrollBarVisibility="Disabled">
+            <ItemsControl ItemsSource="{Binding CategoryChips}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <StackPanel Orientation="Horizontal" Spacing="6"/>
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:MarketCategoryChipViewModel">
+                        <Button Classes="market-chip"
+                                Classes.selected="{Binding IsSelected}"
+                                Content="{Binding Label}"
+                                Command="{Binding #SkillMarketRoot.DataContext.SelectCategoryCommand}"
+                                CommandParameter="{Binding}"/>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+
+        <!-- 主体双栏：左侧列表 + 右侧详情预览 -->
+        <Grid Grid.Row="2" ColumnDefinitions="1.05*,14,0.95*">
+            <!-- 左栏：ClawHub Skill 列表 -->
+            <Border Grid.Column="0"
+                    Background="{DynamicResource App.SectionBg}"
+                    BorderBrush="{DynamicResource App.SurfaceBorder}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="8">
+                <Grid RowDefinitions="Auto,*">
+                    <!-- 错误态 -->
+                    <Border Grid.Row="0"
+                            IsVisible="{Binding HasError}"
+                            Background="{DynamicResource App.DangerBackground}"
+                            BorderBrush="{DynamicResource App.DangerBorder}"
+                            BorderThickness="1"
+                            CornerRadius="6"
+                            Padding="10,8"
+                            Margin="0,0,0,8">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <TextBlock Grid.Column="0"
+                                       Text="{Binding ErrorMessage}"
+                                       Foreground="{DynamicResource App.DangerForeground}"
+                                       FontSize="{DynamicResource App.FontSize.Body}"
+                                       TextWrapping="Wrap"
+                                       VerticalAlignment="Center"/>
+                            <Button Grid.Column="1"
+                                    Classes="btn-secondary compact"
+                                    Content="{loc:Loc Skills.Market.Retry}"
+                                    Command="{Binding RefreshCommand}"/>
+                        </Grid>
+                    </Border>
+
+                    <!-- 加载中 -->
+                    <TextBlock Grid.Row="1"
+                               IsVisible="{Binding IsLoadingList}"
+                               Text="{loc:Loc Skills.Market.Loading}"
+                               Foreground="{DynamicResource App.TextMuted}"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"/>
+
+                    <!-- 空态 -->
+                    <TextBlock Grid.Row="1"
+                               IsVisible="{Binding ShowEmptyState}"
+                               Text="{loc:Loc Skills.Market.Empty}"
+                               Foreground="{DynamicResource App.TextMuted}"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"/>
+
+                    <!-- 列表内容 -->
+                    <ScrollViewer Grid.Row="1"
+                                  IsVisible="{Binding !IsLoadingList}"
+                                  VerticalScrollBarVisibility="Auto">
+                        <StackPanel Spacing="8" Margin="0,0,4,4">
+                            <ItemsControl x:Name="MarketSkillsList" ItemsSource="{Binding Items}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:MarketplaceSkillItemViewModel">
+                                        <Button Classes="btn-ghost"
+                                                Padding="0"
+                                                Margin="0,0,0,7"
+                                                HorizontalAlignment="Stretch"
+                                                HorizontalContentAlignment="Stretch"
+                                                Command="{Binding #SkillMarketRoot.DataContext.SelectItemCommand}"
+                                                CommandParameter="{Binding}">
+                                            <Border Classes="market-card" Classes.selected="{Binding IsSelected}">
+                                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                                                    <Border Grid.Column="0"
+                                                            Width="30"
+                                                            Height="30"
+                                                            CornerRadius="6"
+                                                            Background="{DynamicResource App.SectionBg}"
+                                                            BorderBrush="{DynamicResource App.SurfaceBorder}"
+                                                            BorderThickness="1"
+                                                            VerticalAlignment="Top"
+                                                            Margin="0,1,0,0">
+                                                        <PathIcon Width="15"
+                                                                  Height="15"
+                                                                  Foreground="{DynamicResource App.IconAccentForeground}"
+                                                                  Data="{Binding IconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"/>
+                                                    </Border>
+                                                    <StackPanel Grid.Column="1" Spacing="4">
+                                                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                                                            <TextBlock Grid.Column="0"
+                                                                       Text="{Binding Summary.EffectiveTitle}"
+                                                                       FontWeight="SemiBold"
+                                                                       Foreground="{DynamicResource App.TextPrimary}"
+                                                                       TextTrimming="CharacterEllipsis"/>
+                                                            <Border Grid.Column="1"
+                                                                    IsVisible="{Binding Summary.IsOfficialPublisher}"
+                                                                    Background="{DynamicResource App.SelectedBackground}"
+                                                                    BorderBrush="{DynamicResource App.SelectedBorderBrush}"
+                                                                    BorderThickness="1"
+                                                                    CornerRadius="4"
+                                                                    Padding="5,1"
+                                                                    VerticalAlignment="Center">
+                                                                <TextBlock Text="{Binding OfficialBadgeText}"
+                                                                           FontSize="{DynamicResource App.FontSize.Caption}"
+                                                                           Foreground="{DynamicResource App.EmphasisForeground}"/>
+                                                            </Border>
+                                                            <Border Grid.Column="2"
+                                                                    IsVisible="{Binding HasStateBadge}"
+                                                                    Background="{DynamicResource App.RaisedBackground}"
+                                                                    BorderBrush="{DynamicResource App.SurfaceBorder}"
+                                                                    BorderThickness="1"
+                                                                    CornerRadius="4"
+                                                                    Padding="5,1"
+                                                                    VerticalAlignment="Center">
+                                                                <TextBlock Text="{Binding StateBadgeText}"
+                                                                           FontSize="{DynamicResource App.FontSize.Caption}"
+                                                                           Foreground="{DynamicResource App.TextSecondary}"/>
+                                                            </Border>
+                                                        </Grid>
+                                                        <TextBlock Text="{Binding Summary.Summary}"
+                                                                   FontSize="{DynamicResource App.FontSize.Body}"
+                                                                   Foreground="{DynamicResource App.TextSecondary}"
+                                                                   TextWrapping="Wrap"
+                                                                   MaxLines="2"
+                                                                   TextTrimming="CharacterEllipsis"/>
+                                                        <TextBlock Text="{Binding MetaLine}"
+                                                                   FontSize="{DynamicResource App.FontSize.Caption}"
+                                                                   Foreground="{DynamicResource App.TextMuted}"
+                                                                   TextTrimming="CharacterEllipsis"/>
+                                                    </StackPanel>
+                                                </Grid>
+                                            </Border>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+
+                            <Button Classes="btn-secondary compact"
+                                    HorizontalAlignment="Center"
+                                    IsVisible="{Binding HasMore}"
+                                    IsEnabled="{Binding !IsLoadingMore}"
+                                    Content="{loc:Loc Skills.Market.LoadMore}"
+                                    Command="{Binding LoadMoreCommand}"/>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+            </Border>
+
+            <!-- 右栏：选中 Skill 的详情预览与安装 -->
+            <Border Grid.Column="2"
+                    Background="{DynamicResource App.SectionBg}"
+                    BorderBrush="{DynamicResource App.SurfaceBorder}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="14">
+                <Grid>
+                    <!-- 未选中提示 -->
+                    <TextBlock IsVisible="{Binding !HasSelectedItem}"
+                               Text="{loc:Loc Skills.Market.SelectHint}"
+                               Foreground="{DynamicResource App.TextMuted}"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"
+                               TextWrapping="Wrap"/>
+
+                    <Grid IsVisible="{Binding HasSelectedItem}" RowDefinitions="Auto,Auto,Auto,*" RowSpacing="10">
+                        <!-- 标题与作者信息 -->
+                        <Grid Grid.Row="0" ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                            <Border Grid.Column="0"
+                                    Width="34"
+                                    Height="34"
+                                    CornerRadius="7"
+                                    Background="{DynamicResource App.SelectedBackground}"
+                                    BorderBrush="{DynamicResource App.SurfaceBorder}"
+                                    BorderThickness="1"
+                                    VerticalAlignment="Top"
+                                    Margin="0,1,0,0">
+                                <PathIcon Width="17"
+                                          Height="17"
+                                          Foreground="{DynamicResource App.IconAccentForeground}"
+                                          Data="{Binding SelectedIconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"/>
+                            </Border>
+                            <StackPanel Grid.Column="1" Spacing="4">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                    <TextBlock Grid.Column="0"
+                                               Text="{Binding SelectedTitle}"
+                                               FontSize="{DynamicResource App.FontSize.Heading}"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource App.TextPrimary}"
+                                               TextWrapping="Wrap"/>
+                                    <Button Grid.Column="1"
+                                            Classes="btn-ghost compact"
+                                            Command="{Binding OpenSelectedOnClawHubCommand}"
+                                            VerticalAlignment="Top">
+                                        <StackPanel Orientation="Horizontal" Spacing="4">
+                                            <PathIcon Data="{StaticResource AthenaIconDetails}" Width="12" Height="12"/>
+                                            <TextBlock Text="{loc:Loc Skills.ViewOnClawHub}" FontSize="{DynamicResource App.FontSize.Caption}"/>
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+                                <WrapPanel Orientation="Horizontal">
+                                    <TextBlock Text="{Binding SelectedAuthor}" Margin="0,0,10,0" FontSize="{DynamicResource App.FontSize.Caption}" Foreground="{DynamicResource App.TextMuted}"/>
+                                    <TextBlock Text="{Binding SelectedVersionBadge}" IsVisible="{Binding SelectedVersionBadge, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" Margin="0,0,10,0" FontSize="{DynamicResource App.FontSize.Caption}" Foreground="{DynamicResource App.TextMuted}"/>
+                                    <TextBlock Text="{Binding SelectedDownloadsText}" Margin="0,0,10,0" FontSize="{DynamicResource App.FontSize.Caption}" Foreground="{DynamicResource App.TextMuted}"/>
+                                    <TextBlock Text="{Binding SelectedStarsText}" Margin="0,0,10,0" FontSize="{DynamicResource App.FontSize.Caption}" Foreground="{DynamicResource App.TextMuted}"/>
+                                    <TextBlock Text="{Binding SelectedLicenseText}" IsVisible="{Binding HasLicense}" FontSize="{DynamicResource App.FontSize.Caption}" Foreground="{DynamicResource App.TextMuted}"/>
+                                </WrapPanel>
+                            </StackPanel>
+                        </Grid>
+
+                        <!-- 安装操作行 -->
+                        <StackPanel Grid.Row="1" Spacing="8">
+                            <WrapPanel Orientation="Horizontal">
+                                <Button x:Name="MarketInstallButton"
+                                        Classes="btn-primary compact"
+                                        Margin="0,0,8,4"
+                                        IsEnabled="{Binding CanInstallSelected}"
+                                        Command="{Binding InstallToApplicationCommand}">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <PathIcon Data="{StaticResource AthenaIconDownload}" Width="12" Height="12"/>
+                                        <TextBlock Text="{Binding PrimaryInstallButtonText}" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="MarketInstallWorkspaceButton"
+                                        Classes="btn-secondary compact"
+                                        Margin="0,0,8,4"
+                                        IsVisible="{Binding HasActiveWorkspace}"
+                                        IsEnabled="{Binding CanInstallSelected}"
+                                        Command="{Binding InstallToWorkspaceCommand}">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <PathIcon Data="{StaticResource AthenaIconFolder}" Width="12" Height="12"/>
+                                        <TextBlock Text="{loc:Loc Skills.Market.InstallToWorkspace}" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+                            </WrapPanel>
+
+                            <!-- ClawHub 平台审核提示（透传平台标记，无本地风险评分） -->
+                            <Border IsVisible="{Binding IsSelectedBlocked}"
+                                    Background="{DynamicResource App.DangerBackground}"
+                                    BorderBrush="{DynamicResource App.DangerBorder}"
+                                    BorderThickness="1"
+                                    CornerRadius="6"
+                                    Padding="8,6">
+                                <TextBlock Text="{loc:Loc Skills.Market.BlockedNotice}"
+                                           FontSize="{DynamicResource App.FontSize.Caption}"
+                                           Foreground="{DynamicResource App.DangerForeground}"
+                                           TextWrapping="Wrap"/>
+                            </Border>
+                            <Border IsVisible="{Binding IsSelectedSuspicious}"
+                                    Background="{DynamicResource App.RaisedBackground}"
+                                    BorderBrush="{DynamicResource App.SurfaceBorder}"
+                                    BorderThickness="1"
+                                    CornerRadius="6"
+                                    Padding="8,6">
+                                <TextBlock Text="{loc:Loc Skills.Market.SuspiciousNotice}"
+                                           FontSize="{DynamicResource App.FontSize.Caption}"
+                                           Foreground="{DynamicResource App.WarningForeground}"
+                                           TextWrapping="Wrap"/>
+                            </Border>
+
+                            <!-- 安装结果反馈 -->
+                            <Border IsVisible="{Binding HasInstallFeedback}"
+                                    Background="{DynamicResource App.CanvasBackground}"
+                                    BorderBrush="{DynamicResource App.SurfaceBorder}"
+                                    BorderThickness="1"
+                                    CornerRadius="6"
+                                    Padding="8,6">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                    <TextBlock Grid.Column="0"
+                                               Text="{Binding InstallFeedback}"
+                                               IsVisible="{Binding !InstallFeedbackIsError}"
+                                               FontSize="{DynamicResource App.FontSize.Caption}"
+                                               Foreground="{DynamicResource App.SuccessForeground}"
+                                               TextWrapping="Wrap"
+                                               VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="0"
+                                               Text="{Binding InstallFeedback}"
+                                               IsVisible="{Binding InstallFeedbackIsError}"
+                                               FontSize="{DynamicResource App.FontSize.Caption}"
+                                               Foreground="{DynamicResource App.DangerForeground}"
+                                               TextWrapping="Wrap"
+                                               VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1"
+                                            Classes="btn-secondary compact"
+                                            IsVisible="{Binding CanShowJumpToInstalled}"
+                                            Content="{loc:Loc Skills.Market.ViewInstalled}"
+                                            Command="{Binding JumpToInstalledCommand}"/>
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+
+                        <Separator Grid.Row="2" Background="{DynamicResource App.SurfaceBorder}" Height="1"/>
+
+                        <!-- 详情正文预览 -->
+                        <Grid Grid.Row="3">
+                            <TextBlock IsVisible="{Binding IsLoadingDetail}"
+                                       Text="{loc:Loc Skills.Market.LoadingDetail}"
+                                       Foreground="{DynamicResource App.TextMuted}"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"/>
+
+                            <TextBlock IsVisible="{Binding HasDetailError}"
+                                       Text="{Binding DetailErrorMessage}"
+                                       Foreground="{DynamicResource App.DangerForeground}"
+                                       FontSize="{DynamicResource App.FontSize.Body}"
+                                       TextWrapping="Wrap"
+                                       VerticalAlignment="Top"/>
+
+                            <ScrollViewer IsVisible="{Binding HasSelectionAndNoDetailError}"
+                                          VerticalScrollBarVisibility="Auto">
+                                <StackPanel Spacing="12" Margin="0,0,6,6">
+                                    <lmd:MarkdownRenderer loc:MarkdownHelper.Text="{Binding SelectedBodyMarkdown}"/>
+                                    <Expander IsVisible="{Binding HasChangelog}"
+                                              Header="{loc:Loc Skills.Market.Changelog}"
+                                              IsExpanded="False">
+                                        <TextBlock Text="{Binding SelectedChangelog}"
+                                                   FontSize="{DynamicResource App.FontSize.Caption}"
+                                                   Foreground="{DynamicResource App.TextSecondary}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,6,0,0"/>
+                                    </Expander>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Grid>
+                    </Grid>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

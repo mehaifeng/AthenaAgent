@@ -18,6 +18,7 @@
     <PackageReference Include="Porta.Pty" Version="1.0.7" />
     <PackageReference Include="Serilog" Version="4.4.0" />
     <PackageReference Include="System.Numerics.Tensors" Version="11.0.0-preview.6.26359.118" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 
   <ItemGroup>
@@ -246,6 +247,11 @@
     <Compile Include="../Models/Skills/*.cs" Link="Source/Models/Skills/%(Filename)%(Extension)" />
     <Compile Include="../Models/Mcp/McpPromptAndResourceDescriptors.cs" Link="Source/Models/Mcp/McpPromptAndResourceDescriptors.cs" />
     <Compile Include="../Services/Interfaces/ISkillCatalogService.cs" Link="Source/Services/Interfaces/ISkillCatalogService.cs" />
+    <Compile Include="../Services/Interfaces/ICliService.cs" Link="Source/Services/Interfaces/ICliService.cs" />
+    <Compile Include="../Services/Interfaces/IClawHubClient.cs" Link="Source/Services/Interfaces/IClawHubClient.cs" />
+    <Compile Include="../Services/Interfaces/ISkillMarketplaceService.cs" Link="Source/Services/Interfaces/ISkillMarketplaceService.cs" />
+    <Compile Include="../Services/Interfaces/ISkillUsabilityService.cs" Link="Source/Services/Interfaces/ISkillUsabilityService.cs" />
+    <Compile Include="../Services/Skills/*.cs" Link="Source/Services/Skills/%(Filename)%(Extension)" />
     <Compile Include="../Services/Interfaces/IKnowledgeBaseService.cs" Link="Source/Services/Interfaces/IKnowledgeBaseService.cs" />
     <Compile Include="../Services/Interfaces/IWorkspaceWatcherService.cs" Link="Source/Services/Interfaces/IWorkspaceWatcherService.cs" />
     <Compile Include="../Services/Mcp/IMcpPromptAndResourceHost.cs" Link="Source/Services/Mcp/IMcpPromptAndResourceHost.cs" />

@@ -12,6 +12,7 @@ public sealed class SkillDescriptor
     public string SkillFilePath { get; init; } = string.Empty;
     public string RootDirectory { get; init; } = string.Empty;
     public SkillSourceScope SourceScope { get; init; }
+    public bool IsBuiltIn { get; init; }
     public string SourceLabel => SourceScope == SkillSourceScope.Project ? "Project" : "Athena";
     public string StableKey { get; init; } = string.Empty;
     public string? Compatibility { get; init; }

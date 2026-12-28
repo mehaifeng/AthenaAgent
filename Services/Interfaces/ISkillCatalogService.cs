@@ -22,6 +22,15 @@ public interface ISkillCatalogService
 
     Task<SkillImportValidationResult> ImportAsync(string sourcePath, bool isArchive);
 
+    Task<SkillImportValidationResult> ImportToScopeAsync(
+        string sourcePath,
+        bool isArchive,
+        SkillSourceScope scope,
+        string? workspaceDirectory = null,
+        bool overwriteExisting = false);
+
+    bool IsBuiltInSkillName(string name);
+
     Task<SkillAuthoringResult> CreateOrUpdateSkillAsync(
         string name,
         string description,
@@ -49,4 +58,6 @@ public sealed record SkillImportValidationResult(
     string Message,
     string? SkillName = null,
     int FileCount = 0,
-    long TotalBytes = 0);
+    long TotalBytes = 0,
+    SkillDescriptor? InstalledSkill = null,
+    SkillInstallConflictKind ConflictKind = SkillInstallConflictKind.None);

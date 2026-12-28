@@ -973,7 +973,10 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetService<IConfigService>(),
                 sp.GetService<IWorkspaceService>(),
                 sp.GetService<ILocalizationService>(),
-                sp.GetService<IUserInteractionService>());
+                sp.GetService<IUserInteractionService>(),
+                sp.GetService<ISkillMarketplaceService>(),
+                sp.GetService<ISkillUsabilityService>(),
+                sp.GetService<IExternalUrlOpener>());
             viewModel.Initialize(sp.GetRequiredService<AppConfigurationSession>());
             return viewModel;
         });
@@ -1405,18 +1408,47 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetRequiredService<IConfigService>(),
                 Log.ForContext<Athena.UI.Services.Mcp.McpLifecycleService>()));
 
-        // --- Agent Skills ---
+        // --- Agent Skills & ClawHub Marketplace ---
         services.AddSingleton<ISkillCatalogService>(sp =>
             new SkillCatalogService(
                 sp.GetRequiredService<IPlatformPathService>(),
                 sp.GetRequiredService<IConfigService>(),
                 Log.ForContext<SkillCatalogService>(),
                 sp.GetService<IWorkspaceService>()));
+        services.AddSingleton<SkillMarketplaceStateStore>(sp =>
+            new SkillMarketplaceStateStore(
+                sp.GetRequiredService<IPlatformPathService>(),
+                Log.ForContext<SkillMarketplaceStateStore>()));
+        services.AddSingleton<SkillDirectoryInspector>();
+        services.AddSingleton<ISkillEnvironmentProbeBackend>(sp =>
+            new LocalSkillEnvironmentProbeBackend(
+                sp.GetService<ICliService>(),
+                sp.GetService<IConfigService>(),
+                sp.GetService<Athena.UI.Services.Mcp.IMcpToolHost>()));
+        services.AddSingleton<SkillEnvironmentProber>();
+        services.AddSingleton<ISkillUsabilityService>(sp =>
+            new SkillUsabilityService(
+                sp.GetRequiredService<OpenAiModelRuntimeFactory>(),
+                sp.GetRequiredService<SkillDirectoryInspector>(),
+                sp.GetRequiredService<SkillEnvironmentProber>(),
+                sp.GetRequiredService<SkillMarketplaceStateStore>(),
+                Log.ForContext<SkillUsabilityService>()));
+        services.AddSingleton<IClawHubClient>(_ =>
+            new ClawHubClient(Log.ForContext<ClawHubClient>()));
+        services.AddSingleton<ISkillMarketplaceService>(sp =>
+            new SkillMarketplaceService(
+                sp.GetRequiredService<IClawHubClient>(),
+                sp.GetRequiredService<ISkillCatalogService>(),
+                sp.GetRequiredService<SkillMarketplaceStateStore>(),
+                sp.GetRequiredService<SkillDirectoryInspector>(),
+                Log.ForContext<SkillMarketplaceService>(),
+                sp.GetService<ISkillUsabilityService>()));
         services.AddSingleton<SkillFunctions>(sp =>
             new SkillFunctions(
                 sp.GetRequiredService<ISkillCatalogService>(),
                 Log.ForContext<SkillFunctions>(),
-                sp.GetService<IConversationSessionAccessor>()));
+                sp.GetService<IConversationSessionAccessor>(),
+                sp.GetService<ISkillUsabilityService>()));
 
         // --- Composer 指令与上下文引用服务（/、$、@）---
         services.AddSingleton<Athena.UI.Services.Composer.WorkspaceMentionIndexService>(sp =>

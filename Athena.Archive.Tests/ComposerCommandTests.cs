@@ -409,6 +409,9 @@ partial class Program
             => Task.FromResult(new SkillImportValidationResult(false, "stub"));
         public Task<SkillImportValidationResult> ImportAsync(string sourcePath, bool isArchive)
             => Task.FromResult(new SkillImportValidationResult(false, "stub"));
+        public Task<SkillImportValidationResult> ImportToScopeAsync(string sourcePath, bool isArchive, SkillSourceScope scope, string? workspaceDirectory = null, bool overwriteExisting = false)
+            => Task.FromResult(new SkillImportValidationResult(false, "stub"));
+        public bool IsBuiltInSkillName(string name) => false;
         public Task<SkillAuthoringResult> CreateOrUpdateSkillAsync(string name, string description, string instructions, string? compatibility = null, bool overwrite = false)
             => Task.FromResult(new SkillAuthoringResult(false, "stub"));
         public Task<bool> DeleteSkillAsync(SkillDescriptor skill) => Task.FromResult(false);

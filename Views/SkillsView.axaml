@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Athena.UI.ViewModels"
+             xmlns:views="using:Athena.UI.Views"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:loc="using:Athena.UI.Markup"
@@ -14,90 +15,233 @@
     <Design.DataContext><vm:SkillsViewModel/></Design.DataContext>
     <UserControl.Resources>
         <appconv:BoolToExpandIconConverter x:Key="BoolToExpandIcon"/>
+        <DataTemplate x:Key="SkillCardTemplate" x:DataType="vm:SkillItemViewModel">
+            <Border BorderThickness="1" BorderBrush="{DynamicResource SemiColorBorder}" CornerRadius="6" Padding="10" Margin="0,0,0,8">
+                <StackPanel Spacing="7">
+                    <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
+                        <Button Grid.Column="0" Classes="btn-icon compact" Command="{Binding #SkillsRoot.DataContext.ToggleExpandedCommand}" CommandParameter="{Binding}">
+                            <PathIcon Data="{Binding IsExpanded, Converter={StaticResource BoolToExpandIcon}}" Width="10" Height="10" Foreground="{DynamicResource App.IconMutedForeground}"/>
+                        </Button>
+                        <Button Grid.Column="1" Classes="btn-ghost" Command="{Binding #SkillsRoot.DataContext.ToggleExpandedCommand}" CommandParameter="{Binding}" Padding="4,2" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="9">
+                                <Border Grid.Column="0"
+                                        Width="28"
+                                        Height="28"
+                                        CornerRadius="6"
+                                        Background="{DynamicResource App.SectionBg}"
+                                        BorderBrush="{DynamicResource App.SurfaceBorder}"
+                                        BorderThickness="1"
+                                        VerticalAlignment="Center">
+                                    <PathIcon Width="14"
+                                              Height="14"
+                                              Foreground="{DynamicResource App.IconAccentForeground}"
+                                              Data="{Binding IconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"/>
+                                </Border>
+                                <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                                    <WrapPanel Orientation="Horizontal">
+                                        <TextBlock Text="{Binding Skill.Name}" FontWeight="SemiBold" Foreground="{DynamicResource App.TextPrimary}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                        <Border IsVisible="{Binding ShowSourceBadge}" Background="{DynamicResource App.SectionBg}" BorderBrush="{DynamicResource App.SurfaceBorder}" BorderThickness="1" CornerRadius="4" Padding="5,1" Margin="0,0,6,0" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding SourceLabel}" FontSize="{DynamicResource App.FontSize.Caption}" Foreground="{DynamicResource App.TextMuted}"/>
+                                        </Border>
+                                        <TextBlock Text="{Binding VersionText}" IsVisible="{Binding HasVersion}" FontSize="{DynamicResource App.FontSize.Caption}" Foreground="{DynamicResource App.TextMuted}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                        <TextBlock Text="{Binding UsabilityStatusText}" IsVisible="{Binding IsUsabilityReady}" FontSize="{DynamicResource App.FontSize.Caption}" FontWeight="SemiBold" Foreground="{DynamicResource App.SuccessForeground}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                        <TextBlock Text="{Binding UsabilityStatusText}" IsVisible="{Binding IsUsabilityWarning}" FontSize="{DynamicResource App.FontSize.Caption}" FontWeight="SemiBold" Foreground="{DynamicResource App.WarningForeground}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                        <TextBlock Text="{Binding UsabilityStatusText}" IsVisible="{Binding IsUsabilityDanger}" FontSize="{DynamicResource App.FontSize.Caption}" FontWeight="SemiBold" Foreground="{DynamicResource App.DangerForeground}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                        <TextBlock Text="{Binding UsabilityStatusText}" IsVisible="{Binding IsUsabilityChecking}" FontSize="{DynamicResource App.FontSize.Caption}" Foreground="{DynamicResource App.EmphasisForeground}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                        <TextBlock Text="{Binding UpdateAvailableText}" IsVisible="{Binding HasAvailableUpdate}" FontSize="{DynamicResource App.FontSize.Caption}" FontWeight="SemiBold" Foreground="{DynamicResource App.EmphasisForeground}" VerticalAlignment="Center"/>
+                                    </WrapPanel>
+                                    <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding Skill.Description}" FontSize="{DynamicResource App.FontSize.Body}" TextTrimming="CharacterEllipsis" MaxWidth="390"/>
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+                        <ToggleSwitch Grid.Column="2" IsChecked="{Binding IsEnabled}" VerticalAlignment="Center"/>
+                        <Button Grid.Column="3" Classes="btn-icon compact btn-danger" Command="{Binding #SkillsRoot.DataContext.DeleteSkillCommand}" CommandParameter="{Binding}" IsVisible="{Binding CanDelete}">
+                            <PathIcon Data="{StaticResource AthenaIconDelete}" Height="14" Width="14"/>
+                        </Button>
+                    </Grid>
+
+                    <StackPanel IsVisible="{Binding IsExpanded}" Spacing="8" Margin="30,4,0,0">
+                        <views:SkillUsabilitySectionView/>
+
+                        <Grid ColumnDefinitions="90,*" ColumnSpacing="8">
+                            <TextBlock Foreground="{DynamicResource App.TextMuted}" Grid.Column="0" Text="{loc:Loc Skills.Source}"/>
+                            <TextBlock Grid.Column="1" Text="{Binding Skill.RootDirectory}" TextWrapping="Wrap" FontSize="{DynamicResource App.FontSize.Body}"/>
+                        </Grid>
+                        <Grid ColumnDefinitions="90,*" ColumnSpacing="8" IsVisible="{Binding Skill.Compatibility, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                            <TextBlock Foreground="{DynamicResource App.TextMuted}" Grid.Column="0" Text="{loc:Loc Skills.Compatibility}"/>
+                            <TextBlock Grid.Column="1" Text="{Binding Skill.Compatibility}" TextWrapping="Wrap" FontSize="{DynamicResource App.FontSize.Body}"/>
+                        </Grid>
+                        <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding Resources}" FontSize="{DynamicResource App.FontSize.Body}"/>
+                        <TextBlock Text="{Binding Diagnostics}" IsVisible="{Binding Skill.HasDiagnostics}" FontSize="{DynamicResource App.FontSize.Body}" Foreground="{DynamicResource App.WarningForeground}" TextWrapping="Wrap"/>
+                        <TextBlock Text="{Binding Skill.InstructionsPreview}" FontSize="{DynamicResource App.FontSize.Body}" TextWrapping="Wrap" MaxHeight="140"/>
+
+                        <WrapPanel Orientation="Horizontal">
+                            <Button Classes="btn-secondary compact" Margin="0,0,8,4" Command="{Binding #SkillsRoot.DataContext.OpenSkillFileCommand}" CommandParameter="{Binding}">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <PathIcon Data="{StaticResource AthenaIconOpenFile}" Width="12" Height="12"/>
+                                    <TextBlock Text="{loc:Loc Skills.OpenFile}" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                            <Button Classes="btn-primary compact" Margin="0,0,8,4" IsVisible="{Binding HasAvailableUpdate}" Command="{Binding #SkillsRoot.DataContext.UpdateInstalledSkillCommand}" CommandParameter="{Binding}">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <PathIcon Data="{StaticResource AthenaIconUpdate}" Width="12" Height="12"/>
+                                    <TextBlock Text="{Binding UpdateNowText}" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                            <Button Classes="btn-ghost compact" Margin="0,0,8,4" IsVisible="{Binding IsClawHubSkill}" Command="{Binding #SkillsRoot.DataContext.OpenClawHubPageCommand}" CommandParameter="{Binding}">
+                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                    <PathIcon Data="{StaticResource AthenaIconDetails}" Width="12" Height="12"/>
+                                    <TextBlock Text="{loc:Loc Skills.ViewOnClawHub}" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                        </WrapPanel>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </DataTemplate>
     </UserControl.Resources>
-    <Grid RowDefinitions="40,*">
-        <TextBlock x:Name="SkillsPageTitle" Margin="0,18,0,0"
-                   Text="{loc:Loc Skills.Title}" FontSize="{DynamicResource App.FontSize.PageTitle}" FontWeight="SemiBold"/>
-        <ScrollViewer x:Name="MainScrollViewer" Grid.Row="1" Padding="0,22,0,5">
-            <StackPanel Margin="0,0,0,60" Spacing="14">
-                <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" ColumnSpacing="10">
+    <UserControl.Styles>
+        <Style Selector="Button.skills-tab">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="CornerRadius" Value="5"/>
+            <Setter Property="Padding" Value="11,4"/>
+            <Setter Property="MinHeight" Value="26"/>
+            <Setter Property="FontSize" Value="{DynamicResource App.FontSize.Body}"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.TextSecondary}"/>
+        </Style>
+        <Style Selector="Button.skills-tab.active">
+            <Setter Property="Background" Value="{DynamicResource App.SelectedBackground}"/>
+            <Setter Property="Foreground" Value="{DynamicResource App.EmphasisForeground}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style Selector="Grid.skills-header">
+            <Setter Property="MaxWidth" Value="600"/>
+            <Setter Property="Margin" Value="18,14,18,0"/>
+        </Style>
+        <Style Selector="Grid.skills-header.market-fill">
+            <Setter Property="MaxWidth" Value="Infinity"/>
+            <Setter Property="Margin" Value="22,14,22,0"/>
+        </Style>
+    </UserControl.Styles>
+
+    <Grid RowDefinitions="44,*">
+        <!-- 顶部标题栏 + 已安装/市场双标签（已安装页居中对齐表单列，市场页直接铺满） -->
+        <Grid Grid.Row="0"
+              Classes="skills-header"
+              Classes.market-fill="{Binding IsMarketTabSelected}"
+              ColumnDefinitions="*,Auto"
+              HorizontalAlignment="Stretch">
+            <TextBlock x:Name="SkillsPageTitle"
+                       Grid.Column="0"
+                       VerticalAlignment="Center"
+                       Text="{loc:Loc Skills.Title}"
+                       FontSize="{DynamicResource App.FontSize.PageTitle}"
+                       FontWeight="SemiBold"/>
+            <Border Grid.Column="1"
+                    Background="{DynamicResource App.SectionBg}"
+                    BorderBrush="{DynamicResource App.SurfaceBorder}"
+                    BorderThickness="1"
+                    CornerRadius="7"
+                    Padding="2"
+                    VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="2">
+                    <Button x:Name="InstalledTabButton"
+                            Classes="skills-tab"
+                            Classes.active="{Binding IsInstalledTabSelected}"
+                            Content="{loc:Loc Skills.Tab.Installed}"
+                            Command="{Binding SelectInstalledTabCommand}"/>
+                    <Button x:Name="MarketTabButton"
+                            Classes="skills-tab"
+                            Classes.active="{Binding IsMarketTabSelected}"
+                            Content="{loc:Loc Skills.Tab.Market}"
+                            Command="{Binding SelectMarketTabCommand}"/>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- 已安装视图：ScrollViewer 铺满整页以响应全宽滚轮，内部表单元素 600 DIP 居中 -->
+        <ScrollViewer x:Name="MainScrollViewer"
+                      Grid.Row="1"
+                      Background="Transparent"
+                      HorizontalScrollBarVisibility="Disabled"
+                      Padding="0,18,0,5"
+                      IsVisible="{Binding IsInstalledTabSelected}">
+            <StackPanel Margin="18,0,18,60" MaxWidth="600" HorizontalAlignment="Stretch" Spacing="14">
+                <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" ColumnSpacing="8">
                     <TextBlock x:Name="EnableSkillsLabel" Foreground="{DynamicResource App.TextMuted}" Grid.Column="0" Text="{loc:Loc Skills.Enable}" VerticalAlignment="Center"/>
                     <ToggleSwitch Grid.Column="1" IsChecked="{Binding Config.EnableSkills}" HorizontalAlignment="Left"/>
                     <Button Grid.Column="2" Classes="btn-secondary compact" Command="{Binding RefreshSkillsCommand}">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
                             <PathIcon Data="{StaticResource AthenaIconRefresh}" Width="12" Height="12"/>
                             <TextBlock Text="{loc:Loc Skills.Refresh}" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Button>
                     <Button Grid.Column="3" Classes="btn-secondary compact" Command="{Binding ImportArchiveCommand}">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
                             <PathIcon Data="{StaticResource AthenaIconFileArchive}" Width="12" Height="12"/>
                             <TextBlock Text="{loc:Loc Skills.ImportArchive}" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Button>
                     <Button Grid.Column="4" Classes="btn-secondary compact" Command="{Binding ImportFolderCommand}">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
                             <PathIcon Data="{StaticResource AthenaIconFolder}" Width="12" Height="12"/>
                             <TextBlock Text="{loc:Loc Skills.ImportFolder}" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Button>
                     <Button Grid.Column="5" Classes="btn-secondary compact" Command="{Binding OpenSkillsDirectoryCommand}">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
                             <PathIcon Data="{StaticResource AthenaIconFolderReveal}" Width="12" Height="12"/>
                             <TextBlock Text="{loc:Loc Skills.OpenFolder}" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Button>
                 </Grid>
-                <StackPanel Orientation="Horizontal" Spacing="4">
-                    <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Skills.MarketHint}" FontSize="{DynamicResource App.FontSize.Body}"/>
-                    <HyperlinkButton Content="{loc:Loc Skills.MarketLink}" NavigateUri="https://mcpservers.org/agent-skills" FontSize="{DynamicResource App.FontSize.Body}" Padding="0" MinHeight="0"/>
+
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <TextBlock Grid.Column="0" Foreground="{DynamicResource App.TextMuted}" Text="{Binding Status}" FontSize="{DynamicResource App.FontSize.Body}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                    <Button Grid.Column="1"
+                            Classes="btn-ghost compact"
+                            IsVisible="{Binding HasClawHubInstalls}"
+                            IsEnabled="{Binding !IsCheckingUpdates}"
+                            Command="{Binding CheckUpdatesCommand}">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <PathIcon Data="{StaticResource AthenaIconUpdate}" Width="12" Height="12"/>
+                            <TextBlock Text="{loc:Loc Skills.CheckUpdates}" FontSize="{DynamicResource App.FontSize.Caption}" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                </Grid>
+
+                <!-- 内置 Skill 始终置顶 -->
+                <StackPanel x:Name="BuiltInSkillsSection"
+                            IsVisible="{Binding HasBuiltInSkills}"
+                            Spacing="6">
+                    <TextBlock Text="{loc:Loc Skills.Section.BuiltIn}"
+                               FontSize="{DynamicResource App.FontSize.Caption}"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource App.TextMuted}"
+                               Margin="2,0,0,2"/>
+                    <ItemsControl ItemsSource="{Binding BuiltInSkills}"
+                                  ItemTemplate="{StaticResource SkillCardTemplate}"/>
                 </StackPanel>
-                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding Status}" FontSize="{DynamicResource App.FontSize.Body}"/>
-                <ItemsControl ItemsSource="{Binding Skills}">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate x:DataType="vm:SkillItemViewModel">
-                            <Border BorderThickness="1" BorderBrush="{DynamicResource SemiColorBorder}" CornerRadius="4" Padding="10" Margin="0,0,0,8">
-                                <StackPanel Spacing="7">
-                                    <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
-                                        <Button Grid.Column="0" Classes="btn-icon compact" Command="{Binding #SkillsRoot.DataContext.ToggleExpandedCommand}" CommandParameter="{Binding}">
-                                            <PathIcon Data="{Binding IsExpanded, Converter={StaticResource BoolToExpandIcon}}" Width="10" Height="10" Foreground="{DynamicResource App.IconMutedForeground}"/>
-                                        </Button>
-                                        <Button Grid.Column="1" Classes="btn-ghost" Command="{Binding #SkillsRoot.DataContext.ToggleExpandedCommand}" CommandParameter="{Binding}" Padding="4,2" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
-                                            <StackPanel>
-                                                <TextBlock Text="{Binding Skill.Name}" FontWeight="SemiBold" Foreground="{DynamicResource App.TextPrimary}" TextTrimming="CharacterEllipsis"/>
-                                                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding Skill.Description}" FontSize="{DynamicResource App.FontSize.Body}" TextTrimming="CharacterEllipsis" MaxWidth="450"/>
-                                            </StackPanel>
-                                        </Button>
-                                        <ToggleSwitch Grid.Column="2" IsChecked="{Binding IsEnabled}" VerticalAlignment="Center"/>
-                                        <Button Grid.Column="3" Classes="btn-icon compact btn-danger" Command="{Binding #SkillsRoot.DataContext.DeleteSkillCommand}" CommandParameter="{Binding}" IsVisible="{Binding CanDelete}">
-                                            <PathIcon Data="{StaticResource AthenaIconDelete}" Height="14" Width="14"/>
-                                        </Button>
-                                    </Grid>
-                                    <StackPanel IsVisible="{Binding IsExpanded}" Spacing="7" Margin="30,4,0,0">
-                                        <Grid ColumnDefinitions="100,*" ColumnSpacing="8">
-                                            <TextBlock Foreground="{DynamicResource App.TextMuted}" Grid.Column="0" Text="{loc:Loc Skills.Source}"/>
-                                            <TextBlock Grid.Column="1" Text="{Binding Skill.RootDirectory}" TextWrapping="Wrap" FontSize="{DynamicResource App.FontSize.Body}"/>
-                                        </Grid>
-                                        <Grid ColumnDefinitions="100,*" ColumnSpacing="8">
-                                            <TextBlock Foreground="{DynamicResource App.TextMuted}" Grid.Column="0" Text="{loc:Loc Skills.Compatibility}"/>
-                                            <TextBlock Grid.Column="1" Text="{Binding Skill.Compatibility}" TextWrapping="Wrap" FontSize="{DynamicResource App.FontSize.Body}"/>
-                                        </Grid>
-                                        <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{Binding Resources}" FontSize="{DynamicResource App.FontSize.Body}"/>
-                                        <TextBlock Text="{Binding Diagnostics}" IsVisible="{Binding Skill.HasDiagnostics}" FontSize="{DynamicResource App.FontSize.Body}" Foreground="{DynamicResource App.WarningForeground}" TextWrapping="Wrap"/>
-                                        <TextBlock Text="{Binding Skill.InstructionsPreview}" FontSize="{DynamicResource App.FontSize.Body}" TextWrapping="Wrap" MaxHeight="150"/>
-                                        <Button Classes="btn-secondary compact" Command="{Binding #SkillsRoot.DataContext.OpenSkillFileCommand}" CommandParameter="{Binding}" HorizontalAlignment="Left">
-                                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                                <PathIcon Data="{StaticResource AthenaIconOpenFile}" Width="12" Height="12"/>
-                                                <TextBlock Text="{loc:Loc Skills.OpenFile}" VerticalAlignment="Center"/>
-                                            </StackPanel>
-                                        </Button>
-                                    </StackPanel>
-                                </StackPanel>
-                            </Border>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
+
+                <!-- 本地与 ClawHub 安装的 Skill -->
+                <StackPanel x:Name="CustomSkillsSection"
+                            IsVisible="{Binding HasCustomSkills}"
+                            Spacing="6">
+                    <TextBlock Text="{loc:Loc Skills.Section.Custom}"
+                               FontSize="{DynamicResource App.FontSize.Caption}"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource App.TextMuted}"
+                               Margin="2,4,0,2"/>
+                    <ItemsControl ItemsSource="{Binding CustomSkills}"
+                                  ItemTemplate="{StaticResource SkillCardTemplate}"/>
+                </StackPanel>
             </StackPanel>
         </ScrollViewer>
+
+        <!-- ClawHub 市场视图：直接铺满页面 -->
+        <Grid Grid.Row="1" IsVisible="{Binding IsMarketTabSelected}" Margin="22,0,22,0">
+            <views:SkillMarketplaceView DataContext="{Binding Marketplace}"/>
+        </Grid>
     </Grid>
 </UserControl>

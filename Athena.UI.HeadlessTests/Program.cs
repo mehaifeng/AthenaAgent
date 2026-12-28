@@ -303,6 +303,11 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "sidebar-sessi
     SidebarConversationEnhancementsHeadlessTests.Run(args.Length == 0 ? null : outputPath);
     Environment.Exit(0);
 }
+if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "skill-marketplace")
+{
+    SkillMarketplaceHeadlessTests.Run();
+    Environment.Exit(0);
+}
 if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "workspace-restore")
 {
     Task.Run(TestWorkspaceGitDiffAsync).GetAwaiter().GetResult();
@@ -491,6 +496,7 @@ TestRightPaneArtifactsAndReviewInlineDiff();
 SideChatHeadlessTests.Run();
 DualModePortalHeadlessTests.Run();
 SidebarConversationEnhancementsHeadlessTests.Run();
+SkillMarketplaceHeadlessTests.Run();
 GtkWebViewFocusBridgeTests.Run();
 StandalonePolisHeadlessTests.Run();
 TestColorSchemeSwitching();

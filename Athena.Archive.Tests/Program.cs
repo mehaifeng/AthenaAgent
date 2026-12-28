@@ -297,7 +297,13 @@ var tests = new (string Name, Func<Task> Run)[]
     ("task-plan: TaskPlanService enforces per-conversation isolation, full replacement, pause/complete transitions, and auto-clear", TestTaskPlanServiceLifecycleAndIsolationAsync),
     ("task-plan: update_steps bypasses approval only in interactive mode, allows read-only turns, denies unattended/side-chat paths, and stays serial", TestTaskPlanApprovalParallelismAndFunctionsBoundariesAsync),
     ("task-plan: zh-CN and en-US locale dictionaries maintain exact key parity for TaskPlan keys", TestLocaleParityForTaskPlanKeysAsync),
-    ("task-plan: three-layer context sync covers cross-turn wire delta, compaction runtime_state, Layer-1 latest preservation, and mid-turn reminders", TestTaskPlanThreeLayerContextSyncAsync)
+    ("task-plan: three-layer context sync covers cross-turn wire delta, compaction runtime_state, Layer-1 latest preservation, and mid-turn reminders", TestTaskPlanThreeLayerContextSyncAsync),
+    ("skill-marketplace: ClawHub API v1 browse/search/detail/download parsing, 409/429 handling, and ZIP validation", SkillMarketplaceTests.TestClawHubClientParsingAndErrorsAsync),
+    ("skill-marketplace: install/update/conflict/built-in protection, zero pre-install scan, and local-import post-install trigger", SkillMarketplaceTests.TestInstallConflictsUpdatesAndNoPreInstallScanAsync),
+    ("skill-marketplace: fast-model post-install usability analysis sends no temperature, excludes risk, caches by hash, and supports both protocols", SkillMarketplaceTests.TestFastModelUsabilityAnalysisNoRiskAndNoTemperatureAsync),
+    ("skill-marketplace: read-only environment prober verifies OS, CLI versions, env/auth presence, and MCP without reading secrets", SkillMarketplaceTests.TestReadOnlyEnvironmentProberAndCredentialPrivacyAsync),
+    ("skill-marketplace: activate_skill injects live readiness prompt only when credentials/dependencies are missing or unconfirmed", SkillMarketplaceTests.TestMainConversationActivationReadinessPayloadAsync),
+    ("skill-marketplace: zh-CN and en-US Skills.* locale dictionaries maintain exact key parity", SkillMarketplaceTests.TestSkillMarketplaceLocaleKeyParityAsync)
 };
 
 var failures = new List<string>();

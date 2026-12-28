@@ -1,0 +1,259 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Athena.UI.ViewModels"
+             xmlns:views="using:Athena.UI.Views"
+             xmlns:loc="using:Athena.UI.Markup"
+             x:Class="Athena.UI.Views.SkillUsabilitySectionView"
+             x:DataType="vm:SkillItemViewModel">
+    <Border Background="{DynamicResource App.SectionBg}"
+            BorderBrush="{DynamicResource App.SurfaceBorder}"
+            BorderThickness="1"
+            CornerRadius="6"
+            Padding="10">
+        <StackPanel Spacing="8">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <TextBlock Text="{loc:Loc Skills.Usability.Title}"
+                               FontWeight="SemiBold"
+                               FontSize="{DynamicResource App.FontSize.Body}"
+                               Foreground="{DynamicResource App.TextPrimary}"
+                               VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding UsabilityStatusText}"
+                               FontSize="{DynamicResource App.FontSize.Body}"
+                               FontWeight="SemiBold"
+                               IsVisible="{Binding IsUsabilityReady}"
+                               Foreground="{DynamicResource App.SuccessForeground}"
+                               VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding UsabilityStatusText}"
+                               FontSize="{DynamicResource App.FontSize.Body}"
+                               FontWeight="SemiBold"
+                               IsVisible="{Binding IsUsabilityWarning}"
+                               Foreground="{DynamicResource App.WarningForeground}"
+                               VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding UsabilityStatusText}"
+                               FontSize="{DynamicResource App.FontSize.Body}"
+                               FontWeight="SemiBold"
+                               IsVisible="{Binding IsUsabilityDanger}"
+                               Foreground="{DynamicResource App.DangerForeground}"
+                               VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding UsabilityStatusText}"
+                               FontSize="{DynamicResource App.FontSize.Body}"
+                               IsVisible="{Binding IsUsabilityChecking}"
+                               Foreground="{DynamicResource App.EmphasisForeground}"
+                               VerticalAlignment="Center"/>
+                </StackPanel>
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Button x:Name="ConfirmAllPendingButton"
+                            Classes="btn-secondary compact"
+                            IsVisible="{Binding CanConfirmAllPending}"
+                            Command="{Binding $parent[views:SkillsView].((vm:SkillsViewModel)DataContext).ConfirmAllPendingUsabilityCommand}"
+                            CommandParameter="{Binding}">
+                        <StackPanel Orientation="Horizontal" Spacing="4">
+                            <PathIcon Data="{StaticResource AthenaIconConfirm}" Width="11" Height="11"/>
+                            <TextBlock Text="{loc:Loc Skills.Usability.ConfirmAll}" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Classes="btn-secondary compact"
+                            IsEnabled="{Binding CanRecheckUsability}"
+                            Command="{Binding $parent[views:SkillsView].((vm:SkillsViewModel)DataContext).RecheckSkillCommand}"
+                            CommandParameter="{Binding}">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <PathIcon Data="{StaticResource AthenaIconRefresh}" Width="11" Height="11"/>
+                            <TextBlock Text="{Binding RecheckButtonText}" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
+
+            <TextBlock Text="{Binding UsabilitySummary}"
+                       IsVisible="{Binding UsabilitySummary, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                       FontSize="{DynamicResource App.FontSize.Body}"
+                       Foreground="{DynamicResource App.TextSecondary}"
+                       TextWrapping="Wrap"/>
+
+            <!-- OS 兼容性 -->
+            <StackPanel IsVisible="{Binding HasOsInfo}" Spacing="3">
+                <TextBlock Text="{loc:Loc Skills.Usability.OsSection}"
+                           FontSize="{DynamicResource App.FontSize.Caption}"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource App.TextMuted}"/>
+                <TextBlock Text="{Binding OsCompatibilityText}"
+                           IsVisible="{Binding IsOsCompatible}"
+                           FontSize="{DynamicResource App.FontSize.Body}"
+                           Foreground="{DynamicResource App.SuccessForeground}"
+                           TextWrapping="Wrap"/>
+                <TextBlock Text="{Binding OsCompatibilityText}"
+                           IsVisible="{Binding !IsOsCompatible}"
+                           FontSize="{DynamicResource App.FontSize.Body}"
+                           Foreground="{DynamicResource App.DangerForeground}"
+                           TextWrapping="Wrap"/>
+            </StackPanel>
+
+            <!-- 软件 / CLI 依赖 -->
+            <StackPanel IsVisible="{Binding HasSoftwareItems}" Spacing="4">
+                <TextBlock Text="{loc:Loc Skills.Usability.SoftwareSection}"
+                           FontSize="{DynamicResource App.FontSize.Caption}"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource App.TextMuted}"/>
+                <ItemsControl ItemsSource="{Binding SoftwareItems}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:SkillRequirementDisplayItem">
+                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6" Margin="0,2">
+                                <PathIcon Grid.Column="0" Width="12" Height="12" VerticalAlignment="Top" Margin="0,2,0,0"
+                                          IsVisible="{Binding IsSatisfied}"
+                                          Foreground="{DynamicResource App.SuccessForeground}"
+                                          Data="{StaticResource AthenaIconSuccess}"/>
+                                <PathIcon Grid.Column="0" Width="12" Height="12" VerticalAlignment="Top" Margin="0,2,0,0"
+                                          IsVisible="{Binding IsMissing}"
+                                          Foreground="{DynamicResource App.WarningForeground}"
+                                          Data="{StaticResource AthenaIconWarning}"/>
+                                <PathIcon Grid.Column="0" Width="12" Height="12" VerticalAlignment="Top" Margin="0,2,0,0"
+                                          IsVisible="{Binding IsNeedsConfirmation}"
+                                          Foreground="{DynamicResource App.TextMuted}"
+                                          Data="{StaticResource AthenaIconInfo}"/>
+                                <PathIcon Grid.Column="0" Width="12" Height="12" VerticalAlignment="Top" Margin="0,2,0,0"
+                                          IsVisible="{Binding IsUnsupported}"
+                                          Foreground="{DynamicResource App.DangerForeground}"
+                                          Data="{StaticResource AthenaIconBlocked}"/>
+                                <StackPanel Grid.Column="1" Spacing="1">
+                                    <TextBlock Text="{Binding Title}" FontSize="{DynamicResource App.FontSize.Body}" Foreground="{DynamicResource App.TextPrimary}" TextWrapping="Wrap"/>
+                                    <TextBlock Text="{Binding Detail}" IsVisible="{Binding HasDetail}" FontSize="{DynamicResource App.FontSize.Caption}" Foreground="{DynamicResource App.TextMuted}" TextWrapping="Wrap"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Top">
+                                    <TextBlock Text="{Binding StatusText}" FontSize="{DynamicResource App.FontSize.Caption}" Foreground="{DynamicResource App.TextMuted}" VerticalAlignment="Center"/>
+                                    <Button Classes="btn-secondary compact"
+                                            Padding="7,2"
+                                            MinHeight="22"
+                                            IsVisible="{Binding CanConfirm}"
+                                            Content="{loc:Loc Skills.Usability.ConfirmItem}"
+                                            Command="{Binding $parent[views:SkillsView].((vm:SkillsViewModel)DataContext).ConfirmUsabilityItemCommand}"
+                                            CommandParameter="{Binding}"/>
+                                    <Button Classes="btn-ghost compact"
+                                            Padding="5,2"
+                                            MinHeight="22"
+                                            IsVisible="{Binding CanUndoConfirm}"
+                                            Content="{loc:Loc Skills.Usability.UndoConfirm}"
+                                            Command="{Binding $parent[views:SkillsView].((vm:SkillsViewModel)DataContext).UndoConfirmUsabilityItemCommand}"
+                                            CommandParameter="{Binding}"/>
+                                </StackPanel>
+                            </Grid>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+
+            <!-- 环境变量与登录凭证（只查与提示） -->
+            <StackPanel IsVisible="{Binding HasCredentialItems}" Spacing="4">
+                <TextBlock Text="{loc:Loc Skills.Usability.CredentialsSection}"
+                           FontSize="{DynamicResource App.FontSize.Caption}"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource App.TextMuted}"/>
+                <ItemsControl ItemsSource="{Binding CredentialItems}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:SkillRequirementDisplayItem">
+                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6" Margin="0,2">
+                                <PathIcon Grid.Column="0" Width="12" Height="12" VerticalAlignment="Top" Margin="0,2,0,0"
+                                          IsVisible="{Binding IsSatisfied}"
+                                          Foreground="{DynamicResource App.SuccessForeground}"
+                                          Data="{StaticResource AthenaIconSuccess}"/>
+                                <PathIcon Grid.Column="0" Width="12" Height="12" VerticalAlignment="Top" Margin="0,2,0,0"
+                                          IsVisible="{Binding IsMissing}"
+                                          Foreground="{DynamicResource App.WarningForeground}"
+                                          Data="{StaticResource AthenaIconWarning}"/>
+                                <PathIcon Grid.Column="0" Width="12" Height="12" VerticalAlignment="Top" Margin="0,2,0,0"
+                                          IsVisible="{Binding IsNeedsConfirmation}"
+                                          Foreground="{DynamicResource App.TextMuted}"
+                                          Data="{StaticResource AthenaIconInfo}"/>
+                                <StackPanel Grid.Column="1" Spacing="1">
+                                    <TextBlock Text="{Binding Title}" FontSize="{DynamicResource App.FontSize.Body}" Foreground="{DynamicResource App.TextPrimary}" TextWrapping="Wrap"/>
+                                    <TextBlock Text="{Binding Detail}" IsVisible="{Binding HasDetail}" FontSize="{DynamicResource App.FontSize.Caption}" Foreground="{DynamicResource App.TextMuted}" TextWrapping="Wrap"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Top">
+                                    <TextBlock Text="{Binding StatusText}" FontSize="{DynamicResource App.FontSize.Caption}" Foreground="{DynamicResource App.TextMuted}" VerticalAlignment="Center"/>
+                                    <Button Classes="btn-secondary compact"
+                                            Padding="7,2"
+                                            MinHeight="22"
+                                            IsVisible="{Binding CanConfirm}"
+                                            Content="{loc:Loc Skills.Usability.ConfirmItem}"
+                                            Command="{Binding $parent[views:SkillsView].((vm:SkillsViewModel)DataContext).ConfirmUsabilityItemCommand}"
+                                            CommandParameter="{Binding}"/>
+                                    <Button Classes="btn-ghost compact"
+                                            Padding="5,2"
+                                            MinHeight="22"
+                                            IsVisible="{Binding CanUndoConfirm}"
+                                            Content="{loc:Loc Skills.Usability.UndoConfirm}"
+                                            Command="{Binding $parent[views:SkillsView].((vm:SkillsViewModel)DataContext).UndoConfirmUsabilityItemCommand}"
+                                            CommandParameter="{Binding}"/>
+                                </StackPanel>
+                            </Grid>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <TextBlock Text="{loc:Loc Skills.Usability.ChatPromptHint}"
+                           IsVisible="{Binding ShowChatCredentialHint}"
+                           FontSize="{DynamicResource App.FontSize.Caption}"
+                           Foreground="{DynamicResource App.TextMuted}"
+                           TextWrapping="Wrap"/>
+            </StackPanel>
+
+            <!-- 扩展与能力要求 -->
+            <StackPanel IsVisible="{Binding HasCapabilityItems}" Spacing="4">
+                <TextBlock Text="{loc:Loc Skills.Usability.CapabilitiesSection}"
+                           FontSize="{DynamicResource App.FontSize.Caption}"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource App.TextMuted}"/>
+                <ItemsControl ItemsSource="{Binding CapabilityItems}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:SkillRequirementDisplayItem">
+                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6" Margin="0,2">
+                                <PathIcon Grid.Column="0" Width="12" Height="12" VerticalAlignment="Top" Margin="0,2,0,0"
+                                          IsVisible="{Binding IsSatisfied}"
+                                          Foreground="{DynamicResource App.SuccessForeground}"
+                                          Data="{StaticResource AthenaIconSuccess}"/>
+                                <PathIcon Grid.Column="0" Width="12" Height="12" VerticalAlignment="Top" Margin="0,2,0,0"
+                                          IsVisible="{Binding IsMissing}"
+                                          Foreground="{DynamicResource App.WarningForeground}"
+                                          Data="{StaticResource AthenaIconWarning}"/>
+                                <PathIcon Grid.Column="0" Width="12" Height="12" VerticalAlignment="Top" Margin="0,2,0,0"
+                                          IsVisible="{Binding IsNeedsConfirmation}"
+                                          Foreground="{DynamicResource App.TextMuted}"
+                                          Data="{StaticResource AthenaIconInfo}"/>
+                                <PathIcon Grid.Column="0" Width="12" Height="12" VerticalAlignment="Top" Margin="0,2,0,0"
+                                          IsVisible="{Binding IsUnsupported}"
+                                          Foreground="{DynamicResource App.DangerForeground}"
+                                          Data="{StaticResource AthenaIconBlocked}"/>
+                                <StackPanel Grid.Column="1" Spacing="1">
+                                    <TextBlock Text="{Binding Title}" FontSize="{DynamicResource App.FontSize.Body}" Foreground="{DynamicResource App.TextPrimary}" TextWrapping="Wrap"/>
+                                    <TextBlock Text="{Binding Detail}" IsVisible="{Binding HasDetail}" FontSize="{DynamicResource App.FontSize.Caption}" Foreground="{DynamicResource App.TextMuted}" TextWrapping="Wrap"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Top">
+                                    <TextBlock Text="{Binding StatusText}" FontSize="{DynamicResource App.FontSize.Caption}" Foreground="{DynamicResource App.TextMuted}" VerticalAlignment="Center"/>
+                                    <Button Classes="btn-secondary compact"
+                                            Padding="7,2"
+                                            MinHeight="22"
+                                            IsVisible="{Binding CanConfirm}"
+                                            Content="{loc:Loc Skills.Usability.ConfirmItem}"
+                                            Command="{Binding $parent[views:SkillsView].((vm:SkillsViewModel)DataContext).ConfirmUsabilityItemCommand}"
+                                            CommandParameter="{Binding}"/>
+                                    <Button Classes="btn-ghost compact"
+                                            Padding="5,2"
+                                            MinHeight="22"
+                                            IsVisible="{Binding CanUndoConfirm}"
+                                            Content="{loc:Loc Skills.Usability.UndoConfirm}"
+                                            Command="{Binding $parent[views:SkillsView].((vm:SkillsViewModel)DataContext).UndoConfirmUsabilityItemCommand}"
+                                            CommandParameter="{Binding}"/>
+                                </StackPanel>
+                            </Grid>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+
+            <TextBlock Text="{loc:Loc Skills.Usability.NoRequirements}"
+                       IsVisible="{Binding ShowNoRequirementsHint}"
+                       FontSize="{DynamicResource App.FontSize.Caption}"
+                       Foreground="{DynamicResource App.TextMuted}"
+                       TextWrapping="Wrap"/>
+        </StackPanel>
+    </Border>
+</UserControl>
