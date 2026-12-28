@@ -161,6 +161,7 @@ public class FileSystemFunctions
                 filesMatched = result.Files.Count,
                 filesScanned = result.FilesScanned,
                 filesSkipped = result.FilesSkipped,
+                directoriesVisited = result.DirectoriesVisited,
                 truncated = result.Truncated,
                 warnings = result.Warnings,
                 files = result.Files.Select(group => new
@@ -187,6 +188,7 @@ public class FileSystemFunctions
                 filesMatched = partial.Files.Count,
                 filesScanned = partial.FilesScanned,
                 filesSkipped = partial.FilesSkipped,
+                directoriesVisited = partial.DirectoriesVisited,
                 truncated = true,
                 warnings = partial.Warnings,
                 files = partial.Files.Select(group => new
@@ -542,16 +544,33 @@ public class FileSystemFunctions
         try
         {
             if (string.IsNullOrWhiteSpace(path)) return FunctionResult.FailureResult("Error: the 'path' parameter is required.");
-            var entries = await _fileSystemService.ListDirectoryAsync(path, recursive, filter);
-            var formatted = entries.Select(e => new { e.Name, e.FullPath, e.Type, e.SizeBytes, lastModified = e.LastModified.ToString("yyyy-MM-dd HH:mm:ss") }).ToList();
+            var listing = await _fileSystemService.ListDirectoryAsync(
+                path,
+                recursive,
+                filter,
+                Athena.UI.Services.SubAgents.ToolExecutionContext.CurrentCancellationToken);
+            var formatted = listing.Entries.Select(e => new { e.Name, e.FullPath, e.Type, e.SizeBytes, lastModified = e.LastModified.ToString("yyyy-MM-dd HH:mm:ss") }).ToList();
 
             var message = $"Directory contents ({path})";
-            if (formatted.Count >= 1000)
+            if (listing.Truncated)
             {
-                message += " [Note: results truncated to the first 1000 entries; use a more specific path or filter]";
+                var reason = string.IsNullOrWhiteSpace(listing.TruncationReason)
+                    ? "results truncated to the first 1000 entries; use a more specific path or filter"
+                    : listing.TruncationReason;
+                message += $" [Note: {reason}]";
             }
 
-            return FunctionResult.SuccessResult(message, new { path, entries = formatted });
+            return FunctionResult.SuccessResult(message, new
+            {
+                path,
+                entries = formatted,
+                truncated = listing.Truncated,
+                directoriesVisited = listing.DirectoriesVisited
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            return FunctionResult.FailureResult("Directory listing was interrupted by the user.");
         }
         catch (UnauthorizedAccessException ex)
         {

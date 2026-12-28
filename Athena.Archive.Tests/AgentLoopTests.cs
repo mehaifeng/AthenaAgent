@@ -1499,4 +1499,196 @@ partial class Program
         yield return new NormalizedUpdate(FinishReason: TransportFinishReason.Stop);
         await Task.CompletedTask;
     }
+
+    static async Task TestAgentLoopToolExecutionOffloadsFromSynchronizationContextAsync()
+    {
+        using var uiPump = new SingleThreadSynchronizationContext();
+        await uiPump.RunAsync(async () =>
+        {
+            var uiThreadId = Environment.CurrentManagedThreadId;
+            var toolEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var allowToolFinish = new ManualResetEventSlim(false);
+            var uiPingProcessedWhileToolBlocked = false;
+
+            int toolThreadId = -1;
+            SynchronizationContext? toolSyncContext = null;
+            ToolApprovalContext.ExecutionMode observedMode = default;
+            string? observedTask = null;
+            CancellationToken observedToken = default;
+
+            var startingThreadIds = new List<int>();
+            var completedThreadIds = new List<int>();
+            var messageAddedThreadIds = new List<int>();
+
+            var transport = new ScriptedTransport("chat", [
+                _ => YieldSingleToolCallForUiTestAsync("sync_ui_check", "search_in_directory", "{\"path\":\".\",\"pattern\":\"x\"}"),
+                _ => YieldPlainTextAsync("ui stayed responsive")
+            ]);
+
+            var registry = new DelegateRegistry((name, args, ct) =>
+            {
+                toolThreadId = Environment.CurrentManagedThreadId;
+                toolSyncContext = SynchronizationContext.Current;
+                observedMode = ToolApprovalContext.CurrentMode;
+                observedTask = ToolApprovalContext.CurrentDelegatedTask;
+                observedToken = ToolExecutionContext.CurrentCancellationToken;
+
+                toolEntered.TrySetResult();
+                // 同步阻塞直到 UI 线程在当前工具执行期间处理完一个独立回调；
+                // 如果工具直接占住了 UI 线程，这里会超时（证明阻塞）。
+                if (!allowToolFinish.Wait(TimeSpan.FromSeconds(3), ct))
+                {
+                    return Task.FromResult(FunctionResult.FailureResult("UI thread was blocked during synchronous tool execution"));
+                }
+                return Task.FromResult(FunctionResult.SuccessResult("non-blocking ok"));
+            });
+
+            var observer = new ThreadCapturingObserver(startingThreadIds, completedThreadIds, messageAddedThreadIds);
+            var (request, _) = BuildTestLoopRequest(transport, registry, ToolApprovalMode.Balanced, maxParallel: 2);
+            using var turnCts = new CancellationTokenSource();
+            var engine = new AgentLoopEngine();
+
+            var runTask = engine.RunAsync(request, observer, turnCts.Token);
+
+            await toolEntered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            // 此时工具正在同步 Wait；在当前单线程 UI 上下文排入一个回调，证明事件循环完全畅通。
+            var pingDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            uiPump.Post(_ =>
+            {
+                uiPingProcessedWhileToolBlocked = Environment.CurrentManagedThreadId == uiThreadId;
+                allowToolFinish.Set();
+                pingDone.TrySetResult();
+            }, null);
+
+            await pingDone.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            var outcome = await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+            AssertTrue(outcome.Succeeded && outcome.FinalText == "ui stayed responsive",
+                $"expected success, got Succeeded={outcome.Succeeded}, FinalText={outcome.FinalText}");
+            AssertTrue(uiPingProcessedWhileToolBlocked,
+                "UI SynchronizationContext must keep processing callbacks while a synchronous tool is running");
+            AssertTrue(toolThreadId != uiThreadId,
+                $"tool must run off UI thread (ui={uiThreadId}, tool={toolThreadId})");
+            AssertTrue(toolSyncContext is null,
+                $"tool execution must strip caller SynchronizationContext, got {toolSyncContext?.GetType().Name}");
+            AssertEqual(ToolApprovalContext.ExecutionMode.Interactive, observedMode,
+                "AsyncLocal ToolApprovalContext.CurrentMode must flow into offloaded tool");
+            AssertEqual(request.InitialDelegatedTask, observedTask,
+                "AsyncLocal ToolApprovalContext.CurrentDelegatedTask must flow into offloaded tool");
+            AssertTrue(observedToken.CanBeCanceled,
+                "AsyncLocal ToolExecutionContext.CurrentCancellationToken must flow as a cancellable token into offloaded tool");
+            AssertTrue(startingThreadIds.Count == 1 && startingThreadIds[0] == uiThreadId,
+                $"OnToolStarting must stay on UI thread ({uiThreadId}), got [{string.Join(",", startingThreadIds)}]");
+            AssertTrue(completedThreadIds.Count == 1 && completedThreadIds[0] == uiThreadId,
+                $"OnToolCompleted must return to UI thread ({uiThreadId}), got [{string.Join(",", completedThreadIds)}]");
+            AssertTrue(messageAddedThreadIds.Count >= 2 && messageAddedThreadIds.All(id => id == uiThreadId),
+                $"OnMessageAdded must stay on UI thread ({uiThreadId}), got [{string.Join(",", messageAddedThreadIds)}]");
+
+            // 纵深防御：即使直接从单线程 UI 上下文调用 FileSystemService，搜索与列举也不会阻塞调用方线程。
+            using var fsHarness = new TestHarness();
+            await System.IO.File.WriteAllTextAsync(System.IO.Path.Combine(fsHarness.Root, "ui_safe.txt"), "UI_SAFE_TOKEN\n");
+            var fsService = new FileSystemService(
+                new FakeConfigService(CreateReadUnrestrictedConfig()), fsHarness.PathService, Log.Logger);
+            var fsSearch = await fsService.SearchInDirectoryAsync(fsHarness.Root, "UI_SAFE_TOKEN", new DirectorySearchOptions());
+            AssertEqual(1, fsSearch.TotalMatches, "direct SearchInDirectoryAsync from UI SynchronizationContext should succeed");
+            AssertEqual(uiThreadId, Environment.CurrentManagedThreadId, "await SearchInDirectoryAsync should resume on UI SynchronizationContext");
+            var fsList = await fsService.ListDirectoryAsync(fsHarness.Root, recursive: true);
+            AssertTrue(fsList.Entries.Any(e => e.Name == "ui_safe.txt"), "direct ListDirectoryAsync from UI SynchronizationContext should succeed");
+            AssertEqual(uiThreadId, Environment.CurrentManagedThreadId, "await ListDirectoryAsync should resume on UI SynchronizationContext");
+        });
+    }
+
+    private static async IAsyncEnumerable<NormalizedUpdate> YieldSingleToolCallForUiTestAsync(
+        string callId,
+        string name,
+        string arguments)
+    {
+        yield return new NormalizedUpdate(
+            ToolCallIndex: 0,
+            ToolCallId: callId,
+            ToolCallName: name,
+            ToolCallArgumentsDelta: arguments,
+            ToolCallCompleted: true);
+        yield return new NormalizedUpdate(FinishReason: TransportFinishReason.ToolCalls);
+        await Task.CompletedTask;
+    }
+
+    private sealed class ThreadCapturingObserver(
+        List<int> startingThreadIds,
+        List<int> completedThreadIds,
+        List<int> messageAddedThreadIds) : IAgentLoopObserver
+    {
+        public void OnRoundStarting(int iteration) { }
+        public ValueTask OnTextDeltaAsync(string delta, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+        public void OnReasoningDelta(string delta) { }
+        public void OnToolArgumentsStreaming(string delta) { }
+        public void OnToolStarting(ToolCallInfo toolCall, int callIndex)
+            => startingThreadIds.Add(Environment.CurrentManagedThreadId);
+        public void OnToolCompleted(ToolCallInfo toolCall, int callIndex, FunctionResult result, string serializedJson)
+            => completedThreadIds.Add(Environment.CurrentManagedThreadId);
+        public void OnMessageAdded(Athena.UI.Models.ChatMessage message)
+            => messageAddedThreadIds.Add(Environment.CurrentManagedThreadId);
+        public void OnUsageReported(TokenUsageSnapshot snapshot) { }
+        public void OnContextWarning(string warning) { }
+        public void OnAnchorObserved(ContextAnchorRecord anchor) { }
+        public void OnCompressionProgress(CompressionProgress progress) { }
+        public Task<CompressionCommitResult> OnCompressionTransitionAsync(CompressionTransition transition, CancellationToken cancellationToken)
+            => Task.FromResult(CompressionCommitResult.Committed(0));
+        public void OnProviderError(ChatTurnFailure failure) { }
+        public void OnProviderRetry(ProviderRetryNotice notice) { }
+        public void OnToolResultsCleared(IReadOnlyList<string> messageIds) { }
+        public void OnBackgroundJobWaitChanged(bool isWaiting) { }
+    }
+
+    private sealed class SingleThreadSynchronizationContext : SynchronizationContext, IDisposable
+    {
+        private readonly BlockingCollection<(SendOrPostCallback Callback, object? State)> _queue = new();
+        private readonly Thread _thread;
+
+        public SingleThreadSynchronizationContext()
+        {
+            _thread = new Thread(Pump) { IsBackground = true, Name = "TestSingleThreadUiPump" };
+            _thread.Start();
+        }
+
+        private void Pump()
+        {
+            SetSynchronizationContext(this);
+            foreach (var (callback, state) in _queue.GetConsumingEnumerable())
+            {
+                callback(state);
+            }
+        }
+
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+            try { _queue.Add((d, state)); }
+            catch (InvalidOperationException) { }
+        }
+
+        public Task RunAsync(Func<Task> action)
+        {
+            var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Post(async _ =>
+            {
+                try
+                {
+                    await action();
+                    tcs.TrySetResult();
+                }
+                catch (Exception ex)
+                {
+                    tcs.TrySetException(ex);
+                }
+            }, null);
+            return tcs.Task;
+        }
+
+        public void Dispose()
+        {
+            _queue.CompleteAdding();
+            _thread.Join(TimeSpan.FromSeconds(2));
+            _queue.Dispose();
+        }
+    }
 }

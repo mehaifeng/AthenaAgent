@@ -201,6 +201,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("office preview: session store enforces token and releases sessions", TestOfficeSessionStoreAsync),
     ("tool result budget compresses arrays and long text but keeps metadata", TestToolResultBudgetAsync),
     ("filesystem: directory search groups by file, prunes build output and honors caps", TestSearchInDirectoryAsync),
+    ("filesystem: directory search and listing honor directory caps, single-pass patterns, bundle/symlink pruning, and cancellation", TestDirectoryTraversalGuardsAndListingAsync),
     ("catalog: every FunctionRegistry tool is cleanly partitioned into Core or DeferredBuiltInMetadata with unwrapping & display", TestUnifiedToolCatalogPartitionAndUnwrappingAsync),
     ("responses transport reports usage and finish reason for every terminal status", TestResponsesTerminalStatusAsync),
     ("a failed response carries the provider's own reason, and never triggers the chat fallback", TestResponsesFailureDetailAsync),
@@ -264,6 +265,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("agent-loop: AgentLoopEngine idle !hasToolCalls suspends reactively, preserves IsUserAuthored=false, and cancels cleanly", TestAgentLoopIdleReactiveWakeupAndCancellationAsync),
     ("agent-loop: interrupted tools preserve partial progress across invoke_tool, parallel/early slots, background jobs, sub-agents, directory search, and MCP", TestAgentLoopInterruptedToolPreservesPartialProgressAsync),
     ("agent-loop: HttpIOException/SocketException classification, tool-stream drop retry, SSE idle watchdog, bounded wakeup notice, and >10MB streaming FileSystem", TestHarnessGeneralUpgradesAsync),
+    ("agent-loop: tool execution offloads off caller SynchronizationContext while preserving AsyncLocal scopes and observer affinity", TestAgentLoopToolExecutionOffloadsFromSynchronizationContextAsync),
     ("agent-shell: ShellCommandFraming POSIX/PowerShell split sentinels, heredoc wrap, 1-byte streaming parse, and spoof immunity", TestShellCommandFramingAndStreamingParserAsync),
     ("agent-shell: persistent shell live cwd sensitive detection, shell_working_directory evidence, and state-mutation classification", TestPersistentShellRiskClassificationAndEvidenceAsync),
     ("agent-shell: real Linux bash PTY persistence, resetSession, long payload, Ctrl+C, background detach + send_input + stop, and sub-agent cleanup", TestPersistentPtyShellRealLinuxIntegrationAsync),
@@ -7634,8 +7636,8 @@ partial class Program
                 await service.DeleteFileAsync("b.md") && !File.Exists(Path.Combine(kb, "b.md")));
             await AllowedAsync("in-KB recursive directory delete", async () =>
                 await service.DeleteFileAsync("empty-dir", recursive: true) && !Directory.Exists(Path.Combine(kb, "empty-dir")));
-            await AllowedAsync("list the KB root by '.'", async () => (await service.ListDirectoryAsync(".")).Count > 0);
-            await AllowedAsync("list the KB root by its absolute path", async () => (await service.ListDirectoryAsync(kb)).Count > 0);
+            await AllowedAsync("list the KB root by '.'", async () => (await service.ListDirectoryAsync(".")).Entries.Count > 0);
+            await AllowedAsync("list the KB root by its absolute path", async () => (await service.ListDirectoryAsync(kb)).Entries.Count > 0);
             await AllowedAsync("in-KB search_in_file, file info and outline", async () =>
                 (await service.SearchInFileAsync("a.md", "alpha")).TotalMatches == 1
                 && await service.GetFileInfoAsync("a.md") != null
@@ -9170,6 +9172,178 @@ partial class Program
         var nonRecursive = await service.SearchInDirectoryAsync(
             harness.Root, "TargetSymbol", new DirectorySearchOptions { Recursive = false });
         AssertEqual(0, nonRecursive.Files.Count, "recursive=false 时不得下钻子目录");
+    }
+
+    static async Task TestDirectoryTraversalGuardsAndListingAsync()
+    {
+        using var harness = new TestHarness();
+        var service = new FileSystemService(
+            new FakeConfigService(CreateReadUnrestrictedConfig()), harness.PathService, Log.Logger);
+
+        // 1) 单遍多模式通配（含点文件，覆盖本次复现的 .zshrc,.zshenv,.zprofile,... 场景）
+        await File.WriteAllTextAsync(Path.Combine(harness.Root, ".zshrc"), "export npm_config_cache=/tmp/cache\n");
+        await File.WriteAllTextAsync(Path.Combine(harness.Root, ".zprofile"), "export npm_config_prefix=/tmp/prefix\n");
+        await File.WriteAllTextAsync(Path.Combine(harness.Root, "notes.txt"), "npm_config_cache ignored by pattern\n");
+
+        var dotfiles = await service.SearchInDirectoryAsync(
+            harness.Root,
+            "npm_config|cache|prefix",
+            new DirectorySearchOptions
+            {
+                FilePattern = ".zshrc,.zshenv,.zprofile,.bash_profile,.profile",
+                Recursive = false
+            });
+        AssertEqual(2, dotfiles.Files.Count, "多模式单遍匹配应同时命中 .zshrc 与 .zprofile");
+        AssertEqual(1, dotfiles.DirectoriesVisited, "recursive=false 仅应访问根目录 1 次");
+        AssertFalse(dotfiles.Truncated, "小目录非递归搜索不应截断");
+
+        // 2) macOS 巨型包目录（.photoslibrary / .app）与回收站作为子目录默认剪枝，但直接点名为 root 时允许搜索
+        var photosDir = Path.Combine(harness.Root, "Photos Library.photoslibrary", "resources", "derivatives");
+        var appBundleDir = Path.Combine(harness.Root, "Sample.app", "Contents", "Resources");
+        var trashDir = Path.Combine(harness.Root, ".Trash");
+        Directory.CreateDirectory(photosDir);
+        Directory.CreateDirectory(appBundleDir);
+        Directory.CreateDirectory(trashDir);
+        await File.WriteAllTextAsync(Path.Combine(photosDir, "info.txt"), "BUNDLE_MARKER_TOKEN\n");
+        await File.WriteAllTextAsync(Path.Combine(appBundleDir, "info.txt"), "BUNDLE_MARKER_TOKEN\n");
+        await File.WriteAllTextAsync(Path.Combine(trashDir, "deleted.txt"), "BUNDLE_MARKER_TOKEN\n");
+
+        var skippedBundles = await service.SearchInDirectoryAsync(
+            harness.Root, "BUNDLE_MARKER_TOKEN", new DirectorySearchOptions());
+        AssertEqual(0, skippedBundles.TotalMatches, "默认递归搜索应跳过 .photoslibrary / .app / .Trash 子目录");
+
+        var explicitBundleRoot = await service.SearchInDirectoryAsync(
+            Path.Combine(harness.Root, "Photos Library.photoslibrary"),
+            "BUNDLE_MARKER_TOKEN",
+            new DirectorySearchOptions());
+        AssertEqual(1, explicitBundleRoot.TotalMatches, "显式指定包目录作为 rootPath 时仍应允许搜索");
+
+        var includeBundles = await service.SearchInDirectoryAsync(
+            harness.Root,
+            "BUNDLE_MARKER_TOKEN",
+            new DirectorySearchOptions { IncludeGeneratedDirectories = true });
+        AssertEqual(3, includeBundles.TotalMatches, "IncludeGeneratedDirectories=true 时应纳入被默认跳过的目录");
+
+        // 3) 目录数硬上限（无任何匹配文件时也必须及时停止，不扫穿整盘）
+        var manyDirsRoot = Path.Combine(harness.Root, "many_dirs");
+        Directory.CreateDirectory(manyDirsRoot);
+        for (var i = 0; i < 35; i++)
+        {
+            Directory.CreateDirectory(Path.Combine(manyDirsRoot, $"sub_{i:D3}"));
+        }
+
+        var dirCapped = await service.SearchInDirectoryAsync(
+            manyDirsRoot,
+            "NEVER_MATCH",
+            new DirectorySearchOptions { FilePattern = ".zshrc", MaxDirectoriesVisited = 10 });
+        AssertTrue(dirCapped.Truncated, "达到 MaxDirectoriesVisited 时必须标记 truncated");
+        AssertEqual(10, dirCapped.DirectoriesVisited, "DirectoriesVisited 必须严格停在上限 10");
+        AssertEqual(0, dirCapped.FilesScanned, "0 匹配文件场景下也必须受目录上限保护");
+        AssertTrue(dirCapped.Warnings.Any(w => w.Contains("10 directories", StringComparison.Ordinal)),
+            $"触顶告警应包含目录上限提示，实际: [{string.Join("; ", dirCapped.Warnings)}]");
+
+        // 4) 零匹配目录树遍历可响应取消令牌（预取消与中断均立即可停）
+        using (var preCancelled = new CancellationTokenSource())
+        {
+            preCancelled.Cancel();
+            var threwSearchCancel = false;
+            try
+            {
+                await service.SearchInDirectoryAsync(manyDirsRoot, "NEVER_MATCH", new DirectorySearchOptions { FilePattern = ".zshrc" }, preCancelled.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                threwSearchCancel = true;
+            }
+            AssertTrue(threwSearchCancel, "SearchInDirectoryAsync 必须立即响应取消令牌");
+
+            var threwListCancel = false;
+            try
+            {
+                await service.ListDirectoryAsync(manyDirsRoot, recursive: true, filter: null, preCancelled.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                threwListCancel = true;
+            }
+            AssertTrue(threwListCancel, "ListDirectoryAsync 必须立即响应取消令牌");
+        }
+
+        // 5) 软链目录成环免疫：FollowSymlinks=false 与 FollowSymlinks=true 均不会死循环
+        var cycleRoot = Path.Combine(harness.Root, "cycle_root");
+        var cycleChild = Path.Combine(cycleRoot, "child");
+        Directory.CreateDirectory(cycleChild);
+        await File.WriteAllTextAsync(Path.Combine(cycleChild, "leaf.txt"), "CYCLE_LEAF_TOKEN\n");
+        var cycleLink = Path.Combine(cycleChild, "back_to_root");
+        if (TryCreateDirectorySymlink(cycleLink, cycleRoot))
+        {
+            var noFollowSearch = await service.SearchInDirectoryAsync(cycleRoot, "CYCLE_LEAF_TOKEN", new DirectorySearchOptions());
+            AssertEqual(1, noFollowSearch.TotalMatches, "FollowSymlinks=false 下遇到软链环应安全结束");
+            var noFollowList = await service.ListDirectoryAsync(cycleRoot, recursive: true);
+            AssertFalse(noFollowList.Truncated, "FollowSymlinks=false 下递归列举遇到软链环不得死循环或截断");
+
+            var followConfig = CreateReadUnrestrictedConfig();
+            followConfig.FileSystemPolicy.Global.FollowSymlinks = true;
+            var followService = new FileSystemService(new FakeConfigService(followConfig), harness.PathService, Log.Logger);
+            var followSearch = await followService.SearchInDirectoryAsync(cycleRoot, "CYCLE_LEAF_TOKEN", new DirectorySearchOptions());
+            AssertEqual(1, followSearch.TotalMatches, "FollowSymlinks=true 下也必须防软链环去重");
+            var followList = await followService.ListDirectoryAsync(cycleRoot, recursive: true);
+            AssertFalse(followList.Truncated, "FollowSymlinks=true 下递归列举也必须防软链环");
+        }
+
+        // 6) ListDirectoryBoundedAsync：精确边界不误报截断、超条目/超目录上限正确截断、ListSystemDirectoryAsync 透传说明与取消
+        var listRoot = Path.Combine(harness.Root, "list_root");
+        Directory.CreateDirectory(listRoot);
+        for (var i = 0; i < 5; i++)
+            await File.WriteAllTextAsync(Path.Combine(listRoot, $"item_{i}.txt"), "hello");
+
+        var exact = await service.ListDirectoryBoundedAsync(listRoot, recursive: false, filter: "*.txt", maxEntries: 5, maxDirectoriesVisited: 100, maxDuration: TimeSpan.FromSeconds(5));
+        AssertEqual(5, exact.Entries.Count, "恰好等于 maxEntries 时应返回全部 5 项");
+        AssertFalse(exact.Truncated, "恰好等于 maxEntries 且无剩余项时不应误报截断");
+
+        var overEntries = await service.ListDirectoryBoundedAsync(listRoot, recursive: false, filter: "*.txt", maxEntries: 3, maxDirectoriesVisited: 100, maxDuration: TimeSpan.FromSeconds(5));
+        AssertEqual(3, overEntries.Entries.Count, "超过 maxEntries 时应截断在 3 项");
+        AssertTrue(overEntries.Truncated && overEntries.TruncationReason?.Contains("3 entries", StringComparison.Ordinal) == true,
+            $"超条目上限应附明确截断原因，实际: {overEntries.TruncationReason}");
+
+        var overDirs = await service.ListDirectoryBoundedAsync(manyDirsRoot, recursive: true, filter: "*.never", maxEntries: 100, maxDirectoriesVisited: 4, maxDuration: TimeSpan.FromSeconds(5));
+        AssertTrue(overDirs.Truncated && overDirs.DirectoriesVisited == 4
+                   && overDirs.TruncationReason?.Contains("4 directories", StringComparison.Ordinal) == true,
+            $"递归列举超目录上限应标记截断，实际: dirs={overDirs.DirectoriesVisited}, reason={overDirs.TruncationReason}");
+
+        // 7) BlockedDirectories 目录级提前剪枝：受限子目录不递归下钻
+        var blockedRoot = Path.Combine(harness.Root, "blocked_test");
+        var restrictedSub = Path.Combine(blockedRoot, "restricted");
+        var restrictedDeep = Path.Combine(restrictedSub, "deep");
+        Directory.CreateDirectory(restrictedDeep);
+        await File.WriteAllTextAsync(Path.Combine(restrictedDeep, "secret.txt"), "BLOCKED_SUBTREE_SECRET\n");
+        var blockedCfg = CreateReadUnrestrictedConfig();
+        var platRules = OperatingSystem.IsWindows()
+            ? blockedCfg.FileSystemPolicy.Platforms.Windows
+            : (OperatingSystem.IsMacOS() ? blockedCfg.FileSystemPolicy.Platforms.MacOS : blockedCfg.FileSystemPolicy.Platforms.Linux);
+        platRules.ReadAccess.BlockedDirectories = [restrictedSub];
+        var blockedService = new FileSystemService(new FakeConfigService(blockedCfg), harness.PathService, Log.Logger);
+
+        var blockedSearch = await blockedService.SearchInDirectoryAsync(blockedRoot, "BLOCKED_SUBTREE_SECRET", new DirectorySearchOptions());
+        AssertEqual(0, blockedSearch.TotalMatches, "BlockedDirectories 子树不得被搜索命中");
+        AssertEqual(1, blockedSearch.DirectoriesVisited, "BlockedDirectories 子目录应在入栈前直接剪枝，仅访问根目录 1 次");
+
+        var blockedList = await blockedService.ListDirectoryAsync(blockedRoot, recursive: true);
+        AssertEqual(1, blockedList.DirectoriesVisited, "ListDirectoryAsync 同样应提前剪枝 BlockedDirectories 子树");
+        AssertFalse(blockedList.Entries.Any(e => e.Name == "secret.txt"), "ListDirectoryAsync 不得列出受限子目录内部文件");
+    }
+
+    static bool TryCreateDirectorySymlink(string linkPath, string targetPath)
+    {
+        try
+        {
+            Directory.CreateSymbolicLink(linkPath, targetPath);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     static Task TestToolResultBudgetAsync()

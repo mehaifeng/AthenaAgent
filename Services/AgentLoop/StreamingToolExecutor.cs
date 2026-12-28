@@ -610,7 +610,8 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
                     cancellationToken));
                 using var barrierScope = ToolApprovalContext.EnterPromptBarrier(barrier);
 
-                if (_request.FunctionRegistry == null)
+                var registry = _request.FunctionRegistry;
+                if (registry == null)
                 {
                     toolResult = FunctionResult.FailureResult("Function registry is not available.");
                 }
@@ -618,7 +619,9 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
                 {
                     try
                     {
-                        toolResult = await _request.FunctionRegistry.ExecuteAsync(call.FunctionName, call.Arguments);
+                        // 统一卸载到 ThreadPool 执行，剥离调用方 SynchronizationContext（如 Avalonia UI 线程），
+                        // 同时自动继承全部 AsyncLocal 作用域（审批/取消/会话/时间线）；外层 await 仍回到调用方上下文。
+                        toolResult = await Task.Run(() => registry.ExecuteAsync(call.FunctionName, call.Arguments));
                     }
                     catch (ApprovalSkippedBySteerException)
                     {
@@ -636,7 +639,7 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
                 }
                 else
                 {
-                    toolResult = await _request.FunctionRegistry.ExecuteAsync(call.FunctionName, call.Arguments);
+                    toolResult = await Task.Run(() => registry.ExecuteAsync(call.FunctionName, call.Arguments));
                 }
             }
             finally

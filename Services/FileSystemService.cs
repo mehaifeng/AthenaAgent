@@ -3,6 +3,7 @@ using Athena.UI.Services.Interfaces;
 using Serilog;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -728,41 +729,205 @@ public class FileSystemService : IFileSystemService
         return Task.FromResult(DirectoryCreateOutcome.Created);
     }
 
-    public Task<List<FileSystemEntry>> ListDirectoryAsync(string absolutePath, bool recursive = false, string? filter = null)
+    public Task<DirectoryListResult> ListDirectoryAsync(
+        string absolutePath,
+        bool recursive = false,
+        string? filter = null,
+        CancellationToken cancellationToken = default)
+        => ListDirectoryBoundedAsync(
+            absolutePath,
+            recursive,
+            filter,
+            maxEntries: 1000,
+            maxDirectoriesVisited: DefaultMaxDirectoriesVisited,
+            maxDuration: DefaultDirectoryTraversalDuration,
+            cancellationToken: cancellationToken);
+
+    internal async Task<DirectoryListResult> ListDirectoryBoundedAsync(
+        string absolutePath,
+        bool recursive,
+        string? filter,
+        int maxEntries,
+        int maxDirectoriesVisited,
+        TimeSpan maxDuration,
+        CancellationToken cancellationToken = default)
     {
         var fullPath = Path.GetFullPath(ExpandPath(absolutePath));
         _logger.Debug("FileSystem ListDirectory: Path={Path}, Recursive={Recursive}", fullPath, recursive);
         ValidatePathAndSecurity(fullPath, false, true);
-        if (!Directory.Exists(fullPath)) return Task.FromResult(new List<FileSystemEntry>());
+        if (!Directory.Exists(fullPath)) return new DirectoryListResult();
 
-        var pattern = string.IsNullOrEmpty(filter) ? "*" : filter;
-        var opt = recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
+        var clampedMaxEntries = Math.Clamp(maxEntries, 1, 10_000);
+        var clampedMaxDirs = Math.Clamp(maxDirectoriesVisited, 1, HardMaxDirectoriesVisited);
+        var clampedDuration = ClampTraversalDuration(maxDuration);
+        var traversalPolicy = GetReadTraversalPolicy();
+        var effectiveFilter = string.IsNullOrWhiteSpace(filter) || filter == "*" ? null : filter.Trim();
 
-        var allEntries = new List<FileSystemEntry>();
-        var dirInfo = new DirectoryInfo(fullPath);
+        return await Task.Run(() => ListDirectoryCore(
+            fullPath,
+            recursive,
+            effectiveFilter,
+            clampedMaxEntries,
+            clampedMaxDirs,
+            clampedDuration,
+            traversalPolicy,
+            cancellationToken), CancellationToken.None).ConfigureAwait(false);
+    }
 
-        const int maxEntries = 1000;
+    private DirectoryListResult ListDirectoryCore(
+        string rootPath,
+        bool recursive,
+        string? filter,
+        int maxEntries,
+        int maxDirectoriesVisited,
+        TimeSpan maxDuration,
+        ReadTraversalPolicy traversalPolicy,
+        CancellationToken cancellationToken)
+    {
+        var result = new DirectoryListResult();
+        var directories = new List<FileSystemEntry>();
+        var files = new List<FileSystemEntry>();
+        var ignoreCase = !OperatingSystem.IsLinux();
+        var stopwatch = Stopwatch.StartNew();
 
-        foreach (var d in dirInfo.GetDirectories(pattern, opt))
+        var queue = new Queue<string>();
+        queue.Enqueue(rootPath);
+        var visitedRealDirs = CreateVisitedRealDirectorySet(rootPath, traversalPolicy);
+
+        while (queue.Count > 0)
         {
-            allEntries.Add(new FileSystemEntry { Name = d.Name, FullPath = d.FullName, Type = "Directory", LastModified = d.LastWriteTime });
-            if (allEntries.Count >= maxEntries) break;
-        }
+            cancellationToken.ThrowIfCancellationRequested();
 
-        if (allEntries.Count < maxEntries)
-        {
-            foreach (var f in dirInfo.GetFiles(pattern, opt))
+            if (stopwatch.Elapsed >= maxDuration)
             {
-                allEntries.Add(new FileSystemEntry { Name = f.Name, FullPath = f.FullName, Type = "File", SizeBytes = f.Length, LastModified = f.LastWriteTime });
-                if (allEntries.Count >= maxEntries) break;
+                result.Truncated = true;
+                result.TruncationReason = $"listing stopped after reaching the {FormatDurationLimit(maxDuration)} time limit ({result.DirectoriesVisited} directories visited); use a more specific path or recursive=false";
+                break;
+            }
+
+            if (result.DirectoriesVisited >= maxDirectoriesVisited)
+            {
+                result.Truncated = true;
+                result.TruncationReason = $"listing stopped after visiting {maxDirectoriesVisited} directories; use a more specific path or recursive=false";
+                break;
+            }
+
+            var current = queue.Dequeue();
+            result.DirectoriesVisited++;
+
+            var nextSubDirs = recursive ? new List<string>() : null;
+            var hitLimit = false;
+            var entryTick = 0;
+
+            try
+            {
+                var enumerable = new System.IO.Enumeration.FileSystemEnumerable<ScannedEntry>(
+                    current,
+                    static (ref System.IO.Enumeration.FileSystemEntry entry) => new ScannedEntry(
+                        entry.FileName.ToString(),
+                        entry.ToFullPath(),
+                        entry.IsDirectory,
+                        (entry.Attributes & FileAttributes.ReparsePoint) != 0,
+                        entry.IsDirectory ? 0 : entry.Length,
+                        entry.LastWriteTimeUtc.ToLocalTime().DateTime),
+                    NonRecursiveEnumerationOptions);
+
+                foreach (var entry in enumerable)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if ((++entryTick & 63) == 0 && stopwatch.Elapsed >= maxDuration)
+                    {
+                        result.Truncated = true;
+                        result.TruncationReason = $"listing stopped after reaching the {FormatDurationLimit(maxDuration)} time limit ({result.DirectoriesVisited} directories visited); use a more specific path or recursive=false";
+                        hitLimit = true;
+                        break;
+                    }
+
+                    var isDir = entry.IsDirectory || (entry.IsReparsePoint && Directory.Exists(entry.FullPath));
+                    var matchesFilter = filter == null
+                        || System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(filter, entry.Name, ignoreCase);
+
+                    if (isDir)
+                    {
+                        if (matchesFilter)
+                        {
+                            if (directories.Count + files.Count >= maxEntries)
+                            {
+                                result.Truncated = true;
+                                result.TruncationReason = $"results truncated to the first {maxEntries} entries; use a more specific path or filter";
+                                hitLimit = true;
+                                break;
+                            }
+
+                            directories.Add(new FileSystemEntry
+                            {
+                                Name = entry.Name,
+                                FullPath = entry.FullPath,
+                                Type = "Directory",
+                                LastModified = entry.LastModified
+                            });
+                        }
+
+                        if (nextSubDirs != null && CanDescendDirectory(entry.FullPath, entry.IsReparsePoint, traversalPolicy, visitedRealDirs))
+                        {
+                            nextSubDirs.Add(entry.FullPath);
+                        }
+                    }
+                    else if (matchesFilter)
+                    {
+                        if (directories.Count + files.Count >= maxEntries)
+                        {
+                            result.Truncated = true;
+                            result.TruncationReason = $"results truncated to the first {maxEntries} entries; use a more specific path or filter";
+                            hitLimit = true;
+                            break;
+                        }
+
+                        var sizeBytes = entry.Length;
+                        if (entry.IsReparsePoint)
+                        {
+                            try { sizeBytes = new FileInfo(entry.FullPath).Length; }
+                            catch { /* preserve dirent length */ }
+                        }
+                        files.Add(new FileSystemEntry
+                        {
+                            Name = entry.Name,
+                            FullPath = entry.FullPath,
+                            Type = "File",
+                            SizeBytes = sizeBytes,
+                            LastModified = entry.LastModified
+                        });
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                _logger.Debug(ex, "FileSystem ListDirectory skipped unreadable directory: {Path}", current);
+                continue;
+            }
+
+            if (hitLimit || !recursive) break;
+
+            if (nextSubDirs != null)
+            {
+                nextSubDirs.Sort(StringComparer.Ordinal);
+                foreach (var subDir in nextSubDirs)
+                {
+                    queue.Enqueue(subDir);
+                }
             }
         }
 
-        if (allEntries.Count >= maxEntries)
+        result.Entries.AddRange(directories);
+        result.Entries.AddRange(files);
+
+        if (result.Truncated)
         {
-            _logger.Information("FileSystem ListDirectory truncated: Path={Path}, MaxEntries={Max}", fullPath, maxEntries);
+            _logger.Information(
+                "FileSystem ListDirectory truncated: Path={Path}, Entries={Entries}, DirectoriesVisited={Dirs}, Reason={Reason}",
+                rootPath, result.Entries.Count, result.DirectoriesVisited, result.TruncationReason);
         }
-        return Task.FromResult(allEntries);
+        return result;
     }
 
     public async Task<FileMetadata?> GetFileInfoAsync(string absolutePath, bool includeTextStatistics = false)
@@ -935,11 +1100,53 @@ public class FileSystemService : IFileSystemService
         var maxPerFile = Math.Clamp(options.MaxMatchesPerFile, 1, 50);
         var maxTotal = Math.Clamp(options.MaxTotalMatches, 1, 500);
         var maxFiles = Math.Clamp(options.MaxFilesScanned, 1, 20_000);
+        var maxDirectories = Math.Clamp(options.MaxDirectoriesVisited, 1, HardMaxDirectoriesVisited);
+        var maxDuration = ClampTraversalDuration(options.MaxDuration);
+        var traversalPolicy = GetReadTraversalPolicy();
+
+        return await Task.Run(() => SearchInDirectoryCoreAsync(
+            rootPath,
+            regex,
+            filePatterns,
+            options.Recursive,
+            options.IncludeGeneratedDirectories,
+            contextLines,
+            maxPerFile,
+            maxTotal,
+            maxFiles,
+            maxDirectories,
+            maxDuration,
+            traversalPolicy,
+            cancellationToken), CancellationToken.None).ConfigureAwait(false);
+    }
+
+    private async Task<DirectorySearchResult> SearchInDirectoryCoreAsync(
+        string rootPath,
+        Regex regex,
+        IReadOnlyList<string> filePatterns,
+        bool recursive,
+        bool includeGenerated,
+        int contextLines,
+        int maxPerFile,
+        int maxTotal,
+        int maxFiles,
+        int maxDirectories,
+        TimeSpan maxDuration,
+        ReadTraversalPolicy traversalPolicy,
+        CancellationToken cancellationToken)
+    {
+        var result = new DirectorySearchResult();
         var regexTimeouts = 0;
+        var ignoreCase = !OperatingSystem.IsLinux();
+        var stopwatch = Stopwatch.StartNew();
+
+        var stack = new Stack<string>();
+        stack.Push(rootPath);
+        var visitedRealDirs = CreateVisitedRealDirectorySet(rootPath, traversalPolicy);
 
         try
         {
-            foreach (var file in EnumerateSearchableFiles(rootPath, filePatterns, options.Recursive, options.IncludeGeneratedDirectories))
+            while (stack.Count > 0)
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
@@ -955,58 +1162,177 @@ public class FileSystemService : IFileSystemService
                     result.Warnings.Add($"Stopped at {maxTotal} total matches. Refine the pattern to see the rest.");
                     break;
                 }
-
-                // 先做零成本的扩展名判定：已知的二进制/媒体文件根本不会被打开，
-                // 也就不必为它们付一次完整的安全校验（每次都要解析软链、展开黑名单目录）。
-                if (BinaryExtensions.Contains(Path.GetExtension(file)))
+                if (stopwatch.Elapsed >= maxDuration)
                 {
-                    result.FilesSkipped++;
-                    continue;
+                    result.Truncated = true;
+                    result.Warnings.Add(
+                        $"Stopped after reaching the {FormatDurationLimit(maxDuration)} directory search time limit (visited {result.DirectoriesVisited} directories, scanned {result.FilesScanned} files). Narrow 'path' or set recursive=false.");
+                    break;
+                }
+                if (result.DirectoriesVisited >= maxDirectories)
+                {
+                    result.Truncated = true;
+                    result.Warnings.Add(
+                        $"Stopped after visiting {maxDirectories} directories (scanned {result.FilesScanned} files). Narrow 'path', start deeper, or set recursive=false.");
+                    break;
                 }
 
-                // 每个文件都独立过安全策略：黑名单目录/扩展名、体积配额、软链逃逸。
-                // 目录遍历会跟随软链，树内一条软链就能指向 /etc 或 ~/.ssh，因此这一步不能省。
-                // 单个文件被拒不该让整次搜索失败，计入 FilesSkipped 即可。
+                var current = stack.Pop();
+                result.DirectoriesVisited++;
+
+                var matchedFiles = new List<string>();
+                var childDirectories = recursive ? new List<string>() : null;
+                var stoppedByDuration = false;
+                var entryTick = 0;
+
                 try
                 {
-                    ValidatePathAndSecurity(file, false);
+                    var enumerable = new System.IO.Enumeration.FileSystemEnumerable<SearchDirectoryEntry>(
+                        current,
+                        static (ref System.IO.Enumeration.FileSystemEntry entry) => new SearchDirectoryEntry(
+                            entry.FileName.ToString(),
+                            entry.ToFullPath(),
+                            entry.IsDirectory,
+                            (entry.Attributes & FileAttributes.ReparsePoint) != 0),
+                        NonRecursiveEnumerationOptions)
+                    {
+                        ShouldIncludePredicate = (ref System.IO.Enumeration.FileSystemEntry entry) =>
+                        {
+                            var isReparse = (entry.Attributes & FileAttributes.ReparsePoint) != 0;
+                            if (isReparse) return true;
+                            if (entry.IsDirectory) return recursive;
+                            return filePatterns.Count == 0 || MatchesAnyPattern(entry.FileName, filePatterns, ignoreCase);
+                        }
+                    };
+
+                    foreach (var entry in enumerable)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if ((++entryTick & 63) == 0 && stopwatch.Elapsed >= maxDuration)
+                        {
+                            result.Truncated = true;
+                            result.Warnings.Add(
+                                $"Stopped after reaching the {FormatDurationLimit(maxDuration)} directory search time limit (visited {result.DirectoriesVisited} directories, scanned {result.FilesScanned} files). Narrow 'path' or set recursive=false.");
+                            stoppedByDuration = true;
+                            break;
+                        }
+
+                        var isDir = entry.IsDirectory || (entry.IsReparsePoint && Directory.Exists(entry.FullPath));
+                        if (isDir)
+                        {
+                            if (childDirectories == null) continue;
+                            if (!includeGenerated && IsSkippedSearchSubdirectory(entry.Name)) continue;
+                            if (!CanDescendDirectory(entry.FullPath, entry.IsReparsePoint, traversalPolicy, visitedRealDirs)) continue;
+                            childDirectories.Add(entry.FullPath);
+                        }
+                        else
+                        {
+                            if (entry.IsReparsePoint && filePatterns.Count > 0 && !MatchesAnyPattern(entry.Name, filePatterns, ignoreCase))
+                                continue;
+                            matchedFiles.Add(entry.FullPath);
+                        }
+                    }
                 }
-                catch (Exception ex) when (ex is UnauthorizedAccessException or InvalidOperationException)
+                catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
                 {
-                    result.FilesSkipped++;
                     continue;
                 }
 
-                // 校验通过后才允许打开文件探测内容。
-                if (await HasBinaryContentAsync(file, cancellationToken))
+                if (stoppedByDuration) break;
+
+                matchedFiles.Sort(StringComparer.Ordinal);
+                var stoppedByLimit = false;
+
+                foreach (var file in matchedFiles)
                 {
-                    result.FilesSkipped++;
-                    continue;
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    if (stopwatch.Elapsed >= maxDuration)
+                    {
+                        result.Truncated = true;
+                        result.Warnings.Add(
+                            $"Stopped after reaching the {FormatDurationLimit(maxDuration)} directory search time limit (visited {result.DirectoriesVisited} directories, scanned {result.FilesScanned} files). Narrow 'path' or set recursive=false.");
+                        stoppedByLimit = true;
+                        break;
+                    }
+                    if (result.FilesScanned >= maxFiles)
+                    {
+                        result.Truncated = true;
+                        result.Warnings.Add($"Stopped after scanning {maxFiles} files. Narrow the search with filePattern or a deeper starting path.");
+                        stoppedByLimit = true;
+                        break;
+                    }
+                    if (result.TotalMatches >= maxTotal)
+                    {
+                        result.Truncated = true;
+                        result.Warnings.Add($"Stopped at {maxTotal} total matches. Refine the pattern to see the rest.");
+                        stoppedByLimit = true;
+                        break;
+                    }
+
+                    // 先做零成本的扩展名判定：已知的二进制/媒体文件根本不会被打开，
+                    // 也就不必为它们付一次完整的安全校验（每次都要解析软链、展开黑名单目录）。
+                    if (BinaryExtensions.Contains(Path.GetExtension(file)))
+                    {
+                        result.FilesSkipped++;
+                        continue;
+                    }
+
+                    // 每个文件都独立过安全策略：黑名单目录/扩展名、体积配额、软链逃逸。
+                    // 单个文件被拒不该让整次搜索失败，计入 FilesSkipped 即可。
+                    try
+                    {
+                        ValidatePathAndSecurity(file, false);
+                    }
+                    catch (Exception ex) when (ex is UnauthorizedAccessException or InvalidOperationException)
+                    {
+                        result.FilesSkipped++;
+                        continue;
+                    }
+
+                    // 校验通过后才允许打开文件探测内容。
+                    if (await HasBinaryContentAsync(file, cancellationToken).ConfigureAwait(false))
+                    {
+                        result.FilesSkipped++;
+                        continue;
+                    }
+
+                    result.FilesScanned++;
+
+                    FileSearchGroup? group = null;
+                    try
+                    {
+                        group = await SearchOneFileAsync(file, regex, contextLines, maxPerFile, cancellationToken,
+                            () => regexTimeouts++).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.Debug(ex, "FileSystem SearchInDirectory skipped an unreadable file: {Path}", file);
+                        result.FilesSkipped++;
+                        continue;
+                    }
+
+                    if (group is null) continue;
+
+                    result.Files.Add(group);
+                    result.TotalMatches += group.TotalMatches;
                 }
 
-                result.FilesScanned++;
+                if (stoppedByLimit || !recursive) break;
 
-                FileSearchGroup? group = null;
-                try
+                if (childDirectories != null && childDirectories.Count > 0)
                 {
-                    group = await SearchOneFileAsync(file, regex, contextLines, maxPerFile, cancellationToken,
-                        () => regexTimeouts++);
+                    // 逆序入栈，让弹出顺序与目录名字典序一致，结果稳定可复现。
+                    childDirectories.Sort(StringComparer.Ordinal);
+                    for (var i = childDirectories.Count - 1; i >= 0; i--)
+                    {
+                        stack.Push(childDirectories[i]);
+                    }
                 }
-                catch (OperationCanceledException)
-                {
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    _logger.Debug(ex, "FileSystem SearchInDirectory skipped an unreadable file: {Path}", file);
-                    result.FilesSkipped++;
-                    continue;
-                }
-
-                if (group is null) continue;
-
-                result.Files.Add(group);
-                result.TotalMatches += group.TotalMatches;
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -1020,7 +1346,7 @@ public class FileSystemService : IFileSystemService
                         $"The regular expression timed out on {regexTimeouts} line(s); those lines were treated as non-matching. Simplify the pattern.");
                 }
                 result.Warnings.Add(
-                    $"Search was interrupted by user after scanning {result.FilesScanned} file(s); partial matches are preserved.");
+                    $"Search was interrupted by user after scanning {result.FilesScanned} file(s) across {result.DirectoriesVisited} director(ies); partial matches are preserved.");
                 throw new DirectorySearchCancelledException(result, cancellationToken);
             }
             throw;
@@ -1033,8 +1359,8 @@ public class FileSystemService : IFileSystemService
         }
 
         _logger.Information(
-            "FileSystem SearchInDirectory finished: Root={Root}, Scanned={Scanned}, Skipped={Skipped}, Files={Files}, Matches={Matches}",
-            rootPath, result.FilesScanned, result.FilesSkipped, result.Files.Count, result.TotalMatches);
+            "FileSystem SearchInDirectory finished: Root={Root}, Dirs={Dirs}, Scanned={Scanned}, Skipped={Skipped}, Files={Files}, Matches={Matches}, Truncated={Truncated}",
+            rootPath, result.DirectoriesVisited, result.FilesScanned, result.FilesSkipped, result.Files.Count, result.TotalMatches, result.Truncated);
         return result;
     }
 
@@ -1055,7 +1381,7 @@ public class FileSystemService : IFileSystemService
         using var reader = new StreamReader(path, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
         var lineNumber = 0;
         string? line;
-        while ((line = await reader.ReadLineAsync(cancellationToken)) != null)
+        while ((line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false)) != null)
         {
             lineNumber++;
 
@@ -1124,52 +1450,162 @@ public class FileSystemService : IFileSystemService
         ".db", ".sqlite", ".sqlite3", ".pyc", ".wasm"
     };
 
-    /// <summary>逐层枚举，遇到构建产物目录整棵剪掉——比枚举后再过滤快得多。</summary>
-    private static IEnumerable<string> EnumerateSearchableFiles(
-        string root, IReadOnlyList<string> filePatterns, bool recursive, bool includeGenerated)
+    private const int DefaultMaxDirectoriesVisited = 5_000;
+    private const int HardMaxDirectoriesVisited = 20_000;
+    private static readonly TimeSpan DefaultDirectoryTraversalDuration = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan MinDirectoryTraversalDuration = TimeSpan.FromMilliseconds(50);
+    private static readonly TimeSpan MaxDirectoryTraversalDuration = TimeSpan.FromSeconds(60);
+
+    private static readonly EnumerationOptions NonRecursiveEnumerationOptions = new()
     {
-        var stack = new Stack<string>();
-        stack.Push(root);
+        RecurseSubdirectories = false,
+        IgnoreInaccessible = true,
+        AttributesToSkip = 0
+    };
 
-        while (stack.Count > 0)
+    private static readonly HashSet<string> SkippedSearchDirectoryNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".Trash",
+        "$RECYCLE.BIN",
+        "System Volume Information"
+    };
+
+    private static readonly string[] SkippedBundleDirectorySuffixes =
+    [
+        ".photoslibrary",
+        ".photolibrary",
+        ".musiclibrary",
+        ".tvlibrary",
+        ".aplibrary",
+        ".app",
+        ".framework",
+        ".xcarchive",
+        ".xcframework",
+        ".kext",
+        ".appex"
+    ];
+
+    private readonly record struct ReadTraversalPolicy(
+        bool FollowSymlinks,
+        IReadOnlyList<string> BlockedDirectories,
+        StringComparison Comparison);
+
+    private readonly record struct SearchDirectoryEntry(
+        string Name,
+        string FullPath,
+        bool IsDirectory,
+        bool IsReparsePoint);
+
+    private readonly record struct ScannedEntry(
+        string Name,
+        string FullPath,
+        bool IsDirectory,
+        bool IsReparsePoint,
+        long Length,
+        DateTime LastModified);
+
+    private ReadTraversalPolicy GetReadTraversalPolicy()
+    {
+        var policy = _configService.Load().FileSystemPolicy;
+        var comparison = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        var platform = OperatingSystem.IsWindows()
+            ? policy.Platforms.Windows
+            : (OperatingSystem.IsMacOS() ? policy.Platforms.MacOS : policy.Platforms.Linux);
+        var blockedDirs = platform.ReadAccess.BlockedDirectories
+            .Select(dir => Path.GetFullPath(ExpandPath(dir)))
+            .ToList();
+        return new ReadTraversalPolicy(policy.Global.FollowSymlinks, blockedDirs, comparison);
+    }
+
+    private static HashSet<string>? CreateVisitedRealDirectorySet(string rootPath, ReadTraversalPolicy policy)
+    {
+        if (!policy.FollowSymlinks) return null;
+        var comparer = policy.Comparison == StringComparison.OrdinalIgnoreCase
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
+        var visited = new HashSet<string>(comparer);
+        if (TryResolveFully(rootPath, out var realRoot)) visited.Add(realRoot);
+        return visited;
+    }
+
+    private static bool CanDescendDirectory(
+        string directoryPath,
+        bool isReparsePoint,
+        ReadTraversalPolicy policy,
+        HashSet<string>? visitedRealDirs)
+    {
+        if (IsBlockedDirectory(directoryPath, policy.BlockedDirectories, policy.Comparison))
+            return false;
+
+        if (!isReparsePoint)
+            return true;
+
+        if (!policy.FollowSymlinks)
+            return false;
+
+        if (!TryResolveFully(directoryPath, out var realPath))
+            return false;
+
+        if (IsBlockedDirectory(realPath, policy.BlockedDirectories, policy.Comparison))
+            return false;
+
+        return visitedRealDirs == null || visitedRealDirs.Add(realPath);
+    }
+
+    private static bool IsBlockedDirectory(
+        string directoryPath,
+        IReadOnlyList<string> blockedDirectories,
+        StringComparison comparison)
+    {
+        for (var i = 0; i < blockedDirectories.Count; i++)
         {
-            var current = stack.Pop();
+            if (IsSameOrUnder(directoryPath, blockedDirectories[i], comparison))
+                return true;
+        }
+        return false;
+    }
 
-            string[] files;
-            try
+    internal static bool IsSkippedSearchSubdirectory(string directoryName)
+    {
+        if (string.IsNullOrEmpty(directoryName)) return false;
+        if (GeneratedDirectories.IsGenerated(directoryName)) return true;
+        if (SkippedSearchDirectoryNames.Contains(directoryName)) return true;
+        foreach (var suffix in SkippedBundleDirectorySuffixes)
+        {
+            if (directoryName.Length > suffix.Length
+                && directoryName.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
             {
-                files = filePatterns.Count == 0
-                    ? Directory.GetFiles(current)
-                    : filePatterns.SelectMany(p => Directory.GetFiles(current, p)).Distinct().OrderBy(p => p, StringComparer.Ordinal).ToArray();
-            }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
-            {
-                continue;
-            }
-
-            foreach (var file in files) yield return file;
-
-            if (!recursive) yield break;
-
-            string[] directories;
-            try
-            {
-                directories = Directory.GetDirectories(current);
-            }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
-            {
-                continue;
-            }
-
-            // 逆序入栈，让弹出顺序与目录名字典序一致，结果稳定可复现。
-            foreach (var directory in directories.OrderByDescending(p => p, StringComparer.Ordinal))
-            {
-                var name = Path.GetFileName(directory);
-                if (!includeGenerated && GeneratedDirectories.IsGenerated(name)) continue;
-                stack.Push(directory);
+                return true;
             }
         }
+        return false;
     }
+
+    private static bool MatchesAnyPattern(
+        ReadOnlySpan<char> fileName,
+        IReadOnlyList<string> filePatterns,
+        bool ignoreCase)
+    {
+        for (var i = 0; i < filePatterns.Count; i++)
+        {
+            if (System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(filePatterns[i], fileName, ignoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static TimeSpan ClampTraversalDuration(TimeSpan requested)
+    {
+        if (requested <= TimeSpan.Zero) return DefaultDirectoryTraversalDuration;
+        if (requested < MinDirectoryTraversalDuration) return MinDirectoryTraversalDuration;
+        if (requested > MaxDirectoryTraversalDuration) return MaxDirectoryTraversalDuration;
+        return requested;
+    }
+
+    private static string FormatDurationLimit(TimeSpan duration)
+        => duration.TotalSeconds >= 1
+            ? $"{duration.TotalSeconds:0.#}s"
+            : $"{(int)duration.TotalMilliseconds}ms";
 
     private static IReadOnlyList<string> SplitFilePatterns(string? filePattern)
     {
@@ -1187,7 +1623,7 @@ public class FileSystemService : IFileSystemService
         {
             await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, useAsync: true);
             var buffer = new byte[4096];
-            var read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken);
+            var read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken).ConfigureAwait(false);
             if (read == 0) return false;
 
             // UTF-16 BOM：正文里 NUL 字节是正常的，按文本处理。

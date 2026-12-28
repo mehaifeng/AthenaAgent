@@ -689,7 +689,7 @@ public class FunctionRegistry : IFunctionRegistry
             });
 
         RegisterFunction("search_in_directory", fileSystemFunctions.SearchInDirectoryAsync,
-            "Searches every text file under a directory and returns matches grouped by file. Use this FIRST to locate a symbol, string, or config key anywhere in a project — it replaces listing a tree and then calling search_in_file once per file. Build outputs and dependency folders (bin, obj, node_modules, .git, dist, target, __pycache__, venv) and binary files are skipped automatically. Results are bounded by maxMatchesPerFile and maxTotalMatches; when 'truncated' is true, narrow filePattern or the pattern itself instead of re-running the same search.",
+            "Searches every text file under a directory and returns matches grouped by file. Use this FIRST to locate a symbol, string, or config key anywhere in a project — it replaces listing a tree and then calling search_in_file once per file. Build outputs, dependency folders (bin, obj, node_modules, .git, dist, target, __pycache__, venv), macOS package bundles (.photoslibrary, .app, .framework) and binary files are skipped automatically. When checking top-level dotfiles or configs under a huge directory such as the home directory (~), set recursive=false. Results are bounded by maxMatchesPerFile, maxTotalMatches, directory-visit and time budgets; when 'truncated' is true, narrow path, filePattern or the pattern itself instead of re-running the same search.",
             new
             {
                 type = "object",
@@ -698,7 +698,7 @@ public class FunctionRegistry : IFunctionRegistry
                     path = new { type = "string", minLength = 1, maxLength = 4096, description = "Directory to search." },
                     pattern = new { type = "string", minLength = 1, maxLength = 2000, description = "Case-insensitive .NET regular expression matched per line. Escape regex metacharacters for a literal search. Keep it simple: the engine aborts a line after 2 seconds." },
                     filePattern = new { type = "string", minLength = 1, maxLength = 512, description = "Comma-separated filename wildcards such as '*.cs' or '*.cs,*.axaml'. Omit to search every text file. Narrowing this is the cheapest way to speed up a search." },
-                    recursive = new { type = "boolean", @default = true, description = "Descend into subdirectories." },
+                    recursive = new { type = "boolean", @default = true, description = "Descend into subdirectories. Set false when searching top-level files (e.g., dotfiles in ~)." },
                     contextLines = new { type = "integer", minimum = 0, maximum = 20, @default = 2, description = "Context lines on each side of a match." },
                     maxMatchesPerFile = new { type = "integer", minimum = 1, maximum = 50, @default = 5, description = "Returned matches per file; each file still reports its true totalMatches." },
                     maxTotalMatches = new { type = "integer", minimum = 1, maximum = 500, @default = 100, description = "Stop once this many matches have been collected across all files." },

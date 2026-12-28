@@ -764,8 +764,8 @@ internal static class PtcTests
         { await Observe("search_in_file", absolutePath); return await inner.SearchInFileAsync(absolutePath, pattern, contextLines, maxMatches); }
         public async Task<DirectorySearchResult> SearchInDirectoryAsync(string absolutePath, string pattern, DirectorySearchOptions options, CancellationToken cancellationToken = default)
         { await Observe("search_in_directory", absolutePath); return await inner.SearchInDirectoryAsync(absolutePath, pattern, options, cancellationToken); }
-        public async Task<List<FileSystemEntry>> ListDirectoryAsync(string absolutePath, bool recursive = false, string? filter = null)
-        { await Observe("list_system_directory", absolutePath); return await inner.ListDirectoryAsync(absolutePath, recursive, filter); }
+        public async Task<DirectoryListResult> ListDirectoryAsync(string absolutePath, bool recursive = false, string? filter = null, CancellationToken cancellationToken = default)
+        { await Observe("list_system_directory", absolutePath); return await inner.ListDirectoryAsync(absolutePath, recursive, filter, cancellationToken); }
         public Task<DocumentOutline> GetDocumentOutlineAsync(string absolutePath) => inner.GetDocumentOutlineAsync(absolutePath);
         public string GetAbsoluteSecurePath(string path, bool enforceReadSizeLimit = true) => inner.GetAbsoluteSecurePath(path, enforceReadSizeLimit);
         public string GetAbsoluteSecureWritePath(string path, long estimatedSizeBytes = 0) => inner.GetAbsoluteSecureWritePath(path, estimatedSizeBytes);

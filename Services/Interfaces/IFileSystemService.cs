@@ -18,7 +18,7 @@ public interface IFileSystemService
     Task<bool> MoveFileAsync(string sourcePath, string destinationPath);
     Task<bool> CopyFileAsync(string sourcePath, string destinationPath, bool overwrite = false);
     Task<DirectoryCreateOutcome> CreateDirectoryAsync(string absolutePath);
-    Task<List<FileSystemEntry>> ListDirectoryAsync(string absolutePath, bool recursive = false, string? filter = null);
+    Task<DirectoryListResult> ListDirectoryAsync(string absolutePath, bool recursive = false, string? filter = null, CancellationToken cancellationToken = default);
     Task<FileMetadata?> GetFileInfoAsync(string absolutePath, bool includeTextStatistics = false);
     Task<FileSearchResult> SearchInFileAsync(string absolutePath, string pattern, int contextLines = 3, int maxMatches = 10);
     Task<DirectorySearchResult> SearchInDirectoryAsync(string absolutePath, string pattern, DirectorySearchOptions options, CancellationToken cancellationToken = default);
@@ -35,6 +35,15 @@ public class FileSystemEntry
     public string Type { get; set; } = "File"; // "File" or "Directory"
     public long SizeBytes { get; set; }
     public DateTime LastModified { get; set; }
+}
+
+/// <summary>有界目录列举结果，保留截断状态、原因与已遍历目录数，避免大目录静默不完整。</summary>
+public class DirectoryListResult
+{
+    public List<FileSystemEntry> Entries { get; set; } = new();
+    public bool Truncated { get; set; }
+    public string? TruncationReason { get; set; }
+    public int DirectoriesVisited { get; set; }
 }
 
 public class FileMetadata
@@ -85,6 +94,12 @@ public class DirectorySearchOptions
     public int MaxTotalMatches { get; set; } = 100;
     public int MaxFilesScanned { get; set; } = 2000;
 
+    /// <summary>最多遍历的目录数（与 MaxFilesScanned 互补，防止无命中大目录树扫穿整盘）。</summary>
+    public int MaxDirectoriesVisited { get; set; } = 5_000;
+
+    /// <summary>单次目录搜索的墙钟时长上限，超时后返回已收集结果并标记截断。</summary>
+    public TimeSpan MaxDuration { get; set; } = TimeSpan.FromSeconds(15);
+
     /// <summary>是否搜索 bin/obj/node_modules/.git 这类构建与依赖产物目录。</summary>
     public bool IncludeGeneratedDirectories { get; set; }
 }
@@ -95,6 +110,7 @@ public class DirectorySearchResult
     public int TotalMatches { get; set; }
     public int FilesScanned { get; set; }
     public int FilesSkipped { get; set; }
+    public int DirectoriesVisited { get; set; }
     public bool Truncated { get; set; }
     public List<string> Warnings { get; set; } = new();
 }
