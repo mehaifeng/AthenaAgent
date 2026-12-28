@@ -14,7 +14,7 @@
         <vm:AboutViewModel/>
     </Design.DataContext>
 
-    <ScrollViewer>
+    <ScrollViewer Background="Transparent" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Margin="24,20" Spacing="16" HorizontalAlignment="Stretch" MaxWidth="960">
             <TextBlock Text="{loc:Loc About.Header}"
                        FontWeight="SemiBold"

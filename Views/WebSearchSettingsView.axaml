@@ -5,8 +5,8 @@
              xmlns:loc="using:Athena.UI.Markup"
              x:Class="Athena.UI.Views.WebSearchSettingsView"
              x:DataType="vm:WebSearchSettingsViewModel">
-    <ScrollViewer>
-        <StackPanel Margin="0,18" Spacing="10">
+    <ScrollViewer Background="Transparent" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="18,18" MaxWidth="600" HorizontalAlignment="Stretch" Spacing="10">
             <TextBlock Text="{loc:Loc Connectors.WebSearch.Title}" FontSize="{DynamicResource App.FontSize.PageTitle}" FontWeight="SemiBold"/>
             <CheckBox Content="{loc:Loc Connectors.WebSearch.Enabled}" IsChecked="{Binding Config.WebSearchEnabled}"/>
             <ItemsControl ItemsSource="{Binding ProviderCards}">

@@ -5,8 +5,8 @@
              xmlns:loc="using:Athena.UI.Markup"
              x:Class="Athena.UI.Views.ImageGenerationSettingsView"
              x:DataType="vm:ImageGenerationSettingsViewModel">
-    <ScrollViewer>
-        <StackPanel Margin="0,18" Spacing="10">
+    <ScrollViewer Background="Transparent" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="18,18" MaxWidth="600" HorizontalAlignment="Stretch" Spacing="10">
             <TextBlock Text="{loc:Loc Connectors.Image.Title}" FontSize="{DynamicResource App.FontSize.PageTitle}" FontWeight="SemiBold"/>
             <CheckBox Content="{loc:Loc Connectors.Image.Enabled}" IsChecked="{Binding Config.ImageGenerationEnabled}"/>
             <ItemsControl ItemsSource="{Binding ProviderCards}">

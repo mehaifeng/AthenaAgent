@@ -5,14 +5,16 @@
              x:Class="Athena.UI.Views.WorkspaceContextSettingsView"
              x:DataType="vm:WorkspaceContextSettingsViewModel">
     <Border Background="{DynamicResource App.WorkspaceRightBackground}">
-    <Grid RowDefinitions="Auto,*,Auto" MaxWidth="1120">
+    <Grid RowDefinitions="Auto,*,Auto">
         <Border Padding="22,14" BorderBrush="{DynamicResource App.SurfaceBorder}" BorderThickness="0,0,0,1">
-            <TextBlock Text="{Binding WorkspaceName}" FontSize="{DynamicResource App.FontSize.Heading}" FontWeight="SemiBold"
-                       ToolTip.Tip="{loc:Loc WorkspaceContext.Description}"/>
+            <Grid MaxWidth="1120" HorizontalAlignment="Stretch">
+                <TextBlock Text="{Binding WorkspaceName}" FontSize="{DynamicResource App.FontSize.Heading}" FontWeight="SemiBold"
+                           ToolTip.Tip="{loc:Loc WorkspaceContext.Description}"/>
+            </Grid>
         </Border>
 
-        <ScrollViewer Grid.Row="1">
-            <StackPanel Margin="22,16" Spacing="12">
+        <ScrollViewer Grid.Row="1" Background="Transparent" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="22,16" MaxWidth="1120" HorizontalAlignment="Stretch" Spacing="12">
                 <Grid ColumnDefinitions="170,*,130,190" ColumnSpacing="10" Margin="4,0">
                     <TextBlock Foreground="{DynamicResource App.TextMuted}" Grid.Column="1" Text="{loc:Loc WorkspaceContext.Value}"/>
                     <TextBlock Foreground="{DynamicResource App.TextMuted}" Grid.Column="2" Text="{loc:Loc WorkspaceContext.Effective}"/>
@@ -94,10 +96,12 @@
         </ScrollViewer>
 
         <Border Grid.Row="2" Padding="22,12" BorderBrush="{DynamicResource App.SurfaceBorder}" BorderThickness="0,1,0,0">
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-                <Button Classes="btn-secondary" Content="{loc:Loc Common.Cancel}" Command="{Binding CancelCommand}"/>
-                <Button Classes="btn-primary" Content="{loc:Loc Common.Save}" Command="{Binding SaveCommand}" IsEnabled="{Binding CanSave}"/>
-            </StackPanel>
+            <Grid MaxWidth="1120" HorizontalAlignment="Stretch">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                    <Button Classes="btn-secondary" Content="{loc:Loc Common.Cancel}" Command="{Binding CancelCommand}"/>
+                    <Button Classes="btn-primary" Content="{loc:Loc Common.Save}" Command="{Binding SaveCommand}" IsEnabled="{Binding CanSave}"/>
+                </StackPanel>
+            </Grid>
         </Border>
     </Grid>
     </Border>

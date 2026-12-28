@@ -25,7 +25,7 @@
         </Style>
     </UserControl.Styles>
 
-    <ScrollViewer>
+    <ScrollViewer Background="Transparent" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Margin="24,20" MaxWidth="960" HorizontalAlignment="Stretch" Spacing="16">
             <TextBlock Text="{loc:Loc Settings.Approval.Title}"
                        FontSize="{DynamicResource App.FontSize.PageTitle}"

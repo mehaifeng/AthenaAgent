@@ -6,8 +6,8 @@
              xmlns:loc="using:Athena.UI.Markup"
              x:Class="Athena.UI.Views.EmbeddedBrowserSettingsView"
              x:DataType="vm:EmbeddedBrowserSettingsViewModel">
-    <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-        <StackPanel Margin="16" Spacing="12">
+    <ScrollViewer Background="Transparent" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="24,20" MaxWidth="960" HorizontalAlignment="Stretch" Spacing="12">
             <Border Padding="16" CornerRadius="8" Background="{DynamicResource App.SectionBg}">
                 <StackPanel Spacing="8">
                     <TextBlock Text="{loc:Loc Settings.Browser.TaskTitle}" FontWeight="SemiBold"

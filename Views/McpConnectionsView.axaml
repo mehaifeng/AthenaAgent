@@ -30,21 +30,25 @@
         <Border Grid.Row="0"
                 CornerRadius="0,0,5,5"
                 Background="{DynamicResource App.WorkspaceRightBackground}">
-            <Grid Margin="0,18,0,0">
+            <Grid Margin="18,18,18,0" MaxWidth="600" HorizontalAlignment="Stretch">
                 <TextBlock Text="{loc:Loc Config.Mcp}" FontSize="{DynamicResource App.FontSize.PageTitle}" FontWeight="SemiBold"/>
             </Grid>
         </Border>
 
-        <!-- SCROLLABLE CONTENT -->
-        <ScrollViewer x:Name="MainScrollViewer" Grid.Row="1" Padding="0,5,0,5">
-            <Grid RowDefinitions="Auto" Width="{Binding #MainScrollViewer.Viewport.Width}" HorizontalAlignment="Stretch">
-                <Border
-                    Grid.Row="0"
-                    Background="{DynamicResource App.SectionBg}"
-                    BorderThickness="1"
-                    CornerRadius="8"
-                    Margin="0,0,0,60"
-                    Padding="16">
+        <!-- SCROLLABLE CONTENT：ScrollViewer 铺满整页，表单卡片居中 -->
+        <ScrollViewer x:Name="MainScrollViewer"
+                      Grid.Row="1"
+                      Background="Transparent"
+                      HorizontalScrollBarVisibility="Disabled"
+                      Padding="0,5,0,5">
+            <Border
+                Background="{DynamicResource App.SectionBg}"
+                BorderThickness="1"
+                CornerRadius="8"
+                MaxWidth="600"
+                HorizontalAlignment="Stretch"
+                Margin="18,0,18,60"
+                Padding="16">
                     <StackPanel Spacing="16">
                         <Grid ColumnDefinitions="Auto,*" ColumnSpacing="20">
                             <TextBlock Foreground="{DynamicResource App.TextMuted}" Grid.Column="0" Text="{loc:Loc Config.Mcp.Enable}" VerticalAlignment="Center"/>
@@ -252,7 +256,6 @@
                         </Grid>
                     </StackPanel>
                 </Border>
-            </Grid>
         </ScrollViewer>
     </Grid>
 </UserControl>

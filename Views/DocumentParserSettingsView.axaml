@@ -4,8 +4,8 @@
              xmlns:loc="using:Athena.UI.Markup"
              x:Class="Athena.UI.Views.DocumentParserSettingsView"
              x:DataType="vm:DocumentParserSettingsViewModel">
-    <ScrollViewer>
-        <StackPanel Margin="0,18" Spacing="10">
+    <ScrollViewer Background="Transparent" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="18,18" MaxWidth="600" HorizontalAlignment="Stretch" Spacing="10">
             <TextBlock Text="{loc:Loc Connectors.Document.Title}" FontSize="{DynamicResource App.FontSize.PageTitle}" FontWeight="SemiBold"/>
             <CheckBox Content="{loc:Loc Config.DocumentParserEnabled}" IsChecked="{Binding Config.DocumentParserEnabled}"/>
             <TextBlock Text="{loc:Loc Config.DocumentParserMode}"/>

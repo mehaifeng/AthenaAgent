@@ -223,7 +223,8 @@
                     <TabItem.Header>
                         <TextBlock Text="{loc:Loc ProviderModels.Connection}" FontWeight="SemiBold"/>
                     </TabItem.Header>
-                    <ScrollViewer VerticalScrollBarVisibility="Auto"
+                    <ScrollViewer Background="Transparent"
+                                  VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollBarVisibility="Disabled">
                         <StackPanel Spacing="14"
                                     Margin="20,16"

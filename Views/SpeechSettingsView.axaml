@@ -9,8 +9,8 @@
     <UserControl.Resources>
         <appconv:BoolToPlaybackIconConverter x:Key="BoolToPlaybackIcon"/>
     </UserControl.Resources>
-    <ScrollViewer>
-        <StackPanel Margin="0,18" Spacing="10">
+    <ScrollViewer Background="Transparent" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="18,18" MaxWidth="600" HorizontalAlignment="Stretch" Spacing="10">
             <TextBlock Text="{loc:Loc Connectors.Speech.Title}" FontSize="{DynamicResource App.FontSize.PageTitle}" FontWeight="SemiBold"/>
             <StackPanel Orientation="Horizontal" Spacing="18">
                 <CheckBox Content="{loc:Loc Connectors.Speech.Enabled}" IsChecked="{Binding Config.ChatAudioEnabled}"/>

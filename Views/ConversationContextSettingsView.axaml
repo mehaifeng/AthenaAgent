@@ -4,7 +4,7 @@
              xmlns:loc="using:Athena.UI.Markup"
              x:Class="Athena.UI.Views.ConversationContextSettingsView"
              x:DataType="vm:ConversationContextSettingsViewModel">
-    <ScrollViewer>
+    <ScrollViewer Background="Transparent" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Margin="24,20" MaxWidth="960" HorizontalAlignment="Stretch" Spacing="16">
             <TextBlock Text="{loc:Loc Settings.Context.Title}"
                        FontSize="{DynamicResource App.FontSize.PageTitle}"

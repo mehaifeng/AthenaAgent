@@ -39,7 +39,8 @@
                 Background="{DynamicResource App.WorkspaceRightBackground}"
                 ClipToBounds="True">
             <ContentControl x:Name="ConnectorContentHost"
-                            MaxWidth="600" Margin="18,0"
+                            HorizontalAlignment="Stretch"
+                            VerticalAlignment="Stretch"
                             Content="{Binding SelectedSection.Content}"/>
         </Border>
     </Grid>
