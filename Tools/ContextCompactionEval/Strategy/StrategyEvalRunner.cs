@@ -94,7 +94,7 @@ public sealed class StrategyEvalRunner
             metrics["compressionEffort"] = compEff.Effort.ToString();
             metrics["compressionTemperature"] = compEff.Temperature;
             metrics["mainMatchStatus"] = mainSnap.Metadata.Match.Status.ToString();
-            metrics["mainMatchedOpenRouterId"] = mainSnap.Metadata.Match.SelectedOpenRouterModelId;
+            metrics["mainMatchedCatalogId"] = mainSnap.Metadata.Match.SelectedCatalogModelId;
             metrics["mainPolicy_W"] = mainSnap.Policy.ContextWindowTokens;
             metrics["mainPolicy_R"] = mainSnap.Policy.OutputReserveTokens;
             metrics["mainPolicy_O"] = mainSnap.Policy.MaxOutputCeilingTokens;
@@ -128,7 +128,7 @@ public sealed class StrategyEvalRunner
 
             var usageReported = probeCall.InputTokens > 0 && probeCall.OutputTokens > 0;
             checks.Add($"[{(usageReported ? "PASS" : "WARN")}] 真实压缩端点连通并回报 Usage：in={probeCall.InputTokens}, cached={probeCall.CachedInputTokens}, out={probeCall.OutputTokens}, elapsed={probeCall.ElapsedMs}ms");
-            obs.Add($"Debug 主模型={mainEff.Model}({mainEff.Effort})，压缩模型={compEff.Model}({compEff.Effort})，协议={mainEff.Protocol}，匹配状态={mainSnap.Metadata.Match.Status}({mainSnap.Metadata.Match.SelectedOpenRouterModelId ?? "none"})。");
+            obs.Add($"Debug 主模型={mainEff.Model}({mainEff.Effort})，压缩模型={compEff.Model}({compEff.Effort})，协议={mainEff.Protocol}，匹配状态={mainSnap.Metadata.Match.Status}({mainSnap.Metadata.Match.SelectedCatalogModelId ?? "none"})。");
 
             sw.Stop();
             Results.Add(new ScenarioResult(

@@ -25,6 +25,7 @@ public partial class AboutViewModel : ViewModelBase, IDisposable
     private readonly AppConfigurationSession? _configurationSession;
     private readonly IAutoUpdateCheckService? _autoUpdateCheckService;
     private readonly Func<UpdateCheckResult, Task>? _openUpdateDialogAsync;
+    private readonly IModelMetadataCatalog? _metadataCatalog;
     private readonly ILogger _logger = Log.ForContext<AboutViewModel>();
     private AppConfig? _trackedConfig;
     private bool _disposed;
@@ -38,6 +39,14 @@ public partial class AboutViewModel : ViewModelBase, IDisposable
     /// <summary>本次启动耗时文案（如 "486 ms"）；设计时或未记录时为 "—"。</summary>
     [ObservableProperty]
     private string _startupDurationText;
+
+    public string ModelCatalogText => _metadataCatalog is { Current.Models.Count: > 0 } catalog
+        ? string.Format(
+            CultureInfo.CurrentCulture,
+            GetString("About.ModelCatalogSummary", "{0} · {1:N0} models"),
+            catalog.Current.CatalogVersion,
+            catalog.Current.Models.Count)
+        : "—";
 
     public bool CanCheckForUpdates => !IsCheckingUpdates;
 
@@ -79,18 +88,19 @@ public partial class AboutViewModel : ViewModelBase, IDisposable
         IUpdateService? updateService = null,
         AppConfigurationSession? configurationSession = null,
         IAutoUpdateCheckService? autoUpdateCheckService = null,
-        Func<UpdateCheckResult, Task>? openUpdateDialogAsync = null)
+        Func<UpdateCheckResult, Task>? openUpdateDialogAsync = null,
+        IModelMetadataCatalog? metadataCatalog = null)
     {
         _localizationService = localizationService;
         _updateService = updateService;
         _configurationSession = configurationSession;
         _autoUpdateCheckService = autoUpdateCheckService;
         _openUpdateDialogAsync = openUpdateDialogAsync;
+        _metadataCatalog = metadataCatalog;
         _currentVersion = _updateService?.GetCurrentVersion() ?? "0.0.0";
         _startupDurationText = App.StartupDuration is { } duration
             ? $"{duration.TotalMilliseconds:0} ms"
             : "—";
-
         if (_configurationSession != null)
         {
             _configurationSession.CurrentChanged += OnConfigurationCurrentChanged;
@@ -278,7 +288,11 @@ public partial class AboutViewModel : ViewModelBase, IDisposable
         else Dispatcher.UIThread.Post(RaiseAvailableUpdateChanged);
     }
 
-    private void OnLanguageChanged(object? sender, EventArgs e) => RaiseAvailableUpdateChanged();
+    private void OnLanguageChanged(object? sender, EventArgs e)
+    {
+        RaiseAvailableUpdateChanged();
+        OnPropertyChanged(nameof(ModelCatalogText));
+    }
 
     private void RaiseAvailableUpdateChanged()
     {

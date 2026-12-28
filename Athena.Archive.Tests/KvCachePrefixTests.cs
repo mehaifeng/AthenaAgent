@@ -215,14 +215,14 @@ partial class Program
         static EffectiveOpenAiModel MakeModel(string preset, string baseUrl, string modelId)
             => new(preset, preset, baseUrl, "sk-test", modelId, 0.7, 64000, ProviderProtocol.ChatCompletions, ReasoningEffort.Auto);
 
-        static ResolvedModelMetadata MakeMeta(string? selectedOpenRouterId)
+        static ResolvedModelMetadata MakeMeta(string? selectedCatalogId)
             => new(
                 "p1",
                 "custom-alias",
                 new ModelMatchResult(
-                    selectedOpenRouterId == null ? ModelMatchStatus.Unmatched : ModelMatchStatus.Matched,
-                    selectedOpenRouterId,
-                    null, null, null, null, true, [], [], "rev", false, false),
+                    selectedCatalogId == null ? ModelMatchStatus.Unmatched : ModelMatchStatus.Matched,
+                    selectedCatalogId,
+                    null, null, null, null, true, [], [], "rev", false),
                 new ResolvedMetadataValue<long>(200_000, MetadataValueSource.ApplicationDefault),
                 new ResolvedMetadataValue<long?>(64_000, MetadataValueSource.ApplicationDefault),
                 new ResolvedMetadataValue<CapabilitySupport>(CapabilitySupport.Unknown, MetadataValueSource.ApplicationDefault),

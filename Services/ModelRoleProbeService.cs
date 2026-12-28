@@ -23,7 +23,7 @@ namespace Athena.UI.Services;
 
 public sealed class ModelRoleProbeService(
     IModelMetadataResolver? resolver = null,
-    IOpenRouterModelMetadataCatalog? catalog = null)
+    IModelMetadataCatalog? catalog = null)
 {
     private readonly IModelMetadataResolver _resolver = resolver ?? new ModelMetadataResolver(new ModelIdentityMatcher());
     private readonly ConcurrentDictionary<VisionProof, byte> _verifiedVision = new();
@@ -63,12 +63,12 @@ public sealed class ModelRoleProbeService(
         if (model.Capability is ModelCapability.Embedding or ModelCapability.Speech)
             return CapabilitySupport.Unsupported;
         return ComputerUseModelSelection.Classify(model, _resolver.ResolveForCapabilities(provider, model, Profile(config, provider, model),
-            catalog?.Current ?? OpenRouterCatalogSnapshot.Empty, catalog?.IsStale ?? false));
+            catalog?.Current ?? ModelCatalogSnapshot.Empty));
     }
 
     private ResolvedModelMetadata Metadata(AppConfig config, OpenAiProviderConfiguration provider, ProviderModelDescriptor model) =>
         _resolver.Resolve(provider, model, Profile(config, provider, model),
-            catalog?.Current ?? OpenRouterCatalogSnapshot.Empty, catalog?.IsStale ?? false);
+            catalog?.Current ?? ModelCatalogSnapshot.Empty);
 
     private static ProviderModelMetadataProfile? Profile(AppConfig config, OpenAiProviderConfiguration provider, ProviderModelDescriptor model) =>
         config.AiModels.ModelMetadataProfiles.FirstOrDefault(profile => profile.ProviderId == provider.Id && profile.ExternalModelId == model.Id);

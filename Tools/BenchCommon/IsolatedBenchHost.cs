@@ -28,7 +28,7 @@ public sealed class IsolatedBenchPathService : IPlatformPathService, IDisposable
 
     public string WorkspaceRoot { get; }
 
-    public IsolatedBenchPathService(string prefix, string? copyOpenRouterMetadataFrom = null)
+    public IsolatedBenchPathService(string prefix)
     {
         var baseTmp = BenchCliOptions.GetSafeWorkspaceRoot();
         _outerRoot = Path.GetFullPath(Path.Combine(baseTmp, $"{prefix}-{Guid.NewGuid():N}"));
@@ -51,13 +51,6 @@ public sealed class IsolatedBenchPathService : IPlatformPathService, IDisposable
         Directory.CreateDirectory(GetAttachmentDirectory());
         Directory.CreateDirectory(GetImageGenerationSessionDirectory());
         Directory.CreateDirectory(GetWorkspacesDirectory());
-
-        if (!string.IsNullOrWhiteSpace(copyOpenRouterMetadataFrom))
-        {
-            var src = Path.Combine(copyOpenRouterMetadataFrom, "ModelMetadata", "OpenRouter");
-            if (Directory.Exists(src))
-                CopyDir(src, Path.Combine(GetModelMetadataDirectory(), "OpenRouter"));
-        }
     }
 
     public string GetAppDataDirectory() => _appDataRoot;
@@ -76,15 +69,6 @@ public sealed class IsolatedBenchPathService : IPlatformPathService, IDisposable
     public string GetLegacyTokenCalibrationFilePath() => Path.Combine(GetModelMetadataDirectory(), "token-calibration.json");
     public string GetRequestFingerprintKeyPath() => Path.Combine(GetModelMetadataDirectory(), "token-calibration.key");
     public string GetWorkspaceKnowledgeDirectory(string workspaceId) => Path.Combine(GetWorkspacesDirectory(), workspaceId);
-
-    private static void CopyDir(string src, string dst)
-    {
-        Directory.CreateDirectory(dst);
-        foreach (var file in Directory.GetFiles(src))
-            File.Copy(file, Path.Combine(dst, Path.GetFileName(file)), overwrite: true);
-        foreach (var dir in Directory.GetDirectories(src))
-            CopyDir(dir, Path.Combine(dst, Path.GetFileName(dir)));
-    }
 
     public void Dispose()
     {

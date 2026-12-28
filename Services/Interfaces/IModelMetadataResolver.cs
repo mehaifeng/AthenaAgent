@@ -8,10 +8,12 @@ public interface IModelMetadataResolver
         OpenAiProviderConfiguration provider,
         ProviderModelDescriptor model,
         ProviderModelMetadataProfile? profile,
-        OpenRouterCatalogSnapshot snapshot,
-        bool isCatalogStale = false);
+        ModelCatalogSnapshot snapshot);
 
-    ResolvedModelMetadata ResolveForCapabilities(OpenAiProviderConfiguration provider, ProviderModelDescriptor model,
-        ProviderModelMetadataProfile? profile, OpenRouterCatalogSnapshot snapshot, bool isCatalogStale) =>
-        Resolve(provider, model, profile, snapshot, isCatalogStale);
+    ResolvedModelMetadata ResolveForCapabilities(
+        OpenAiProviderConfiguration provider,
+        ProviderModelDescriptor model,
+        ProviderModelMetadataProfile? profile,
+        ModelCatalogSnapshot snapshot) =>
+        Resolve(provider, model, profile, snapshot);
 }

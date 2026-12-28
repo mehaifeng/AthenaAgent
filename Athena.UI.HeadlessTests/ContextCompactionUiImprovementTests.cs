@@ -439,7 +439,7 @@ internal static class ContextCompactionUiImprovementTests
             var meta = new ResolvedModelMetadata(
                 binding.ProviderId,
                 binding.Model,
-                new ModelMatchResult(ModelMatchStatus.Matched, binding.Model, "exact", 100, null, null, true, [], [], "rev1", false, false),
+                new ModelMatchResult(ModelMatchStatus.Matched, binding.Model, "exact", 100, null, null, true, [], [], "rev1", false),
                 new ResolvedMetadataValue<long>(1_000_000, MetadataValueSource.ProviderReported),
                 new ResolvedMetadataValue<long?>(64_000, MetadataValueSource.ProviderReported),
                 new ResolvedMetadataValue<CapabilitySupport>(CapabilitySupport.Supported, MetadataValueSource.ProviderReported),

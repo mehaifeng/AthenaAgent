@@ -371,18 +371,6 @@ public partial class App : Application, IAsyncDisposable
             if (config.OnboardingCompleted)
                 Services.GetRequiredService<ConversationArchiveStore>().PrepareStartupDirectory(Markup.ChatMarkdownDocuments.PrepareHistory);
 
-            // 元数据目录先同步发布磁盘 last-known-good/内置 seed；网络刷新后台执行，不阻塞首屏。
-            var metadataCatalog = Services.GetService<IOpenRouterModelMetadataCatalog>();
-            if (metadataCatalog != null)
-            {
-                _ = Task.Run(async () =>
-                {
-                    var result = await metadataCatalog.RefreshAsync(force: false);
-                    if (result.Status == Athena.UI.Models.ModelCatalogRefreshStatus.Failed)
-                        Log.Warning("OpenRouter metadata background refresh failed; continuing with local catalog: {Message}", result.Message);
-                });
-            }
-
             // 更新托盘菜单文本（NativeMenu 不支持 XAML 绑定）
             UpdateTrayMenuText();
 
@@ -963,7 +951,8 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetService<ILocalizationService>(),
                 sp.GetService<IUpdateService>(),
                 sp.GetRequiredService<AppConfigurationSession>(),
-                sp.GetService<IAutoUpdateCheckService>()));
+                sp.GetService<IAutoUpdateCheckService>(),
+                metadataCatalog: sp.GetService<IModelMetadataCatalog>()));
         services.AddSingleton<ToolApprovalModePickerViewModel>();
         services.AddTransient<AppSettingsViewModel>();
         services.AddTransient<ProviderModelsViewModel>();
@@ -1553,29 +1542,12 @@ public partial class App : Application, IAsyncDisposable
         services.AddSingleton<ModelMetadataResolver>();
         services.AddSingleton<IModelMetadataResolver>(sp => sp.GetRequiredService<ModelMetadataResolver>());
         services.AddSingleton<IConfigSurfaceService>(sp =>
-            new ConfigSurfaceService(sp.GetService<IOpenRouterModelMetadataCatalog>()));
+            new ConfigSurfaceService(sp.GetService<IModelMetadataCatalog>()));
         services.AddSingleton<ModelContextPolicyResolver>();
         services.AddSingleton<IModelContextPolicyResolver>(sp => sp.GetRequiredService<ModelContextPolicyResolver>());
         services.AddSingleton<IProviderErrorClassifier, ProviderErrorClassifier>();
-        services.AddSingleton<OpenRouterModelMetadataStore>(sp =>
-            new OpenRouterModelMetadataStore(
-                sp.GetRequiredService<IPlatformPathService>(),
-                Log.ForContext<OpenRouterModelMetadataStore>()));
-        services.AddSingleton<IOpenRouterModelMetadataCatalog>(sp =>
-        {
-            var configService = sp.GetRequiredService<IConfigService>();
-            return new OpenRouterModelMetadataCatalog(
-                new HttpClient { Timeout = TimeSpan.FromSeconds(30) },
-                sp.GetRequiredService<OpenRouterModelMetadataStore>(),
-                OpenRouterSeedCatalog.Load(),
-                Log.ForContext<OpenRouterModelMetadataCatalog>(),
-                apiKeyProvider: () => configService.Load().AiModels.Providers
-                    .FirstOrDefault(provider =>
-                        Uri.TryCreate(provider.BaseUrl, UriKind.Absolute, out var uri)
-                        && (uri.Host.Equals("openrouter.ai", StringComparison.OrdinalIgnoreCase)
-                            || uri.Host.EndsWith(".openrouter.ai", StringComparison.OrdinalIgnoreCase)))
-                    ?.ApiKey);
-        });
+        services.AddSingleton<IModelMetadataCatalog>(_ =>
+            BundledModelMetadataAssetLoader.Load(Log.ForContext<BundledModelMetadataCatalog>()));
         services.AddSingleton<IContextPolicyProvider, ContextPolicyProvider>();
         services.AddSingleton<TokenFingerprintService>();
         services.AddSingleton<IContextRequestPreparer, ContextRequestPreparer>();
@@ -1603,7 +1575,7 @@ public partial class App : Application, IAsyncDisposable
             var functionRegistry = sp.GetRequiredService<IFunctionRegistry>();
             var mcpToolHost = sp.GetService<Athena.UI.Services.Mcp.IMcpToolHost>();
             var skillCatalog = sp.GetService<ISkillCatalogService>();
-            var metadataCatalog = sp.GetService<IOpenRouterModelMetadataCatalog>();
+            var metadataCatalog = sp.GetService<IModelMetadataCatalog>();
             var metadataResolver = sp.GetService<IModelMetadataResolver>();
             var contextPolicyResolver = sp.GetService<IModelContextPolicyResolver>();
             var providerErrorClassifier = sp.GetService<IProviderErrorClassifier>();

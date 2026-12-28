@@ -355,11 +355,6 @@
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                         <u:IconButton Classes="btn-secondary"
-                                                      Content="{loc:Loc ProviderModels.Metadata.Refresh}"
-                                                      Command="{Binding RefreshMetadataCatalogCommand}"
-                                                      IsLoading="{Binding IsMetadataRefreshing}"
-                                                      AutomationProperties.Name="{loc:Loc ProviderModels.Metadata.Refresh}"/>
-                                        <u:IconButton Classes="btn-secondary"
                                                       Content="{loc:Loc ProviderModels.Metadata.ExportCsv}"
                                                       Command="{Binding ExportMetadataCsvCommand}"
                                                       AutomationProperties.Name="{loc:Loc ProviderModels.Metadata.ExportCsv}"/>
@@ -398,8 +393,8 @@
                                             <Grid Margin="4" RowDefinitions="Auto,Auto,Auto" ColumnDefinitions="*,Auto">
                                                 <TextBlock Text="{Binding ExternalModelId}" FontWeight="SemiBold"
                                                            TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ExternalModelId}"/>
-                                                <TextBlock Foreground="{DynamicResource App.TextMuted}" Grid.Row="1" Text="{Binding OpenRouterModelId}"
-                                                           TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding OpenRouterModelId}"/>
+                                                <TextBlock Foreground="{DynamicResource App.TextMuted}" Grid.Row="1" Text="{Binding CatalogModelId}"
+                                                           TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding CatalogModelId}"/>
                                                 <TextBlock Foreground="{DynamicResource App.TextMuted}" Grid.Row="2" Text="{Binding ContextWindowText}"/>
                                                 <TextBlock Grid.Column="1" Text="{Binding MatchStatusText}" Margin="8,0,0,0"/>
                                             </Grid>
@@ -431,8 +426,8 @@
                                                 </Button>
                                             </Grid>
                                             <TextBlock Text="{Binding AvailabilityText}"/>
-                                            <SelectableTextBlock Text="{Binding OpenRouterModelId}" TextWrapping="Wrap"/>
-                                            <TextBlock Text="{Binding OpenRouterModelName}" TextWrapping="Wrap"/>
+                                            <SelectableTextBlock Text="{Binding CatalogModelId}" TextWrapping="Wrap"/>
+                                            <TextBlock Text="{Binding CatalogModelName}" TextWrapping="Wrap"/>
                                             <TextBlock Text="{Binding MatchDetails}" TextWrapping="Wrap"/>
                                         </StackPanel>
 
@@ -444,7 +439,9 @@
                                             <StackPanel Orientation="Horizontal" Spacing="5"><TextBlock Text="{loc:Loc ProviderModels.Metadata.Reasoning}"/><TextBlock Text="{Binding ReasoningText}" TextWrapping="Wrap"/></StackPanel>
                                             <StackPanel Orientation="Horizontal" Spacing="5"><TextBlock Text="{loc:Loc ProviderModels.Metadata.StructuredOutputs}"/><TextBlock Text="{Binding StructuredOutputText}" TextWrapping="Wrap"/></StackPanel>
                                             <StackPanel Orientation="Horizontal" Spacing="5"><TextBlock Text="{loc:Loc ProviderModels.Metadata.Responses}"/><TextBlock Text="{Binding ResponsesText}" TextWrapping="Wrap"/></StackPanel>
+                                            <StackPanel Orientation="Horizontal" Spacing="5"><TextBlock Text="{loc:Loc ProviderModels.Metadata.Temperature}"/><TextBlock Text="{Binding TemperatureText}" TextWrapping="Wrap"/></StackPanel>
                                             <StackPanel Orientation="Horizontal" Spacing="5"><TextBlock Text="{loc:Loc ProviderModels.Metadata.ReasoningEffort}"/><TextBlock Text="{Binding ReasoningEffortText}" TextWrapping="Wrap"/></StackPanel>
+                                            <StackPanel Orientation="Horizontal" Spacing="5" IsVisible="{Binding HasSupportedEfforts}"><TextBlock Text="{loc:Loc ProviderModels.Metadata.SupportedEfforts}"/><TextBlock Text="{Binding SupportedEffortsText}" TextWrapping="Wrap"/></StackPanel>
                                             <StackPanel Orientation="Horizontal" Spacing="5"><TextBlock Text="{loc:Loc ProviderModels.Metadata.Input}"/><TextBlock Text="{Binding InputModalitiesText}" TextWrapping="Wrap"/></StackPanel>
                                             <StackPanel Orientation="Horizontal" Spacing="5"><TextBlock Text="{loc:Loc ProviderModels.Metadata.Output}"/><TextBlock Text="{Binding OutputModalitiesText}" TextWrapping="Wrap"/></StackPanel>
                                             <TextBlock Text="{Binding WarningText}" IsVisible="{Binding HasWarnings}" TextWrapping="Wrap"
@@ -457,10 +454,10 @@
                                                 <Button Classes="btn-secondary compact" Content="{loc:Loc ProviderModels.Metadata.Automatic}" Command="{Binding UseAutomaticMatchCommand}"/>
                                                 <Button Classes="btn-secondary compact" Content="{loc:Loc ProviderModels.Metadata.CustomOnly}" Command="{Binding UseCustomOnlyCommand}"/>
                                             </StackPanel>
-                                            <ComboBox ItemsSource="{Binding OpenRouterModels}" SelectedItem="{Binding SelectedPinnedModel}"
+                                            <ComboBox ItemsSource="{Binding CatalogModels}" SelectedItem="{Binding SelectedPinnedModel}"
                                                       PlaceholderText="{loc:Loc ProviderModels.Metadata.PinPlaceholder}">
                                                 <ComboBox.ItemTemplate>
-                                                    <DataTemplate x:DataType="models:OpenRouterModelMetadata">
+                                                    <DataTemplate x:DataType="models:CatalogModelMetadata">
                                                         <TextBlock Text="{Binding Id}" ToolTip.Tip="{Binding Name}"/>
                                                     </DataTemplate>
                                                 </ComboBox.ItemTemplate>
@@ -469,7 +466,7 @@
                                                 <ItemsControl.ItemTemplate>
                                                     <DataTemplate x:DataType="models:ModelMatchCandidate">
                                                         <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="5">
-                                                            <TextBlock Text="{Binding OpenRouterModelId, StringFormat='• {0}'}" ToolTip.Tip="{Binding Rule}" TextTrimming="CharacterEllipsis"/>
+                                                            <TextBlock Text="{Binding CatalogModelId, StringFormat='• {0}'}" ToolTip.Tip="{Binding Rule}" TextTrimming="CharacterEllipsis"/>
                                                             <TextBlock Foreground="{DynamicResource App.TextMuted}" Grid.Column="1" Text="{loc:Loc ProviderModels.Metadata.Score}"/>
                                                             <TextBlock Foreground="{DynamicResource App.TextMuted}" Grid.Column="2" Text="{Binding Score}"/>
                                                         </Grid>
@@ -508,18 +505,18 @@
                                             <TextBox PlaceholderText="{loc:Loc ProviderModels.Metadata.OutputPlaceholder}" Text="{Binding OutputModalitiesOverride}"/>
                                         </StackPanel>
 
-                                        <Expander Header="{loc:Loc ProviderModels.Metadata.RawJson}" IsVisible="{Binding HasRawOpenRouterJson}">
+                                        <Expander Header="{loc:Loc ProviderModels.Metadata.RawJson}" IsVisible="{Binding HasCatalogEntryJson}">
                                             <StackPanel Spacing="6">
                                                 <Button Classes="btn-secondary compact"
                                                         HorizontalAlignment="Left"
                                                         Command="{Binding $parent[views:ProviderModelsView].((vm:ProviderModelsViewModel)DataContext).CopyMetadataTextCommand}"
-                                                        CommandParameter="{Binding RawOpenRouterJson}">
+                                                        CommandParameter="{Binding CatalogEntryJson}">
                                                     <StackPanel Orientation="Horizontal" Spacing="6">
                                                         <PathIcon Data="{StaticResource AthenaIconCopy}" Width="12" Height="12"/>
                                                         <TextBlock Text="{loc:Loc Common.Copy}" VerticalAlignment="Center"/>
                                                     </StackPanel>
                                                 </Button>
-                                                <SelectableTextBlock Text="{Binding RawOpenRouterJson}" FontFamily="Menlo,Consolas,monospace"
+                                                <SelectableTextBlock Text="{Binding CatalogEntryJson}" FontFamily="Menlo,Consolas,monospace"
                                                                      TextWrapping="Wrap"/>
                                             </StackPanel>
                                         </Expander>

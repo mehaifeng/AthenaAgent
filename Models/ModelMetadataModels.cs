@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Athena.UI.Models;
 
@@ -11,43 +11,67 @@ public enum CapabilitySupport
     Unsupported
 }
 
-public sealed record OpenRouterArchitecture(
-    HashSet<string> InputModalities,
-    HashSet<string> OutputModalities,
-    string? Tokenizer,
-    string? InstructType);
+public sealed record CatalogModelCapabilities(
+    bool? Tools = null,
+    bool? Reasoning = null,
+    bool? StructuredOutput = null,
+    bool? Responses = null,
+    bool? Temperature = null);
 
-public sealed record OpenRouterTopProvider(long? ContextLength, long? MaxCompletionTokens);
+public sealed record CatalogModelReasoning(
+    IReadOnlyList<string>? SupportedEfforts = null,
+    string? DefaultEffort = null,
+    bool? Mandatory = null,
+    bool? SupportsToggle = null,
+    int? BudgetTokensMin = null,
+    int? BudgetTokensMax = null);
 
-public sealed record OpenRouterPricing(string? Prompt, string? Completion, string? Image);
+public sealed record CatalogProviderVariant(
+    long? ContextLength = null,
+    long? MaxOutputTokens = null,
+    CatalogModelReasoning? Reasoning = null,
+    CatalogModelCapabilities? Capabilities = null);
 
-public sealed record OpenRouterModelMetadata(
+public sealed record CatalogModelMetadata(
     string Id,
-    string? CanonicalSlug,
     string Name,
-    long? CreatedUnixSeconds,
-    string? Description,
+    string? Family,
+    IReadOnlyList<string> Aliases,
     long? ContextLength,
-    OpenRouterArchitecture Architecture,
-    OpenRouterTopProvider? TopProvider,
-    OpenRouterPricing? Pricing,
-    HashSet<string> SupportedParameters,
-    IReadOnlyDictionary<string, JsonElement>? DefaultParameters,
-    DateTimeOffset? ExpirationDate,
-    JsonElement? Raw = null);
-
-public sealed record OpenRouterCatalogSnapshot(
-    int SchemaVersion,
-    string CatalogRevision,
-    DateTimeOffset FetchedAtUtc,
-    string SourceUrl,
-    string ContentHash,
-    string? ETag,
-    IReadOnlyList<OpenRouterModelMetadata> Models)
+    long? MaxOutputTokens,
+    IReadOnlyList<string> InputModalities,
+    IReadOnlyList<string> OutputModalities,
+    CatalogModelCapabilities Capabilities,
+    CatalogModelReasoning? Reasoning = null,
+    string? Status = null,
+    string? ReleaseDate = null,
+    IReadOnlyDictionary<string, CatalogProviderVariant>? ProviderVariants = null)
 {
-    public static OpenRouterCatalogSnapshot Empty { get; } = new(
-        1, "empty", DateTimeOffset.MinValue,
-        "https://openrouter.ai/api/v1/models?output_modalities=text", "", null, []);
+    [JsonIgnore]
+    public bool IsDeprecated => string.Equals(Status, "deprecated", StringComparison.OrdinalIgnoreCase);
+}
+
+public sealed record ModelCatalogSnapshot(
+    int SchemaVersion,
+    string CatalogVersion,
+    DateTimeOffset GeneratedAtUtc,
+    IReadOnlyList<string> Sources,
+    string ContentHash,
+    IReadOnlyList<CatalogModelMetadata> Models)
+{
+    public const int CurrentSchemaVersion = 2;
+
+    /// <summary>稳定修订标识，供执行策略缓存键与诊断使用。</summary>
+    [JsonIgnore]
+    public string CatalogRevision => string.IsNullOrWhiteSpace(ContentHash) ? CatalogVersion : ContentHash;
+
+    public static ModelCatalogSnapshot Empty { get; } = new(
+        CurrentSchemaVersion,
+        "empty",
+        DateTimeOffset.MinValue,
+        [],
+        string.Empty,
+        []);
 }
 
 public sealed record ExternalModelIdentity(
@@ -67,14 +91,14 @@ public enum ModelMatchStatus
 }
 
 public sealed record ModelMatchCandidate(
-    string OpenRouterModelId,
+    string CatalogModelId,
     int Score,
     string Rule,
     IReadOnlyList<string> Conflicts);
 
 public sealed record ModelMatchResult(
     ModelMatchStatus Status,
-    string? SelectedOpenRouterModelId,
+    string? SelectedCatalogModelId,
     string? WinningLayer,
     int? Score,
     int? RunnerUpScore,
@@ -83,15 +107,14 @@ public sealed record ModelMatchResult(
     IReadOnlyList<ModelMatchCandidate> Candidates,
     IReadOnlyList<string> HardConflicts,
     string CatalogRevision,
-    bool IsStale,
-    bool IsExpired);
+    bool IsDeprecated);
 
 public enum MetadataValueSource
 {
     UserOverride,
     ProviderReported,
-    PinnedOpenRouter,
-    AutomaticOpenRouter,
+    PinnedCatalog,
+    AutomaticCatalog,
     ApplicationDefault
 }
 
@@ -112,36 +135,21 @@ public sealed record ResolvedModelMetadata(
     string? TokenizerHint = null,
     ResolvedMetadataValue<CapabilitySupport>? SupportsResponses = null,
     ResolvedMetadataValue<ReasoningEffort>? ReasoningEffort = null,
-    OpenRouterReasoningEfforts? ReasoningEfforts = null);
+    ModelReasoningEfforts? ReasoningEfforts = null,
+    ResolvedMetadataValue<CapabilitySupport>? SupportsTemperature = null);
 
 /// <summary>
-/// OpenRouter 目录里一个模型声明的推理档位（<c>reasoning.supported_efforts</c> / <c>default_effort</c>）。
-/// 只有 OpenRouter 层能回答它：供应商自报的 <c>/v1/models</c> 没有任何能力字段。
+/// 内置模型目录声明的推理控制能力（离散 <c>effort</c> 档位、默认档位、是否强制、开关与预算区间）。
+/// 输入框推理强度选择器仅在 <see cref="Supported"/> 非空时出现。
 /// </summary>
-public sealed record OpenRouterReasoningEfforts(
-    string OpenRouterModelId,
+public sealed record ModelReasoningEfforts(
+    string CatalogModelId,
     IReadOnlyList<ReasoningEffort> Supported,
-    ReasoningEffort? Default);
-
-public enum ModelCatalogRefreshStatus
+    ReasoningEffort? Default,
+    bool Mandatory = false,
+    bool SupportsToggle = false,
+    int? BudgetTokensMin = null,
+    int? BudgetTokensMax = null)
 {
-    Succeeded,
-    NotModified,
-    SkippedFresh,
-    Cancelled,
-    Quarantined,
-    Failed
+    public bool HasSelectableEfforts => Supported.Count > 0;
 }
-
-public sealed record ModelCatalogRefreshResult(
-    ModelCatalogRefreshStatus Status,
-    string Message,
-    int ModelCount = 0,
-    Exception? Exception = null);
-
-public sealed record OpenRouterCatalogPointer(
-    int SchemaVersion,
-    string? CurrentRevision,
-    string? PreviousRevision,
-    string? ETag,
-    DateTimeOffset LastCheckedAtUtc);

@@ -703,8 +703,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     {
         MetadataValueSource.UserOverride => GetString("ContextInspector.Source.UserOverride", "User override"),
         MetadataValueSource.ProviderReported => GetString("ContextInspector.Source.ProviderReported", "Provider reported"),
-        MetadataValueSource.PinnedOpenRouter => GetString("ContextInspector.Source.PinnedOpenRouter", "Pinned catalog entry"),
-        MetadataValueSource.AutomaticOpenRouter => GetString("ContextInspector.Source.AutomaticOpenRouter", "Catalog auto-matched"),
+        MetadataValueSource.PinnedCatalog => GetString("ContextInspector.Source.PinnedCatalog", "Pinned catalog entry"),
+        MetadataValueSource.AutomaticCatalog => GetString("ContextInspector.Source.AutomaticCatalog", "Catalog auto-matched"),
         MetadataValueSource.ApplicationDefault => GetString("ContextInspector.Source.ApplicationDefault", "App default"),
         _ => source.ToString()
     };
@@ -749,7 +749,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     [ObservableProperty]
     private string _currentModelName = string.Empty;
 
-    /// <summary>模型名旁边的推理强度选择；只在 OpenRouter 目录列出了档位时可见。</summary>
+    /// <summary>模型名旁边的推理强度选择；只在内置模型目录列出了可选档位时可见。</summary>
     public ReasoningEffortPickerViewModel ReasoningEffortPicker { get; }
 
     public string InputPlaceholder => GetString("Chat.InputPlaceholder", "Type a message…");

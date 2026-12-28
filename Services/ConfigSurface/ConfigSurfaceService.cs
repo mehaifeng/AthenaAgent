@@ -17,9 +17,9 @@ public sealed class ConfigSurfaceService : IConfigSurfaceService
     private const string Redacted = "(redacted)";
     private const string EmptyValue = "(empty)";
 
-    private readonly IOpenRouterModelMetadataCatalog? _metadataCatalog;
+    private readonly IModelMetadataCatalog? _metadataCatalog;
 
-    public ConfigSurfaceService(IOpenRouterModelMetadataCatalog? metadataCatalog = null)
+    public ConfigSurfaceService(IModelMetadataCatalog? metadataCatalog = null)
     {
         _metadataCatalog = metadataCatalog;
     }
@@ -181,9 +181,9 @@ public sealed class ConfigSurfaceService : IConfigSurfaceService
             runtime = new
             {
                 configSchemaVersion = config.ConfigSchemaVersion,
-                openRouterCatalogModelCount = catalog?.Models.Count,
-                openRouterCatalogRefreshedAt = catalog?.FetchedAtUtc,
-                openRouterCatalogStale = _metadataCatalog?.IsStale,
+                modelCatalogVersion = catalog?.CatalogVersion,
+                modelCatalogModelCount = catalog?.Models.Count,
+                modelCatalogGeneratedAtUtc = catalog?.GeneratedAtUtc,
                 modelMetadataProfileCount = config.AiModels.ModelMetadataProfiles.Count,
                 mcpServerCount = config.McpServers.Count,
                 mcpServers = config.McpServers.Select(server => new { server.Name, server.Transport, server.Enabled }).ToList(),

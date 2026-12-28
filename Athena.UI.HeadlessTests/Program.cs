@@ -187,6 +187,21 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "ui-polish")
     UiPolishHeadlessTests.Run(Path.GetDirectoryName(outputPath)!);
     Environment.Exit(0);
 }
+if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "model-metadata")
+{
+    var loadedBundled = BundledModelMetadataAssetLoader.Load(Log.Logger);
+    if (loadedBundled.Current.Models.Count < 500)
+        throw new InvalidOperationException($"Bundled model catalog failed to load cleanly (count={loadedBundled.Current.Models.Count}).");
+    TestProviderMetadataUi(outputPath);
+    TestConfigurationSession(Path.GetDirectoryName(outputPath)!);
+    TestComposerReasoningEffortPicker(outputPath);
+    TestModelWarningLocalization();
+    Task.Run(TestRequestRuntimeSnapshotFreezeAsync).GetAwaiter().GetResult();
+    TestResponsesProtocolAutoResolution();
+    TestAuxiliaryRolesSendNoTemperature();
+    Console.WriteLine("[PASS] model-metadata suite passed");
+    Environment.Exit(0);
+}
 if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "process-runs")
 {
     TestReasoningBubbleState();
@@ -5427,19 +5442,25 @@ partial class Program
         using var session = new AppConfigurationSession(service);
         var settingsLocalization = new LocalizationService();
         settingsLocalization.SwitchLanguage("zh-CN");
-        var diagnosticsCatalog = new HeadlessMetadataCatalog();
-        var diagnosticsInteraction = new HeadlessInteractionService(confirmResult: true);
-        using var modePicker = new ToolApprovalModePickerViewModel(session, diagnosticsInteraction, settingsLocalization);
+        var aboutCatalog = new HeadlessMetadataCatalog(new ModelCatalogSnapshot(
+            ModelCatalogSnapshot.CurrentSchemaVersion,
+            "2026.12.28-test",
+            DateTimeOffset.UtcNow,
+            ["fixture"],
+            "fixture-hash",
+            [new CatalogModelMetadata("openai/gpt-4o", "GPT-4o", "gpt", [], 128_000, 16_384, ["text"], ["text"], new CatalogModelCapabilities(Tools: true))]));
+        var settingsInteraction = new HeadlessInteractionService(confirmResult: true);
+        using var modePicker = new ToolApprovalModePickerViewModel(session, settingsInteraction, settingsLocalization);
+        var aboutVm = new AboutViewModel(settingsLocalization, null, aboutCatalog);
         var appSettings = new AppSettingsViewModel(
             session,
-            new AboutViewModel(),
+            aboutVm,
             modePicker,
             localizationService: settingsLocalization,
-            metadataCatalog: diagnosticsCatalog,
-            userInteractionService: diagnosticsInteraction);
+            metadataCatalog: aboutCatalog,
+            userInteractionService: settingsInteraction);
         var settingsState = appSettings.General.State;
         var toolApprovalPage = appSettings.ToolApproval;
-        var diagnosticsPage = appSettings.RuntimeDiagnostics;
         var skillsPage = new SkillsViewModel();
         skillsPage.Initialize(session);
         var mcpPage = new McpConnectionsViewModel();
@@ -5500,13 +5521,8 @@ partial class Program
         if (session.Current.TerminalAllowlist.Contains("characterization-command"))
             throw new InvalidOperationException("App Settings did not revoke the terminal allowlist entry.");
 
-        if (string.IsNullOrWhiteSpace(diagnosticsPage.MetadataDiagnosticsStatus))
-            throw new InvalidOperationException("App Settings did not surface structured metadata diagnostics.");
-        diagnosticsPage.ClearMetadataCacheCommand.ExecuteAsync(null).GetAwaiter().GetResult();
-        if (diagnosticsCatalog.ClearCount != 1
-            || diagnosticsInteraction.LastShowDontAskAgain != false
-            || string.IsNullOrWhiteSpace(diagnosticsPage.ContextMaintenanceStatus))
-            throw new InvalidOperationException("Confirmed local diagnostic clear operations were not durable and explicit.");
+        if (!aboutVm.ModelCatalogText.Contains("2026.12.28-test", StringComparison.Ordinal))
+            throw new InvalidOperationException($"AboutViewModel did not surface built-in model catalog version: {aboutVm.ModelCatalogText}");
 
         documentPage.Config.DocumentParserEnabled = true;
         documentPage.Config.DocumentParserMode = DocumentParserMode.AgentLightweight;
@@ -5571,12 +5587,12 @@ partial class Program
             || !ReferenceEquals(documentPage.Config, replacement))
             throw new InvalidOperationException("All settings pages must follow an externally replaced configuration instance.");
 
-        if (appSettings.Sections.Count != 7
+        if (appSettings.Sections.Count != 6
             || !ReferenceEquals(appSettings.General.State, appSettings.ConversationContext.State)
             || !ReferenceEquals(appSettings.General.State, appSettings.ToolApproval.State)
             || !ReferenceEquals(appSettings.General.State, appSettings.AgentRuntime.State)
             || !ReferenceEquals(appSettings.General.State, appSettings.Browser.State))
-            throw new InvalidOperationException("App Settings pages must share one settings state and expose seven semantic sections.");
+            throw new InvalidOperationException("App Settings pages must share one settings state and expose six semantic sections.");
         settingsLocalization.SwitchLanguage("en-US");
         if (appSettings.Sections[0].Title != "General"
             || appSettings.ToolApproval.ModePicker.Modes[0].Title != "Balanced"
@@ -5609,7 +5625,6 @@ partial class Program
             typeof(ToolApprovalSettingsView),
             typeof(AgentRuntimeSettingsView),
             typeof(EmbeddedBrowserSettingsView),
-            typeof(RuntimeDiagnosticsView),
             typeof(AboutView)
         };
         var settingsFrameNames = new[]
@@ -5619,7 +5634,6 @@ partial class Program
             "tool-approval",
             "agent-runtime",
             "embedded-browser",
-            "runtime-diagnostics",
             "about"
         };
         for (var index = 0; index < appSettings.Sections.Count; index++)
@@ -5628,10 +5642,6 @@ partial class Program
             Dispatcher.UIThread.RunJobs();
             if (!appSettingsWindow.GetVisualDescendants().Any(view => view.GetType() == expectedViews[index]))
                 throw new InvalidOperationException($"App Settings section {index} did not render {expectedViews[index].Name}.");
-            if (appSettings.SelectedSection.Content == appSettings.RuntimeDiagnostics
-                && !new[] { "ClearMetadataCacheButton", "RefreshContextDiagnosticsButton" }
-                    .All(name => appSettingsWindow.GetVisualDescendants().OfType<Button>().Any(button => button.Name == name)))
-                throw new InvalidOperationException("Runtime diagnostics did not render keyboard-accessible context-data maintenance controls.");
             SaveWindowFrame(
                 appSettingsWindow,
                 Path.Combine(artifactDirectory, $"app-settings-{settingsFrameNames[index]}.png"));
@@ -7754,19 +7764,16 @@ partial class Program
             BaseUrl = "https://openrouter.ai/api/v1"
         };
         var metadata = Enumerable.Range(0, 336)
-            .Select(index => new OpenRouterModelMetadata(
+            .Select(index => new CatalogModelMetadata(
                 $"vendor/model-{index:D3}",
-                null,
                 $"Model {index:D3}",
-                null,
-                null,
+                "fixture",
+                [],
                 128_000 + index,
-                new OpenRouterArchitecture(new HashSet<string>(["text"]), new HashSet<string>(["text"]), "fixture", null),
-                new OpenRouterTopProvider(128_000 + index, 16_000),
-                null,
-                new HashSet<string>(["tools", "reasoning", "response_format"]),
-                null,
-                null))
+                16_000,
+                ["text"],
+                ["text"],
+                new CatalogModelCapabilities(Tools: true, Reasoning: true, StructuredOutput: true, Temperature: true)))
             .ToList();
         foreach (var model in metadata)
         {
@@ -7778,8 +7785,13 @@ partial class Program
             });
         }
         config.AiModels.Providers.Add(provider);
-        var snapshot = new OpenRouterCatalogSnapshot(
-            1, "metadata-ui-fixture", DateTimeOffset.UtcNow, "fixture", "fixture", null, metadata);
+        var snapshot = new ModelCatalogSnapshot(
+            ModelCatalogSnapshot.CurrentSchemaVersion,
+            "2026.12.28-fixture",
+            DateTimeOffset.UtcNow,
+            ["fixture"],
+            BundledModelMetadataCatalog.ComputeContentHash(metadata),
+            metadata);
         var catalog = new HeadlessMetadataCatalog(snapshot);
         var configService = new HeadlessConfigService(config);
         using var session = new AppConfigurationSession(configService);
@@ -7797,6 +7809,8 @@ partial class Program
 
         if (viewModel.MetadataModels.Count != 336 || config.AiModels.ModelMetadataProfiles.Count != 0)
             throw new InvalidOperationException("Derived metadata rows must cover the full inventory without persisting automatic matches.");
+        if (viewModel.MetadataCatalogText.Contains("OpenRouter", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"Metadata catalog header must not mention OpenRouter: {viewModel.MetadataCatalogText}");
         if (viewModel.Roles[0].Name != "主对话")
             throw new InvalidOperationException("Provider Models did not initialize in the active Chinese locale.");
         metadataLocalization.SwitchLanguage("en-US");
@@ -7807,22 +7821,22 @@ partial class Program
         var selected = viewModel.MetadataModels[20];
         viewModel.SelectedMetadataModel = selected;
         if (selected.MatchStatus != ModelMatchStatus.Matched
-            || selected.Resolved.ContextWindowTokens.Source != MetadataValueSource.AutomaticOpenRouter)
-            throw new InvalidOperationException("Provider metadata list did not resolve an exact OpenRouter fact with provenance.");
+            || selected.Resolved.ContextWindowTokens.Source != MetadataValueSource.AutomaticCatalog)
+            throw new InvalidOperationException("Provider metadata list did not resolve an exact catalog fact with provenance.");
         selected.SelectedPinnedModel = metadata[21];
         selected.ContextWindowOverride = 222_000;
         var profile = config.AiModels.ModelMetadataProfiles.Single();
-        if (profile.BindingMode != ModelMetadataBindingMode.PinnedOpenRouter
-            || profile.PinnedOpenRouterModelId != metadata[21].Id
+        if (profile.BindingMode != ModelMetadataBindingMode.PinnedCatalog
+            || profile.PinnedCatalogModelId != metadata[21].Id
             || selected.Resolved.ContextWindowTokens.Source != MetadataValueSource.UserOverride)
             throw new InvalidOperationException("Manual binding and field override were not persisted as explicit user intent.");
         selected.ResetOverridesCommand.Execute(null);
-        if (profile.Overrides.HasAnyValue || selected.Resolved.ContextWindowTokens.Source != MetadataValueSource.PinnedOpenRouter)
-            throw new InvalidOperationException("Reset override did not reveal the pinned OpenRouter fact again.");
+        if (profile.Overrides.HasAnyValue || selected.Resolved.ContextWindowTokens.Source != MetadataValueSource.PinnedCatalog)
+            throw new InvalidOperationException("Reset override did not reveal the pinned catalog fact again.");
         selected.UseCustomOnlyCommand.Execute(null);
         if (selected.MatchStatus != ModelMatchStatus.CustomOnly
             || selected.Resolved.ContextWindowTokens.Value != ModelMetadataResolver.UnknownContextWindowTokens)
-            throw new InvalidOperationException("CustomOnly did not detach OpenRouter facts and restore the unknown-model assumption.");
+            throw new InvalidOperationException("CustomOnly did not detach catalog facts and restore the unknown-model assumption.");
         viewModel.MetadataSearchText = "model-335";
         if (viewModel.MetadataModels.Count != 1 || viewModel.MetadataModels[0].ExternalModelId != "vendor/model-335")
             throw new InvalidOperationException("Provider metadata search did not filter the 336-model inventory deterministically.");
@@ -7854,6 +7868,14 @@ partial class Program
         var realized = list.GetVisualDescendants().OfType<ListBoxItem>().Count();
         if (realized <= 0 || realized >= 336)
             throw new InvalidOperationException($"The 336-model list is not virtualized (realized={realized}).");
+        if (window.GetVisualDescendants().OfType<Button>().Any(button =>
+                button.Content is string text && (text.Contains("刷新全局元数据", StringComparison.Ordinal) || text.Contains("Refresh global metadata", StringComparison.OrdinalIgnoreCase))))
+            throw new InvalidOperationException("Provider Models must not render a global metadata refresh button.");
+        var metadataTab = (TabItem)providerView.FindControl<TabControl>("ProviderModelsTabs")!.Items[1]!;
+        var leakedOpenRouter = metadataTab.GetVisualDescendants().OfType<TextBlock>()
+            .FirstOrDefault(tb => tb.IsEffectivelyVisible && tb.Text is { } text && text.Contains("OpenRouter", StringComparison.OrdinalIgnoreCase));
+        if (leakedOpenRouter != null)
+            throw new InvalidOperationException($"Metadata tab must not display OpenRouter metadata labels (found: {leakedOpenRouter.Text}).");
         if (window.GetVisualDescendants().OfType<Button>().Any(button =>
                 button.IsVisible
                 && button.TemplatedParent == null
@@ -10956,35 +10978,55 @@ partial class Program
     // 气泡级按钮一次展开/收起全部，以及折叠后的过程段确实不实例化任何行。
     static void TestComposerReasoningEffortPicker(string outputPath)
     {
-        // OpenRouter 目录的 reasoning 对象原样取自 2026-10-19 的线上目录：有档位、只有 mandatory、档位全不认识三种形状。
-        using var catalogJson = JsonDocument.Parse("""
-            {"data":[
-              {"id":"deepseek/deepseek-v4.1-flash","name":"DeepSeek","context_length":1000000,
-               "architecture":{"input_modalities":["text"],"output_modalities":["text"]},
-               "supported_parameters":["tools","reasoning","include_reasoning","reasoning_effort"],
-               "reasoning":{"mandatory":false,"default_enabled":true,"supported_efforts":["max","high","low","none"],"default_effort":"high"}},
-              {"id":"elorian/glimpse","name":"Glimpse","context_length":128000,
-               "architecture":{"input_modalities":["text"],"output_modalities":["text"]},
-               "supported_parameters":["reasoning","reasoning_effort"],
-               "reasoning":{"mandatory":false}},
-              {"id":"vendor/odd","name":"Odd","context_length":128000,
-               "architecture":{"input_modalities":["text"],"output_modalities":["text"]},
-               "supported_parameters":["reasoning"],
-               "reasoning":{"supported_efforts":["turbo"]}}
-            ]}
-            """);
-        var models = OpenRouterModelMetadataCatalog.ParsePage(catalogJson.RootElement, out _, out _);
+        // 内置目录的 reasoning 对象：有可选档位、只有 toggle（无离散档位）、档位全不认识三种形状。
+        var models = new List<CatalogModelMetadata>
+        {
+            new(
+                "deepseek/deepseek-v4.1-flash",
+                "DeepSeek",
+                "deepseek",
+                [],
+                1_000_000,
+                65_536,
+                ["text"],
+                ["text"],
+                new CatalogModelCapabilities(Tools: true, Reasoning: true),
+                new CatalogModelReasoning(SupportedEfforts: ["max", "high", "low", "none"], DefaultEffort: "high", Mandatory: false)),
+            new(
+                "elorian/glimpse",
+                "Glimpse",
+                "elorian",
+                [],
+                128_000,
+                16_384,
+                ["text"],
+                ["text"],
+                new CatalogModelCapabilities(Reasoning: true),
+                new CatalogModelReasoning(Mandatory: false, SupportsToggle: true)),
+            new(
+                "vendor/odd",
+                "Odd",
+                "vendor",
+                [],
+                128_000,
+                16_384,
+                ["text"],
+                ["text"],
+                new CatalogModelCapabilities(Reasoning: true),
+                new CatalogModelReasoning(SupportedEfforts: ["turbo"]))
+        };
         var withEfforts = ModelMetadataResolver.ReadReasoningEfforts(models[0])
-                          ?? throw new InvalidOperationException("supported_efforts 存在时必须读出推理档位。");
+                          ?? throw new InvalidOperationException("supportedEfforts 存在时必须读出推理档位。");
         if (!withEfforts.Supported.SequenceEqual([ReasoningEffort.Max, ReasoningEffort.High, ReasoningEffort.Low, ReasoningEffort.None])
             || withEfforts.Default != ReasoningEffort.High
-            || withEfforts.OpenRouterModelId != "deepseek/deepseek-v4.1-flash")
+            || withEfforts.CatalogModelId != "deepseek/deepseek-v4.1-flash")
             throw new InvalidOperationException($"推理档位解析错误：{string.Join(",", withEfforts.Supported)} / {withEfforts.Default}");
-        // supported_parameters 里的 reasoning_effort 只说收这个参数，不说收哪几档：不算佐证。
-        if (ModelMetadataResolver.ReadReasoningEfforts(models[1]) != null
-            || ModelMetadataResolver.ReadReasoningEfforts(models[2]) != null
+        var toggleOnly = ModelMetadataResolver.ReadReasoningEfforts(models[1]);
+        if (toggleOnly == null || toggleOnly.HasSelectableEfforts || !toggleOnly.SupportsToggle)
+            throw new InvalidOperationException("仅支持 toggle 的模型必须返回 SupportsToggle=true 且 HasSelectableEfforts=false。");
+        if (ModelMetadataResolver.ReadReasoningEfforts(models[2]) != null
             || ModelMetadataResolver.ReadReasoningEfforts(null) != null)
-            throw new InvalidOperationException("没有可识别的 supported_efforts 时不能给出推理档位。");
+            throw new InvalidOperationException("没有可识别的 supportedEfforts 或控制机制时不能给出推理档位。");
 
         var provider = new OpenAiProviderConfiguration
         {
@@ -11001,8 +11043,13 @@ partial class Program
         config.AiModels.MainConversation.ProviderId = "or";
         config.AiModels.MainConversation.Model = "deepseek/deepseek-v4.1-flash";
         var configService = new HeadlessConfigService(config);
-        var catalog = new HeadlessMetadataCatalog(new OpenRouterCatalogSnapshot(
-            1, "effort-fixture", DateTimeOffset.UtcNow, "fixture", "fixture", null, models));
+        var catalog = new HeadlessMetadataCatalog(new ModelCatalogSnapshot(
+            ModelCatalogSnapshot.CurrentSchemaVersion,
+            "effort-fixture",
+            DateTimeOffset.UtcNow,
+            ["fixture"],
+            BundledModelMetadataCatalog.ComputeContentHash(models),
+            models));
         using var policyProvider = new ContextPolicyProvider(
             configService, catalog, new ModelMetadataResolver(new ModelIdentityMatcher()), new ModelContextPolicyResolver());
         var localization = new LocalizationService();
@@ -11016,8 +11063,9 @@ partial class Program
             || !picker.Choices.Select(choice => choice.Value).SequenceEqual(
                 [ReasoningEffort.Auto, ReasoningEffort.Max, ReasoningEffort.High, ReasoningEffort.Low, ReasoningEffort.None])
             || picker.Choices.Single(choice => choice.IsSelected).Value != ReasoningEffort.Auto
-            || !picker.Tip.Contains("deepseek/deepseek-v4.1-flash", StringComparison.Ordinal))
-            throw new InvalidOperationException($"有 OpenRouter 档位时选择器必须可用并列出默认 + 目录档位：{picker.Label} / {string.Join(",", picker.Choices.Select(c => c.Value))}");
+            || !picker.Tip.Contains("deepseek/deepseek-v4.1-flash", StringComparison.Ordinal)
+            || picker.Tip.Contains("OpenRouter", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"有内置目录档位时选择器必须可用且不出现 OpenRouter 字样：{picker.Label} / {picker.Tip}");
         if (config.AiModels.ModelMetadataProfiles.Count != 0)
             throw new InvalidOperationException("只是显示选择器不能写配置。");
 
@@ -12475,7 +12523,7 @@ partial class Program
 
     static ResolvedModelMetadata FixtureMetadata(CapabilitySupport supportsReasoning, CapabilitySupport supportsResponses)
         => new(
-            "provider", "model", new ModelMatchResult(ModelMatchStatus.Unmatched, null, null, null, null, null, false, [], [], "empty", false, false),
+            "provider", "model", new ModelMatchResult(ModelMatchStatus.Unmatched, null, null, null, null, null, false, [], [], "empty", false),
             new ResolvedMetadataValue<long>(1_000_000, MetadataValueSource.ApplicationDefault),
             new ResolvedMetadataValue<long?>(null, MetadataValueSource.ApplicationDefault),
             new ResolvedMetadataValue<CapabilitySupport>(CapabilitySupport.Unknown, MetadataValueSource.ApplicationDefault),
@@ -14151,28 +14199,9 @@ sealed class OrderedModelCatalogService : IModelCatalogService
         => GetModelsAsync(baseUrl, apiKey, cancellationToken);
 }
 
-sealed class HeadlessMetadataCatalog(OpenRouterCatalogSnapshot? initial = null) : IOpenRouterModelMetadataCatalog
+sealed class HeadlessMetadataCatalog(ModelCatalogSnapshot? initial = null) : IModelMetadataCatalog
 {
-    public int ClearCount { get; private set; }
-    public OpenRouterCatalogSnapshot Current { get; private set; } = initial ?? OpenRouterCatalogSnapshot.Empty;
-    public bool IsStale => false;
-    public event EventHandler? CatalogChanged;
-    public Task<ModelCatalogRefreshResult> RefreshAsync(bool force, CancellationToken cancellationToken = default)
-        => Task.FromResult(new ModelCatalogRefreshResult(ModelCatalogRefreshStatus.SkippedFresh, "fixture"));
-    public Task ClearLocalCacheAsync(CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        ClearCount++;
-        Current = OpenRouterCatalogSnapshot.Empty;
-        CatalogChanged?.Invoke(this, EventArgs.Empty);
-        return Task.CompletedTask;
-    }
-
-    public void Publish(OpenRouterCatalogSnapshot snapshot)
-    {
-        Current = snapshot;
-        CatalogChanged?.Invoke(this, EventArgs.Empty);
-    }
+    public ModelCatalogSnapshot Current { get; } = initial ?? ModelCatalogSnapshot.Empty;
 }
 
 sealed class HeadlessPromptService : IPromptService
@@ -14212,7 +14241,7 @@ sealed class HeadlessContextPolicyProvider(
     {
         var metadata = new ResolvedModelMetadata(
             "provider", "model",
-            new ModelMatchResult(ModelMatchStatus.Unmatched, null, null, null, null, null, false, [], [], "fixture", false, false),
+            new ModelMatchResult(ModelMatchStatus.Unmatched, null, null, null, null, null, false, [], [], "fixture", false),
             new ResolvedMetadataValue<long>(_inputBudget + 16_256, MetadataValueSource.UserOverride),
             new ResolvedMetadataValue<long?>(16_000, MetadataValueSource.UserOverride),
             new ResolvedMetadataValue<CapabilitySupport>(CapabilitySupport.Unknown, MetadataValueSource.ApplicationDefault),
@@ -14252,7 +14281,7 @@ sealed class WorkspaceEditorContextPolicyProvider(AppConfig config) : IContextPo
     private readonly ResolvedModelMetadata _metadata = new(
         "workspace-provider",
         "workspace-model",
-        new ModelMatchResult(ModelMatchStatus.Unmatched, null, null, null, null, null, false, [], [], "fixture", false, false),
+        new ModelMatchResult(ModelMatchStatus.Unmatched, null, null, null, null, null, false, [], [], "fixture", false),
         new ResolvedMetadataValue<long>(1_000_000, MetadataValueSource.ApplicationDefault),
         new ResolvedMetadataValue<long?>(16_000, MetadataValueSource.ApplicationDefault),
         new ResolvedMetadataValue<CapabilitySupport>(CapabilitySupport.Unknown, MetadataValueSource.ApplicationDefault),

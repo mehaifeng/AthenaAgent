@@ -9,7 +9,7 @@ namespace Athena.UI.ViewModels;
 
 public sealed class ConversationContextSettingsViewModel : ViewModelBase, IDisposable
 {
-    private readonly IOpenRouterModelMetadataCatalog? _catalog;
+    private readonly IModelMetadataCatalog? _catalog;
     private readonly IModelMetadataResolver? _metadataResolver;
     private readonly IModelContextPolicyResolver? _policyResolver;
     private readonly ILocalizationService? _localization;
@@ -17,7 +17,7 @@ public sealed class ConversationContextSettingsViewModel : ViewModelBase, IDispo
 
     public ConversationContextSettingsViewModel(
         AppSettingsState state,
-        IOpenRouterModelMetadataCatalog? catalog = null,
+        IModelMetadataCatalog? catalog = null,
         IModelMetadataResolver? metadataResolver = null,
         IModelContextPolicyResolver? policyResolver = null,
         ILocalizationService? localization = null)
@@ -28,7 +28,6 @@ public sealed class ConversationContextSettingsViewModel : ViewModelBase, IDispo
         _policyResolver = policyResolver;
         _localization = localization;
         State.PropertyChanged += OnStatePropertyChanged;
-        if (_catalog != null) _catalog.CatalogChanged += OnCatalogChanged;
         if (_localization != null) _localization.LanguageChanged += OnLanguageChanged;
         Attach(State.Config);
     }
@@ -49,11 +48,11 @@ public sealed class ConversationContextSettingsViewModel : ViewModelBase, IDispo
         : "—";
 
     public string ContextWindowSourceText => TryResolve(out _, out _, out var metadata, out _)
-        ? L($"Settings.Context.Source.{metadata!.ContextWindowTokens.Source}", metadata.ContextWindowTokens.Source.ToString())
+        ? L($"ProviderModels.Source.{metadata!.ContextWindowTokens.Source}", metadata.ContextWindowTokens.Source.ToString())
         : "—";
 
     public string MatchStatusText => TryResolve(out _, out _, out var metadata, out _)
-        ? L($"Settings.Context.Match.{metadata!.Match.Status}", metadata.Match.Status.ToString())
+        ? L($"ProviderModels.Match.{metadata!.Match.Status}", metadata.Match.Status.ToString())
         : "—";
 
     public string EffectivePolicyText => TryResolve(out _, out _, out _, out var policy)
@@ -88,10 +87,12 @@ public sealed class ConversationContextSettingsViewModel : ViewModelBase, IDispo
     {
         get
         {
-            if (_catalog == null || _catalog.Current == OpenRouterCatalogSnapshot.Empty)
-                return L("Settings.Context.CatalogUnavailable", "Local seed/default");
-            var stale = _catalog.IsStale ? L("Settings.Context.CatalogStale", "stale") : L("Settings.Context.CatalogFresh", "fresh");
-            return $"{_catalog.Current.FetchedAtUtc.LocalDateTime:g} · {stale}";
+            if (_catalog == null || _catalog.Current.Models.Count == 0)
+                return L("Settings.Context.CatalogUnavailable", "Built-in catalog unavailable");
+            return string.Format(
+                L("Settings.Context.CatalogSummary", "Built-in {0} ({1:N0} models)"),
+                _catalog.Current.CatalogVersion,
+                _catalog.Current.Models.Count);
         }
     }
 
@@ -122,8 +123,7 @@ public sealed class ConversationContextSettingsViewModel : ViewModelBase, IDispo
             selectedProvider,
             selectedModel,
             profile,
-            _catalog?.Current ?? OpenRouterCatalogSnapshot.Empty,
-            _catalog?.IsStale == true);
+            _catalog?.Current ?? ModelCatalogSnapshot.Empty);
         policy = _policyResolver.Resolve(metadata, config.ContextPolicy, null, AiModelRole.MainConversation);
         return true;
     }
@@ -170,7 +170,6 @@ public sealed class ConversationContextSettingsViewModel : ViewModelBase, IDispo
         Refresh();
     }
 
-    private void OnCatalogChanged(object? sender, EventArgs args) => Refresh();
     private void OnLanguageChanged(object? sender, EventArgs args) => Refresh();
 
     private void Refresh()
@@ -192,7 +191,6 @@ public sealed class ConversationContextSettingsViewModel : ViewModelBase, IDispo
     {
         Detach();
         State.PropertyChanged -= OnStatePropertyChanged;
-        if (_catalog != null) _catalog.CatalogChanged -= OnCatalogChanged;
         if (_localization != null) _localization.LanguageChanged -= OnLanguageChanged;
     }
 }

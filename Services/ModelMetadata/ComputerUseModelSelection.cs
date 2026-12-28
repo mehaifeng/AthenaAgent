@@ -37,7 +37,7 @@ internal static class ComputerUseModelSelection
             var existing = provider.Models.FirstOrDefault(item => item.Id == legacy.Model);
             var model = existing ?? new() { Id = legacy.Model, DisplayName = legacy.Model, IsManual = true };
             var profile = models.ModelMetadataProfiles.FirstOrDefault(item => item.ProviderId == provider.Id && item.ExternalModelId == model.Id);
-            var vision = Classify(model, resolver.ResolveForCapabilities(provider, model, profile, OpenRouterCatalogSnapshot.Empty, false));
+            var vision = Classify(model, resolver.ResolveForCapabilities(provider, model, profile, ModelCatalogSnapshot.Empty));
             if (vision == CapabilitySupport.Supported ||
                 ReferenceEquals(legacy, models.ImageRecognition) && vision == CapabilitySupport.Unknown)
             {

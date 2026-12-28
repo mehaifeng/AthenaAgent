@@ -1372,7 +1372,7 @@
                                    FontSize="{DynamicResource App.FontSize.Body}"
                                    TextTrimming="CharacterEllipsis"
                                    ToolTip.Tip="{Binding CurrentModelName}"/>
-                        <!-- 推理强度：只在 OpenRouter 目录列出了这个模型的档位时出现（见 ReasoningEffortPickerViewModel）。
+                        <!-- 推理强度：只在内置模型目录列出了这个模型的档位时出现（见 ReasoningEffortPickerViewModel）。
                              菜单项在弹出时才实例化。 -->
                         <Button x:Name="ReasoningEffortButton"
                                 IsVisible="{Binding ReasoningEffortPicker.IsAvailable}"

@@ -46,8 +46,9 @@
     <Compile Include="../Services/ModelMetadata/ComputerUseModelSelection.cs" Link="Source/Services/ModelMetadata/ComputerUseModelSelection.cs" />
     <Compile Include="../Services/ModelMetadata/ModelMetadataResolver.cs" Link="Source/Services/ModelMetadata/ModelMetadataResolver.cs" />
     <Compile Include="../Services/ModelMetadata/ModelMetadataCsvExporter.cs" Link="Source/Services/ModelMetadata/ModelMetadataCsvExporter.cs" />
-    <Compile Include="../Services/ModelMetadata/OpenRouterModelMetadataStore.cs" Link="Source/Services/ModelMetadata/OpenRouterModelMetadataStore.cs" />
-    <Compile Include="../Services/ModelMetadata/OpenRouterModelMetadataCatalog.cs" Link="Source/Services/ModelMetadata/OpenRouterModelMetadataCatalog.cs" />
+    <Compile Include="../Services/ModelMetadata/BundledModelMetadataCatalog.cs" Link="Source/Services/ModelMetadata/BundledModelMetadataCatalog.cs" />
+    <Compile Include="../Tools/ModelMetadataBuilder/Pipeline/OverridesModels.cs" Link="Source/Tools/ModelMetadataBuilder/OverridesModels.cs" />
+    <Compile Include="../Tools/ModelMetadataBuilder/Pipeline/CatalogBuilderPipeline.cs" Link="Source/Tools/ModelMetadataBuilder/CatalogBuilderPipeline.cs" />
     <Compile Include="../Services/Context/ModelContextPolicyResolver.cs" Link="Source/Services/Context/ModelContextPolicyResolver.cs" />
     <Compile Include="../Services/Context/EffectiveRequestRuntimeSnapshot.cs" Link="Source/Services/Context/EffectiveRequestRuntimeSnapshot.cs" />
     <Compile Include="../Services/Context/ICompletionTransport.cs" Link="Source/Services/Context/ICompletionTransport.cs" />
@@ -70,7 +71,7 @@
     <Compile Include="../Services/ModelMetadata/ProviderModelInventoryMerger.cs" Link="Source/Services/ModelMetadata/ProviderModelInventoryMerger.cs" />
     <Compile Include="../Services/ProviderErrorClassifier.cs" Link="Source/Services/ProviderErrorClassifier.cs" />
     <Compile Include="../Services/Interfaces/IModelCatalogService.cs" Link="Source/Services/Interfaces/IModelCatalogService.cs" />
-    <Compile Include="../Services/Interfaces/IOpenRouterModelMetadataCatalog.cs" Link="Source/Services/Interfaces/IOpenRouterModelMetadataCatalog.cs" />
+    <Compile Include="../Services/Interfaces/IModelMetadataCatalog.cs" Link="Source/Services/Interfaces/IModelMetadataCatalog.cs" />
     <Compile Include="../Services/Interfaces/IModelMetadataResolver.cs" Link="Source/Services/Interfaces/IModelMetadataResolver.cs" />
     <Compile Include="../Services/Interfaces/IModelContextPolicyResolver.cs" Link="Source/Services/Interfaces/IModelContextPolicyResolver.cs" />
     <Compile Include="../Services/Interfaces/IProviderErrorClassifier.cs" Link="Source/Services/Interfaces/IProviderErrorClassifier.cs" />

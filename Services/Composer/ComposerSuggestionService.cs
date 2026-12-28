@@ -327,7 +327,7 @@ public sealed class ComposerSuggestionService : IComposerSuggestionService
                         Category: ComposerSuggestionCategory.EffortOption,
                         PrimaryText: L("Composer.Effort.UnavailableTitle", "当前模型不支持调节推理强度"),
                         SecondaryText: string.Empty,
-                        Description: L("Composer.Disabled.EffortUnavailable", "仅 OpenRouter 目录声明了 supported_efforts 的模型允许设置档位"),
+                        Description: L("Composer.Disabled.EffortUnavailable", "内置模型目录未声明该模型的可调推理档位"),
                         IconKey: "AthenaIconReasoning",
                         IsDisabled: true,
                         DisabledReason: L("Composer.Disabled.EffortUnavailable", "当前模型目录未提供可调推理档位"))

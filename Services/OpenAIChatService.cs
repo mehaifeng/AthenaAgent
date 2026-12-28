@@ -53,7 +53,7 @@ public class OpenAIChatService : IChatService
     private readonly IFunctionRegistry? _functionRegistry;
     private readonly IMcpToolHost? _mcpToolHost;
     private readonly ISkillCatalogService? _skillCatalog;
-    private readonly IOpenRouterModelMetadataCatalog? _metadataCatalog;
+    private readonly IModelMetadataCatalog? _metadataCatalog;
     private readonly IModelMetadataResolver? _metadataResolver;
     private readonly IModelContextPolicyResolver? _contextPolicyResolver;
     private readonly IProviderErrorClassifier _providerErrorClassifier;
@@ -89,7 +89,7 @@ public class OpenAIChatService : IChatService
         IFunctionRegistry? functionRegistry = null,
         IMcpToolHost? mcpToolHost = null,
         ISkillCatalogService? skillCatalog = null,
-        IOpenRouterModelMetadataCatalog? metadataCatalog = null,
+        IModelMetadataCatalog? metadataCatalog = null,
         IModelMetadataResolver? metadataResolver = null,
         IModelContextPolicyResolver? contextPolicyResolver = null,
         IProviderErrorClassifier? providerErrorClassifier = null,
@@ -623,7 +623,7 @@ public class OpenAIChatService : IChatService
         EffectiveOpenAiModel mainModel;
         EffectiveOpenAiModel? imageRecognitionModel = null;
         ResolvedModelMetadata metadata;
-        OpenRouterCatalogSnapshot catalogSnapshot;
+        ModelCatalogSnapshot catalogSnapshot;
         AppContextPolicy appPolicy;
         string providerId;
         string externalModelId;
@@ -659,14 +659,13 @@ public class OpenAIChatService : IChatService
             var profile = config.AiModels.ModelMetadataProfiles.FirstOrDefault(candidate =>
                 string.Equals(candidate.ProviderId, provider.Id, StringComparison.Ordinal)
                 && string.Equals(candidate.ExternalModelId, role.Model, StringComparison.Ordinal));
-            catalogSnapshot = _metadataCatalog?.Current ?? OpenRouterCatalogSnapshot.Empty;
+            catalogSnapshot = _metadataCatalog?.Current ?? ModelCatalogSnapshot.Empty;
             var resolver = _metadataResolver ?? new ModelMetadataResolver(new ModelIdentityMatcher());
             metadata = resolver.Resolve(
                 provider,
                 descriptor,
                 profile,
-                catalogSnapshot,
-                _metadataCatalog?.IsStale == true);
+                catalogSnapshot);
             // 传输协议保守判定：Auto 只在「能确认支持」时切 Responses；未知/手动 provider 走 Chat Completions。
             resolvedProtocol = ResponsesProtocolResolver.Resolve(
                 provider.Protocol,

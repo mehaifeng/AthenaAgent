@@ -27,12 +27,12 @@ partial class Program
         AssertEqual(80_000L, unknownPolicy.EffectiveToolResultClearingThresholdTokens, "unknown model auto clearing soft threshold must be 80K");
         AssertEqual(40_000L, unknownPolicy.KeepRecentToolResultChars, "default recent tool-result retention must be 40K chars");
 
-        var giantKnown = CreateResolvedMetadata(1_048_576, MetadataValueSource.AutomaticOpenRouter, 64_000);
+        var giantKnown = CreateResolvedMetadata(1_048_576, MetadataValueSource.AutomaticCatalog, 64_000);
         var giantPolicy = resolver.Resolve(giantKnown, new AppContextPolicy(), null, AiModelRole.MainConversation);
         AssertEqual(160_000L, giantPolicy.CompressionThresholdTokens, "1M known model auto compaction threshold must cap at 160K");
         AssertEqual(80_000L, giantPolicy.EffectiveToolResultClearingThresholdTokens, "1M known model auto clearing threshold must be 80K");
 
-        var midKnown = CreateResolvedMetadata(128_000, MetadataValueSource.AutomaticOpenRouter, 32_000);
+        var midKnown = CreateResolvedMetadata(128_000, MetadataValueSource.AutomaticCatalog, 32_000);
         var midPolicy = resolver.Resolve(midKnown, new AppContextPolicy(), null, AiModelRole.MainConversation);
         AssertEqual(84_480L, midPolicy.CompressionThresholdTokens, "128K known model auto threshold remains 80% of B");
         AssertEqual(42_240L, midPolicy.EffectiveToolResultClearingThresholdTokens, "128K known model clearing threshold scales to half of T");

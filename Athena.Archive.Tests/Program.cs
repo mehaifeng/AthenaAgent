@@ -60,7 +60,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("model catalog uses OpenRouter text and embedding modality filters", TestOpenRouterModelCatalogFiltersAsync),
     ("model catalog timeout follows AppConfig and degraded refreshes name their cause", TestModelCatalogTimeoutAndDegradationDiagnosticsAsync),
     ("provider-reported metadata parser tolerates real /v1/models shapes", TestProviderReportedMetadataParsingAsync),
-    ("provider-reported metadata outranks OpenRouter matching", TestProviderReportedMetadataLayerAsync),
+    ("provider-reported metadata outranks built-in catalog matching", TestProviderReportedMetadataLayerAsync),
     ("provider-reported metadata flows from the listing into the inventory", TestProviderReportedInventoryFlowAsync),
     ("optional embedding can remain unconfigured during startup", TestOptionalEmbeddingStartupAsync),
     ("embedding requests ask for float vectors and read both response encodings", TestEmbeddingRequestsFloatEncodingAsync),
@@ -77,14 +77,9 @@ var tests = new (string Name, Func<Task> Run)[]
     ("provider type sync preserves custom display names", TestProviderTypeDisplayNameSyncAsync),
     ("matcher deterministic layers preserve variants and reject conflicts", TestModelIdentityMatcherAsync),
     ("resolver honors profile overrides and unknown-model defaults", TestModelMetadataResolverAsync),
-    ("OpenRouter catalog filters text models and follows allowlisted pagination", TestOpenRouterMetadataCatalogAsync),
-    ("OpenRouter catalog rejects foreign pagination and preserves last-known-good", TestOpenRouterMetadataForeignNextAsync),
-    ("OpenRouter catalog refresh is single-flight and respects Retry-After", TestOpenRouterMetadataSingleFlightAsync),
-    ("OpenRouter catalog network failures preserve last-known-good and cancel cleanly", TestOpenRouterMetadataFailureMatrixAsync),
-    ("OpenRouter catalog rejects malformed and adversarial payloads without losing good data", TestOpenRouterMetadataPayloadMatrixAsync),
-    ("OpenRouter snapshot store falls back from corrupt Current to Previous", TestOpenRouterMetadataStoreRecoveryAsync),
-    ("OpenRouter abnormal shrink is quarantined and fresh TTL skips network", TestOpenRouterMetadataQuarantineAndTtlAsync),
-    ("local metadata and calibration clear operations are race-safe and failure-nonpublishing", TestLocalContextDataClearAsync),
+    ("bundled model catalog loads, validates hash, and resolves real vendor/aggregator models", TestBundledCatalogAndProviderVariantsAsync),
+    ("legacy pinnedOpenRouterModelId migrates losslessly to pinnedCatalogModelId", TestLegacyPinnedCatalogMigrationAsync),
+    ("offline catalog builder slims models.dev, supplements selectively, and applies local overrides", TestModelMetadataBuilderPipelineAsync),
     ("context policy resolves unknown default and known W/R/S/B/T", TestContextPolicyResolverAsync),
     ("context policy handles small windows and workspace field overrides", TestContextPolicySmallWindowsAsync),
     ("connection identity is separate from metadata execution policy identity", TestExecutionPolicyIdentityAsync),
@@ -874,8 +869,8 @@ partial class Program
         {
             ProviderId = "provider-A",
             ExternalModelId = "Deployment-X",
-            BindingMode = ModelMetadataBindingMode.PinnedOpenRouter,
-            PinnedOpenRouterModelId = "openai/gpt-x",
+            BindingMode = ModelMetadataBindingMode.PinnedCatalog,
+            PinnedCatalogModelId = "openai/gpt-x",
             Overrides = new ModelMetadataOverrides
             {
                 ContextWindowTokens = 123_456,
@@ -964,7 +959,7 @@ partial class Program
         var snapshot = CreateModelMetadataFixture();
         var exact = matcher.Match(
             new ExternalModelIdentity("p", "Custom", "example.invalid", "openai/gpt-4o"), snapshot);
-        AssertEqual(ModelMatchStatus.Matched, exact.Status, "full OpenRouter id should match");
+        AssertEqual(ModelMatchStatus.Matched, exact.Status, "full catalog id should match");
         AssertEqual("M1", exact.WinningLayer, "full id should use M1");
 
         var bare = matcher.Match(
@@ -979,15 +974,15 @@ partial class Program
         var qualifiedCaseAlias = matcher.Match(
             new ExternalModelIdentity("siliconflow", "Siliconflow", "api.siliconflow.cn", "Qwen/Qwen3-14B"), snapshot);
         AssertEqual(ModelMatchStatus.Matched, qualifiedCaseAlias.Status,
-            "qualified upstream IDs should match normalized OpenRouter identities without provider hints");
-        AssertEqual("qwen/qwen3-14b", qualifiedCaseAlias.SelectedOpenRouterModelId,
+            "qualified upstream IDs should match normalized catalog identities without provider hints");
+        AssertEqual("qwen/qwen3-14b", qualifiedCaseAlias.SelectedCatalogModelId,
             "qualified identity casing should not block a deterministic match");
         AssertEqual("M4N", qualifiedCaseAlias.WinningLayer,
             "normalized qualified catalog identities should use M4N");
 
         var servingNamespace = matcher.Match(
             new ExternalModelIdentity("siliconflow", "Siliconflow", "api.siliconflow.cn", "LoRA/Qwen/Qwen3-14B"), snapshot);
-        AssertEqual("qwen/qwen3-14b", servingNamespace.SelectedOpenRouterModelId,
+        AssertEqual("qwen/qwen3-14b", servingNamespace.SelectedCatalogModelId,
             "arbitrary serving namespaces should be removed by qualified suffix matching");
         AssertEqual("M4N", servingNamespace.WinningLayer,
             "serving namespace matches should remain deterministic catalog-reference matches");
@@ -1001,38 +996,32 @@ partial class Program
             var upstreamMatch = matcher.Match(
                 new ExternalModelIdentity("siliconflow", "Siliconflow", "api.siliconflow.cn", externalId), snapshot);
             AssertEqual(ModelMatchStatus.Matched, upstreamMatch.Status,
-                $"OpenRouter upstream identity should bridge author aliases for {externalId}");
-            AssertEqual("deepseek/deepseek-r1", upstreamMatch.SelectedOpenRouterModelId,
-                $"upstream identity should resolve {externalId} to the OpenRouter route");
-            AssertEqual("M4H", upstreamMatch.WinningLayer,
-                $"upstream Hugging Face identity should use M4H for {externalId}");
+                $"catalog aliases should bridge author aliases for {externalId}");
+            AssertEqual("deepseek/deepseek-r1", upstreamMatch.SelectedCatalogModelId,
+                $"upstream identity should resolve {externalId} to the canonical catalog record");
         }
 
         var upstreamAuthorAlias = matcher.Match(
             new ExternalModelIdentity("siliconflow", "Siliconflow", "api.siliconflow.cn", "MiniMaxAI/MiniMax-M2.5"), snapshot);
-        AssertEqual("minimax/minimax-m2.5", upstreamAuthorAlias.SelectedOpenRouterModelId,
-            "upstream metadata should bridge author names generically, not through a MiniMax rule");
+        AssertEqual("minimax/minimax-m2.5", upstreamAuthorAlias.SelectedCatalogModelId,
+            "catalog aliases should bridge author names generically, not through a MiniMax rule");
 
         var baseRoutePreferred = matcher.Match(
             new ExternalModelIdentity("siliconflow", "Siliconflow", "api.siliconflow.cn", "zai-org/GLM-5.2"), snapshot);
-        AssertEqual("z-ai/glm-5.2", baseRoutePreferred.SelectedOpenRouterModelId,
-            "an upstream base identity should ignore OpenRouter delivery variants sharing the same upstream ID");
-        AssertEqual("M4H", baseRoutePreferred.WinningLayer,
-            "author aliases backed by upstream metadata should use M4H");
+        AssertEqual("z-ai/glm-5.2", baseRoutePreferred.SelectedCatalogModelId,
+            "an upstream base identity should ignore route variants sharing the same upstream ID");
 
         var ambiguousUpstream = matcher.Match(
             new ExternalModelIdentity("aggregator", "Custom", "gateway.example", "upstream/Shared-Model"), snapshot);
         AssertEqual(ModelMatchStatus.Ambiguous, ambiguousUpstream.Status,
             "the same upstream identity on multiple base records must remain ambiguous");
-        AssertEqual("M4H", ambiguousUpstream.WinningLayer,
-            "upstream identity ambiguity should be reported at M4H");
 
         var thirdPartyBare = matcher.Match(
             new ExternalModelIdentity("minimax", "Custom", "api.minimaxi.com", "MiniMax-M3"), snapshot);
         AssertEqual(ModelMatchStatus.Matched, thirdPartyBare.Status,
             "a unique normalized bare slug should match without provider-specific aliases");
-        AssertEqual("minimax/minimax-m3", thirdPartyBare.SelectedOpenRouterModelId,
-            "the bare MiniMax slug should resolve to its unique OpenRouter record");
+        AssertEqual("minimax/minimax-m3", thirdPartyBare.SelectedCatalogModelId,
+            "the bare MiniMax slug should resolve to its unique catalog record");
         AssertEqual("M7", thirdPartyBare.WinningLayer,
             "third-party bare slugs should use the generic deterministic alias layer");
 
@@ -1048,15 +1037,15 @@ partial class Program
 
         var minimaxStrongAuthor = matcher.Match(
             new ExternalModelIdentity("minimax", "Minimax", "api.minimaxi.com", "MiniMax-M2.5"), snapshot);
-        AssertEqual("minimax/minimax-m2.5", minimaxStrongAuthor.SelectedOpenRouterModelId,
+        AssertEqual("minimax/minimax-m2.5", minimaxStrongAuthor.SelectedCatalogModelId,
             "an agreeing built-in preset and official host should provide a strong author");
         AssertEqual("M6", minimaxStrongAuthor.WinningLayer,
             "MiniMax direct endpoint should use the normalized strong-author layer");
 
         var zhipuStrongAuthor = matcher.Match(
             new ExternalModelIdentity("zhipu", "Zhipu", "open.bigmodel.cn", "glm-5.2"), snapshot);
-        AssertEqual("z-ai/glm-5.2", zhipuStrongAuthor.SelectedOpenRouterModelId,
-            "the official Zhipu endpoint should resolve to OpenRouter's z-ai author");
+        AssertEqual("z-ai/glm-5.2", zhipuStrongAuthor.SelectedCatalogModelId,
+            "the official Zhipu endpoint should resolve to the z-ai canonical author");
         AssertEqual("M5", zhipuStrongAuthor.WinningLayer,
             "Zhipu direct endpoint should use the generic strong-author layer");
 
@@ -1082,7 +1071,7 @@ partial class Program
 
         var separatorAlias = matcher.Match(
             new ExternalModelIdentity("minimax", "Custom", "gateway.example", "MINIMAX_M3"), snapshot);
-        AssertEqual("minimax/minimax-m3", separatorAlias.SelectedOpenRouterModelId,
+        AssertEqual("minimax/minimax-m3", separatorAlias.SelectedCatalogModelId,
             "case and safe separator differences should not require a provider whitelist");
 
         var ambiguousBare = matcher.Match(
@@ -1094,7 +1083,7 @@ partial class Program
 
         var variant = matcher.Match(
             new ExternalModelIdentity("p", "OpenAI", "api.openai.com", "gpt-4o:free"), snapshot);
-        AssertTrue(variant.SelectedOpenRouterModelId != "openai/gpt-4o", ":free must not be stripped into the base model");
+        AssertTrue(variant.SelectedCatalogModelId != "openai/gpt-4o", ":free must not be stripped into the base model");
 
         var conflict = matcher.Match(
             new ExternalModelIdentity("p", "OpenAI", "api.openai.com", "gpt-4o-coder"), snapshot);
@@ -1138,12 +1127,12 @@ partial class Program
             new ProviderModelDescriptor { Id = "MiniMax-M3", DisplayName = "MiniMax-M3" },
             null,
             snapshot);
-        AssertEqual("minimax/minimax-m3", thirdPartyKnown.Match.SelectedOpenRouterModelId,
-            "third-party bare slug should flow through resolver to OpenRouter metadata");
+        AssertEqual("minimax/minimax-m3", thirdPartyKnown.Match.SelectedCatalogModelId,
+            "third-party bare slug should flow through resolver to built-in catalog metadata");
         AssertEqual(1_048_576L, thirdPartyKnown.ContextWindowTokens.Value,
             "matched third-party model should use catalog context instead of the unknown-model assumption");
-        AssertEqual(MetadataValueSource.AutomaticOpenRouter, thirdPartyKnown.ContextWindowTokens.Source,
-            "generic third-party matching should retain automatic OpenRouter provenance");
+        AssertEqual(MetadataValueSource.AutomaticCatalog, thirdPartyKnown.ContextWindowTokens.Source,
+            "generic matching should retain automatic catalog provenance");
         AssertFalse(thirdPartyKnown.Warnings.Contains("UnknownModelAssumption"),
             "a deterministic bare-slug match must not show the unknown-model warning");
 
@@ -1157,7 +1146,7 @@ partial class Program
             new ProviderModelDescriptor { Id = "MiniMax-M2.7-highspeed", DisplayName = "MiniMax-M2.7-highspeed" },
             null,
             snapshot);
-        AssertEqual("minimax/minimax-m2.7", deliveryVariant.Match.SelectedOpenRouterModelId,
+        AssertEqual("minimax/minimax-m2.7", deliveryVariant.Match.SelectedCatalogModelId,
             "delivery-only suffix should resolve to the unique base model record");
         AssertEqual(204_800L, deliveryVariant.ContextWindowTokens.Value,
             "delivery-only variant should inherit the base model context window");
@@ -1166,8 +1155,8 @@ partial class Program
         {
             ProviderId = provider.Id,
             ExternalModelId = "deployment-x",
-            BindingMode = ModelMetadataBindingMode.PinnedOpenRouter,
-            PinnedOpenRouterModelId = "openai/gpt-4o",
+            BindingMode = ModelMetadataBindingMode.PinnedCatalog,
+            PinnedCatalogModelId = "openai/gpt-4o",
             Overrides = new ModelMetadataOverrides { ContextWindowTokens = 200_000, SupportsTools = false }
         };
         var resolved = resolver.Resolve(
@@ -1176,7 +1165,7 @@ partial class Program
         AssertEqual(200_000L, resolved.ContextWindowTokens.Value, "field override should beat pinned metadata");
         AssertEqual(MetadataValueSource.UserOverride, resolved.ContextWindowTokens.Source, "override provenance should be preserved");
         AssertEqual(CapabilitySupport.Unsupported, resolved.SupportsTools.Value, "explicit false capability override should win");
-        AssertEqual("openai/gpt-4o", resolved.Match.SelectedOpenRouterModelId, "manual binding should be selected");
+        AssertEqual("openai/gpt-4o", resolved.Match.SelectedCatalogModelId, "manual binding should be selected");
 
         var otherProviderProfile = new ProviderModelMetadataProfile
         {
@@ -1190,419 +1179,265 @@ partial class Program
         return Task.CompletedTask;
     }
 
-    static OpenRouterCatalogSnapshot CreateModelMetadataFixture()
+    static ModelCatalogSnapshot CreateModelMetadataFixture()
     {
-        static OpenRouterModelMetadata Model(string id, long context, params string[] supported) => new(
-            id,
+        static CatalogModelMetadata Model(string id, long context, long? maxOutput, string[] aliases, bool tools = false, bool reasoning = false, bool structured = false, bool? responses = null, CatalogModelReasoning? reasoningSpec = null, Dictionary<string, CatalogProviderVariant>? variants = null) => new(
             id,
             id,
             null,
-            null,
+            aliases,
             context,
-            new OpenRouterArchitecture(
-                new HashSet<string>(["text"], StringComparer.OrdinalIgnoreCase),
-                new HashSet<string>(["text"], StringComparer.OrdinalIgnoreCase),
-                null,
-                null),
-            new OpenRouterTopProvider(context, 16_384),
+            maxOutput,
+            ["text"],
+            ["text"],
+            new CatalogModelCapabilities(
+                Tools: tools ? true : null,
+                Reasoning: reasoning ? true : null,
+                StructuredOutput: structured ? true : null,
+                Responses: responses,
+                Temperature: true),
+            reasoningSpec,
+            "active",
             null,
-            new HashSet<string>(supported, StringComparer.OrdinalIgnoreCase),
-            null,
-            null);
+            variants);
 
-        static OpenRouterModelMetadata WithUpstreamId(OpenRouterModelMetadata model, string upstreamId) =>
-            model with
-            {
-                Raw = JsonSerializer.SerializeToElement(new Dictionary<string, string>
+        var models = new List<CatalogModelMetadata>
+        {
+            Model("openai/gpt-4o", 128_000, 16_384, [], tools: true, structured: true),
+            Model("openai/gpt-4o:free", 128_000, 16_384, [], tools: true),
+            Model("qwen/qwen2.5-72b-instruct", 131_072, 16_384, [], tools: true),
+            Model("qwen/qwen3-14b", 131_072, 16_384, [], tools: true),
+            Model("deepseek/deepseek-r1", 163_840, 32_768, ["deepseek-ai/DeepSeek-R1"], tools: true, reasoning: true),
+            Model("minimax/minimax-m2", 204_800, 16_384, [], tools: true),
+            Model("minimax/minimax-m2.1", 204_800, 16_384, [], tools: true),
+            Model("minimax/minimax-m2.5", 204_800, 16_384, ["MiniMaxAI/MiniMax-M2.5"], tools: true),
+            Model("minimax/minimax-m2.7", 204_800, 16_384, [], tools: true),
+            Model(
+                "minimax/minimax-m3",
+                1_048_576,
+                65_536,
+                [],
+                tools: true,
+                responses: true,
+                variants: new Dictionary<string, CatalogProviderVariant>(StringComparer.OrdinalIgnoreCase)
                 {
-                    ["hugging_face_id"] = upstreamId
-                })
-            };
-
-        return new OpenRouterCatalogSnapshot(
-            1,
-            "fixture-r1",
+                    ["openrouter"] = new(MaxOutputTokens: 16_384)
+                }),
+            Model("minimax/minimax-m3:batch", 524_288, 16_384, [], tools: true),
+            Model("z-ai/glm-5.2", 202_752, 65_536, ["zai-org/GLM-5.2"], tools: true),
+            Model("z-ai/glm-5.2:batch", 202_752, 65_536, ["zai-org/GLM-5.2"], tools: true),
+            Model("vendor-a/shared", 32_000, 8_192, ["upstream/Shared-Model"]),
+            Model("vendor-b/shared", 32_000, 8_192, ["upstream/Shared-Model"]),
+            Model("alpha/shared-model", 32_000, 8_192, []),
+            Model("beta/shared-model", 64_000, 8_192, [])
+        };
+        var hash = BundledModelMetadataCatalog.ComputeContentHash(models);
+        return new ModelCatalogSnapshot(
+            ModelCatalogSnapshot.CurrentSchemaVersion,
+            "fixture-v1",
             DateTimeOffset.UtcNow,
-            "https://openrouter.ai/api/v1/models?output_modalities=text",
-            "hash",
+            ["fixture"],
+            hash,
+            models);
+    }
+
+    static Task TestBundledCatalogAndProviderVariantsAsync()
+    {
+        var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
+        var catalogPath = Path.Combine(repoRoot, "Assets", "ModelMetadata", "model-catalog.json");
+        AssertTrue(File.Exists(catalogPath), $"bundled catalog must exist at {catalogPath}");
+        var snapshot = BundledModelMetadataCatalog.LoadFromFile(catalogPath);
+        AssertTrue(snapshot.Models.Count >= 500, $"bundled catalog should carry slimmed canonical models (got {snapshot.Models.Count})");
+
+        var resolver = new ModelMetadataResolver(new ModelIdentityMatcher());
+
+        // DeepSeek 原厂 vs OpenRouter 端点变体解析：两者思考强度档位不同，必须按端点正确分流
+        var dsDirect = resolver.Resolve(
+            new OpenAiProviderConfiguration { Id = "ds", ProviderPreset = "DeepSeek", BaseUrl = "https://api.deepseek.com/v1" },
+            new ProviderModelDescriptor { Id = "deepseek-v4-pro" },
             null,
-            [
-                Model("openai/gpt-4o", 128_000, "tools", "response_format"),
-                Model("openai/gpt-4o:free", 128_000, "tools"),
-                Model("qwen/qwen2.5-72b-instruct", 131_072, "tools"),
-                Model("qwen/qwen3-14b", 131_072, "tools"),
-                WithUpstreamId(Model("deepseek/deepseek-r1", 163_840, "tools"), "deepseek-ai/DeepSeek-R1"),
-                Model("minimax/minimax-m2", 204_800, "tools"),
-                Model("minimax/minimax-m2.1", 204_800, "tools"),
-                WithUpstreamId(Model("minimax/minimax-m2.5", 204_800, "tools"), "MiniMaxAI/MiniMax-M2.5"),
-                Model("minimax/minimax-m2.7", 204_800, "tools"),
-                Model("minimax/minimax-m3", 1_048_576, "tools", "responses"),
-                Model("minimax/minimax-m3:batch", 524_288, "tools"),
-                WithUpstreamId(Model("z-ai/glm-5.2", 202_752, "tools"), "zai-org/GLM-5.2"),
-                WithUpstreamId(Model("z-ai/glm-5.2:batch", 202_752, "tools"), "zai-org/GLM-5.2"),
-                WithUpstreamId(Model("vendor-a/shared", 32_000), "upstream/Shared-Model"),
-                WithUpstreamId(Model("vendor-b/shared", 32_000), "upstream/Shared-Model"),
-                Model("alpha/shared-model", 32_000),
-                Model("beta/shared-model", 64_000)
-            ]);
-    }
+            snapshot);
+        AssertEqual(ModelMatchStatus.Matched, dsDirect.Match.Status, "official DeepSeek endpoint should match deepseek-v4-pro");
+        AssertTrue(dsDirect.MaxCompletionTokens.Value is > 0 && dsDirect.MaxCompletionTokens.Source == MetadataValueSource.AutomaticCatalog,
+            "official vendor endpoint may adopt canonical maxOutputTokens");
+        AssertTrue(dsDirect.ReasoningEfforts is { HasSelectableEfforts: true },
+            "DeepSeek V4 Pro should expose canonical selectable efforts");
+        AssertFalse(dsDirect.ReasoningEfforts!.Supported.Contains(ReasoningEffort.XHigh),
+            "official DeepSeek endpoint must not receive OpenRouter-only xhigh effort");
 
-    static async Task TestOpenRouterMetadataCatalogAsync()
-    {
-        using var harness = new TestHarness();
-        using var handler = new QueueHttpHandler();
-        handler.EnqueueJson("""
-            {"data":[
-              {"id":"alpha/text","context_length":32000,"architecture":{"input_modalities":["text"],"output_modalities":["text"]},"supported_parameters":["tools"]},
-              {"id":"alpha/embed","context_length":8192,"architecture":{"input_modalities":["text"],"output_modalities":["embeddings"]}}
-            ],"links":{"next":"/api/v1/models?output_modalities=text&offset=1"}}
-            """);
-        handler.EnqueueJson("""
-            {"data":[
-              {"id":"beta/vision","context_length":64000,"architecture":{"input_modalities":["text","image"],"output_modalities":["text"]}}
-            ]}
-            """);
-        var store = new OpenRouterModelMetadataStore(harness.PathService, Log.Logger);
-        using var http = new HttpClient(handler, disposeHandler: false);
-        var catalog = new OpenRouterModelMetadataCatalog(http, store, OpenRouterCatalogSnapshot.Empty, Log.Logger);
-        var result = await catalog.RefreshAsync(force: true);
-        AssertEqual(ModelCatalogRefreshStatus.Succeeded, result.Status, "valid paged catalog should commit");
-        AssertEqual(2, catalog.Current.Models.Count, "embedding-only model should be excluded while visual text model remains");
-        AssertTrue(catalog.Current.Models.Any(model => model.Id == "beta/vision"), "multimodal text-output model should remain");
-        AssertEqual(2, handler.Requests.Count, "relative next should be followed exactly once");
-        AssertTrue(handler.Requests.All(uri => uri.Host == "openrouter.ai" && uri.Scheme == "https"), "every page must stay on the official HTTPS host");
+        var dsViaOpenRouter = resolver.Resolve(
+            new OpenAiProviderConfiguration { Id = "or", ProviderPreset = "OpenRouter", BaseUrl = "https://openrouter.ai/api/v1" },
+            new ProviderModelDescriptor { Id = "deepseek/deepseek-v4-pro" },
+            null,
+            snapshot);
+        AssertEqual(ModelMatchStatus.Matched, dsViaOpenRouter.Match.Status, "OpenRouter deepseek/deepseek-v4-pro should match");
+        AssertTrue(dsViaOpenRouter.ReasoningEfforts is { HasSelectableEfforts: true }
+            && dsViaOpenRouter.ReasoningEfforts.Supported.Contains(ReasoningEffort.XHigh),
+            "OpenRouter endpoint should receive its openrouter providerVariant efforts");
 
-        using var reloadHandler = new QueueHttpHandler();
-        using var reloadHttp = new HttpClient(reloadHandler, disposeHandler: false);
-        var reloaded = new OpenRouterModelMetadataCatalog(reloadHttp, store, OpenRouterCatalogSnapshot.Empty, Log.Logger);
-        AssertEqual(catalog.Current.CatalogRevision, reloaded.Current.CatalogRevision, "disk last-known-good should load without network");
-    }
+        // 第三方中转/聚合商：绝不借用目录 maxOutputTokens（避免后端上限较低引发间歇 400）
+        var dsViaAggregator = resolver.Resolve(
+            new OpenAiProviderConfiguration { Id = "hub", ProviderPreset = "Custom", BaseUrl = "https://tokenhub.example/v1" },
+            new ProviderModelDescriptor { Id = "deepseek/deepseek-v4-pro" },
+            null,
+            snapshot);
+        AssertEqual(ModelMatchStatus.Matched, dsViaAggregator.Match.Status, "aggregator deepseek/deepseek-v4-pro should still match");
+        AssertTrue(dsViaAggregator.MaxCompletionTokens.Value is null
+            && dsViaAggregator.MaxCompletionTokens.Source == MetadataValueSource.ApplicationDefault,
+            "third-party aggregator must not borrow catalog maxOutputTokens without self-report or override");
 
-    static async Task TestOpenRouterMetadataForeignNextAsync()
-    {
-        using var harness = new TestHarness();
-        var seed = CreateModelMetadataFixture();
-        using var handler = new QueueHttpHandler();
-        handler.EnqueueJson("""
-            {"data":[{"id":"bad/partial","context_length":1000,"architecture":{"output_modalities":["text"]}}],
-             "links":{"next":"https://evil.example/models"}}
-            """);
-        using var http = new HttpClient(handler, disposeHandler: false);
-        var catalog = new OpenRouterModelMetadataCatalog(
-            http,
-            new OpenRouterModelMetadataStore(harness.PathService, Log.Logger),
-            seed,
-            Log.Logger);
-        var result = await catalog.RefreshAsync(force: true);
-        AssertEqual(ModelCatalogRefreshStatus.Failed, result.Status, "foreign pagination URL should fail the refresh");
-        AssertEqual(seed.CatalogRevision, catalog.Current.CatalogRevision, "failed page sequence must preserve last-known-good");
-    }
+        // 已弃用老模型（如 gpt-4o）仍应能命中并标记 IsDeprecated
+        var gpt4o = resolver.Resolve(
+            new OpenAiProviderConfiguration { Id = "oai", ProviderPreset = "OpenAI", BaseUrl = "https://api.openai.com/v1" },
+            new ProviderModelDescriptor { Id = "gpt-4o" },
+            null,
+            snapshot);
+        AssertEqual(ModelMatchStatus.Matched, gpt4o.Match.Status, "deprecated active-in-wild models like gpt-4o should still match");
+        AssertEqual("openai/gpt-4o", gpt4o.Match.SelectedCatalogModelId, "gpt-4o should resolve to openai/gpt-4o");
 
-    static async Task TestOpenRouterMetadataSingleFlightAsync()
-    {
-        using var harness = new TestHarness();
-        using var handler = new QueueHttpHandler();
-        handler.EnqueueStatus(HttpStatusCode.TooManyRequests, response =>
-            response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(3)));
-        handler.EnqueueJson("""
-            {"data":[{"id":"alpha/text","context_length":32000,"architecture":{"output_modalities":["text"]}}]}
-            """);
-        var delays = new List<TimeSpan>();
-        var delayEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseDelay = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var http = new HttpClient(handler, disposeHandler: false);
-        var catalog = new OpenRouterModelMetadataCatalog(
-            http,
-            new OpenRouterModelMetadataStore(harness.PathService, Log.Logger),
-            OpenRouterCatalogSnapshot.Empty,
-            Log.Logger,
-            delay: async (delay, cancellationToken) =>
-            {
-                delays.Add(delay);
-                delayEntered.TrySetResult(true);
-                await releaseDelay.Task.WaitAsync(cancellationToken);
-            });
-        var first = catalog.RefreshAsync(force: false);
-        await delayEntered.Task;
-        var second = catalog.RefreshAsync(force: false);
-        AssertTrue(ReferenceEquals(first, second), "concurrent refresh callers should share one task");
-        releaseDelay.TrySetResult(true);
-        var result = await first;
-        AssertEqual(ModelCatalogRefreshStatus.Succeeded, result.Status, "retryable refresh should eventually succeed");
-        AssertEqual(2, handler.Requests.Count, "single-flight retry should issue one sequence, not duplicate callers");
-        AssertEqual(TimeSpan.FromSeconds(3), delays.Single(), "429 Retry-After should be honored");
-    }
+        // 仅支持 toggle 的模型（如 glm-5.1）不应暴露离散 effort 档位给输入框选择器
+        var glm51 = resolver.Resolve(
+            new OpenAiProviderConfiguration { Id = "zhipu", ProviderPreset = "Zhipu", BaseUrl = "https://open.bigmodel.cn/api/paas/v4" },
+            new ProviderModelDescriptor { Id = "glm-5.1" },
+            null,
+            snapshot);
+        AssertEqual(ModelMatchStatus.Matched, glm51.Match.Status, "official Zhipu glm-5.1 should match");
+        AssertTrue(glm51.ReasoningEfforts is { SupportsToggle: true, HasSelectableEfforts: false },
+            "toggle-only model must report SupportsToggle without fabricating discrete effort choices");
 
-    static async Task TestOpenRouterMetadataFailureMatrixAsync()
-    {
-        var seed = CreateModelMetadataFixture();
-
-        using (var harness = new TestHarness())
-        {
-            using var unauthorized = new QueueHttpHandler();
-            unauthorized.EnqueueStatus(HttpStatusCode.Unauthorized);
-            using var http = new HttpClient(unauthorized, disposeHandler: false);
-            var catalog = new OpenRouterModelMetadataCatalog(
-                http,
-                new OpenRouterModelMetadataStore(harness.PathService, Log.Logger),
-                seed,
-                Log.Logger);
-            var result = await catalog.RefreshAsync(force: true);
-            AssertEqual(ModelCatalogRefreshStatus.Failed, result.Status, "anonymous 401 should be a classified refresh failure");
-            AssertEqual(seed.CatalogRevision, catalog.Current.CatalogRevision, "401 must preserve last-known-good");
-        }
-
-        using (var harness = new TestHarness())
-        {
-            using var authenticated = new QueueHttpHandler();
-            authenticated.EnqueueStatus(HttpStatusCode.Forbidden);
-            authenticated.EnqueueJson("""
-                {"data":[{"id":"auth/text","context_length":32000,"architecture":{"output_modalities":["text"]}}]}
-                """);
-            using var http = new HttpClient(authenticated, disposeHandler: false);
-            var catalog = new OpenRouterModelMetadataCatalog(
-                http,
-                new OpenRouterModelMetadataStore(harness.PathService, Log.Logger),
-                seed,
-                Log.Logger,
-                apiKeyProvider: () => "metadata-key");
-            var result = await catalog.RefreshAsync(force: true);
-            AssertEqual(ModelCatalogRefreshStatus.Succeeded, result.Status,
-                "401/403 should make one authenticated retry when an OpenRouter key exists");
-            AssertEqual(2, authenticated.Requests.Count, "authenticated fallback should issue exactly two requests");
-            AssertTrue(authenticated.Authorizations[0] == null
-                       && authenticated.Authorizations[1] == "Bearer metadata-key",
-                "the metadata key should be sent only on the explicit authenticated retry");
-        }
-
-        using (var harness = new TestHarness())
-        {
-            using var transient = new QueueHttpHandler();
-            transient.EnqueueStatus(HttpStatusCode.InternalServerError);
-            transient.EnqueueStatus(HttpStatusCode.ServiceUnavailable);
-            transient.EnqueueJson("""
-                {"data":[{"id":"retry/text","context_length":32000,"architecture":{"output_modalities":["text"]}}]}
-                """);
-            var delays = new List<TimeSpan>();
-            using var http = new HttpClient(transient, disposeHandler: false);
-            var catalog = new OpenRouterModelMetadataCatalog(
-                http,
-                new OpenRouterModelMetadataStore(harness.PathService, Log.Logger),
-                seed,
-                Log.Logger,
-                delay: (delay, _) =>
-                {
-                    delays.Add(delay);
-                    return Task.CompletedTask;
-                });
-            var result = await catalog.RefreshAsync(force: false);
-            AssertEqual(ModelCatalogRefreshStatus.Succeeded, result.Status, "background 5xx should use the bounded retry policy");
-            AssertEqual(3, transient.Requests.Count, "5xx retry policy should stop after the configured sequence succeeds");
-            AssertEqual(2, delays.Count, "each retried 5xx should schedule one bounded delay");
-        }
-
-        foreach (var exception in new Exception[]
-                 {
-                     new TaskCanceledException("transport timeout"),
-                     new HttpRequestException("DNS resolution failed")
-                 })
-        {
-            await TestOpenRouterTransportFailureAsync(exception, seed);
-        }
-
-        using (var harness = new TestHarness())
-        {
-            using var blocking = new BlockingMetadataHttpHandler();
-            using var http = new HttpClient(blocking, disposeHandler: false);
-            var catalog = new OpenRouterModelMetadataCatalog(
-                http,
-                new OpenRouterModelMetadataStore(harness.PathService, Log.Logger),
-                seed,
-                Log.Logger);
-            using var cancellation = new CancellationTokenSource();
-            var refresh = catalog.RefreshAsync(force: true, cancellation.Token);
-            await blocking.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
-            cancellation.Cancel();
-            var result = await refresh;
-            AssertEqual(ModelCatalogRefreshStatus.Cancelled, result.Status, "caller cancellation should not be reported as network failure");
-            AssertEqual(seed.CatalogRevision, catalog.Current.CatalogRevision, "cancelled refresh must preserve last-known-good");
-            blocking.Release.TrySetResult(true);
-        }
-    }
-
-    static async Task TestOpenRouterTransportFailureAsync(Exception exception, OpenRouterCatalogSnapshot seed)
-    {
-        using var harness = new TestHarness();
-        using var throwingHandler = new ThrowingHttpHandler(exception);
-        using var http = new HttpClient(throwingHandler, disposeHandler: false);
-        var catalog = new OpenRouterModelMetadataCatalog(
-            http,
-            new OpenRouterModelMetadataStore(harness.PathService, Log.Logger),
-            seed,
-            Log.Logger);
-        var result = await catalog.RefreshAsync(force: true);
-        AssertEqual(ModelCatalogRefreshStatus.Failed, result.Status,
-            "timeout/DNS transport failures should degrade to last-known-good");
-        AssertEqual(seed.CatalogRevision, catalog.Current.CatalogRevision,
-            "transport failure must preserve last-known-good");
-    }
-
-    static async Task TestOpenRouterMetadataPayloadMatrixAsync()
-    {
-        using var harness = new TestHarness();
-        var seed = CreateModelMetadataFixture();
-        using var handler = new QueueHttpHandler();
-        handler.EnqueueJson("{\"data\":[]}");
-        handler.EnqueueJson("{\"data\":{}}");
-    #pragma warning disable CA2000
-        handler.Enqueue(new HttpResponseMessage(HttpStatusCode.OK)
-        {
-            Content = new StringContent("{\"data\":[", Encoding.UTF8, "application/json")
-        });
-    #pragma warning restore CA2000
-        handler.EnqueueJson("""
-            {"unknown_root":"ignored","data":[
-              {"id":"valid/partial","unknown_field":{"nested":true},"architecture":{"output_modalities":["text"],"unknown":[1]}},
-              {"missing_id":true,"architecture":{"output_modalities":["text"]}}
-            ]}
-            """);
-        handler.EnqueueJson("""
-            {"data":[
-              {"id":"duplicate/model","context_length":32000,"architecture":{"output_modalities":["text"]}},
-              {"id":"duplicate/model","context_length":64000,"architecture":{"output_modalities":["text"]}}
-            ]}
-            """);
-        handler.EnqueueJson("""
-            {"data":[{"id":"negative/context","context_length":-1,"architecture":{"output_modalities":["text"]}}]}
-            """);
-        handler.EnqueueJson("""
-            {"data":[{"id":"huge/context","context_length":999999999999999999999999,"architecture":{"output_modalities":["text"]}}]}
-            """);
-        using var http = new HttpClient(handler, disposeHandler: false);
-        var catalog = new OpenRouterModelMetadataCatalog(
-            http,
-            new OpenRouterModelMetadataStore(harness.PathService, Log.Logger),
-            seed,
-            Log.Logger);
-
-        for (var index = 0; index < 3; index++)
-        {
-            var invalid = await catalog.RefreshAsync(force: true);
-            AssertEqual(ModelCatalogRefreshStatus.Failed, invalid.Status,
-                "empty data, wrong schema, and truncated JSON should be rejected");
-            AssertEqual(seed.CatalogRevision, catalog.Current.CatalogRevision,
-                "malformed payload must preserve last-known-good");
-        }
-
-        var tolerant = await catalog.RefreshAsync(force: true);
-        AssertEqual(ModelCatalogRefreshStatus.Succeeded, tolerant.Status,
-            "unknown fields and skipped incomplete entries should remain forward-compatible");
-        AssertEqual(1, catalog.Current.Models.Count, "only the valid text-output entry should be committed");
-        var goodRevision = catalog.Current.CatalogRevision;
-
-        for (var index = 0; index < 3; index++)
-        {
-            var adversarial = await catalog.RefreshAsync(force: true);
-            AssertEqual(ModelCatalogRefreshStatus.Failed, adversarial.Status,
-                "duplicate IDs and invalid numeric context values should be rejected");
-            AssertEqual(goodRevision, catalog.Current.CatalogRevision,
-                "adversarial payload must preserve the previously committed snapshot");
-        }
-    }
-
-    static Task TestOpenRouterMetadataStoreRecoveryAsync()
-    {
-        using var harness = new TestHarness();
-        var store = new OpenRouterModelMetadataStore(harness.PathService, Log.Logger);
-        var firstModels = CreateModelMetadataFixture().Models.Take(1).ToList();
-        var firstHash = OpenRouterModelMetadataStore.ComputeContentHash(firstModels);
-        var first = new OpenRouterCatalogSnapshot(1, firstHash, DateTimeOffset.UtcNow.AddMinutes(-1), OpenRouterModelMetadataCatalog.SourceUrl, firstHash, null, firstModels);
-        var pointer = store.Commit(first, new OpenRouterCatalogPointer(1, null, null, null, DateTimeOffset.MinValue));
-        var secondModels = CreateModelMetadataFixture().Models.Take(2).ToList();
-        var secondHash = OpenRouterModelMetadataStore.ComputeContentHash(secondModels);
-        var second = new OpenRouterCatalogSnapshot(1, secondHash, DateTimeOffset.UtcNow, OpenRouterModelMetadataCatalog.SourceUrl, secondHash, null, secondModels);
-        store.Commit(second, pointer);
-        var currentPath = Path.Combine(harness.PathService.GetAppDataDirectory(), "ModelMetadata", "OpenRouter", "snapshots", secondHash + ".json");
-        File.WriteAllText(currentPath, "truncated");
-        var recovered = store.Load(OpenRouterCatalogSnapshot.Empty);
-        AssertEqual(firstHash, recovered.Snapshot.CatalogRevision, "corrupt Current should recover Previous");
         return Task.CompletedTask;
     }
 
-    static async Task TestOpenRouterMetadataQuarantineAndTtlAsync()
+    static async Task TestLegacyPinnedCatalogMigrationAsync()
     {
         using var harness = new TestHarness();
-        var seedModels = Enumerable.Range(0, 24)
-            .Select(index => new OpenRouterModelMetadata(
-                $"seed/model-{index}", null, $"model-{index}", null, null, 32_000,
-                new OpenRouterArchitecture(new HashSet<string>(["text"]), new HashSet<string>(["text"]), null, null),
-                null, null, new HashSet<string>(), null, null))
-            .ToList();
-        var seedHash = OpenRouterModelMetadataStore.ComputeContentHash(seedModels);
-        var seed = new OpenRouterCatalogSnapshot(1, seedHash, DateTimeOffset.UtcNow, OpenRouterModelMetadataCatalog.SourceUrl, seedHash, null, seedModels);
-        using var handler = new QueueHttpHandler();
-        handler.EnqueueJson("""
-            {"data":[
-              {"id":"tiny/one","context_length":32000,"architecture":{"output_modalities":["text"]}},
-              {"id":"tiny/two","context_length":32000,"architecture":{"output_modalities":["text"]}}
-            ]}
-            """);
-        using var http = new HttpClient(handler, disposeHandler: false);
-        var catalog = new OpenRouterModelMetadataCatalog(
-            http,
-            new OpenRouterModelMetadataStore(harness.PathService, Log.Logger),
-            seed,
-            Log.Logger);
-        var quarantined = await catalog.RefreshAsync(force: true);
-        AssertEqual(ModelCatalogRefreshStatus.Quarantined, quarantined.Status, "unexpected catalog collapse should be quarantined");
-        AssertEqual(seedHash, catalog.Current.CatalogRevision, "quarantine must not replace current snapshot");
+        var legacyJson = """
+            {
+              "configSchemaVersion": 6,
+              "aiModels": {
+                "providers": [],
+                "modelMetadataProfiles": [
+                  {
+                    "providerId": "p1",
+                    "externalModelId": "my-custom-id",
+                    "bindingMode": 1,
+                    "pinnedOpenRouterModelId": "openai/gpt-4o",
+                    "overrides": { "contextWindowTokens": 64000 }
+                  }
+                ]
+              }
+            }
+            """;
+        Directory.CreateDirectory(Path.GetDirectoryName(harness.PathService.GetConfigFilePath())!);
+        await File.WriteAllTextAsync(harness.PathService.GetConfigFilePath(), legacyJson);
 
-        var models = seedModels.Take(2).ToList();
-        var hash = OpenRouterModelMetadataStore.ComputeContentHash(models);
-        var store = new OpenRouterModelMetadataStore(harness.PathService, Log.Logger);
-        store.Commit(new OpenRouterCatalogSnapshot(1, hash, DateTimeOffset.UtcNow, OpenRouterModelMetadataCatalog.SourceUrl, hash, null, models),
-            new OpenRouterCatalogPointer(1, null, null, null, DateTimeOffset.MinValue));
-        using var noNetwork = new QueueHttpHandler();
-        using var noNetworkHttp = new HttpClient(noNetwork, disposeHandler: false);
-        var fresh = new OpenRouterModelMetadataCatalog(noNetworkHttp, store, OpenRouterCatalogSnapshot.Empty, Log.Logger);
-        var skipped = await fresh.RefreshAsync(force: false);
-        AssertEqual(ModelCatalogRefreshStatus.SkippedFresh, skipped.Status, "fresh pointer should honor 24h TTL");
-        AssertEqual(0, noNetwork.Requests.Count, "TTL skip must not issue a network request");
+        var loaded = await new ConfigService(harness.PathService).LoadAsync();
+        var profile = loaded.AiModels.ModelMetadataProfiles.Single();
+        AssertEqual(ModelMetadataBindingMode.PinnedCatalog, profile.BindingMode, "enum integer 1 should deserialize as PinnedCatalog");
+        AssertEqual("openai/gpt-4o", profile.PinnedCatalogModelId, "legacy pinnedOpenRouterModelId must migrate losslessly");
+
+        var rewritten = await File.ReadAllTextAsync(harness.PathService.GetConfigFilePath());
+        AssertFalse(rewritten.Contains("pinnedOpenRouterModelId", StringComparison.Ordinal),
+            "migrated config must drop the legacy pinnedOpenRouterModelId key");
+        AssertTrue(rewritten.Contains("pinnedCatalogModelId", StringComparison.Ordinal),
+            "migrated config must persist pinnedCatalogModelId");
     }
 
-    static async Task TestLocalContextDataClearAsync()
+    static Task TestModelMetadataBuilderPipelineAsync()
     {
-        using var harness = new TestHarness();
-        var seedFixture = CreateModelMetadataFixture();
-        var seedModels = seedFixture.Models.Take(1).ToList();
-        var seedHash = OpenRouterModelMetadataStore.ComputeContentHash(seedModels);
-        var seed = new OpenRouterCatalogSnapshot(
-            1,
-            seedHash,
-            DateTimeOffset.UtcNow,
-            OpenRouterModelMetadataCatalog.SourceUrl,
-            seedHash,
-            null,
-            seedModels);
-        using var handler = new BlockingMetadataHttpHandler();
-        using var http = new HttpClient(handler, disposeHandler: false);
-        var store = new OpenRouterModelMetadataStore(harness.PathService, Log.Logger);
-        var catalog = new OpenRouterModelMetadataCatalog(http, store, seed, Log.Logger);
-        var inFlight = catalog.RefreshAsync(force: true);
-        await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        await catalog.ClearLocalCacheAsync();
-        handler.Release.TrySetResult(true);
-        var staleRefresh = await inFlight;
-        AssertEqual(ModelCatalogRefreshStatus.Cancelled, staleRefresh.Status,
-            "a refresh started before cache clear must not repopulate the cleared cache");
-        AssertEqual(seed.CatalogRevision, catalog.Current.CatalogRevision,
-            "clearing downloaded metadata should immediately restore the bundled seed");
-        var snapshotsDirectory = Path.Combine(
-            ((IPlatformPathService)harness.PathService).GetModelMetadataDirectory(),
-            "OpenRouter",
-            "snapshots");
-        AssertFalse(Directory.EnumerateFiles(snapshotsDirectory, "*.json").Any(),
-            "metadata cache clear should detach every downloaded immutable snapshot");
+        using var modelsDevDoc = JsonDocument.Parse("""
+            {
+              "deepseek": {
+                "id": "deepseek",
+                "models": {
+                  "deepseek-v4-pro": {
+                    "id": "deepseek-v4-pro",
+                    "name": "DeepSeek V4 Pro",
+                    "family": "deepseek",
+                    "tool_call": true,
+                    "reasoning": true,
+                    "structured_output": true,
+                    "temperature": true,
+                    "modalities": { "input": ["text"], "output": ["text"] },
+                    "limit": { "context": 1000000, "output": 384000 },
+                    "reasoning_options": [
+                      { "type": "toggle" },
+                      { "type": "effort", "values": ["low", "high", "max"] }
+                    ]
+                  }
+                }
+              },
+              "noisy-reseller": {
+                "id": "noisy-reseller",
+                "models": {
+                  "reseller/weird-deploy": {
+                    "id": "reseller/weird-deploy",
+                    "canonical_model_id": "deepseek/deepseek-v4-pro",
+                    "limit": { "context": 64000, "output": 8192 },
+                    "modalities": { "input": ["text"], "output": ["text"] }
+                  }
+                }
+              }
+            }
+            """);
+        using var openRouterDoc = JsonDocument.Parse("""
+            {
+              "data": [
+                {
+                  "id": "deepseek/deepseek-v4-pro",
+                  "hugging_face_id": "deepseek-ai/DeepSeek-V4-Pro",
+                  "supported_parameters": ["tools", "reasoning", "responses"],
+                  "top_provider": { "context_length": 1048576, "max_completion_tokens": 393216 },
+                  "reasoning": { "mandatory": false, "supported_efforts": ["none", "high", "xhigh"], "default_effort": "high" }
+                }
+              ]
+            }
+            """);
+        var overrides = new Athena.ModelMetadataBuilder.Pipeline.CatalogOverridesFile
+        {
+            Patches =
+            {
+                ["deepseek/deepseek-v4-pro"] = new Athena.ModelMetadataBuilder.Pipeline.CatalogModelPatch
+                {
+                    AddAliases = ["ds-pro-custom"]
+                }
+            },
+            Add =
+            [
+                new Athena.ModelMetadataBuilder.Pipeline.CatalogModelOverrideAdd
+                {
+                    Id = "custom/local-only",
+                    Name = "Local Only Model",
+                    ContextLength = 256_000,
+                    MaxOutputTokens = 32_000
+                }
+            ]
+        };
+
+        var built = Athena.ModelMetadataBuilder.Pipeline.CatalogBuilderPipeline.Build(
+            modelsDevDoc.RootElement,
+            openRouterDoc.RootElement,
+            overrides,
+            "2026.12.28-test",
+            DateTimeOffset.UtcNow);
+
+        AssertEqual(2, built.Snapshot.Models.Count, "builder should keep canonical deepseek model plus added override");
+        var ds = built.Snapshot.Models.Single(m => m.Id == "deepseek/deepseek-v4-pro");
+        AssertEqual(1_000_000L, ds.ContextLength ?? 0, "first-party models.dev context must beat noisy reseller");
+        AssertTrue(ds.Reasoning?.SupportedEfforts?.SequenceEqual(["low", "high", "max"]) == true,
+            "OpenRouter supplement must not overwrite first-party supportedEfforts");
+        AssertEqual("high", ds.Reasoning?.DefaultEffort, "compatible default_effort should be supplemented");
+        AssertTrue(ds.Capabilities.Responses == true, "responses flag should be supplemented");
+        AssertTrue(ds.Aliases.Contains("deepseek-ai/DeepSeek-V4-Pro") && ds.Aliases.Contains("ds-pro-custom"),
+            "HF alias and override alias should be merged");
+        AssertFalse(ds.Aliases.Contains("reseller/weird-deploy"),
+            "noisy reseller deployment IDs must not pollute aliases");
+        AssertTrue(ds.ProviderVariants != null && ds.ProviderVariants.TryGetValue("openrouter", out var orVariant)
+            && orVariant.MaxOutputTokens == 393_216
+            && orVariant.Reasoning?.SupportedEfforts?.SequenceEqual(["none", "high", "xhigh"]) == true,
+            "OpenRouter endpoint differences must be captured cleanly in providerVariants");
+
+        return Task.CompletedTask;
     }
 
     static Task TestContextPolicyResolverAsync()
@@ -1616,7 +1451,7 @@ partial class Program
         AssertEqual(951_232L, unknownPolicy.AvailableInputBudgetTokens, "unknown input budget formula should be exact");
         AssertEqual(160_000L, unknownPolicy.CompressionThresholdTokens, "unknown model threshold should be 160K");
 
-        var known = CreateResolvedMetadata(128_000, MetadataValueSource.AutomaticOpenRouter, 32_000);
+        var known = CreateResolvedMetadata(128_000, MetadataValueSource.AutomaticCatalog, 32_000);
         var knownPolicy = resolver.Resolve(known, new AppContextPolicy(), null, AiModelRole.MainConversation);
         AssertEqual(128_000L, knownPolicy.ContextWindowTokens, "known window should be used");
         AssertEqual(6_400L, knownPolicy.SafetyMarginTokens, "known safety should be 5 percent");
@@ -1630,7 +1465,7 @@ partial class Program
         // 曾经由同一个数字兼任，代价是 1M 窗口 + 元数据 384K 输出的模型也只能写 16K，
         // 思考稍长就在正文出现前被 max_output_tokens 截断。
         var wide = resolver.Resolve(
-            CreateResolvedMetadata(1_048_576, MetadataValueSource.AutomaticOpenRouter, 384_000),
+            CreateResolvedMetadata(1_048_576, MetadataValueSource.AutomaticCatalog, 384_000),
             new AppContextPolicy(), null, AiModelRole.MainConversation);
         AssertEqual(16_000L, wide.OutputReserveTokens, "保留额仍按角色意图保守取值，输入预算不受影响");
         AssertEqual(384_000L, wide.MaxOutputCeilingTokens, "元数据给出的输出上限必须被记下来，而不是被保留额吃掉");
@@ -1655,7 +1490,7 @@ partial class Program
 
         // 元数据上限低于保留额时，请求上限必须听元数据的下界之上者——不能反过来把 8K 的模型顶到 16K/64K。
         var narrow = resolver.Resolve(
-            CreateResolvedMetadata(128_000, MetadataValueSource.AutomaticOpenRouter, 8_000),
+            CreateResolvedMetadata(128_000, MetadataValueSource.AutomaticCatalog, 8_000),
             new AppContextPolicy(), null, AiModelRole.MainConversation);
         AssertEqual(8_000L, narrow.OutputReserveTokens, "元数据上限低于角色意图时，保留额跟着降");
         AssertEqual(8_000L, narrow.ResolveRequestOutputTokens(1_000), "请求上限不得越过模型自己的输出上限");
@@ -1695,7 +1530,7 @@ partial class Program
             KeepRecentToolResultChars = 90_000
         };
         var overridden = resolver.Resolve(
-            CreateResolvedMetadata(128_000, MetadataValueSource.AutomaticOpenRouter, null),
+            CreateResolvedMetadata(128_000, MetadataValueSource.AutomaticCatalog, null),
             app, workspace, AiModelRole.MainConversation);
         AssertEqual(64_000L, overridden.ContextWindowTokens, "workspace cap should override app cap rather than min with it");
         AssertTrue(overridden.CompressionThresholdTokens <= overridden.AvailableInputBudgetTokens, "threshold must clamp to B");
@@ -2036,11 +1871,11 @@ partial class Program
             "Matched",
             100,
             12,
-            "-openrouter",
+            "-catalog",
             1_000_000,
             "ApplicationDefault",
             262_144,
-            "AutomaticOpenRouter",
+            "AutomaticCatalog",
             "text|image",
             "text",
             "Supported",
@@ -2053,7 +1888,7 @@ partial class Program
         AssertTrue(csv.Contains("'=provider()", StringComparison.Ordinal)
                    && csv.Contains("'  +SUM(1,1)", StringComparison.Ordinal)
                    && csv.Contains("'@external", StringComparison.Ordinal)
-                   && csv.Contains("'-openrouter", StringComparison.Ordinal)
+                   && csv.Contains("'-catalog", StringComparison.Ordinal)
                    && csv.Contains("'@warning", StringComparison.Ordinal),
             "every formula-like external field must be neutralized before spreadsheet parsing");
         AssertTrue(csv.Contains("\"quoted \"\"name\"\", line\r\nnext\"", StringComparison.Ordinal),
@@ -2084,9 +1919,9 @@ partial class Program
     {
         return new ResolvedModelMetadata(
             "provider", "model",
-            new ModelMatchResult(ModelMatchStatus.Unmatched, null, null, null, null, null, false, [], [], "fixture", false, false),
+            new ModelMatchResult(ModelMatchStatus.Unmatched, null, null, null, null, null, false, [], [], "fixture", false),
             new ResolvedMetadataValue<long>(context, source),
-            new ResolvedMetadataValue<long?>(maxOutput, maxOutput.HasValue ? MetadataValueSource.AutomaticOpenRouter : MetadataValueSource.ApplicationDefault),
+            new ResolvedMetadataValue<long?>(maxOutput, maxOutput.HasValue ? MetadataValueSource.AutomaticCatalog : MetadataValueSource.ApplicationDefault),
             new ResolvedMetadataValue<CapabilitySupport>(CapabilitySupport.Unknown, MetadataValueSource.ApplicationDefault),
             new ResolvedMetadataValue<CapabilitySupport>(CapabilitySupport.Unknown, MetadataValueSource.ApplicationDefault),
             new ResolvedMetadataValue<CapabilitySupport>(CapabilitySupport.Unknown, MetadataValueSource.ApplicationDefault),
@@ -2218,26 +2053,37 @@ partial class Program
         AssertEqual(65_536L, overridden.ContextWindowTokens.Value, "user override must still beat the provider report");
         AssertEqual(MetadataValueSource.UserOverride, overridden.ContextWindowTokens.Source, "override provenance should be preserved");
 
-        var untouched = resolver.Resolve(
+        var untouchedDirect = resolver.Resolve(
             new OpenAiProviderConfiguration { Id = "minimax", ProviderPreset = "Minimax", BaseUrl = "https://api.minimaxi.com/v1" },
             new ProviderModelDescriptor { Id = "MiniMax-M3", DisplayName = "MiniMax-M3" },
             null,
             snapshot);
-        AssertEqual(MetadataValueSource.AutomaticOpenRouter, untouched.ContextWindowTokens.Source,
-            "with nothing reported the OpenRouter layer must still answer exactly as it did before this layer existed");
-        // top_provider.max_completion_tokens 是 OpenRouter 自己那条线路的上限：拿给别家当请求上限，
-        // TokenHub 会对超过它后端上限的值间歇性 400（2026-10-19，deepseek-v4.1-flash 被许了 943718）。
-        AssertTrue(untouched.MaxCompletionTokens.Value is null,
-            "OpenRouter's top_provider output cap must not become another endpoint's max_output_tokens");
-        AssertEqual(MetadataValueSource.ApplicationDefault, untouched.MaxCompletionTokens.Source,
-            "without an OpenRouter endpoint the output cap is unknown, not borrowed");
+        AssertEqual(MetadataValueSource.AutomaticCatalog, untouchedDirect.ContextWindowTokens.Source,
+            "with nothing reported the built-in catalog layer must answer");
+        AssertEqual(65_536L, untouchedDirect.MaxCompletionTokens.Value ?? 0,
+            "official vendor direct endpoint may adopt canonical maxOutputTokens");
+        AssertEqual(MetadataValueSource.AutomaticCatalog, untouchedDirect.MaxCompletionTokens.Source,
+            "official vendor output cap should carry AutomaticCatalog provenance");
+
+        var untouchedAggregator = resolver.Resolve(
+            new OpenAiProviderConfiguration { Id = "hub", ProviderPreset = "Custom", BaseUrl = "https://tokenhub.example/v1" },
+            new ProviderModelDescriptor { Id = "MiniMax-M3", DisplayName = "MiniMax-M3" },
+            null,
+            snapshot);
+        // 第三方中转/聚合端点不得借用目录输出上限：
+        // TokenHub 实测对超过其后端上限的值间歇性 400（2026-10-19，deepseek-v4.1-flash）。
+        AssertTrue(untouchedAggregator.MaxCompletionTokens.Value is null,
+            "third-party aggregator must not borrow catalog max_output_tokens");
+        AssertEqual(MetadataValueSource.ApplicationDefault, untouchedAggregator.MaxCompletionTokens.Source,
+            "without official vendor or OpenRouter endpoint the output cap stays unknown");
+
         var throughOpenRouter = resolver.Resolve(
             new OpenAiProviderConfiguration { Id = "or", ProviderPreset = "OpenRouter", BaseUrl = "https://openrouter.ai/api/v1" },
             new ProviderModelDescriptor { Id = "MiniMax-M3", DisplayName = "MiniMax-M3" },
             null,
             snapshot);
         AssertEqual(16_384L, throughOpenRouter.MaxCompletionTokens.Value ?? 0,
-            "on OpenRouter itself top_provider's output cap is the real one and must still apply");
+            "on OpenRouter itself the openrouter variant output cap must apply");
 
         var oversized = resolver.Resolve(
             provider,
@@ -9677,8 +9523,8 @@ partial class Program
         {
             ProviderId = "p1",
             ExternalModelId = "openai/gpt-5",
-            BindingMode = ModelMetadataBindingMode.PinnedOpenRouter,
-            PinnedOpenRouterModelId = "openai/gpt-5",
+            BindingMode = ModelMetadataBindingMode.PinnedCatalog,
+            PinnedCatalogModelId = "openai/gpt-5",
             Overrides = new ModelMetadataOverrides
             {
                 ContextWindowTokens = 200_000,
@@ -9720,7 +9566,7 @@ partial class Program
 
         AssertPersistedFields(
             profileRoot,
-            new[] { "providerId", "externalModelId", "bindingMode", "pinnedOpenRouterModelId", "overrides" },
+            new[] { "providerId", "externalModelId", "bindingMode", "pinnedCatalogModelId", "overrides" },
             "ProviderModelMetadataProfile");
 
         AssertPersistedFields(

@@ -6,7 +6,6 @@ using Athena.UI.Services.OrcaRouter;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Input.Platform;
-using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Serilog;
@@ -27,20 +26,19 @@ public partial class ProviderModelsViewModel : ViewModelBase, IDisposable
 {
     private readonly AppConfigurationSession _configurationSession;
     private readonly IModelCatalogService _catalogService;
-    private readonly IOpenRouterModelMetadataCatalog? _metadataCatalog;
+    private readonly IModelMetadataCatalog? _metadataCatalog;
     private readonly IModelMetadataResolver _metadataResolver;
     private readonly ILocalizationService? _localizationService;
     private readonly IUserInteractionService? _userInteractionService;
     private readonly ModelRoleProbeService _roleProbes;
     private CancellationTokenSource? _refreshCancellation;
-    private CancellationTokenSource? _metadataRefreshCancellation;
     private long _refreshGeneration;
     private bool _disposed;
 
     public ProviderModelsViewModel(
         AppConfigurationSession configurationSession,
         IModelCatalogService catalogService,
-        IOpenRouterModelMetadataCatalog? metadataCatalog = null,
+        IModelMetadataCatalog? metadataCatalog = null,
         IModelMetadataResolver? metadataResolver = null,
         ILocalizationService? localizationService = null,
         IUserInteractionService? userInteractionService = null,
@@ -60,7 +58,6 @@ public partial class ProviderModelsViewModel : ViewModelBase, IDisposable
         RebuildRoles();
         SelectedProvider = Providers.FirstOrDefault();
         _configurationSession.CurrentChanged += OnCurrentConfigChanged;
-        if (_metadataCatalog != null) _metadataCatalog.CatalogChanged += OnMetadataCatalogChanged;
         if (_localizationService != null) _localizationService.LanguageChanged += OnLanguageChanged;
     }
 
@@ -104,17 +101,12 @@ public partial class ProviderModelsViewModel : ViewModelBase, IDisposable
 
     public bool HasMetadataStatusText => !string.IsNullOrWhiteSpace(MetadataStatusText);
 
-    [ObservableProperty]
-    private bool _isMetadataRefreshing;
-
-    public string MetadataCatalogText => _metadataCatalog == null
-        ? GetString("ProviderModels.Metadata.CatalogUnavailable", "OpenRouter catalog unavailable")
+    public string MetadataCatalogText => _metadataCatalog == null || _metadataCatalog.Current.Models.Count == 0
+        ? GetString("ProviderModels.Metadata.CatalogUnavailable", "Built-in model catalog unavailable")
         : string.Format(
-            GetString("ProviderModels.Metadata.CatalogStatus", "Revision {0} · {1:g} · {2} models · {3}"),
-            _metadataCatalog.Current.CatalogRevision,
-            _metadataCatalog.Current.FetchedAtUtc.ToLocalTime(),
-            _metadataCatalog.Current.Models.Count,
-            _metadataCatalog.IsStale ? GetString("ProviderModels.Metadata.Stale", "stale") : GetString("ProviderModels.Metadata.Fresh", "fresh"));
+            GetString("ProviderModels.Metadata.CatalogStatus", "Built-in catalog {0} · {1:N0} models"),
+            _metadataCatalog.Current.CatalogVersion,
+            _metadataCatalog.Current.Models.Count);
 
     [ObservableProperty]
     private OpenAiProviderConfiguration? _selectedProvider;
@@ -399,8 +391,7 @@ public partial class ProviderModelsViewModel : ViewModelBase, IDisposable
                     provider,
                     model,
                     _metadataResolver,
-                    () => _metadataCatalog?.Current ?? OpenRouterCatalogSnapshot.Empty,
-                    () => _metadataCatalog?.IsStale ?? false,
+                    () => _metadataCatalog?.Current ?? ModelCatalogSnapshot.Empty,
                     () => FindMetadataProfile(provider.Id, capturedModel.Id),
                     () => EnsureMetadataProfile(provider.Id, capturedModel.Id),
                     GetString));
@@ -422,8 +413,8 @@ public partial class ProviderModelsViewModel : ViewModelBase, IDisposable
             (search.Length == 0
              || item.ExternalModelId.Contains(search, StringComparison.OrdinalIgnoreCase)
              || item.DisplayName.Contains(search, StringComparison.OrdinalIgnoreCase)
-             || item.OpenRouterModelId.Contains(search, StringComparison.OrdinalIgnoreCase)
-             || item.OpenRouterModelName.Contains(search, StringComparison.OrdinalIgnoreCase))
+             || item.CatalogModelId.Contains(search, StringComparison.OrdinalIgnoreCase)
+             || item.CatalogModelName.Contains(search, StringComparison.OrdinalIgnoreCase))
             && (capability == ProviderMetadataCapabilityFilter.All
                 || string.Equals(item.Capability.ToString(), capability.ToString(), StringComparison.Ordinal))
             && (match == ProviderMetadataMatchFilter.All
@@ -449,33 +440,6 @@ public partial class ProviderModelsViewModel : ViewModelBase, IDisposable
         };
         Config.AiModels.ModelMetadataProfiles.Add(created);
         return created;
-    }
-
-    [RelayCommand]
-    private async Task RefreshMetadataCatalogAsync()
-    {
-        if (_metadataCatalog == null || _disposed) return;
-        var cancellation = new CancellationTokenSource();
-        Interlocked.Exchange(ref _metadataRefreshCancellation, cancellation)?.Cancel();
-        IsMetadataRefreshing = true;
-        MetadataStatusText = GetString("ProviderModels.Metadata.Refreshing", "Refreshing OpenRouter metadata…");
-        try
-        {
-            var result = await _metadataCatalog.RefreshAsync(force: true, cancellation.Token);
-            cancellation.Token.ThrowIfCancellationRequested();
-            MetadataStatusText = result.Message;
-            RefreshMetadataResolution();
-        }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
-        {
-            MetadataStatusText = GetString("ProviderModels.Metadata.Cancelled", "Metadata refresh cancelled.");
-        }
-        finally
-        {
-            _ = Interlocked.CompareExchange(ref _metadataRefreshCancellation, null, cancellation);
-            cancellation.Dispose();
-            IsMetadataRefreshing = false;
-        }
     }
 
     [RelayCommand]
@@ -526,7 +490,7 @@ public partial class ProviderModelsViewModel : ViewModelBase, IDisposable
         item.MatchStatus.ToString(),
         item.Resolved.Match.Score,
         item.Resolved.Match.Margin,
-        item.Resolved.Match.SelectedOpenRouterModelId ?? string.Empty,
+        item.Resolved.Match.SelectedCatalogModelId ?? string.Empty,
         item.Resolved.ContextWindowTokens.Value,
         item.Resolved.ContextWindowTokens.Source.ToString(),
         item.Resolved.MaxCompletionTokens.Value,
@@ -537,12 +501,6 @@ public partial class ProviderModelsViewModel : ViewModelBase, IDisposable
         item.Resolved.SupportsReasoning.Value.ToString(),
         item.Resolved.SupportsStructuredOutput.Value.ToString(),
         item.WarningText);
-
-    private void OnMetadataCatalogChanged(object? sender, EventArgs e)
-    {
-        if (Dispatcher.UIThread.CheckAccess()) RefreshMetadataResolution();
-        else Dispatcher.UIThread.Post(RefreshMetadataResolution);
-    }
 
     private void RefreshMetadataResolution()
     {
@@ -605,14 +563,11 @@ public partial class ProviderModelsViewModel : ViewModelBase, IDisposable
         if (_disposed) return;
         _disposed = true;
         _configurationSession.CurrentChanged -= OnCurrentConfigChanged;
-        if (_metadataCatalog != null) _metadataCatalog.CatalogChanged -= OnMetadataCatalogChanged;
         if (_localizationService != null) _localizationService.LanguageChanged -= OnLanguageChanged;
         OrcaRouter.Dispose();
         foreach (var role in Roles) role.Dispose();
         _refreshCancellation?.Cancel();
         _refreshCancellation = null;
-        _metadataRefreshCancellation?.Cancel();
-        _metadataRefreshCancellation = null;
     }
 }
 

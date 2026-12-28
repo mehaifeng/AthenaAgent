@@ -45,21 +45,7 @@ def seed(data):
     knowledge = data / "KnowledgeBase"
     knowledge.mkdir()
     shutil.copyfile(ROOT / "Assets/AthenaSoul.md", knowledge / "AthenaSoul.md")
-    # Use a fresh, valid local LKG so that neither a remote refresh nor the network can
-    # change the amount of work between two binaries. Some models have no catalogue match.
-    catalog = data / "ModelMetadata/OpenRouter"
-    (catalog / "snapshots").mkdir(parents=True)
-    reference = [dict(id=f"bench/model-{i:04d}", canonicalSlug=None, name=f"Model {i}", createdUnixSeconds=None,
-                      description=None, contextLength=100_000, architecture=dict(inputModalities=["text", "image"],
-                      outputModalities=["text"], tokenizer=None, instructType=None), topProvider=None, pricing=None,
-                      supportedParameters=["tools"], defaultParameters=None, expirationDate=None, raw=None)
-                 for i in range(CATALOG_SIZE)]
-    digest = hashlib.sha256(json.dumps(reference, indent=2).encode()).hexdigest()
-    now = datetime.now(timezone.utc).isoformat()
-    (catalog / "snapshots" / (digest + ".json")).write_text(json.dumps(dict(schemaVersion=1, catalogRevision=digest,
-        fetchedAtUtc=now, sourceUrl="https://example.org/models", contentHash=digest, eTag=None, models=reference)))
-    (catalog / "current.json").write_text(json.dumps(dict(schemaVersion=1, currentRevision=digest,
-        previousRevision=None, eTag=None, lastCheckedAtUtc=now)))
+    # Model metadata is bundled inside the application binary (no runtime remote refresh).
     media = data / "Attachments"
     media.mkdir()
     shutil.copyfile(ROOT / "Assets/EmptyConversationLogo.png", media / "picture.png")

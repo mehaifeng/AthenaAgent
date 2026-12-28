@@ -71,8 +71,8 @@ public sealed class ProviderModelDescriptor
 /// OpenAI 协议只要求 id/object/created/owned_by，但聚合型端点普遍在这之外多报几个字段：
 /// OrcaRouter 实测 196 个模型里 153 个带 <c>context_length</c>、162 个带 <c>architecture</c>，
 /// 并用 <c>supported_endpoint_types</c> 区分 <c>openai</c> 与 <c>openai-response</c>。
-/// 这些值来自实际承接请求的那一家，比拿模型 ID 去模糊匹配 OpenRouter 目录可靠，
-/// 所以在 <see cref="MetadataValueSource"/> 里排在 OpenRouter 两层之上。
+/// 这些值来自实际承接请求的那一家，比拿模型 ID 去模糊匹配内置目录可靠，
+/// 所以在 <see cref="MetadataValueSource"/> 里排在内置目录两层之上。
 ///
 /// 每个字段都可空，"没报"与"报了 0"必须能区分——把缺失折成 0 会让解析层
 /// 误以为拿到了一个真实的上下文窗口。
@@ -102,7 +102,7 @@ public sealed class ProviderReportedModelMetadata
 public enum ModelMetadataBindingMode
 {
     Automatic,
-    PinnedOpenRouter,
+    PinnedCatalog,
     CustomOnly
 }
 
@@ -120,7 +120,7 @@ public enum ReasoningEffort
 }
 
 /// <summary>
-/// 思考强度档位固定使用英文显示，不进入多语言资源，与各模型端点及 OpenRouter 目录命名保持一致。
+/// 思考强度档位固定使用英文显示，不进入多语言资源，与各模型端点及内置模型目录命名保持一致。
 /// </summary>
 public static class ReasoningEffortDisplay
 {
@@ -181,7 +181,7 @@ public partial class ProviderModelMetadataProfile : ObservableObject
     [ObservableProperty] private string _providerId = string.Empty;
     [ObservableProperty] private string _externalModelId = string.Empty;
     [ObservableProperty] private ModelMetadataBindingMode _bindingMode = ModelMetadataBindingMode.Automatic;
-    [ObservableProperty] private string? _pinnedOpenRouterModelId;
+    [ObservableProperty] private string? _pinnedCatalogModelId;
     [ObservableProperty] private ModelMetadataOverrides _overrides = new();
 }
 

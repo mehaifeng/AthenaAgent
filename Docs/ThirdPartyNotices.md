@@ -29,6 +29,12 @@ anything other than referring to the product they depict.
 - **Upstream:** https://bitbucket.org/chromiumembedded/cef · https://www.chromium.org/
 - **Licence:** BSD 3-Clause License (CEF) and Chromium / third-party open-source licences. The full upstream CEF licence text is staged alongside every distribution as `BrowserRuntime/CEF-LICENSE.txt`.
 
+## models.dev (Built-in Model Metadata Catalog)
+
+- **Used for:** the bundled local model metadata catalog (`Assets/ModelMetadata/model-catalog.json`), generated at build/release time by `Tools/ModelMetadataBuilder` (deduplicated canonical specs with selective gap-filling and local `overrides.json`).
+- **Upstream:** https://models.dev · https://github.com/anomalyco/models.dev
+- **Licence:** MIT License
+
 ## Athena's own artwork
 
 The owl mark (`AthenaIconSubAgentsOwl` in `Styles/AppIcons.axaml`), the application icons under

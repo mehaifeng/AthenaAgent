@@ -196,6 +196,7 @@ public class ConfigService : IConfigService
         if (missingComputerUse)
             Athena.UI.Services.ModelMetadata.ComputerUseModelSelection.MigrateComputerUse(config);
         var droppedLegacyCompressionKeys = MigrateLegacyCompressionKeys(root, config);
+        var migratedPinnedCatalogIds = MigrateLegacyPinnedCatalogModelIds(root, config);
         if (version == 5)
         {
             var legacyMax = root?["maxContextTokens"]?.GetValue<int>() ?? 128_000;
@@ -219,7 +220,7 @@ public class ConfigService : IConfigService
         }
 
         NormalizeCurrentConfig(config);
-        migrated = version < AppConfig.CurrentSchemaVersion || droppedLegacyCompressionKeys || droppedToolRoundLimits || missingComputerUse || migratedStreamingEffect;
+        migrated = version < AppConfig.CurrentSchemaVersion || droppedLegacyCompressionKeys || droppedToolRoundLimits || missingComputerUse || migratedStreamingEffect || migratedPinnedCatalogIds;
         return config;
     }
 
@@ -269,6 +270,46 @@ public class ConfigService : IConfigService
         }
         if (found)
             Serilog.Log.Information("ContextPolicyMigrated: dropped keepRecentRounds/compressionStrength, targetSummaryTokens -> summaryMaxTokens, workspaceKnowledgeTokenBudget -> workspaceKnowledgeCharBudget (x3)");
+        return found;
+    }
+
+    /// <summary>
+    /// 将旧配置里的 <c>pinnedOpenRouterModelId</c> 无损迁移到 <c>pinnedCatalogModelId</c>；
+    /// 新键已存在时以新键为准。返回 true 表示读到了旧键，调用方应重写配置以清理旧键。
+    /// </summary>
+    internal static bool MigrateLegacyPinnedCatalogModelIds(JsonObject? root, AppConfig config)
+    {
+        if (root?["aiModels"] is not JsonObject aiModels
+            || aiModels["modelMetadataProfiles"] is not JsonArray rawProfiles)
+        {
+            return false;
+        }
+
+        var found = false;
+        var count = Math.Min(rawProfiles.Count, config.AiModels.ModelMetadataProfiles.Count);
+        for (var i = 0; i < count; i++)
+        {
+            if (rawProfiles[i] is not JsonObject rawProfile
+                || !rawProfile.ContainsKey("pinnedOpenRouterModelId"))
+            {
+                continue;
+            }
+
+            found = true;
+            if (!rawProfile.ContainsKey("pinnedCatalogModelId")
+                && rawProfile["pinnedOpenRouterModelId"] is JsonValue legacyValue
+                && legacyValue.TryGetValue<string>(out var legacyId)
+                && !string.IsNullOrWhiteSpace(legacyId))
+            {
+                config.AiModels.ModelMetadataProfiles[i].PinnedCatalogModelId = legacyId;
+            }
+        }
+
+        if (found)
+        {
+            Serilog.Log.Information("ModelMetadataProfileMigrated: migrated pinnedOpenRouterModelId -> pinnedCatalogModelId");
+        }
+
         return found;
     }
 

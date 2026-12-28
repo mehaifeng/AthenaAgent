@@ -21,7 +21,7 @@ public sealed partial class AppSettingsViewModel : ViewModelBase, IDisposable
         AboutViewModel about,
         ToolApprovalModePickerViewModel approvalModePicker,
         ILocalizationService? localizationService = null,
-        IOpenRouterModelMetadataCatalog? metadataCatalog = null,
+        IModelMetadataCatalog? metadataCatalog = null,
         IModelMetadataResolver? metadataResolver = null,
         IModelContextPolicyResolver? contextPolicyResolver = null,
         IUserInteractionService? userInteractionService = null,
@@ -45,10 +45,6 @@ public sealed partial class AppSettingsViewModel : ViewModelBase, IDisposable
         AgentRuntime = new AgentRuntimeSettingsViewModel(_state);
         Browser = new EmbeddedBrowserSettingsViewModel(_state, browser, browserSurface, computerUse, userInteractionService,
             localizationService, roleProbes ?? new ModelRoleProbeService(metadataResolver, metadataCatalog));
-        RuntimeDiagnostics = new RuntimeDiagnosticsViewModel(
-            localizationService,
-            metadataCatalog,
-            userInteractionService);
 
         _aboutSection = new("Settings.Nav.About", "About & updates", "AthenaIconAbout", about, localizationService)
         {
@@ -62,7 +58,6 @@ public sealed partial class AppSettingsViewModel : ViewModelBase, IDisposable
             new("Settings.Nav.ToolApproval", "Tool approval", "AthenaIconToolApproval", ToolApproval, localizationService),
             new("Settings.Nav.AgentRuntime", "Execution & concurrency", "AthenaIconAgentRuntime", AgentRuntime, localizationService),
             new("Settings.Nav.EmbeddedBrowser", "Built-in browser", "AthenaIconFileWeb", Browser, localizationService),
-            new("Settings.Nav.RuntimeDiagnostics", "Runtime diagnostics", "AthenaIconDiagnostics", RuntimeDiagnostics, localizationService),
             _aboutSection
         ];
         _selectedSection = Sections[0];
@@ -79,7 +74,6 @@ public sealed partial class AppSettingsViewModel : ViewModelBase, IDisposable
     public ToolApprovalSettingsViewModel ToolApproval { get; }
     public AgentRuntimeSettingsViewModel AgentRuntime { get; }
     public EmbeddedBrowserSettingsViewModel Browser { get; }
-    public RuntimeDiagnosticsViewModel RuntimeDiagnostics { get; }
     public IReadOnlyList<AppSettingsSection> Sections { get; }
 
     [ObservableProperty]
@@ -99,7 +93,6 @@ public sealed partial class AppSettingsViewModel : ViewModelBase, IDisposable
         if (_localizationService != null)
             _localizationService.LanguageChanged -= OnLanguageChanged;
         ConversationContext.Dispose();
-        RuntimeDiagnostics.Dispose();
         General.Dispose();
         Browser.Dispose();
         _state.Dispose();

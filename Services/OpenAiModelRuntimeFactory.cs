@@ -122,7 +122,7 @@ public sealed class OpenAiModelRuntimeFactory
             profile.ProviderId,
             profile.ExternalModelId,
             profile.BindingMode,
-            profile.PinnedOpenRouterModelId ?? string.Empty,
+            profile.PinnedCatalogModelId ?? string.Empty,
             profile.Overrides.ContextWindowTokens,
             profile.Overrides.MaxCompletionTokens,
             profile.Overrides.SupportsTools,

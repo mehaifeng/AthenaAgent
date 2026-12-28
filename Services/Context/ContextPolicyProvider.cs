@@ -9,14 +9,14 @@ namespace Athena.UI.Services.Context;
 public sealed class ContextPolicyProvider : IContextPolicyProvider, IDisposable
 {
     private readonly IConfigService _configService;
-    private readonly IOpenRouterModelMetadataCatalog _catalog;
+    private readonly IModelMetadataCatalog _catalog;
     private readonly IModelMetadataResolver _metadataResolver;
     private readonly IModelContextPolicyResolver _policyResolver;
     private readonly IWorkspaceService? _workspaceService;
 
     public ContextPolicyProvider(
         IConfigService configService,
-        IOpenRouterModelMetadataCatalog catalog,
+        IModelMetadataCatalog catalog,
         IModelMetadataResolver metadataResolver,
         IModelContextPolicyResolver policyResolver,
         IWorkspaceService? workspaceService = null)
@@ -27,7 +27,6 @@ public sealed class ContextPolicyProvider : IContextPolicyProvider, IDisposable
         _policyResolver = policyResolver;
         _workspaceService = workspaceService;
         _configService.ConfigChanged += OnConfigChanged;
-        _catalog.CatalogChanged += OnChanged;
         if (_workspaceService != null) _workspaceService.WorkspacePolicyChanged += OnWorkspaceChanged;
     }
 
@@ -67,7 +66,7 @@ public sealed class ContextPolicyProvider : IContextPolicyProvider, IDisposable
         var profile = config.AiModels.ModelMetadataProfiles.FirstOrDefault(candidate =>
             string.Equals(candidate.ProviderId, provider.Id, StringComparison.Ordinal)
             && string.Equals(candidate.ExternalModelId, role.Model, StringComparison.Ordinal));
-        var metadata = _metadataResolver.Resolve(provider, model, profile, _catalog.Current, _catalog.IsStale);
+        var metadata = _metadataResolver.Resolve(provider, model, profile, _catalog.Current);
         var policy = _policyResolver.Resolve(
             metadata,
             config.ContextPolicy,
@@ -76,14 +75,12 @@ public sealed class ContextPolicyProvider : IContextPolicyProvider, IDisposable
         return new EffectiveContextPolicySnapshot(metadata, policy, _catalog.Current.CatalogRevision, provider.Id, role.Model);
     }
 
-    private void OnChanged(object? sender, EventArgs args) => EffectivePolicyChanged?.Invoke(this, EventArgs.Empty);
     private void OnConfigChanged(object? sender, AppConfig config) => EffectivePolicyChanged?.Invoke(this, EventArgs.Empty);
     private void OnWorkspaceChanged(object? sender, string workspaceId) => EffectivePolicyChanged?.Invoke(this, EventArgs.Empty);
 
     public void Dispose()
     {
         _configService.ConfigChanged -= OnConfigChanged;
-        _catalog.CatalogChanged -= OnChanged;
         if (_workspaceService != null) _workspaceService.WorkspacePolicyChanged -= OnWorkspaceChanged;
     }
 }

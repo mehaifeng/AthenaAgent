@@ -236,7 +236,7 @@ public sealed class ChatCompletionsTransport : ICompletionTransport
         }
 
         return IsAnthropicModelId(model.Model)
-               || IsAnthropicModelId(metadata?.Match.SelectedOpenRouterModelId);
+               || IsAnthropicModelId(metadata?.Match.SelectedCatalogModelId);
     }
 
     private static bool IsOpenRouterEndpoint(string? providerPreset, string? baseUrl)

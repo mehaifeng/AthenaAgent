@@ -1,5 +1,6 @@
 using Athena.UI.Models;
 using Athena.UI.Services.Interfaces;
+using Athena.UI.Services.ModelMetadata;
 using CommunityToolkit.Mvvm.Input;
 using System;
 using System.Collections.Generic;
@@ -11,14 +12,18 @@ using System.Text.Json;
 namespace Athena.UI.ViewModels;
 
 /// <summary>
-/// Presents one provider-inventory identity together with resolved OpenRouter facts and
+/// Presents one provider-inventory identity together with resolved built-in catalog facts and
 /// user intent. Automatic match results remain derived and are never persisted.
 /// </summary>
 public sealed partial class ProviderModelMetadataItemViewModel : ViewModelBase
 {
+    private static readonly JsonSerializerOptions IndentedJsonOptions = new(BundledModelMetadataCatalog.JsonOptions)
+    {
+        WriteIndented = true
+    };
+
     private readonly IModelMetadataResolver _resolver;
-    private readonly Func<OpenRouterCatalogSnapshot> _snapshot;
-    private readonly Func<bool> _isCatalogStale;
+    private readonly Func<ModelCatalogSnapshot> _snapshot;
     private readonly Func<ProviderModelMetadataProfile?> _findProfile;
     private readonly Func<ProviderModelMetadataProfile> _ensureProfile;
     private readonly Func<string, string, string> _getString;
@@ -32,14 +37,13 @@ public sealed partial class ProviderModelMetadataItemViewModel : ViewModelBase
     private ReasoningEffort _reasoningEffortOverride = ReasoningEffort.Auto;
     private string _inputModalitiesOverride = string.Empty;
     private string _outputModalitiesOverride = string.Empty;
-    private OpenRouterModelMetadata? _selectedPinnedModel;
+    private CatalogModelMetadata? _selectedPinnedModel;
 
     public ProviderModelMetadataItemViewModel(
         OpenAiProviderConfiguration provider,
         ProviderModelDescriptor model,
         IModelMetadataResolver resolver,
-        Func<OpenRouterCatalogSnapshot> snapshot,
-        Func<bool> isCatalogStale,
+        Func<ModelCatalogSnapshot> snapshot,
         Func<ProviderModelMetadataProfile?> findProfile,
         Func<ProviderModelMetadataProfile> ensureProfile,
         Func<string, string, string> getString)
@@ -48,7 +52,6 @@ public sealed partial class ProviderModelMetadataItemViewModel : ViewModelBase
         Model = model;
         _resolver = resolver;
         _snapshot = snapshot;
-        _isCatalogStale = isCatalogStale;
         _findProfile = findProfile;
         _ensureProfile = ensureProfile;
         _getString = getString;
@@ -69,16 +72,32 @@ public sealed partial class ProviderModelMetadataItemViewModel : ViewModelBase
 
     private ResolvedModelMetadata? _resolved;
     public ResolvedModelMetadata Resolved => _resolved ??=
-        _resolver.Resolve(Provider, Model, _findProfile(), _snapshot(), _isCatalogStale());
+        _resolver.Resolve(Provider, Model, _findProfile(), _snapshot());
     public ModelMatchStatus MatchStatus => Resolved.Match.Status;
     public string MatchStatusText => _getString($"ProviderModels.Match.{Resolved.Match.Status}", Resolved.Match.Status.ToString());
-    public string MatchDetails => string.Format(
-        _getString("ProviderModels.Metadata.MatchDetails", "{0} · score {1} · margin {2}"),
-        Resolved.Match.WinningLayer ?? "—",
-        Resolved.Match.Score?.ToString(CultureInfo.InvariantCulture) ?? "—",
-        Resolved.Match.Margin?.ToString(CultureInfo.InvariantCulture) ?? "—");
-    public string OpenRouterModelId => Resolved.Match.SelectedOpenRouterModelId ?? "—";
-    public string OpenRouterModelName => MatchedOpenRouterModel?.Name ?? "—";
+    public string MatchDetails
+    {
+        get
+        {
+            var layer = Resolved.Match.WinningLayer ?? "—";
+            var score = Resolved.Match.Score?.ToString(CultureInfo.InvariantCulture) ?? "—";
+            if (Resolved.Match.Margin is { } margin)
+            {
+                return string.Format(
+                    _getString("ProviderModels.Metadata.MatchDetailsWithMargin", "{0} · score {1} · margin {2}"),
+                    layer,
+                    score,
+                    margin.ToString(CultureInfo.InvariantCulture));
+            }
+            return string.Format(
+                _getString("ProviderModels.Metadata.MatchDetails", "{0} · score {1}"),
+                layer,
+                score);
+        }
+    }
+
+    public string CatalogModelId => Resolved.Match.SelectedCatalogModelId ?? "—";
+    public string CatalogModelName => MatchedCatalogModel?.Name ?? "—";
     public string ContextWindowText => $"{Resolved.ContextWindowTokens.Value:N0} · {FormatSource(Resolved.ContextWindowTokens.Source)}";
     public string MaxCompletionText => $"{(Resolved.MaxCompletionTokens.Value.HasValue ? Resolved.MaxCompletionTokens.Value.Value.ToString("N0", CultureInfo.CurrentCulture) : "—")} · {FormatSource(Resolved.MaxCompletionTokens.Source)}";
     public string ToolsText => $"{FormatSupport(Resolved.SupportsTools.Value)} · {FormatSource(Resolved.SupportsTools.Source)}";
@@ -87,9 +106,50 @@ public sealed partial class ProviderModelMetadataItemViewModel : ViewModelBase
     public string ResponsesText => Resolved.SupportsResponses is { } responses
         ? $"{FormatSupport(responses.Value)} · {FormatSource(responses.Source)}"
         : "—";
+    public string TemperatureText => Resolved.SupportsTemperature is { } temp
+        ? $"{FormatSupport(temp.Value)} · {FormatSource(temp.Source)}"
+        : "—";
     public string ReasoningEffortText => Resolved.ReasoningEffort is { } effort
         ? $"{GetEffortLabel(effort.Value)} · {FormatSource(effort.Source)}"
         : "—";
+
+    public string SupportedEffortsText
+    {
+        get
+        {
+            if (Resolved.ReasoningEfforts is not { } efforts) return string.Empty;
+            var parts = new List<string>();
+            if (efforts.Supported.Count > 0)
+            {
+                var levels = string.Join(", ", efforts.Supported.Select(GetEffortLabel));
+                if (efforts.Default is { } def)
+                {
+                    parts.Add(string.Format(
+                        _getString("ProviderModels.Metadata.EffortsWithDefault", "{0} (default: {1})"),
+                        levels,
+                        GetEffortLabel(def)));
+                }
+                else
+                {
+                    parts.Add(levels);
+                }
+            }
+            if (efforts.SupportsToggle)
+                parts.Add(_getString("ProviderModels.Metadata.ReasoningToggle", "Toggle"));
+            if (efforts.BudgetTokensMin.HasValue || efforts.BudgetTokensMax.HasValue)
+            {
+                parts.Add(efforts.BudgetTokensMin.HasValue && efforts.BudgetTokensMax.HasValue
+                    ? $"Budget {efforts.BudgetTokensMin:N0}–{efforts.BudgetTokensMax:N0}"
+                    : efforts.BudgetTokensMin.HasValue
+                        ? $"Budget ≥ {efforts.BudgetTokensMin:N0}"
+                        : $"Budget ≤ {efforts.BudgetTokensMax:N0}");
+            }
+            return string.Join(" · ", parts);
+        }
+    }
+
+    public bool HasSupportedEfforts => !string.IsNullOrWhiteSpace(SupportedEffortsText);
+
     private IReadOnlyList<ReasoningEffortOption>? _effortOptions;
     public IReadOnlyList<ReasoningEffortOption> ReasoningEffortOptions => _effortOptions ??=
         [
@@ -111,40 +171,22 @@ public sealed partial class ProviderModelMetadataItemViewModel : ViewModelBase
             var warnings = Resolved.Warnings
                 .Select(warning => ModelWarnings.Describe(warning, _getString))
                 .ToList();
-            if (Resolved.Match.IsExpired)
-                warnings.Add(ModelWarnings.Describe(ModelWarnings.OpenRouterModelExpired, _getString));
+            if (Resolved.Match.IsDeprecated)
+                warnings.Add(ModelWarnings.Describe(ModelWarnings.CatalogModelDeprecated, _getString));
             return string.Join(Environment.NewLine, warnings);
         }
     }
     public bool HasWarnings => !string.IsNullOrWhiteSpace(WarningText);
-    public bool IsCatalogStale => Resolved.Match.IsStale;
-    public bool IsExpired => Resolved.Match.IsExpired;
+    public bool IsDeprecated => Resolved.Match.IsDeprecated;
     public IReadOnlyList<ModelMatchCandidate> MatchCandidates => Resolved.Match.Candidates;
-    public IReadOnlyList<OpenRouterModelMetadata> OpenRouterModels => _snapshot().Models;
-    public OpenRouterModelMetadata? MatchedOpenRouterModel => Resolved.Match.SelectedOpenRouterModelId == null
+    public IReadOnlyList<CatalogModelMetadata> CatalogModels => _snapshot().Models;
+    public CatalogModelMetadata? MatchedCatalogModel => Resolved.Match.SelectedCatalogModelId == null
         ? null
-        : _snapshot().Models.FirstOrDefault(model => string.Equals(model.Id, Resolved.Match.SelectedOpenRouterModelId, StringComparison.Ordinal));
-    public string RawOpenRouterJson
-    {
-        get
-        {
-            var matched = MatchedOpenRouterModel;
-            if (matched == null) return string.Empty;
-            if (matched.Raw is { } raw)
-            {
-                try
-                {
-                    return JsonSerializer.Serialize(raw, new JsonSerializerOptions { WriteIndented = true });
-                }
-                catch
-                {
-                    return raw.GetRawText();
-                }
-            }
-            return JsonSerializer.Serialize(matched, new JsonSerializerOptions { WriteIndented = true });
-        }
-    }
-    public bool HasRawOpenRouterJson => MatchedOpenRouterModel != null;
+        : _snapshot().Models.FirstOrDefault(model => string.Equals(model.Id, Resolved.Match.SelectedCatalogModelId, StringComparison.Ordinal));
+    public string CatalogEntryJson => MatchedCatalogModel is { } matched
+        ? JsonSerializer.Serialize(matched, IndentedJsonOptions)
+        : string.Empty;
+    public bool HasCatalogEntryJson => MatchedCatalogModel != null;
 
     public ModelMetadataBindingMode BindingMode
     {
@@ -154,12 +196,12 @@ public sealed partial class ProviderModelMetadataItemViewModel : ViewModelBase
             if (BindingMode == value) return;
             var profile = _ensureProfile();
             profile.BindingMode = value;
-            if (value != ModelMetadataBindingMode.PinnedOpenRouter) profile.PinnedOpenRouterModelId = null;
+            if (value != ModelMetadataBindingMode.PinnedCatalog) profile.PinnedCatalogModelId = null;
             RefreshResolved();
         }
     }
 
-    public OpenRouterModelMetadata? SelectedPinnedModel
+    public CatalogModelMetadata? SelectedPinnedModel
     {
         get => _selectedPinnedModel;
         set
@@ -168,8 +210,8 @@ public sealed partial class ProviderModelMetadataItemViewModel : ViewModelBase
             SetProperty(ref _selectedPinnedModel, value);
             if (_loading || value == null) return;
             var profile = _ensureProfile();
-            profile.BindingMode = ModelMetadataBindingMode.PinnedOpenRouter;
-            profile.PinnedOpenRouterModelId = value.Id;
+            profile.BindingMode = ModelMetadataBindingMode.PinnedCatalog;
+            profile.PinnedCatalogModelId = value.Id;
             OnPropertyChanged(nameof(BindingMode));
             RefreshResolved();
         }
@@ -243,7 +285,7 @@ public sealed partial class ProviderModelMetadataItemViewModel : ViewModelBase
     {
         var profile = _ensureProfile();
         profile.BindingMode = ModelMetadataBindingMode.Automatic;
-        profile.PinnedOpenRouterModelId = null;
+        profile.PinnedCatalogModelId = null;
         ReloadFromProfile();
     }
 
@@ -252,7 +294,7 @@ public sealed partial class ProviderModelMetadataItemViewModel : ViewModelBase
     {
         var profile = _ensureProfile();
         profile.BindingMode = ModelMetadataBindingMode.CustomOnly;
-        profile.PinnedOpenRouterModelId = null;
+        profile.PinnedCatalogModelId = null;
         ReloadFromProfile();
     }
 
@@ -269,8 +311,11 @@ public sealed partial class ProviderModelMetadataItemViewModel : ViewModelBase
     {
         _resolved = null;
         _loading = true;
-        _selectedPinnedModel = _findProfile()?.PinnedOpenRouterModelId is { } pinned
-            ? _snapshot().Models.FirstOrDefault(model => string.Equals(model.Id, pinned, StringComparison.Ordinal))
+        var pinned = _findProfile()?.PinnedCatalogModelId;
+        _selectedPinnedModel = !string.IsNullOrWhiteSpace(pinned)
+            ? _snapshot().Models.FirstOrDefault(model =>
+                string.Equals(model.Id, pinned, StringComparison.Ordinal)
+                || model.Aliases.Any(alias => string.Equals(alias, pinned, StringComparison.Ordinal)))
             : null;
         _loading = false;
         NotifyResolvedProperties();
@@ -335,26 +380,28 @@ public sealed partial class ProviderModelMetadataItemViewModel : ViewModelBase
         OnPropertyChanged(nameof(MatchStatus));
         OnPropertyChanged(nameof(MatchStatusText));
         OnPropertyChanged(nameof(MatchDetails));
-        OnPropertyChanged(nameof(OpenRouterModelId));
-        OnPropertyChanged(nameof(OpenRouterModelName));
+        OnPropertyChanged(nameof(CatalogModelId));
+        OnPropertyChanged(nameof(CatalogModelName));
         OnPropertyChanged(nameof(ContextWindowText));
         OnPropertyChanged(nameof(MaxCompletionText));
         OnPropertyChanged(nameof(ToolsText));
         OnPropertyChanged(nameof(ReasoningText));
         OnPropertyChanged(nameof(StructuredOutputText));
         OnPropertyChanged(nameof(ResponsesText));
+        OnPropertyChanged(nameof(TemperatureText));
         OnPropertyChanged(nameof(ReasoningEffortText));
+        OnPropertyChanged(nameof(SupportedEffortsText));
+        OnPropertyChanged(nameof(HasSupportedEfforts));
         OnPropertyChanged(nameof(InputModalitiesText));
         OnPropertyChanged(nameof(OutputModalitiesText));
         OnPropertyChanged(nameof(WarningText));
         OnPropertyChanged(nameof(HasWarnings));
-        OnPropertyChanged(nameof(IsCatalogStale));
-        OnPropertyChanged(nameof(IsExpired));
+        OnPropertyChanged(nameof(IsDeprecated));
         OnPropertyChanged(nameof(MatchCandidates));
-        OnPropertyChanged(nameof(OpenRouterModels));
-        OnPropertyChanged(nameof(MatchedOpenRouterModel));
-        OnPropertyChanged(nameof(RawOpenRouterJson));
-        OnPropertyChanged(nameof(HasRawOpenRouterJson));
+        OnPropertyChanged(nameof(CatalogModels));
+        OnPropertyChanged(nameof(MatchedCatalogModel));
+        OnPropertyChanged(nameof(CatalogEntryJson));
+        OnPropertyChanged(nameof(HasCatalogEntryJson));
         OnPropertyChanged(nameof(BindingMode));
         OnPropertyChanged(nameof(SelectedPinnedModel));
     }

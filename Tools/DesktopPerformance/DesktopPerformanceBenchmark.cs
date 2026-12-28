@@ -188,8 +188,8 @@ internal static class StartupHook
             window.UpdateLayout();
             var picker = window.GetVisualDescendants().OfType<ComboBox>().First(c => c.Name == "ModelPicker");
             var pageMs = pageTimer.Elapsed.TotalMilliseconds;
-            if (Athena.UI.App.Services!.GetRequiredService<IOpenRouterModelMetadataCatalog>().Current.Models.Count != 400)
-                throw new InvalidOperationException("The local 400-model reference catalogue did not load.");
+            if (Athena.UI.App.Services!.GetRequiredService<IModelMetadataCatalog>().Current.Models.Count == 0)
+                throw new InvalidOperationException("The bundled model metadata catalogue did not load.");
             var open = Stopwatch.StartNew();
             picker.IsDropDownOpen = true;
             await Task.Delay(1);

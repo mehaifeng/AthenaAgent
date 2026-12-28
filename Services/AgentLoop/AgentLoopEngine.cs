@@ -571,7 +571,7 @@ public sealed class AgentLoopEngine
             ExternalModelId: effective.Model,
             Match: new ModelMatchResult(
                 ModelMatchStatus.Unmatched,
-                SelectedOpenRouterModelId: null,
+                SelectedCatalogModelId: null,
                 WinningLayer: null,
                 Score: null,
                 RunnerUpScore: null,
@@ -580,8 +580,7 @@ public sealed class AgentLoopEngine
                 Candidates: Array.Empty<ModelMatchCandidate>(),
                 HardConflicts: Array.Empty<string>(),
                 CatalogRevision: "aux",
-                IsStale: false,
-                IsExpired: false),
+                IsDeprecated: false),
             ContextWindowTokens: new ResolvedMetadataValue<long>(1_000_000, MetadataValueSource.ApplicationDefault),
             MaxCompletionTokens: new ResolvedMetadataValue<long?>(effective.MaxOutputTokens, MetadataValueSource.ApplicationDefault),
             SupportsTools: new ResolvedMetadataValue<CapabilitySupport>(CapabilitySupport.Supported, MetadataValueSource.ApplicationDefault),

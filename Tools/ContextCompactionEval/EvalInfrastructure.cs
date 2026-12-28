@@ -100,7 +100,7 @@ public sealed class IsolatedPlatformPathService : IPlatformPathService, IDisposa
 {
     private readonly string _root;
 
-    public IsolatedPlatformPathService(string? copyMetadataFromAppData = null)
+    public IsolatedPlatformPathService(string? _ = null)
     {
         _root = Path.Combine(Path.GetTempPath(), $"athena-compaction-eval-{Guid.NewGuid():N}", "AthenaData");
         Directory.CreateDirectory(_root);
@@ -112,16 +112,6 @@ public sealed class IsolatedPlatformPathService : IPlatformPathService, IDisposa
         Directory.CreateDirectory(GetAttachmentDirectory());
         Directory.CreateDirectory(GetImageGenerationSessionDirectory());
         Directory.CreateDirectory(GetWorkspacesDirectory());
-
-        if (!string.IsNullOrWhiteSpace(copyMetadataFromAppData))
-        {
-            var srcOpenRouter = Path.Combine(copyMetadataFromAppData, "ModelMetadata", "OpenRouter");
-            if (Directory.Exists(srcOpenRouter))
-            {
-                var dstOpenRouter = Path.Combine(GetModelMetadataDirectory(), "OpenRouter");
-                CopyDirectory(srcOpenRouter, dstOpenRouter);
-            }
-        }
     }
 
     public string GetAppDataDirectory() => _root;
@@ -140,15 +130,6 @@ public sealed class IsolatedPlatformPathService : IPlatformPathService, IDisposa
     public string GetLegacyTokenCalibrationFilePath() => Path.Combine(GetModelMetadataDirectory(), "token-calibration.json");
     public string GetRequestFingerprintKeyPath() => Path.Combine(GetModelMetadataDirectory(), "token-calibration.key");
     public string GetWorkspaceKnowledgeDirectory(string workspaceId) => Path.Combine(GetWorkspacesDirectory(), workspaceId);
-
-    private static void CopyDirectory(string sourceDir, string destDir)
-    {
-        Directory.CreateDirectory(destDir);
-        foreach (var file in Directory.GetFiles(sourceDir))
-            File.Copy(file, Path.Combine(destDir, Path.GetFileName(file)), overwrite: true);
-        foreach (var dir in Directory.GetDirectories(sourceDir))
-            CopyDirectory(dir, Path.Combine(destDir, Path.GetFileName(dir)));
-    }
 
     public void Dispose()
     {
@@ -225,7 +206,7 @@ public static class EvalConfigLoader
 
     public static (
         ContextPolicyProvider PolicyProvider,
-        OpenRouterModelMetadataCatalog Catalog,
+        IModelMetadataCatalog Catalog,
         ModelMetadataResolver MetadataResolver,
         ModelContextPolicyResolver PolicyResolver,
         OpenAiModelRuntimeFactory RuntimeFactory,
@@ -237,14 +218,7 @@ public static class EvalConfigLoader
         var matcher = new ModelIdentityMatcher();
         var metadataResolver = new ModelMetadataResolver(matcher);
         var policyResolver = new ModelContextPolicyResolver();
-        var metadataStore = new OpenRouterModelMetadataStore(paths, Log.Logger);
-#pragma warning disable CA2000 // HttpClient lifetime is owned by OpenRouterModelMetadataCatalog for the duration of the eval run.
-        var catalog = new OpenRouterModelMetadataCatalog(
-            new HttpClient { Timeout = TimeSpan.FromSeconds(15) },
-            metadataStore,
-            OpenRouterSeedCatalog.Load(),
-            Log.Logger);
-#pragma warning restore CA2000
+        var catalog = BundledModelMetadataAssetLoader.Load(Log.Logger);
         var policyProvider = new ContextPolicyProvider(configService, catalog, metadataResolver, policyResolver);
         var runtimeFactory = new OpenAiModelRuntimeFactory(configService);
         var fingerprintService = new TokenFingerprintService(paths);

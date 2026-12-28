@@ -15,8 +15,8 @@ namespace Athena.UI.ViewModels;
 public sealed record ReasoningEffortChoice(ReasoningEffort Value, string Label, bool IsSelected, ICommand Command);
 
 /// <summary>
-/// 输入框底部、模型名旁边的推理强度选择。只在 OpenRouter 目录给出了这个模型的
-/// <c>reasoning.supported_efforts</c> 时出现：没有佐证就不让选，因为发一个模型不认的档位会被端点直接拒掉，
+/// 输入框底部、模型名旁边的推理强度选择。只在内置模型目录给出了这个模型的
+/// <c>supportedEfforts</c> 时出现：没有佐证就不让选，因为发一个模型不认的档位会被端点直接拒掉，
 /// 而那一轮失败看上去和这个按钮毫无关系。
 ///
 /// 与「供应商与模型 → 模型角色分工 → 主对话」的 <see cref="ModelRoleSettings.ReasoningEffort"/> 实时双向联动：
@@ -58,7 +58,9 @@ public sealed partial class ReasoningEffortPickerViewModel : ObservableObject
         _metadata = metadata;
         var config = _configService?.Load();
         // 回合进行中换了主模型时，会话手里的元数据还是旧模型的；档位不能拿旧模型的去显示。
-        var efforts = metadata != null && IsMainModel(config, metadata) ? metadata.ReasoningEfforts : null;
+        var efforts = metadata != null && IsMainModel(config, metadata) && metadata.ReasoningEfforts is { HasSelectableEfforts: true }
+            ? metadata.ReasoningEfforts
+            : null;
         var profile = efforts != null ? FindProfile(config, metadata!) : null;
         var roleEffort = efforts != null ? config?.AiModels.MainConversation.ReasoningEffort : null;
         Current = roleEffort ?? profile?.Overrides.ReasoningEffort ?? ReasoningEffort.Auto;
@@ -81,8 +83,8 @@ public sealed partial class ReasoningEffortPickerViewModel : ObservableObject
             .ToList();
         Label = FormatLabel(Current, efforts.Default);
         Tip = string.Format(
-            _getString("Chat.ReasoningEffort.Tip", "Main conversation reasoning effort, synced with the Main conversation role setting (does not affect auxiliary roles). Levels come from the OpenRouter catalog ({0}); applies from the next turn."),
-            efforts.OpenRouterModelId);
+            _getString("Chat.ReasoningEffort.Tip", "Main conversation reasoning effort, synced with the Main conversation role setting (does not affect auxiliary roles). Levels come from the built-in model catalog ({0}); applies from the next turn."),
+            efforts.CatalogModelId);
     }
 
     [RelayCommand]

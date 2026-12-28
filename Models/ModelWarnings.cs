@@ -17,17 +17,14 @@ public static class ModelWarnings
     /// <summary>没有可靠的元数据来源，上下文窗口按应用默认值假设。</summary>
     public const string UnknownModelAssumption = "UnknownModelAssumption";
 
-    /// <summary>匹配到了 OpenRouter 记录，但记录里缺少该字段。</summary>
-    public const string OpenRouterFieldMissing = "OpenRouterFieldMissing";
+    /// <summary>匹配到了内置目录记录，但记录里缺少该字段。</summary>
+    public const string CatalogFieldMissing = "CatalogFieldMissing";
 
-    /// <summary>人工绑定的 OpenRouter 模型已不在当前目录中。</summary>
-    public const string PinnedOpenRouterModelMissing = "PinnedOpenRouterModelMissing";
+    /// <summary>人工绑定的目录模型已不在当前内置目录中。</summary>
+    public const string PinnedCatalogModelMissing = "PinnedCatalogModelMissing";
 
-    /// <summary>OpenRouter 元数据目录已过期（超出 TTL）。</summary>
-    public const string OpenRouterCatalogStale = "OpenRouterCatalogStale";
-
-    /// <summary>匹配到的 OpenRouter 模型已被标记下线。</summary>
-    public const string OpenRouterModelExpired = "OpenRouterModelExpired";
+    /// <summary>匹配到的目录模型已被标记为弃用。</summary>
+    public const string CatalogModelDeprecated = "CatalogModelDeprecated";
 
     /// <summary>配置的上下文上限低于最小可用值，已忽略并回落到模型元数据。</summary>
     public const string InvalidContextCapIgnored = "InvalidContextCapIgnored";
@@ -45,10 +42,9 @@ public static class ModelWarnings
     public static IReadOnlyList<string> All { get; } =
     [
         UnknownModelAssumption,
-        OpenRouterFieldMissing,
-        PinnedOpenRouterModelMissing,
-        OpenRouterCatalogStale,
-        OpenRouterModelExpired,
+        CatalogFieldMissing,
+        PinnedCatalogModelMissing,
+        CatalogModelDeprecated,
         InvalidContextCapIgnored,
         InvalidCompressionThresholdIgnored,
         CompressionThresholdClamped,

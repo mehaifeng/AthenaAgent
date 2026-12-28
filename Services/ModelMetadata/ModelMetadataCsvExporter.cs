@@ -19,7 +19,7 @@ public sealed record ModelMetadataCsvRow(
     string MatchStatus,
     int? MatchScore,
     int? MatchMargin,
-    string OpenRouterModelId,
+    string CatalogModelId,
     long ContextWindowTokens,
     string ContextWindowSource,
     long? MaxCompletionTokens,
@@ -41,7 +41,7 @@ public static class ModelMetadataCsvExporter
     private static readonly string[] Headers =
     [
         "ProviderId", "ProviderName", "ExternalModelId", "DisplayName", "Availability",
-        "Capability", "MatchStatus", "MatchScore", "MatchMargin", "OpenRouterModelId",
+        "Capability", "MatchStatus", "MatchScore", "MatchMargin", "CatalogModelId",
         "ContextWindowTokens", "ContextWindowSource", "MaxCompletionTokens", "MaxCompletionSource",
         "InputModalities", "OutputModalities", "SupportsTools", "SupportsReasoning",
         "SupportsStructuredOutput", "Warnings"
@@ -64,7 +64,7 @@ public static class ModelMetadataCsvExporter
                 row.MatchStatus,
                 row.MatchScore?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
                 row.MatchMargin?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
-                row.OpenRouterModelId,
+                row.CatalogModelId,
                 row.ContextWindowTokens.ToString(CultureInfo.InvariantCulture),
                 row.ContextWindowSource,
                 row.MaxCompletionTokens?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
