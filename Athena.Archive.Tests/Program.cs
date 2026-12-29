@@ -311,7 +311,9 @@ var tests = new (string Name, Func<Task> Run)[]
     ("glaux-core: GlauxAutonomous approval gate confirmation, pause switch, interactive-UI deny, and config self-preservation", GlauxCoreTests.TestGlauxAutonomousApprovalGateAsync),
     ("glaux-memory: CJK bigram BM25 + keyword recall, graceful degradation without embeddings, and metadata filtering", GlauxMemoryTests.TestCjkBm25AndKeywordRecallWithMetadataFiltersAsync),
     ("glaux-memory: hybrid dense vector + BM25 RRF semantic recall", GlauxMemoryTests.TestHybridVectorSemanticRecallAsync),
-    ("glaux-memory: sliding hot-tail compaction, Layer-1 tool clearing, cold-chapter verbatim recall, and note recycle bin", GlauxMemoryTests.TestSlidingTailCompactionAndVerbatimToolRecallAsync)
+    ("glaux-memory: sliding hot-tail compaction, Layer-1 tool clearing, cold-chapter verbatim recall, and note recycle bin", GlauxMemoryTests.TestSlidingTailCompactionAndVerbatimToolRecallAsync),
+    ("glaux-orch: intent workspace resolution via knowledge, context mappings, and Peripatos routing", GlauxOrchestrationTests.TestIntentWorkspaceResolutionAsync),
+    ("glaux-orch: parallel cross-mode dispatch, archive Glaux badge index, soft-delete recycle bin, and lossless restore", GlauxOrchestrationTests.TestParallelDispatchChainingAndSoftDeleteRestoreAsync)
 };
 
 var failures = new List<string>();

@@ -59,7 +59,8 @@ public class FunctionRegistry : IFunctionRegistry
         ConversationHistoryFunctions? conversationHistoryFunctions = null,
         TaskPlanFunctions? taskPlanFunctions = null,
         IGlauxAuditLedger? glauxAuditLedger = null,
-        GlauxMemoryFunctions? glauxMemoryFunctions = null)
+        GlauxMemoryFunctions? glauxMemoryFunctions = null,
+        GlauxOrchestrationFunctions? glauxOrchestrationFunctions = null)
     {
         _computerUseFunctions = computerUseFunctions;
         _configService = configService;
@@ -1146,6 +1147,112 @@ public class FunctionRegistry : IFunctionRegistry
                         reason = new { type = "string", maxLength = 300, description = "Optional reason recorded in audit log." }
                     },
                     required = new[] { "noteId", "action" }
+                });
+        }
+
+        if (glauxOrchestrationFunctions != null)
+        {
+            RegisterFunction("glaux_resolve_workspace", glauxOrchestrationFunctions.ResolveWorkspaceAsync,
+                "Infers which Ergasterion workspace (or Peripatos roaming mode) best matches the user's intent, using workspace names, paths, workspace knowledge, Glaux context mappings, and recent session activity.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        intent = new { type = "string", minLength = 1, maxLength = 1000, description = "User's task description or topic." }
+                    },
+                    required = new[] { "intent" }
+                });
+
+            RegisterFunction("glaux_dispatch_sessions", glauxOrchestrationFunctions.DispatchSessionsAsync,
+                "Creates and runs 1 to 8 real conversations in Ergasterion and/or Peripatos in parallel, tags each session as operated by Glaux, and returns their final replies and artifacts so Glaux can synthesize or chain results across modes.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        tasksJson = new { type = "string", minLength = 2, maxLength = 200000, description = "JSON array (or single object) of 1..8 items: {mode:'ergasterion'|'peripatos', workspaceId?:string, title?:string, instruction:string}." },
+                        waitForAll = new { type = "boolean", @default = true, description = "Wait for all dispatched sessions to complete and return their replies." }
+                    },
+                    required = new[] { "tasksJson" }
+                });
+
+            RegisterFunction("glaux_continue_session", glauxOrchestrationFunctions.ContinueSessionAsync,
+                "Sends a follow-up instruction into an existing Ergasterion or Peripatos session, tags it with Glaux, and optionally returns its reply.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        historyId = new { type = "string", minLength = 1, maxLength = 128, description = "Existing conversation historyId." },
+                        instruction = new { type = "string", minLength = 1, maxLength = 32000, description = "Instruction to send into that session." },
+                        waitForCompletion = new { type = "boolean", @default = true, description = "Wait for the reply before returning." }
+                    },
+                    required = new[] { "historyId", "instruction" }
+                });
+
+            RegisterFunction("glaux_adopt_session", glauxOrchestrationFunctions.AdoptSessionAsync,
+                "Marks an existing Ergasterion or Peripatos session as adopted/tracked by Glaux.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        historyId = new { type = "string", minLength = 1, maxLength = 128, description = "Existing conversation historyId." },
+                        note = new { type = "string", maxLength = 300, description = "Short note describing what Glaux is tracking." }
+                    },
+                    required = new[] { "historyId" }
+                });
+
+            RegisterFunction("glaux_delete_session", glauxOrchestrationFunctions.DeleteSessionAsync,
+                "Soft-deletes a conversation from Ergasterion or Peripatos into Glaux's reversible recycle bin (default 30 days) and logs an undoable audit entry.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        historyId = new { type = "string", minLength = 1, maxLength = 128, description = "Conversation historyId to remove." },
+                        reason = new { type = "string", maxLength = 300, @default = "由 Glaux 清理会话", description = "Reason for deletion." }
+                    },
+                    required = new[] { "historyId" }
+                });
+
+            RegisterFunction("glaux_create_workspace", glauxOrchestrationFunctions.CreateWorkspaceAsync,
+                "Creates a new Ergasterion project workspace bound to a local directory path and tags it as created by Glaux.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        name = new { type = "string", minLength = 1, maxLength = 128, description = "Display name of the new workspace." },
+                        directoryPath = new { type = "string", minLength = 1, maxLength = 4096, description = "Local directory path to bind (created if missing)." }
+                    },
+                    required = new[] { "name", "directoryPath" }
+                });
+
+            RegisterFunction("glaux_delete_workspace", glauxOrchestrationFunctions.DeleteWorkspaceAsync,
+                "Unregisters a workspace from Athena and moves its metadata + knowledge folder into Glaux's reversible recycle bin. Never deletes user source code on disk.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        workspaceId = new { type = "string", minLength = 1, maxLength = 128, description = "Target workspace ID." },
+                        reason = new { type = "string", maxLength = 300, @default = "由 Glaux 移除项目", description = "Reason for removing the workspace." }
+                    },
+                    required = new[] { "workspaceId" }
+                });
+
+            RegisterFunction("glaux_restore_recycled", glauxOrchestrationFunctions.RestoreRecycledAsync,
+                "Restores a previously soft-deleted conversation, workspace, note, or cron task from Glaux's recycle bin.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        recycleBinId = new { type = "string", minLength = 1, maxLength = 128, description = "Recycle bin entry ID." }
+                    },
+                    required = new[] { "recycleBinId" }
                 });
         }
 

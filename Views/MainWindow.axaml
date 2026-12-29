@@ -141,6 +141,11 @@
                                           VerticalAlignment="Center"
                                           ToolTip.Tip="{loc:Loc Cron.Session.Tooltip}"
                                           IsVisible="{Binding IsScheduledRun}"/>
+                                <PathIcon Data="{StaticResource AthenaIconGlaux}" Width="12" Height="12"
+                                          Foreground="{DynamicResource App.IconAccentForeground}"
+                                          VerticalAlignment="Center"
+                                          ToolTip.Tip="{Binding GlauxOperationTooltip}"
+                                          IsVisible="{Binding IsOperatedByGlaux}"/>
                             </StackPanel>
                             <TextBlock Grid.Column="2" Text="{Binding Title}" FontSize="{DynamicResource App.FontSize.Body}"
                                        Margin="8,0,0,0"

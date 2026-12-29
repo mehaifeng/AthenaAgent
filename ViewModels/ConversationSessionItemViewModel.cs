@@ -187,6 +187,20 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
 
     public bool IsScheduledRun => !string.IsNullOrWhiteSpace(CreatedByCronTaskId);
 
+    /// <summary>该会话是否被 Glaux 创建、续跑或接管（侧栏显示 Glaux 猫头鹰标记）。</summary>
+    [ObservableProperty]
+    private bool _isOperatedByGlaux;
+
+    [ObservableProperty]
+    private string _glauxOperationTooltip = "Glaux 操作过";
+
+    public void ApplyGlauxMark(string? note = null)
+    {
+        IsOperatedByGlaux = true;
+        if (!string.IsNullOrWhiteSpace(note))
+            GlauxOperationTooltip = note.Trim();
+    }
+
     /// <summary>
     /// 定时运行失败。失败必须始终可见，与任务的 NotifyOnCompletion 无关——
     /// 一个静默失败的定时任务等于没有定时任务。
@@ -830,7 +844,8 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
             ForkedAtMessageId = snapshot.ForkedAtMessageId,
             CreatedByCronTaskId = snapshot.CreatedByCronTaskId,
             CronTaskRunId = snapshot.CronTaskRunId,
-            ScheduledFiredAt = snapshot.ScheduledFiredAt
+            ScheduledFiredAt = snapshot.ScheduledFiredAt,
+            GlauxMetadata = snapshot.GlauxMetadata
         };
     }
 

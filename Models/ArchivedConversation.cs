@@ -12,6 +12,8 @@ public sealed record ArchivedConversation(string Id, string ConversationId, stri
 {
     public AppMode SessionMode { get; init; } = AppModeExtensions.ResolveEffectiveSessionMode(null, WorkspaceId);
     public IReadOnlyList<string>? MountedDirectoryPaths { get; init; }
+    public bool IsOperatedByGlaux { get; init; }
+    public string? GlauxLastOperationNote { get; init; }
     internal bool OwnsReadMessages { get; init; }
     internal ConversationHistoryItem? Prepared { get; init; }
     public static ArchivedConversation FromHistory(ConversationHistoryItem item) => new(
@@ -21,6 +23,8 @@ public sealed record ArchivedConversation(string Id, string ConversationId, stri
     {
         SessionMode = item.EffectiveSessionMode,
         MountedDirectoryPaths = ExtractDirectoryPaths(item.MountedContexts),
+        IsOperatedByGlaux = item.IsOperatedByGlaux,
+        GlauxLastOperationNote = item.GlauxMetadata?.LastOperationNote,
         Prepared = item
     };
 

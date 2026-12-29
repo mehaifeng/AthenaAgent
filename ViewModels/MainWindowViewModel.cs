@@ -26,7 +26,7 @@ using System.Threading.Tasks;
 
 namespace Athena.UI.ViewModels;
 
-public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSessionHost, IConversationNavigationTarget
+public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSessionHost, IGlauxSessionHost, IConversationNavigationTarget
 {
     private readonly ILogger _logger = Log.ForContext<MainWindowViewModel>();
     private readonly IChatService? _chatService;
@@ -1619,6 +1619,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             ForkedFromHistoryId = history.ForkedFromHistoryId,
             CreatedByCronTaskId = history.CreatedByCronTaskId,
             CronTaskRunId = history.CronTaskRunId,
+            IsOperatedByGlaux = history.IsOperatedByGlaux,
+            GlauxOperationTooltip = string.IsNullOrWhiteSpace(history.GlauxLastOperationNote) ? "Glaux 操作过" : history.GlauxLastOperationNote,
             ForkDepth = forkDepth
         };
     }

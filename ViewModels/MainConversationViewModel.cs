@@ -261,6 +261,25 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
 
     public bool IsScheduledRun => !string.IsNullOrWhiteSpace(_createdByCronTaskId);
 
+    /// <summary>Glaux 操作标记元数据（会话级）。</summary>
+    public GlauxConversationMetadata? GlauxMetadata => _glauxMetadata;
+    public bool IsOperatedByGlaux => _glauxMetadata?.OperatedByGlaux == true;
+
+    public void MarkOperatedByGlaux(string operationKind, string? note = null)
+    {
+        var now = DateTimeOffset.UtcNow;
+        _glauxMetadata ??= new GlauxConversationMetadata();
+        _glauxMetadata.OperatedByGlaux = true;
+        _glauxMetadata.FirstOperatedAtUtc ??= now;
+        _glauxMetadata.LastOperatedAtUtc = now;
+        _glauxMetadata.LastOperationKind = string.IsNullOrWhiteSpace(operationKind) ? "operated" : operationKind.Trim();
+        if (!string.IsNullOrWhiteSpace(note))
+            _glauxMetadata.LastOperationNote = note.Trim();
+        OnPropertyChanged(nameof(GlauxMetadata));
+        OnPropertyChanged(nameof(IsOperatedByGlaux));
+        MarkPersistenceMetadataChanged();
+    }
+
     /// <summary>
     /// 打上 cron 溯源标记。必须在会话创建后、第一次持久化之前调用，
     /// 否则第一版快照会以普通会话落库，重启后就再也认不出它是定时产物。
@@ -786,6 +805,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     private string? _createdByCronTaskId;
     private string? _cronTaskRunId;
     private DateTimeOffset? _scheduledFiredAt;
+    private GlauxConversationMetadata? _glauxMetadata;
 
     // 会话内压缩撤销栈：每次压缩入栈一个检查点，撤销时弹出还原。切换/重置会话时清空。
     private readonly Stack<CompressionCheckpoint> _compressionHistory = new();
@@ -4350,6 +4370,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             CreatedByCronTaskId = _createdByCronTaskId,
             CronTaskRunId = _cronTaskRunId,
             ScheduledFiredAt = _scheduledFiredAt,
+            GlauxMetadata = _glauxMetadata,
             Messages = messages,
             WorkspaceId = workspaceId,
             Draft = InputText,
@@ -5456,6 +5477,9 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         _createdByCronTaskId = history.CreatedByCronTaskId;
         _cronTaskRunId = history.CronTaskRunId;
         _scheduledFiredAt = history.ScheduledFiredAt;
+        _glauxMetadata = history.GlauxMetadata;
+        OnPropertyChanged(nameof(GlauxMetadata));
+        OnPropertyChanged(nameof(IsOperatedByGlaux));
 
         _compressionHistory.Clear();
         // 恢复已保存的用量锚点，由 UpdateConversationContext 裁剪长度，

@@ -25,7 +25,7 @@ public sealed class ConversationArchiveStore : IConversationArchiveStore, IConve
 
     // SQLite stores these small fields in the index. Opening an existing installation builds
     // the index once on the directory reader's worker. Later listings do not touch message JSON.
-    private const string DirectoryMetadata = "json_extract(payload,'$.isPinned','$.runtimeStatus','$.forkedFromHistoryId','$.createdByCronTaskId','$.cronTaskRunId','$.mountedContexts')";
+    private const string DirectoryMetadata = "json_extract(payload,'$.isPinned','$.runtimeStatus','$.forkedFromHistoryId','$.createdByCronTaskId','$.cronTaskRunId','$.mountedContexts','$.glauxMetadata.operatedByGlaux','$.glauxMetadata.lastOperationNote')";
     private readonly string _connectionString;
     private readonly ILogger _logger;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
@@ -107,14 +107,15 @@ public sealed class ConversationArchiveStore : IConversationArchiveStore, IConve
         using var cmd = connection.CreateCommand();
         cmd.CommandText = $"""
             DROP INDEX IF EXISTS ix_conversation_directory_v2;
-            CREATE INDEX IF NOT EXISTS ix_conversation_directory_v3
+            DROP INDEX IF EXISTS ix_conversation_directory_v3;
+            CREATE INDEX IF NOT EXISTS ix_conversation_directory_v4
             ON conversations(updated_at DESC,id,conversation_id,workspace_id,parent_conversation_id,title,session_mode,{DirectoryMetadata})
             WHERE json_valid(payload)
             """;
         cmd.ExecuteNonQuery();
         cmd.CommandText = $"""
             SELECT id,conversation_id,workspace_id,parent_conversation_id,title,updated_at,session_mode,{DirectoryMetadata}
-            FROM conversations INDEXED BY ix_conversation_directory_v3 WHERE json_valid(payload) ORDER BY updated_at DESC
+            FROM conversations INDEXED BY ix_conversation_directory_v4 WHERE json_valid(payload) ORDER BY updated_at DESC
             """;
         using var reader = cmd.ExecuteReader();
         var entries = new List<ArchivedConversation>();
@@ -135,11 +136,23 @@ public sealed class ConversationArchiveStore : IConversationArchiveStore, IConve
                 var mountedDirectories = fields.GetArrayLength() > 5
                     ? ExtractMountedDirectoryPaths(fields[5])
                     : null;
+                var operatedByGlaux = fields.GetArrayLength() > 6
+                    && (fields[6].ValueKind == JsonValueKind.True
+                        || (fields[6].ValueKind == JsonValueKind.Number && fields[6].GetInt32() != 0));
+                var glauxNote = fields.GetArrayLength() > 7 && fields[7].ValueKind == JsonValueKind.String
+                    ? fields[7].GetString()
+                    : null;
                 entries.Add(new ArchivedConversation(id, reader.GetString(1), workspaceId,
                     reader.GetString(4), reader.GetDateTime(5).ToLocalTime(), pinned, fields[1].GetString() ?? "idle",
                     reader.IsDBNull(3) ? null : reader.GetString(3), fields[2].GetString(), fields[3].GetString(), fields[4].GetString(),
                     () => ReadById(id) ?? throw new InvalidOperationException($"Conversation {id} is no longer available."))
-                    { SessionMode = sessionMode, MountedDirectoryPaths = mountedDirectories, OwnsReadMessages = true });
+                    {
+                        SessionMode = sessionMode,
+                        MountedDirectoryPaths = mountedDirectories,
+                        IsOperatedByGlaux = operatedByGlaux,
+                        GlauxLastOperationNote = glauxNote,
+                        OwnsReadMessages = true
+                    });
             }
             catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException)
             {

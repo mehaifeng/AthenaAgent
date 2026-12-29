@@ -165,6 +165,13 @@ public class ConversationHistoryItem
     [JsonIgnore]
     public bool IsForked => !string.IsNullOrWhiteSpace(ForkedFromConversationId);
 
+    /// <summary>Glaux 操作标记（会话级元数据，不进 ChatMessage 白名单）。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GlauxConversationMetadata? GlauxMetadata { get; set; }
+
+    [JsonIgnore]
+    public bool IsOperatedByGlaux => GlauxMetadata?.OperatedByGlaux == true;
+
     /// <summary>
     /// 显示用的时间文本
     /// </summary>

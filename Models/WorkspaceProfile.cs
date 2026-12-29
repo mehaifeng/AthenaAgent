@@ -1,4 +1,5 @@
 using System;
+using System.Text.Json.Serialization;
 
 namespace Athena.UI.Models;
 
@@ -27,4 +28,12 @@ public class WorkspaceProfile
 
     /// <summary>字段级可空覆盖；null 表示逐字段继承 App。</summary>
     public WorkspaceContextPolicyOverride? ContextPolicyOverride { get; set; }
+
+    /// <summary>是否由 Glaux 创建。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CreatedByGlaux { get; set; }
+
+    /// <summary>最近一次被 Glaux 操作的时间（UTC）。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? LastOperatedByGlauxAtUtc { get; set; }
 }

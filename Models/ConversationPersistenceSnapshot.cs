@@ -124,6 +124,10 @@ public class ConversationPersistenceSnapshot
     public bool IsPinned { get; set; }
 
     public string RuntimeStatus { get; set; } = "idle";
+
+    /// <summary>Glaux 操作标记（会话级元数据，不进 ChatMessage 白名单）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public GlauxConversationMetadata? GlauxMetadata { get; set; }
 }
 
 /// <summary>可持久化的压缩检查点；消息以稳定 ID 引用。</summary>
