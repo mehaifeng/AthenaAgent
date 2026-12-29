@@ -28,6 +28,7 @@ public class FunctionRegistry : IFunctionRegistry
     private readonly ComputerUseFunctions _computerUseFunctions;
     private readonly IMcpToolHost? _mcpToolHost;
     private readonly ToolCatalogFunctions _catalogFunctions;
+    private readonly IGlauxAuditLedger? _glauxAuditLedger;
 
     public bool HasFunctions => _tools.Count > 0;
 
@@ -56,7 +57,8 @@ public class FunctionRegistry : IFunctionRegistry
         SkillFunctions? skillFunctions = null,
         BackgroundJobFunctions? backgroundJobFunctions = null,
         ConversationHistoryFunctions? conversationHistoryFunctions = null,
-        TaskPlanFunctions? taskPlanFunctions = null)
+        TaskPlanFunctions? taskPlanFunctions = null,
+        IGlauxAuditLedger? glauxAuditLedger = null)
     {
         _computerUseFunctions = computerUseFunctions;
         _configService = configService;
@@ -65,6 +67,7 @@ public class FunctionRegistry : IFunctionRegistry
         _ptcFunctions = ptcFunctions ?? throw new ArgumentNullException(nameof(ptcFunctions));
         ArgumentNullException.ThrowIfNull(clarificationFunctions);
         _mcpToolHost = mcpToolHost;
+        _glauxAuditLedger = glauxAuditLedger;
         _catalogFunctions = new ToolCatalogFunctions(
             GetDeferredBuiltInCatalogEntries,
             mcpToolHost,
@@ -1319,6 +1322,7 @@ public class FunctionRegistry : IFunctionRegistry
 
         var execCt = Athena.UI.Services.SubAgents.ToolExecutionContext.CurrentCancellationToken;
         execCt.ThrowIfCancellationRequested();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             var execBarrier = ToolApprovalContext.CurrentPromptBarrier;
@@ -1326,7 +1330,9 @@ public class FunctionRegistry : IFunctionRegistry
                 ? await execBarrier.AcquireExecutionSlotAsync(execCt)
                 : null;
             var result = await executor(arguments);
+            sw.Stop();
             _logger.Information("Function {FunctionName} execution status: {Success}", functionName, result.Success);
+            await TryAuditGlauxToolCallAsync(functionName, argumentsJson, result, sw.ElapsedMilliseconds, isMcp: false);
             return ApplyResultBudget(functionName, result);
         }
         catch (OperationCanceledException) when (execCt.IsCancellationRequested)
@@ -1335,8 +1341,11 @@ public class FunctionRegistry : IFunctionRegistry
         }
         catch (Exception ex)
         {
+            sw.Stop();
             _logger.Error(ex, "Exception in function {FunctionName}", functionName);
-            return FunctionResult.FailureResult($"Execution exception: {ex.Message}");
+            var failed = FunctionResult.FailureResult($"Execution exception: {ex.Message}");
+            await TryAuditGlauxToolCallAsync(functionName, argumentsJson, failed, sw.ElapsedMilliseconds, isMcp: false);
+            return failed;
         }
     }
 
@@ -1387,8 +1396,53 @@ public class FunctionRegistry : IFunctionRegistry
         using var execSlot = execBarrier != null
             ? await execBarrier.AcquireExecutionSlotAsync(execCt)
             : null;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         var result = await _catalogFunctions.InvokeMcpToolAsync(targetName, normalizedArgs);
+        sw.Stop();
+        await TryAuditGlauxToolCallAsync(targetName, normalizedArgsJson, result, sw.ElapsedMilliseconds, isMcp: true);
         return ApplyResultBudget(targetName, result);
+    }
+
+    private async Task TryAuditGlauxToolCallAsync(
+        string toolName,
+        string argumentsJson,
+        FunctionResult result,
+        long durationMs,
+        bool isMcp)
+    {
+        if (_glauxAuditLedger == null
+            || ToolApprovalContext.CurrentMode != ToolApprovalContext.ExecutionMode.GlauxAutonomous)
+        {
+            return;
+        }
+
+        // Glaux 专属编排/删除工具会自行写入带 RecycleBinId 的富账本条目，此处仍记录底层普通与 MCP 工具调用。
+        if (toolName.StartsWith("glaux_", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        try
+        {
+            await _glauxAuditLedger.RecordAsync(new GlauxAuditEntry(
+                Id: string.Empty,
+                SeqId: 0,
+                TimestampUtc: DateTimeOffset.UtcNow,
+                TriggerSource: ToolApprovalContext.CurrentGlauxSource,
+                ActionType: isMcp ? "mcp_call" : "tool_call",
+                ToolName: toolName,
+                TargetType: isMcp ? "mcp" : "tool",
+                TargetId: toolName,
+                Summary: $"{(isMcp ? "MCP " : string.Empty)}{toolName} {(result.Success ? "完成" : "失败")}",
+                ArgumentsPreview: argumentsJson,
+                ResultSummary: result.Message,
+                Succeeded: result.Success,
+                DurationMs: durationMs,
+                RecycleBinId: null,
+                IsUndone: false)).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(ex, "Failed to record Glaux tool audit for {ToolName}", toolName);
+        }
     }
 
     private async Task<FunctionResult?> EvaluateApprovalGateAsync(
@@ -1533,7 +1587,8 @@ public class FunctionRegistry : IFunctionRegistry
              || string.Equals(toolName, "search_conversations", StringComparison.OrdinalIgnoreCase)
              || string.Equals(toolName, "read_conversation", StringComparison.OrdinalIgnoreCase))
             && ToolApprovalContext.CurrentSessionMode != AppMode.Peripatos
-            && ToolApprovalContext.CurrentMode != ToolApprovalContext.ExecutionMode.Trusted)
+            && ToolApprovalContext.CurrentMode != ToolApprovalContext.ExecutionMode.Trusted
+            && ToolApprovalContext.CurrentMode != ToolApprovalContext.ExecutionMode.GlauxAutonomous)
             return false;
 
         return true;

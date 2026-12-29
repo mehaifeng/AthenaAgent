@@ -305,7 +305,10 @@ var tests = new (string Name, Func<Task> Run)[]
     ("skill-marketplace: fast-model post-install usability analysis sends no temperature, excludes risk, caches by hash, and supports both protocols", SkillMarketplaceTests.TestFastModelUsabilityAnalysisNoRiskAndNoTemperatureAsync),
     ("skill-marketplace: read-only environment prober verifies OS, CLI versions, env/auth presence, and MCP without reading secrets", SkillMarketplaceTests.TestReadOnlyEnvironmentProberAndCredentialPrivacyAsync),
     ("skill-marketplace: activate_skill injects live readiness prompt only when credentials/dependencies are missing or unconfirmed", SkillMarketplaceTests.TestMainConversationActivationReadinessPayloadAsync),
-    ("skill-marketplace: zh-CN and en-US Skills.* locale dictionaries maintain exact key parity", SkillMarketplaceTests.TestSkillMarketplaceLocaleKeyParityAsync)
+    ("skill-marketplace: zh-CN and en-US Skills.* locale dictionaries maintain exact key parity", SkillMarketplaceTests.TestSkillMarketplaceLocaleKeyParityAsync),
+    ("glaux-core: thread store O(1) append, reverse pagination, chapter sealing, and verbatim slice recall", GlauxCoreTests.TestThreadStorePaginationAndChapterSealingAsync),
+    ("glaux-core: recycle bin 30d default/custom retention, aux snapshot purge, audit ledger, and daily budget", GlauxCoreTests.TestRecycleBinRetentionAndAuditBudgetAsync),
+    ("glaux-core: GlauxAutonomous approval gate confirmation, pause switch, interactive-UI deny, and config self-preservation", GlauxCoreTests.TestGlauxAutonomousApprovalGateAsync)
 };
 
 var failures = new List<string>();

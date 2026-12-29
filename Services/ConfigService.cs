@@ -233,6 +233,7 @@ public class ConfigService : IConfigService
         AppConfigNormalizer.NormalizeProtocol(config);
         AppConfigNormalizer.NormalizeVirtualPet(config);
         AppConfigNormalizer.NormalizeAppMode(config);
+        AppConfigNormalizer.NormalizeGlaux(config);
     }
 
     /// <summary>

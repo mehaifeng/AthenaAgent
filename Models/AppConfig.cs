@@ -309,6 +309,10 @@ public partial class AppConfig : ObservableObject
     [ObservableProperty]
     private int _workspaceKnowledgeCharBudget = DefaultWorkspaceKnowledgeCharBudget;
 
+    /// <summary>Glaux 独立配置（回收站保留天数、静默探索预算、勿扰与简报节拍、快捷键等）。</summary>
+    [ObservableProperty]
+    private GlauxConfig _glaux = new();
+
 }
 
 public partial class MainLayoutSettings : ObservableObject

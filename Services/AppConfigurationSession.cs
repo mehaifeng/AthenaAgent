@@ -336,6 +336,7 @@ public sealed class AppConfigurationSession : IDisposable
         AppConfigNormalizer.NormalizeProtocol(config);
         AppConfigNormalizer.NormalizeVirtualPet(config);
         AppConfigNormalizer.NormalizeAppMode(config);
+        AppConfigNormalizer.NormalizeGlaux(config);
     }
 
     private static IEnumerable<ModelRoleSettings> GetRoleSettings(AiModelConfiguration models)

@@ -86,4 +86,13 @@ public interface IPlatformPathService
     /// 获取指定工作区的知识文件目录
     /// </summary>
     string GetWorkspaceKnowledgeDirectory(string workspaceId);
+
+    /// <summary>获取 Glaux 专属持久化目录（<c>AthenaData/Glaux</c>）。</summary>
+    string GetGlauxDirectory() => Path.Combine(GetAppDataDirectory(), "Glaux");
+
+    /// <summary>获取 Glaux 独立 SQLite 数据库路径（<c>AthenaData/Glaux/glaux.db</c>）。</summary>
+    string GetGlauxDatabaseFilePath() => Path.Combine(GetGlauxDirectory(), "glaux.db");
+
+    /// <summary>获取 Glaux 回收站附属文件快照目录。</summary>
+    string GetGlauxRecycleArtifactsDirectory() => Path.Combine(GetGlauxDirectory(), "RecycleBin");
 }

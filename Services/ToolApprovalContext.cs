@@ -38,14 +38,20 @@ public static class ToolApprovalContext
         /// <summary>定时触发的回合，其指令来自调度器。</summary>
         Scheduled,
         /// <summary>右侧边栏「侧边询问」只读探索会话：不弹窗，白名单只读工具免审批直通，其余一律硬拒。</summary>
-        SideChat
+        SideChat,
+        /// <summary>
+        /// Glaux 完全运行模式：经用户首次入场显式确认后激活，不再逐项弹审批或调用审批模型；
+        /// 所有调用全量写入 Glaux 操作账本，受一键静默开关与底层防自毁规则约束。
+        /// </summary>
+        GlauxAutonomous
     }
 
     private sealed record State(ExecutionMode Mode, string? UserTask, string? WorkspaceDirectory,
         string? AgentInstruction = null, TrustedRoutineGrant? Grant = null, bool IsReadOnlyTurn = false,
         IApprovalPromptBarrier? PromptBarrier = null, string? ShellWorkingDirectory = null,
         IReadOnlyList<string>? ActiveScopeDirectories = null,
-        Athena.UI.Models.AppMode SessionMode = Athena.UI.Models.AppMode.Ergasterion);
+        Athena.UI.Models.AppMode SessionMode = Athena.UI.Models.AppMode.Ergasterion,
+        Athena.UI.Models.GlauxTriggerSource GlauxSource = Athena.UI.Models.GlauxTriggerSource.UserChat);
     private static readonly AsyncLocal<State?> Current = new();
 
     public static ExecutionMode CurrentMode => Current.Value?.Mode ?? ExecutionMode.Unset;
@@ -59,6 +65,7 @@ public static class ToolApprovalContext
                 ? Array.Empty<string>()
                 : new[] { Current.Value!.WorkspaceDirectory! };
     public static Athena.UI.Models.AppMode CurrentSessionMode => Current.Value?.SessionMode ?? Athena.UI.Models.AppMode.Ergasterion;
+    public static Athena.UI.Models.GlauxTriggerSource CurrentGlauxSource => Current.Value?.GlauxSource ?? Athena.UI.Models.GlauxTriggerSource.UserChat;
     public static string? CurrentAgentInstruction => Current.Value?.AgentInstruction;
     public static bool CurrentIsReadOnlyTurn => Current.Value?.IsReadOnlyTurn ?? false;
     public static IApprovalPromptBarrier? CurrentPromptBarrier => Current.Value?.PromptBarrier;
@@ -154,6 +161,23 @@ public static class ToolApprovalContext
     /// <summary>进入侧边询问只读探索作用域：禁止交互审批与澄清弹窗，强制只读探索边界。</summary>
     public static IDisposable EnterSideChat(string? delegatedTask = null, string? workspaceDirectory = null) =>
         Enter(new(ExecutionMode.SideChat, delegatedTask, workspaceDirectory, IsReadOnlyTurn: true));
+
+    /// <summary>进入 Glaux 完全运行作用域（交互对话、静默探索或定时任务触发）。</summary>
+    public static IDisposable EnterGlauxAutonomous(
+        Athena.UI.Models.GlauxTriggerSource source = Athena.UI.Models.GlauxTriggerSource.UserChat,
+        string? delegatedTask = null,
+        IReadOnlyList<string>? activeScopeDirectories = null)
+    {
+        var scopes = NormalizeScopes(null, activeScopeDirectories);
+        var primary = scopes.Count > 0 ? scopes[0] : null;
+        return Enter(new(
+            ExecutionMode.GlauxAutonomous,
+            delegatedTask,
+            primary,
+            ActiveScopeDirectories: scopes,
+            SessionMode: Athena.UI.Models.AppMode.Peripatos,
+            GlauxSource: source));
+    }
 
     public static IDisposable EnterTrusted(TrustedRoutineGrant grant)
     {
