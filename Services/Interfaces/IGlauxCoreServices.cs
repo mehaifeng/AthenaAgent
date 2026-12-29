@@ -91,3 +91,42 @@ public interface IGlauxNoteStore
     Task<bool> MarkFiredAsync(string id, CancellationToken cancellationToken = default);
     Task<GlauxNoteRecord?> DeleteAsync(string id, CancellationToken cancellationToken = default);
 }
+
+/// <summary>Glaux 原始永续对话的三路混合回忆索引（向量 + 中文适配 BM25 FTS5 + 精确关键词与元数据过滤）。</summary>
+public interface IGlauxMemoryIndexService
+{
+    Task<int> IndexPendingAsync(CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<GlauxMemoryRecallHit>> RecallAsync(
+        string query,
+        DateTimeOffset? sinceUtc = null,
+        DateTimeOffset? untilUtc = null,
+        string? workspaceId = null,
+        GlauxTriggerSource? source = null,
+        string mode = "hybrid",
+        int limit = 8,
+        CancellationToken cancellationToken = default);
+}
+
+/// <summary>Glaux 永续单对话滑动热尾压缩与冷章节封存结果。</summary>
+public sealed record GlauxCompactionOutcome(
+    bool Compacted,
+    string? ChapterId,
+    int SealedMessageCount,
+    int RetainedTailMessageCount,
+    int ClearedToolResultCount,
+    string? NewRollingSummary,
+    string? Reason);
+
+/// <summary>Glaux 永续单对话专属压缩协调器：保留滑动热尾、封存冷章节、同步索引原文。</summary>
+public interface IGlauxCompactionCoordinator
+{
+    Task<int> ClearOldToolResultsAsync(int keepRecentRounds, int minToolResultChars = 1500, CancellationToken cancellationToken = default);
+
+    Task<GlauxCompactionOutcome> CompactIfNeededAsync(
+        long preCompressionTokens,
+        Func<string?, IReadOnlyList<GlauxMessageRecord>, CancellationToken, Task<string>> summarizeAsync,
+        string? focusHint = null,
+        int? keepTailRoundsOverride = null,
+        CancellationToken cancellationToken = default);
+}

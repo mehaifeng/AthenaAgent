@@ -58,7 +58,8 @@ public class FunctionRegistry : IFunctionRegistry
         BackgroundJobFunctions? backgroundJobFunctions = null,
         ConversationHistoryFunctions? conversationHistoryFunctions = null,
         TaskPlanFunctions? taskPlanFunctions = null,
-        IGlauxAuditLedger? glauxAuditLedger = null)
+        IGlauxAuditLedger? glauxAuditLedger = null,
+        GlauxMemoryFunctions? glauxMemoryFunctions = null)
     {
         _computerUseFunctions = computerUseFunctions;
         _configService = configService;
@@ -1071,6 +1072,83 @@ public class FunctionRegistry : IFunctionRegistry
                 });
         }
 
+        if (glauxMemoryFunctions != null)
+        {
+            RegisterFunction("glaux_recall_history", glauxMemoryFunctions.RecallHistoryAsync,
+                "Hybrid Vector + CJK-BM25 + keyword recall across Glaux's entire eternal conversation history (including older compacted chapters). Returns matching fragments with startSeqId/endSeqId for exact verbatim drill-down.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        query = new { type = "string", minLength = 1, maxLength = 500, description = "Natural-language question, topic, error code, or exact keyword to recall." },
+                        sinceDays = new { type = "integer", minimum = 1, maximum = 3650, description = "Optional lookback window in days." },
+                        workspaceId = new { type = "string", minLength = 1, maxLength = 128, description = "Optional workspace ID filter." },
+                        source = new { type = "string", @enum = new[] { "user", "proactive", "cron", "briefing", "system" }, description = "Optional trigger source filter." },
+                        mode = new { type = "string", @enum = new[] { "hybrid", "keyword", "vector" }, @default = "hybrid", description = "Recall mode." },
+                        limit = new { type = "integer", minimum = 1, maximum = 20, @default = 8, description = "Max recalled fragments." }
+                    },
+                    required = new[] { "query" }
+                });
+
+            RegisterFunction("glaux_read_history_slice", glauxMemoryFunctions.ReadHistorySliceAsync,
+                "Reads verbatim original messages from Glaux's eternal thread around a recalled startSeqId (works even for messages sealed into older chapters).",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        startSeqId = new { type = "integer", minimum = 1, description = "Target message seqId obtained from glaux_recall_history." },
+                        before = new { type = "integer", minimum = 0, maximum = 20, @default = 3, description = "Number of preceding messages to include." },
+                        after = new { type = "integer", minimum = 0, maximum = 40, @default = 6, description = "Number of following messages to include." }
+                    },
+                    required = new[] { "startSeqId" }
+                });
+
+            RegisterFunction("glaux_save_note", glauxMemoryFunctions.SaveNoteAsync,
+                "Saves or updates a Glaux reminder (with dueAtIso), pending task, business context mapping, or personal memory.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        kind = new { type = "string", @enum = new[] { "reminder", "pending_task", "context_mapping", "memory" }, description = "Note category." },
+                        content = new { type = "string", minLength = 1, maxLength = 2000, description = "Clear concise note content." },
+                        workspaceId = new { type = "string", minLength = 1, maxLength = 128, description = "Optional associated workspace ID." },
+                        dueAtIso = new { type = "string", minLength = 4, maxLength = 64, description = "Optional ISO-8601 due time for reminders." },
+                        noteId = new { type = "string", minLength = 1, maxLength = 128, description = "Optional existing noteId to update." }
+                    },
+                    required = new[] { "kind", "content" }
+                });
+
+            RegisterFunction("glaux_list_notes", glauxMemoryFunctions.ListNotesAsync,
+                "Lists Glaux reminders, pending tasks, context mappings, and personal memories.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        kind = new { type = "string", @enum = new[] { "reminder", "pending_task", "context_mapping", "memory" }, description = "Optional category filter." },
+                        workspaceId = new { type = "string", minLength = 1, maxLength = 128, description = "Optional workspace filter." },
+                        includeCompleted = new { type = "boolean", @default = false, description = "Include completed entries." }
+                    }
+                });
+
+            RegisterFunction("glaux_manage_note", glauxMemoryFunctions.ManageNoteAsync,
+                "Marks a Glaux note completed or soft-deletes it into the Glaux recycle bin.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        noteId = new { type = "string", minLength = 1, maxLength = 128, description = "Target noteId." },
+                        action = new { type = "string", @enum = new[] { "complete", "delete" }, description = "Operation to perform." },
+                        reason = new { type = "string", maxLength = 300, description = "Optional reason recorded in audit log." }
+                    },
+                    required = new[] { "noteId", "action" }
+                });
+        }
+
         _logger.Information("FunctionRegistry initialized with {Count} functions", _tools.Count);
     }
 
@@ -1588,6 +1666,10 @@ public class FunctionRegistry : IFunctionRegistry
              || string.Equals(toolName, "read_conversation", StringComparison.OrdinalIgnoreCase))
             && ToolApprovalContext.CurrentSessionMode != AppMode.Peripatos
             && ToolApprovalContext.CurrentMode != ToolApprovalContext.ExecutionMode.Trusted
+            && ToolApprovalContext.CurrentMode != ToolApprovalContext.ExecutionMode.GlauxAutonomous)
+            return false;
+
+        if (toolName.StartsWith("glaux_", StringComparison.OrdinalIgnoreCase)
             && ToolApprovalContext.CurrentMode != ToolApprovalContext.ExecutionMode.GlauxAutonomous)
             return false;
 

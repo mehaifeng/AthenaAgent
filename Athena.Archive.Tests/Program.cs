@@ -308,7 +308,10 @@ var tests = new (string Name, Func<Task> Run)[]
     ("skill-marketplace: zh-CN and en-US Skills.* locale dictionaries maintain exact key parity", SkillMarketplaceTests.TestSkillMarketplaceLocaleKeyParityAsync),
     ("glaux-core: thread store O(1) append, reverse pagination, chapter sealing, and verbatim slice recall", GlauxCoreTests.TestThreadStorePaginationAndChapterSealingAsync),
     ("glaux-core: recycle bin 30d default/custom retention, aux snapshot purge, audit ledger, and daily budget", GlauxCoreTests.TestRecycleBinRetentionAndAuditBudgetAsync),
-    ("glaux-core: GlauxAutonomous approval gate confirmation, pause switch, interactive-UI deny, and config self-preservation", GlauxCoreTests.TestGlauxAutonomousApprovalGateAsync)
+    ("glaux-core: GlauxAutonomous approval gate confirmation, pause switch, interactive-UI deny, and config self-preservation", GlauxCoreTests.TestGlauxAutonomousApprovalGateAsync),
+    ("glaux-memory: CJK bigram BM25 + keyword recall, graceful degradation without embeddings, and metadata filtering", GlauxMemoryTests.TestCjkBm25AndKeywordRecallWithMetadataFiltersAsync),
+    ("glaux-memory: hybrid dense vector + BM25 RRF semantic recall", GlauxMemoryTests.TestHybridVectorSemanticRecallAsync),
+    ("glaux-memory: sliding hot-tail compaction, Layer-1 tool clearing, cold-chapter verbatim recall, and note recycle bin", GlauxMemoryTests.TestSlidingTailCompactionAndVerbatimToolRecallAsync)
 };
 
 var failures = new List<string>();
