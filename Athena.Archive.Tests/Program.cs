@@ -313,7 +313,10 @@ var tests = new (string Name, Func<Task> Run)[]
     ("glaux-memory: hybrid dense vector + BM25 RRF semantic recall", GlauxMemoryTests.TestHybridVectorSemanticRecallAsync),
     ("glaux-memory: sliding hot-tail compaction, Layer-1 tool clearing, cold-chapter verbatim recall, and note recycle bin", GlauxMemoryTests.TestSlidingTailCompactionAndVerbatimToolRecallAsync),
     ("glaux-orch: intent workspace resolution via knowledge, context mappings, and Peripatos routing", GlauxOrchestrationTests.TestIntentWorkspaceResolutionAsync),
-    ("glaux-orch: parallel cross-mode dispatch, archive Glaux badge index, soft-delete recycle bin, and lossless restore", GlauxOrchestrationTests.TestParallelDispatchChainingAndSoftDeleteRestoreAsync)
+    ("glaux-orch: parallel cross-mode dispatch, archive Glaux badge index, soft-delete recycle bin, and lossless restore", GlauxOrchestrationTests.TestParallelDispatchChainingAndSoftDeleteRestoreAsync),
+    ("glaux-proactive: daily run/token budget limits (12/1M default, custom, 0 unlimited) and one-click pause", GlauxProactiveTests.TestDailyBudgetAndOneClickPauseAsync),
+    ("glaux-proactive: quiet hours, focus protection, background OS notification, and repeated pattern detection", GlauxProactiveTests.TestQuietHoursFocusAndPatternDetectionAsync),
+    ("glaux-proactive: observer due reminders, daily briefings dedup, low disk, and cron failure trigger", GlauxProactiveTests.TestObserverRemindersBriefingsDiskAndCronFailureAsync)
 };
 
 var failures = new List<string>();

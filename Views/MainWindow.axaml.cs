@@ -268,6 +268,7 @@ public partial class MainWindow : Window
             _viewModel?.ApprovalQueue?.WithdrawApprovalNotification();
             _viewModel?.ClarificationQueue?.WithdrawClarificationNotification();
             _viewModel?.WithdrawUpdateNotification();
+            _viewModel?.WithdrawGlauxNotification();
         };
         Deactivated += (_, _) => _viewModel?.MainConversationViewModel?.DisarmStopEscape();
         AddHandler(KeyDownEvent, OnWindowKeyDownBubble, RoutingStrategies.Bubble, handledEventsToo: false);
@@ -423,6 +424,7 @@ public partial class MainWindow : Window
     private void OnWindowKeyDownBubble(object? sender, KeyEventArgs e)
     {
         if (_viewModel is null) return;
+        _viewModel.NotifyGlauxUserActivity();
 
         // Glaux 快捷键：默认 Primary+Shift+G（macOS 为 Cmd+Shift+G，Win/Linux 为 Ctrl+Shift+G）
         var primaryShift = OperatingSystem.IsMacOS()

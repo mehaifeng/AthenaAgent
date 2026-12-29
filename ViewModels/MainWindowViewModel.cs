@@ -45,6 +45,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     private readonly ICronSessionLauncher? _cronSessionLauncher;
     private readonly IConversationNavigator? _conversationNavigator;
     private readonly IGlauxSessionOrchestrator? _glauxOrchestrator;
+    private readonly IGlauxProactiveEngine? _glauxProactiveEngine;
+    private readonly IGlauxSystemObserver? _glauxObserver;
     private readonly GlauxModalViewModel? _glaux;
     private readonly CronExecutionWorker? _cronExecutionWorker;
     private readonly ApprovalQueueViewModel? _approvalQueue;
@@ -869,10 +871,14 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         IUpdateService? updateService = null,
         Func<UpdateCheckResult, Task>? openUpdateDialogAsync = null,
         GlauxModalViewModel? glaux = null,
-        IGlauxSessionOrchestrator? glauxOrchestrator = null)
+        IGlauxSessionOrchestrator? glauxOrchestrator = null,
+        IGlauxProactiveEngine? glauxProactiveEngine = null,
+        IGlauxSystemObserver? glauxObserver = null)
     {
         _glaux = glaux;
         _glauxOrchestrator = glauxOrchestrator;
+        _glauxProactiveEngine = glauxProactiveEngine;
+        _glauxObserver = glauxObserver;
         if (_glaux != null)
             _glaux.PropertyChanged += OnGlauxPropertyChanged;
         _autoUpdateCheckService = autoUpdateCheckService;
@@ -1798,14 +1804,38 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
 
     private async Task StartCronExecutionAsync()
     {
-        if (_cronExecutionWorker == null) return;
-        try
+        if (_cronExecutionWorker != null)
         {
-            await _cronExecutionWorker.StartAsync();
+            try
+            {
+                await _cronExecutionWorker.StartAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger.Error(ex, "Failed to start the cron execution worker");
+            }
         }
-        catch (Exception ex)
+
+        if (_glauxProactiveEngine != null)
         {
-            _logger.Error(ex, "Failed to start the cron execution worker");
+            try
+            {
+                _glauxProactiveEngine.Start();
+            }
+            catch (Exception ex)
+            {
+                _logger.Error(ex, "Failed to start the Glaux proactive engine");
+            }
+        }
+    }
+
+    public void NotifyGlauxUserActivity() => _glauxObserver?.NotifyUserActivity();
+
+    public void WithdrawGlauxNotification()
+    {
+        if (_notifications is { IsSupported: true })
+        {
+            _ = _notifications.WithdrawAsync(Athena.UI.Services.Glaux.GlauxProactiveEngine.ProactiveNotificationKey);
         }
     }
 
@@ -2673,6 +2703,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         _relativeTimeRefreshTimer = null;
         _cronSessionLauncher?.DetachHost(this);
         _conversationNavigator?.DetachTarget(this);
+        _glauxProactiveEngine?.Stop();
         _glauxOrchestrator?.DetachHost(this);
         if (_glaux != null)
         {

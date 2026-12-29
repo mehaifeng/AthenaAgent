@@ -9,6 +9,21 @@ using System.Threading.Tasks;
 
 namespace Athena.UI.Services.Cron;
 
+/// <summary>单次定时任务运行进入终态时广播给后台观察者（如 Glaux）的事件负载。</summary>
+public sealed class CronRunCompletedEventArgs(
+    CronTask task,
+    CronTaskRunRecord run,
+    CronRunState state,
+    string? historyId,
+    string? error) : EventArgs
+{
+    public CronTask Task { get; } = task;
+    public CronTaskRunRecord Run { get; } = run;
+    public CronRunState State { get; } = state;
+    public string? HistoryId { get; } = historyId;
+    public string? Error { get; } = error;
+}
+
 /// <summary>
 /// cron 的执行泵。由应用生命周期显式启停，且必须等到主窗口、工作区与会话树就绪之后再启动——
 /// 提前启动只会让第一批到期任务撞上一个还没有会话树的宿主。
@@ -61,6 +76,9 @@ public sealed class CronExecutionWorker : IDisposable
 
     /// <summary>已入队的运行全部处理完毕，包括出队后等执行槽和写回终态的运行。</summary>
     public bool IsIdle => Volatile.Read(ref _outstandingRuns) == 0;
+
+    /// <summary>每次定时任务执行写回终态后触发（仅通知，不阻塞执行泵）。</summary>
+    public event EventHandler<CronRunCompletedEventArgs>? RunCompleted;
 
     /// <summary>
     /// 启动执行泵。先把上次退出时遗留的 Queued/Running 收敛成 Interrupted，再对齐到下一个整分钟开始检查。
@@ -273,6 +291,7 @@ public sealed class CronExecutionWorker : IDisposable
                     ? $"Workspace '{task.WorkspaceId}' was not found; the session was created in the global group."
                     : result.Note,
                 result.Error);
+            RaiseRunCompleted(task, run, result.State, result.HistoryId, result.Error);
         }
         catch (Exception ex)
         {
@@ -287,6 +306,19 @@ public sealed class CronExecutionWorker : IDisposable
             {
                 _logger.Error(writeBackFailure, "Failed to write back the terminal state of cron run {RunId}", run.RunId);
             }
+            RaiseRunCompleted(task, run, CronRunState.Failed, null, ex.Message);
+        }
+    }
+
+    private void RaiseRunCompleted(CronTask task, CronTaskRunRecord run, CronRunState state, string? historyId, string? error)
+    {
+        try
+        {
+            RunCompleted?.Invoke(this, new CronRunCompletedEventArgs(task, run, state, historyId, error));
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(ex, "CronExecutionWorker RunCompleted listener threw for task {TaskId}", task.Id);
         }
     }
 

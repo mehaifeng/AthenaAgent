@@ -106,6 +106,9 @@
     <Compile Include="../Services/Interfaces/IGlauxCoreServices.cs" Link="Source/Services/Interfaces/IGlauxCoreServices.cs" />
     <Compile Include="../Services/Interfaces/IGlauxSessionHost.cs" Link="Source/Services/Interfaces/IGlauxSessionHost.cs" />
     <Compile Include="../Services/Interfaces/IGlauxAgentService.cs" Link="Source/Services/Interfaces/IGlauxAgentService.cs" />
+    <Compile Include="../Services/Interfaces/IGlauxProactiveServices.cs" Link="Source/Services/Interfaces/IGlauxProactiveServices.cs" />
+    <Compile Include="../Services/Interfaces/ISystemNotificationService.cs" Link="Source/Services/Interfaces/ISystemNotificationService.cs" />
+    <Compile Include="../Services/Interfaces/IAppForegroundProbe.cs" Link="Source/Services/Interfaces/IAppForegroundProbe.cs" />
     <Compile Include="../Services/Glaux/*.cs" Link="Source/Services/Glaux/%(Filename)%(Extension)" />
     <Compile Include="../Services/Functions/GlauxMemoryFunctions.cs" Link="Source/Services/Functions/GlauxMemoryFunctions.cs" />
     <Compile Include="../Services/Functions/GlauxOrchestrationFunctions.cs" Link="Source/Services/Functions/GlauxOrchestrationFunctions.cs" />

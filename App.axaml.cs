@@ -648,6 +648,16 @@ public partial class App : Application, IAsyncDisposable
 
     private async Task CleanupAsync()
     {
+        try
+        {
+            if (Services?.GetService(typeof(IGlauxProactiveEngine)) is IGlauxProactiveEngine glauxEngine)
+                glauxEngine.Stop();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Failed to stop the Glaux proactive engine");
+        }
+
         // cron 执行器必须在这里显式 await 停机：它的 IDisposable 刻意不做 sync-over-async，
         // 只有这条路径能把在途运行的终态真正写回磁盘（否则要等下次启动才收敛为 Interrupted）。
         try
@@ -1747,6 +1757,28 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetService<Athena.UI.Services.Mcp.IMcpToolHost>(),
                 sp.GetService<IAgentShellSessionService>()));
 
+        services.AddSingleton<IGlauxSystemObserver>(sp =>
+            new Athena.UI.Services.Glaux.GlauxSystemObserver(
+                sp.GetRequiredService<IConfigService>(),
+                sp.GetRequiredService<IGlauxNoteStore>(),
+                sp.GetRequiredService<IGlauxThreadStore>(),
+                sp.GetRequiredService<IGlauxSessionOrchestrator>(),
+                Log.ForContext<Athena.UI.Services.Glaux.GlauxSystemObserver>(),
+                sp.GetService<IWorkspaceWatcherService>(),
+                sp.GetService<CronExecutionWorker>()));
+
+        services.AddSingleton<IGlauxProactiveEngine>(sp =>
+            new Athena.UI.Services.Glaux.GlauxProactiveEngine(
+                sp.GetRequiredService<IConfigService>(),
+                sp.GetRequiredService<IGlauxSystemObserver>(),
+                sp.GetRequiredService<IGlauxAgentService>(),
+                sp.GetRequiredService<IGlauxThreadStore>(),
+                sp.GetRequiredService<IGlauxAuditLedger>(),
+                sp.GetRequiredService<IGlauxNoteStore>(),
+                Log.ForContext<Athena.UI.Services.Glaux.GlauxProactiveEngine>(),
+                sp.GetService<ISystemNotificationService>(),
+                sp.GetService<IAppForegroundProbe>()));
+
         services.AddSingleton<GlauxModalViewModel>(sp =>
             new GlauxModalViewModel(
                 sp.GetRequiredService<IConfigService>(),
@@ -1854,7 +1886,9 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetService<IUpdateService>(),
                 openUpdateDialogAsync: null,
                 glaux: sp.GetRequiredService<GlauxModalViewModel>(),
-                glauxOrchestrator: sp.GetRequiredService<IGlauxSessionOrchestrator>());
+                glauxOrchestrator: sp.GetRequiredService<IGlauxSessionOrchestrator>(),
+                glauxProactiveEngine: sp.GetRequiredService<IGlauxProactiveEngine>(),
+                glauxObserver: sp.GetRequiredService<IGlauxSystemObserver>());
         });
 
         Log.Debug("Dependency injection services configured");
