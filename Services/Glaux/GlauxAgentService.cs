@@ -560,11 +560,22 @@ public sealed class GlauxAgentService : IGlauxAgentService
             var workspaces = await _workspaceService.LoadAllAsync().ConfigureAwait(false);
             if (workspaces.Count > 0)
             {
+                // Most recently used first, so truncation only drops the least active workspaces.
+                var orderedWorkspaces = workspaces
+                    .OrderByDescending(w => w.LastOperatedByGlauxAtUtc ?? DateTimeOffset.MinValue)
+                    .ThenByDescending(w => w.UpdatedAt)
+                    .ThenBy(w => w.Name, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
                 sb.AppendLine();
                 sb.AppendLine("## Workspaces");
-                foreach (var ws in workspaces.Take(20))
+                foreach (var ws in orderedWorkspaces.Take(20))
                 {
                     sb.AppendLine($"- {ws.Name} (`{ws.Id}`): {ws.DirectoryPath}");
+                }
+                if (orderedWorkspaces.Count > 20)
+                {
+                    sb.AppendLine($"- ... plus {orderedWorkspaces.Count - 20} more workspace(s) NOT shown here (total {orderedWorkspaces.Count}, ordered most-recently-used first). Call glaux_resolve_workspace to search all workspaces by intent; never assume this list is complete.");
                 }
             }
         }
@@ -590,6 +601,10 @@ public sealed class GlauxAgentService : IGlauxAgentService
                 var due = n.DueAtUtc.HasValue ? $" [due {n.DueAtUtc.Value.ToLocalTime():yyyy-MM-dd HH:mm}]" : string.Empty;
                 sb.AppendLine($"- [{n.Kind}] ({n.Id}){due} {Truncate(n.Content, 160)}");
             }
+            if (notes.Count > 20)
+            {
+                sb.AppendLine($"- ... plus {notes.Count - 20} more active note(s) NOT shown (total {notes.Count}); call glaux_list_notes to read them all.");
+            }
         }
 
         if (_skillCatalogService != null)
@@ -603,6 +618,10 @@ public sealed class GlauxAgentService : IGlauxAgentService
                 {
                     sb.AppendLine($"- {sk.Name}: {Truncate(sk.Description, 120)}");
                 }
+                if (snap.Skills.Count > 25)
+                {
+                    sb.AppendLine($"- ... plus {snap.Skills.Count - 25} more skill(s) NOT shown (total {snap.Skills.Count}); use search_tools with category 'skills' to list the rest.");
+                }
             }
         }
 
@@ -611,9 +630,11 @@ public sealed class GlauxAgentService : IGlauxAgentService
             var mcpTools = _mcpToolHost.ListTools();
             if (mcpTools.Count > 0)
             {
-                var servers = mcpTools.Select(t => t.Server).Distinct(StringComparer.OrdinalIgnoreCase).Take(12);
+                var allServers = mcpTools.Select(t => t.Server).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                var servers = allServers.Take(12);
+                var serverOverflow = allServers.Count > 12 ? $", +{allServers.Count - 12} more server(s) NOT listed" : string.Empty;
                 sb.AppendLine();
-                sb.AppendLine($"## Connected MCP Servers (discover via search_tools)\n{string.Join(", ", servers)} ({mcpTools.Count} tools)");
+                sb.AppendLine($"## Connected MCP Servers (discover via search_tools)\n{string.Join(", ", servers)} ({allServers.Count} server(s){serverOverflow}, {mcpTools.Count} tools)");
             }
         }
 
