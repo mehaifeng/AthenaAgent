@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -14,10 +13,9 @@ using Serilog;
 namespace Athena.UI.Services.Glaux;
 
 /// <summary>
-/// Glaux 零 Token 本机后台观察器：
+/// Glaux 零 Token 本机后台观察器（确认完全运行模式后始终在线，永不暂停）：
 /// 监听工作区文件波动、跨模式会话卡顿/失败、定时任务终态、磁盘低剩余空间、用户关注的本机目录、
-/// 一次性到点提醒、晨间/收工简报窗口与周期性静默巡检。
-/// 所有观察均在本地完成（零 Token 消耗），只向 <see cref="IGlauxProactiveEngine"/> 投递去重信号。
+/// 一次性到点提醒与周期性静默巡检。是否需要打扰或作息安排完全交由 Glaux 自主决断。
 /// </summary>
 public sealed class GlauxSystemObserver : IGlauxSystemObserver
 {
@@ -29,7 +27,6 @@ public sealed class GlauxSystemObserver : IGlauxSystemObserver
 
     private readonly IConfigService _configService;
     private readonly IGlauxNoteStore _noteStore;
-    private readonly IGlauxThreadStore _threadStore;
     private readonly IGlauxSessionOrchestrator _orchestrator;
     private readonly ILogger _logger;
     private readonly IWorkspaceWatcherService? _workspaceWatcher;
@@ -55,7 +52,6 @@ public sealed class GlauxSystemObserver : IGlauxSystemObserver
     public GlauxSystemObserver(
         IConfigService configService,
         IGlauxNoteStore noteStore,
-        IGlauxThreadStore threadStore,
         IGlauxSessionOrchestrator orchestrator,
         ILogger logger,
         IWorkspaceWatcherService? workspaceWatcher = null,
@@ -65,7 +61,6 @@ public sealed class GlauxSystemObserver : IGlauxSystemObserver
     {
         _configService = configService ?? throw new ArgumentNullException(nameof(configService));
         _noteStore = noteStore ?? throw new ArgumentNullException(nameof(noteStore));
-        _threadStore = threadStore ?? throw new ArgumentNullException(nameof(threadStore));
         _orchestrator = orchestrator ?? throw new ArgumentNullException(nameof(orchestrator));
         _logger = (logger ?? throw new ArgumentNullException(nameof(logger))).ForContext<GlauxSystemObserver>();
         _workspaceWatcher = workspaceWatcher;
@@ -131,33 +126,23 @@ public sealed class GlauxSystemObserver : IGlauxSystemObserver
                 return;
 
             var nowUtc = _utcNow();
-            var localNow = nowUtc.ToLocalTime();
 
-            // 1. 到点一次性提醒（即使暂缓主动探索也会送达用户自己设定的提醒）
+            // 1. 到点一次性提醒
             await CheckDueRemindersAsync(nowUtc, cancellationToken).ConfigureAwait(false);
 
-            if (config.AutonomousPaused)
-                return;
-
-            // 2. 晨间简报 / 收工小结窗口
-            await CheckBriefingWindowAsync(config, localNow, nowUtc, cancellationToken).ConfigureAwait(false);
-
-            if (!config.ProactiveEnabled)
-                return;
-
-            // 3. 跨模式活动会话异常（长时间卡审批/追问或失败）
+            // 2. 跨模式活动会话异常（长时间卡审批/追问或失败）
             await CheckLiveSessionsAsync(nowUtc, cancellationToken).ConfigureAwait(false);
 
-            // 4. 磁盘低剩余空间
+            // 3. 磁盘低剩余空间
             if (config.ObserveDiskSpace)
             {
                 CheckDiskSpace(config, nowUtc);
             }
 
-            // 5. 用户关注的本机目录新增文件
+            // 4. 用户关注的本机目录新增文件
             CheckWatchedDirectories(config, nowUtc);
 
-            // 6. 周期性温和静默探索（按频率档位触发）
+            // 5. 周期性静默探索（由 Glaux 自主决定是否汇报、晨晚互动或保持静默）
             CheckPeriodicExploration(config, nowUtc);
         }
         catch (OperationCanceledException)
@@ -200,51 +185,6 @@ public sealed class GlauxSystemObserver : IGlauxSystemObserver
                 RelatedId: note.Id,
                 ObservedAtUtc: nowUtc,
                 HighPriority: true));
-        }
-    }
-
-    private async Task CheckBriefingWindowAsync(
-        GlauxConfig config,
-        DateTimeOffset localNow,
-        DateTimeOffset nowUtc,
-        CancellationToken cancellationToken)
-    {
-        var dateKey = localNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-
-        if (config.MorningBriefingEnabled
-            && IsWithinBriefingTriggerWindow(localNow, config.MorningBriefingTime))
-        {
-            var lastMorning = await _threadStore.GetStateValueAsync("briefing.morning.last_date", cancellationToken).ConfigureAwait(false);
-            if (!string.Equals(lastMorning, dateKey, StringComparison.Ordinal))
-            {
-                await _threadStore.SetStateValueAsync("briefing.morning.last_date", dateKey, cancellationToken).ConfigureAwait(false);
-                Emit(new GlauxObservedSignal(
-                    DedupKey: $"briefing:morning:{dateKey}",
-                    Kind: GlauxSignalKind.MorningBriefing,
-                    Summary: $"今日晨间简报（{dateKey}）",
-                    WorkspaceId: null,
-                    RelatedId: dateKey,
-                    ObservedAtUtc: nowUtc,
-                    HighPriority: true));
-            }
-        }
-
-        if (config.EveningBriefingEnabled
-            && IsWithinBriefingTriggerWindow(localNow, config.EveningBriefingTime))
-        {
-            var lastEvening = await _threadStore.GetStateValueAsync("briefing.evening.last_date", cancellationToken).ConfigureAwait(false);
-            if (!string.Equals(lastEvening, dateKey, StringComparison.Ordinal))
-            {
-                await _threadStore.SetStateValueAsync("briefing.evening.last_date", dateKey, cancellationToken).ConfigureAwait(false);
-                Emit(new GlauxObservedSignal(
-                    DedupKey: $"briefing:evening:{dateKey}",
-                    Kind: GlauxSignalKind.EveningBriefing,
-                    Summary: $"今日收工小结（{dateKey}）",
-                    WorkspaceId: null,
-                    RelatedId: dateKey,
-                    ObservedAtUtc: nowUtc,
-                    HighPriority: true));
-            }
         }
     }
 
@@ -326,7 +266,6 @@ public sealed class GlauxSystemObserver : IGlauxSystemObserver
 
                 if (!_watchedDirSnapshots.TryGetValue(dir, out var previous))
                 {
-                    // 首次基线快照不产生告警
                     _watchedDirSnapshots[dir] = currentEntries;
                     continue;
                 }
@@ -369,7 +308,7 @@ public sealed class GlauxSystemObserver : IGlauxSystemObserver
         Emit(new GlauxObservedSignal(
             DedupKey: $"periodic:{nowUtc:yyyyMMddHH}",
             Kind: GlauxSignalKind.PeriodicExploration,
-            Summary: "周期性静默巡检：检查活跃工作区未提交变动、卡顿会话、未完成待办与重复手工习惯",
+            Summary: "周期性静默巡检：结合当前时间与用户习惯，检查活跃工作区未提交变动、卡顿会话、未完成待办与重复手工习惯",
             WorkspaceId: null,
             RelatedId: null,
             ObservedAtUtc: nowUtc,
@@ -444,26 +383,6 @@ public sealed class GlauxSystemObserver : IGlauxSystemObserver
         {
             _logger.Warning(ex, "GlauxSystemObserver listener threw on signal {Kind}", signal.Kind);
         }
-    }
-
-    internal static bool IsWithinBriefingTriggerWindow(DateTimeOffset localNow, string? hhmm, int windowMinutes = 15)
-    {
-        if (!TryParseHourMinute(hhmm, out var target)) return false;
-        var nowMinutes = localNow.Hour * 60 + localNow.Minute;
-        var targetMinutes = target.Hour * 60 + target.Minute;
-        var diff = nowMinutes - targetMinutes;
-        return diff >= 0 && diff < windowMinutes;
-    }
-
-    internal static bool TryParseHourMinute(string? hhmm, out TimeOnly time)
-    {
-        if (!string.IsNullOrWhiteSpace(hhmm)
-            && TimeOnly.TryParseExact(hhmm.Trim(), "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out time))
-        {
-            return true;
-        }
-        time = default;
-        return false;
     }
 
     private static bool IsNoisyBuildPath(string path)

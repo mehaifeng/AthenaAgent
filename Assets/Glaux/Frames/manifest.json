@@ -1,47 +1,74 @@
 {
   "idle": {
     "frames": 1,
-    "size": 256,
-    "bytes": 7008
+    "size": 512,
+    "cols": 1,
+    "rows": 1,
+    "packing": "rgb-opaque",
+    "bytes": 31014
   },
   "land": {
     "frames": 30,
-    "size": 256,
-    "bytes": 188330
+    "size": 512,
+    "cols": 6,
+    "rows": 5,
+    "packing": "rgb-opaque",
+    "bytes": 858390
   },
   "wake": {
     "frames": 30,
-    "size": 256,
-    "bytes": 180905
+    "size": 512,
+    "cols": 6,
+    "rows": 5,
+    "packing": "rgb-opaque",
+    "bytes": 880771
   },
   "tilt": {
     "frames": 19,
-    "size": 256,
-    "bytes": 103970
+    "size": 512,
+    "cols": 5,
+    "rows": 4,
+    "packing": "rgb-opaque",
+    "bytes": 558295
   },
   "preen": {
     "frames": 16,
-    "size": 256,
-    "bytes": 98974
+    "size": 512,
+    "cols": 4,
+    "rows": 4,
+    "packing": "rgb-opaque",
+    "bytes": 466911
   },
   "turn": {
     "frames": 16,
-    "size": 256,
-    "bytes": 97727
+    "size": 512,
+    "cols": 4,
+    "rows": 4,
+    "packing": "rgb-opaque",
+    "bytes": 436241
   },
   "poke": {
     "frames": 16,
-    "size": 256,
-    "bytes": 102640
+    "size": 512,
+    "cols": 4,
+    "rows": 4,
+    "packing": "rgb-opaque",
+    "bytes": 482374
   },
   "happy": {
     "frames": 16,
-    "size": 256,
-    "bytes": 100846
+    "size": 512,
+    "cols": 4,
+    "rows": 4,
+    "packing": "rgb-opaque",
+    "bytes": 489117
   },
   "pet": {
     "frames": 18,
-    "size": 256,
-    "bytes": 97654
+    "size": 512,
+    "cols": 6,
+    "rows": 3,
+    "packing": "rgb-opaque",
+    "bytes": 505971
   }
 }

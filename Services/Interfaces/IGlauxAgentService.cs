@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Athena.UI.Models;
@@ -45,6 +46,7 @@ public interface IGlauxAgentService : IDisposable
     Task<GlauxAgentTurnResult> SendUserMessageAsync(
         string userText,
         Action<GlauxAgentStreamEvent>? onEvent = null,
+        IReadOnlyList<ChatAttachment>? attachments = null,
         CancellationToken cancellationToken = default);
 
     void CancelCurrentUserTurn();

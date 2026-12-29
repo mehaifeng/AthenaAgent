@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="using:Athena.UI.Controls"
+             xmlns:models="using:Athena.UI.Models"
              xmlns:vm="using:Athena.UI.ViewModels"
              xmlns:lmd="using:LiveMarkdown.Avalonia"
              xmlns:loc="using:Athena.UI.Markup"
@@ -26,6 +27,39 @@
         <Style Selector="Button.glaux-icon-btn.active">
             <Setter Property="Background" Value="{DynamicResource App.RaisedBackground}"/>
         </Style>
+
+        <Style Selector="Border.glaux-attachment-card">
+            <Setter Property="Width" Value="114"/>
+            <Setter Property="MinHeight" Value="88"/>
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.SurfaceBorder}"/>
+            <Setter Property="Background" Value="{DynamicResource App.SurfaceBackground}"/>
+            <Setter Property="Padding" Value="6"/>
+        </Style>
+        <Style Selector="Button.glaux-attachment-remove-btn">
+            <Setter Property="Width" Value="18"/>
+            <Setter Property="Height" Value="18"/>
+            <Setter Property="MinWidth" Value="0"/>
+            <Setter Property="MinHeight" Value="0"/>
+            <Setter Property="CornerRadius" Value="9"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Background" Value="{DynamicResource App.RaisedBackground}"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="HorizontalAlignment" Value="Right"/>
+            <Setter Property="VerticalAlignment" Value="Top"/>
+            <Setter Property="Margin" Value="3"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style Selector="Button.glaux-attachment-remove-btn:pointerover">
+            <Setter Property="Background" Value="{DynamicResource App.CardHoverBackground}"/>
+        </Style>
+        <Style Selector="Border.glaux-composer-card.drag-over">
+            <Setter Property="BorderBrush" Value="{DynamicResource App.EmphasisForeground}"/>
+        </Style>
+
         <Style Selector="Border.glaux-confirm-card">
             <Setter Property="Opacity" Value="0"/>
             <Setter Property="IsHitTestVisible" Value="False"/>
@@ -42,6 +76,70 @@
             <Setter Property="IsHitTestVisible" Value="True"/>
             <Setter Property="RenderTransform" Value="translate(0px, 0px)"/>
         </Style>
+
+        <!-- 彻底消除输入框聚焦与悬停时的内部背景色与边框高亮 -->
+        <Style Selector="TextBox.glaux-input, TextBox.glaux-input:pointerover, TextBox.glaux-input:focus, TextBox.glaux-input:focus-within">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+        </Style>
+        <Style Selector="TextBox.glaux-input /template/ Border#PART_BorderElement,
+                         TextBox.glaux-input:pointerover /template/ Border#PART_BorderElement,
+                         TextBox.glaux-input:focus /template/ Border#PART_BorderElement,
+                         TextBox.glaux-input:focus-within /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+        </Style>
+        <Style Selector="TextBox.glaux-input /template/ Border#PART_ContentPresenter,
+                         TextBox.glaux-input:pointerover /template/ Border#PART_ContentPresenter,
+                         TextBox.glaux-input:focus /template/ Border#PART_ContentPresenter,
+                         TextBox.glaux-input:focus-within /template/ Border#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+        </Style>
+
+        <!-- 处理中三点加载动效（仅 IsProcessing 时挂载动画，空闲零重绘） -->
+        <Style Selector="Ellipse.glaux-loading-dot">
+            <Setter Property="Width" Value="7"/>
+            <Setter Property="Height" Value="7"/>
+            <Setter Property="Fill" Value="{DynamicResource Chat.LoadingDotBrush}"/>
+            <Setter Property="RenderTransformOrigin" Value="0.5,0.5"/>
+            <Setter Property="RenderTransform">
+                <ScaleTransform ScaleX="0" ScaleY="0"/>
+            </Setter>
+        </Style>
+        <Style Selector="Ellipse.glaux-loading-dot.dot1.animating">
+            <Style.Animations>
+                <Animation Duration="0:0:1.4" IterationCount="Infinite" Delay="0:0:0.12" Easing="CubicEaseInOut">
+                    <KeyFrame Cue="0%"><Setter Property="ScaleTransform.ScaleX" Value="0"/><Setter Property="ScaleTransform.ScaleY" Value="0"/></KeyFrame>
+                    <KeyFrame Cue="40%"><Setter Property="ScaleTransform.ScaleX" Value="1"/><Setter Property="ScaleTransform.ScaleY" Value="1"/></KeyFrame>
+                    <KeyFrame Cue="60%"><Setter Property="ScaleTransform.ScaleX" Value="1"/><Setter Property="ScaleTransform.ScaleY" Value="1"/></KeyFrame>
+                    <KeyFrame Cue="100%"><Setter Property="ScaleTransform.ScaleX" Value="0"/><Setter Property="ScaleTransform.ScaleY" Value="0"/></KeyFrame>
+                </Animation>
+            </Style.Animations>
+        </Style>
+        <Style Selector="Ellipse.glaux-loading-dot.dot2.animating">
+            <Style.Animations>
+                <Animation Duration="0:0:1.4" IterationCount="Infinite" Delay="0:0:0.26" Easing="CubicEaseInOut">
+                    <KeyFrame Cue="0%"><Setter Property="ScaleTransform.ScaleX" Value="0"/><Setter Property="ScaleTransform.ScaleY" Value="0"/></KeyFrame>
+                    <KeyFrame Cue="40%"><Setter Property="ScaleTransform.ScaleX" Value="1"/><Setter Property="ScaleTransform.ScaleY" Value="1"/></KeyFrame>
+                    <KeyFrame Cue="60%"><Setter Property="ScaleTransform.ScaleX" Value="1"/><Setter Property="ScaleTransform.ScaleY" Value="1"/></KeyFrame>
+                    <KeyFrame Cue="100%"><Setter Property="ScaleTransform.ScaleX" Value="0"/><Setter Property="ScaleTransform.ScaleY" Value="0"/></KeyFrame>
+                </Animation>
+            </Style.Animations>
+        </Style>
+        <Style Selector="Ellipse.glaux-loading-dot.dot3.animating">
+            <Style.Animations>
+                <Animation Duration="0:0:1.4" IterationCount="Infinite" Delay="0:0:0.40" Easing="CubicEaseInOut">
+                    <KeyFrame Cue="0%"><Setter Property="ScaleTransform.ScaleX" Value="0"/><Setter Property="ScaleTransform.ScaleY" Value="0"/></KeyFrame>
+                    <KeyFrame Cue="40%"><Setter Property="ScaleTransform.ScaleX" Value="1"/><Setter Property="ScaleTransform.ScaleY" Value="1"/></KeyFrame>
+                    <KeyFrame Cue="60%"><Setter Property="ScaleTransform.ScaleX" Value="1"/><Setter Property="ScaleTransform.ScaleY" Value="1"/></KeyFrame>
+                    <KeyFrame Cue="100%"><Setter Property="ScaleTransform.ScaleX" Value="0"/><Setter Property="ScaleTransform.ScaleY" Value="0"/></KeyFrame>
+                </Animation>
+            </Style.Animations>
+        </Style>
     </UserControl.Styles>
 
     <Grid>
@@ -51,145 +149,89 @@
                 PointerPressed="OnScrimPointerPressed"
                 PointerWheelChanged="OnScrimPointerWheelChanged"/>
 
-        <!-- A·静 居中单栏弹窗 -->
+        <!-- 宽敞纯净单栏模态弹窗（响应式最大 1040×820，无侧边栏） -->
         <Border x:Name="GlauxDialogHost"
-                HorizontalAlignment="Center"
-                VerticalAlignment="Center"
-                Width="740"
-                Height="620"
-                Margin="32"
+                HorizontalAlignment="Stretch"
+                VerticalAlignment="Stretch"
+                MaxWidth="1040"
+                MaxHeight="820"
+                MinWidth="640"
+                MinHeight="520"
+                Margin="40,28"
                 Background="{DynamicResource App.SurfaceBackground}"
                 BorderBrush="{DynamicResource App.ModalBorderBrush}"
                 BorderThickness="1"
                 CornerRadius="14"
                 BoxShadow="{DynamicResource App.ModalShadow}"
+                DragDrop.AllowDrop="True"
                 KeyboardNavigation.TabNavigation="Cycle"
                 Focusable="True">
             <Border CornerRadius="13" ClipToBounds="True">
                 <Grid RowDefinitions="Auto,*">
-                    <!-- 顶部克制标题栏 -->
+                    <!-- 顶部克制标题栏：首条消息时标题平滑右移 500ms，随后小鸮从左侧边缘探头走入让出的位置 -->
                     <Border Grid.Row="0"
-                            Height="48"
-                            Padding="14,0,10,0"
+                            Height="56"
+                            Padding="16,0,12,0"
                             BorderBrush="{DynamicResource App.SurfaceBorder}"
-                            BorderThickness="0,0,0,1">
-                        <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto">
-                            <Border Grid.Column="0"
-                                    Width="34"
-                                    Height="34"
-                                    CornerRadius="8"
-                                    VerticalAlignment="Center"
-                                    ToolTip.Tip="Glaux">
-                                <controls:GlauxAvatarControl x:Name="HeaderOwl"
-                                                             Width="28"
-                                                             Height="28"
-                                                             EnableAutoIdle="False"
-                                                             EnablePointerInteractions="True"
-                                                             HorizontalAlignment="Center"
-                                                             VerticalAlignment="Center"/>
-                            </Border>
+                            BorderThickness="0,0,0,1"
+                            ClipToBounds="False">
+                        <Grid ColumnDefinitions="*,Auto" ClipToBounds="False">
+                            <Grid Grid.Column="0"
+                                  VerticalAlignment="Center"
+                                  ClipToBounds="False">
+                                <Border x:Name="HeaderOwlHost"
+                                        Width="48"
+                                        Height="48"
+                                        HorizontalAlignment="Left"
+                                        VerticalAlignment="Center"
+                                        IsVisible="False"
+                                        Opacity="0"
+                                        RenderTransformOrigin="0.5,0.78"
+                                        ClipToBounds="False"
+                                        ToolTip.Tip="Glaux">
+                                    <controls:GlauxAvatarControl x:Name="HeaderOwl"
+                                                                 Width="44"
+                                                                 Height="44"
+                                                                 EnableAutoIdle="True"
+                                                                 EnablePointerInteractions="True"
+                                                                 HorizontalAlignment="Center"
+                                                                 VerticalAlignment="Center"/>
+                                </Border>
 
-                            <TextBlock Grid.Column="1"
-                                       Text="Glaux"
-                                       FontSize="14.5"
-                                       FontWeight="SemiBold"
-                                       VerticalAlignment="Center"
-                                       Margin="6,0,6,0"/>
+                                <TextBlock x:Name="HeaderTitleText"
+                                           Text="Glaux"
+                                           FontSize="15.5"
+                                           FontWeight="SemiBold"
+                                           HorizontalAlignment="Left"
+                                           VerticalAlignment="Center"/>
+                            </Grid>
 
-                            <Border Grid.Column="2"
-                                    VerticalAlignment="Center"
-                                    Padding="2"
-                                    ToolTip.Tip="{Binding AutonomyBoltTooltip}">
-                                <PathIcon Data="{StaticResource AthenaIconPromptSteer}"
+                            <Button x:Name="CloseGlauxButton"
+                                    Grid.Column="1"
+                                    Classes="glaux-icon-btn"
+                                    Command="{Binding CloseCommand}"
+                                    ToolTip.Tip="关闭"
+                                    AutomationProperties.Name="关闭">
+                                <PathIcon Data="{StaticResource AthenaIconClose}"
                                           Width="13"
                                           Height="13"
-                                          Foreground="{DynamicResource App.IconAccentForeground}"/>
-                            </Border>
-
-                            <!-- 4 个侧抽屉图标入口 + 关闭按钮 -->
-                            <StackPanel Grid.Column="4"
-                                        Orientation="Horizontal"
-                                        Spacing="3"
-                                        VerticalAlignment="Center">
-                                <Button x:Name="ScheduleDrawerButton"
-                                        Classes="glaux-icon-btn"
-                                        Classes.active="{Binding IsScheduleDrawer}"
-                                        Command="{Binding ToggleDrawerCommand}"
-                                        CommandParameter="Schedule"
-                                        IsVisible="{Binding IsFullAutonomyConfirmed}"
-                                        ToolTip.Tip="定时与主动"
-                                        AutomationProperties.Name="定时与主动">
-                                    <PathIcon Data="{StaticResource AthenaIconClock}"
-                                              Width="15"
-                                              Height="15"
-                                              Foreground="{DynamicResource App.IconForeground}"/>
-                                </Button>
-                                <Button x:Name="MemoryDrawerButton"
-                                        Classes="glaux-icon-btn"
-                                        Classes.active="{Binding IsMemoryDrawer}"
-                                        Command="{Binding ToggleDrawerCommand}"
-                                        CommandParameter="Memory"
-                                        IsVisible="{Binding IsFullAutonomyConfirmed}"
-                                        ToolTip.Tip="记忆与备忘"
-                                        AutomationProperties.Name="记忆与备忘">
-                                    <PathIcon Data="{StaticResource AthenaIconMemoryRecall}"
-                                              Width="15"
-                                              Height="15"
-                                              Foreground="{DynamicResource App.IconForeground}"/>
-                                </Button>
-                                <Button x:Name="CapabilitiesDrawerButton"
-                                        Classes="glaux-icon-btn"
-                                        Classes.active="{Binding IsCapabilitiesDrawer}"
-                                        Command="{Binding ToggleDrawerCommand}"
-                                        CommandParameter="Capabilities"
-                                        IsVisible="{Binding IsFullAutonomyConfirmed}"
-                                        ToolTip.Tip="能力"
-                                        AutomationProperties.Name="能力">
-                                    <PathIcon Data="{StaticResource AthenaIconConnectors}"
-                                              Width="15"
-                                              Height="15"
-                                              Foreground="{DynamicResource App.IconForeground}"/>
-                                </Button>
-                                <Button x:Name="AuditDrawerButton"
-                                        Classes="glaux-icon-btn"
-                                        Classes.active="{Binding IsAuditDrawer}"
-                                        Command="{Binding ToggleDrawerCommand}"
-                                        CommandParameter="Audit"
-                                        IsVisible="{Binding IsFullAutonomyConfirmed}"
-                                        ToolTip.Tip="记录与回收站"
-                                        AutomationProperties.Name="记录与回收站">
-                                    <PathIcon Data="{StaticResource AthenaIconLogs}"
-                                              Width="15"
-                                              Height="15"
-                                              Foreground="{DynamicResource App.IconForeground}"/>
-                                </Button>
-                                <Button x:Name="CloseGlauxButton"
-                                        Classes="glaux-icon-btn"
-                                        Command="{Binding CloseCommand}"
-                                        ToolTip.Tip="关闭"
-                                        AutomationProperties.Name="关闭">
-                                    <PathIcon Data="{StaticResource AthenaIconClose}"
-                                              Width="13"
-                                              Height="13"
-                                              Foreground="{DynamicResource App.IconForeground}"/>
-                                </Button>
-                            </StackPanel>
+                                          Foreground="{DynamicResource App.IconForeground}"/>
+                            </Button>
                         </Grid>
                     </Border>
 
-                    <!-- 主体区域：左侧单栏对话 / 初次引导，右侧按需展开侧抽屉 -->
-                    <Grid Grid.Row="1" ColumnDefinitions="*,Auto">
+                    <!-- 主体区域：纯净单栏（初次引导 / 永续对话） -->
+                    <Grid Grid.Row="1">
                         <!-- 1. 初次进入：飞入落地动画 + 一次性完全运行模式确认 -->
-                        <Grid Grid.Column="0"
-                              IsVisible="{Binding ShowConfirmationFlow}"
-                              Margin="24,18">
+                        <Grid IsVisible="{Binding ShowConfirmationFlow}"
+                              Margin="28,20">
                             <StackPanel VerticalAlignment="Center"
                                         HorizontalAlignment="Center"
-                                        Spacing="14"
-                                        MaxWidth="456">
+                                        Spacing="16"
+                                        MaxWidth="480">
                                 <controls:GlauxAvatarControl x:Name="OnboardingOwl"
-                                                             Width="196"
-                                                             Height="196"
+                                                             Width="212"
+                                                             Height="212"
                                                              EnableAutoIdle="False"
                                                              EnablePointerInteractions="True"
                                                              HorizontalAlignment="Center"/>
@@ -201,39 +243,26 @@
                                         BorderBrush="{DynamicResource App.SurfaceBorder}"
                                         BorderThickness="1"
                                         CornerRadius="12"
-                                        Padding="18,16">
-                                    <StackPanel Spacing="8">
-                                        <StackPanel Orientation="Horizontal" Spacing="7">
-                                            <PathIcon Data="{StaticResource AthenaIconPromptSteer}"
-                                                      Width="14"
-                                                      Height="14"
-                                                      VerticalAlignment="Center"
-                                                      Foreground="{DynamicResource App.IconAccentForeground}"/>
-                                            <TextBlock Text="完全运行模式"
-                                                       FontSize="14"
-                                                       FontWeight="SemiBold"
-                                                       VerticalAlignment="Center"/>
-                                        </StackPanel>
-                                        <TextBlock Text="Glaux 会直接调用工具、Skill 和 MCP，调度 Ergasterion 与 Peripatos 的会话，新建或删除会话和项目，不再逐项请你批准。"
+                                        Padding="20,18">
+                                    <StackPanel Spacing="10">
+                                        <TextBlock Text="{loc:Loc Glaux.Confirm.Title}"
+                                                   FontSize="14.5"
+                                                   FontWeight="SemiBold"/>
+                                        <TextBlock Text="{loc:Loc Glaux.Confirm.Body}"
                                                    Foreground="{DynamicResource App.TextSecondary}"
                                                    TextWrapping="Wrap"
-                                                   LineHeight="21"/>
-                                        <TextBlock Text="{Binding ConfirmationRetentionText}"
-                                                   Foreground="{DynamicResource App.TextMuted}"
-                                                   FontSize="12"
-                                                   TextWrapping="Wrap"
-                                                   LineHeight="18"/>
+                                                   LineHeight="22"/>
                                         <StackPanel Orientation="Horizontal"
                                                     HorizontalAlignment="Right"
                                                     Spacing="8"
-                                                    Margin="0,8,0,0">
+                                                    Margin="0,6,0,0">
                                             <Button x:Name="DeclineAutonomyButton"
                                                     Classes="btn-secondary compact"
-                                                    Content="暂不"
+                                                    Content="{loc:Loc Glaux.Confirm.Decline}"
                                                     Command="{Binding CloseCommand}"/>
                                             <Button x:Name="ConfirmAutonomyButton"
                                                     Classes="btn-primary compact"
-                                                    Content="确认"
+                                                    Content="{loc:Loc Glaux.Confirm.Accept}"
                                                     Command="{Binding ConfirmFullAutonomyCommand}"/>
                                         </StackPanel>
                                     </StackPanel>
@@ -242,15 +271,14 @@
                         </Grid>
 
                         <!-- 2. 正常主对话流（确认完成后） -->
-                        <Grid Grid.Column="0"
-                              RowDefinitions="*,Auto,Auto"
+                        <Grid RowDefinitions="*,Auto"
                               IsVisible="{Binding ShowChatFlow}">
-                            <!-- 空态 / 久别醒来大舞台 -->
+                            <!-- 空态 / 久别醒来大舞台（发首条消息后隐去，交接给标题栏 HeaderOwl） -->
                             <Grid Grid.Row="0"
                                   IsVisible="{Binding ShowHeroEmptyStage}">
                                 <controls:GlauxAvatarControl x:Name="ChatHeroOwl"
-                                                             Width="204"
-                                                             Height="204"
+                                                             Width="216"
+                                                             Height="216"
                                                              EnableAutoIdle="True"
                                                              EnablePointerInteractions="True"
                                                              HorizontalAlignment="Center"
@@ -263,9 +291,9 @@
                                           IsVisible="{Binding ShowMessageList}"
                                           VerticalScrollBarVisibility="Auto"
                                           HorizontalScrollBarVisibility="Disabled"
-                                          Padding="20,16">
-                                <StackPanel Spacing="14"
-                                            MaxWidth="640"
+                                          Padding="24,18,24,14">
+                                <StackPanel Spacing="16"
+                                            MaxWidth="820"
                                             HorizontalAlignment="Stretch">
                                     <Button Classes="btn-secondary compact"
                                             HorizontalAlignment="Center"
@@ -281,22 +309,119 @@
                                         </ItemsControl.ItemsPanel>
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate x:DataType="vm:GlauxMessageItemViewModel">
-                                                <Grid>
-                                                    <!-- 用户消息气泡 -->
-                                                    <Border IsVisible="{Binding IsUser}"
-                                                            HorizontalAlignment="Right"
-                                                            MaxWidth="480"
-                                                            Background="{DynamicResource App.RaisedBackground}"
-                                                            CornerRadius="14,14,4,14"
-                                                            Padding="12,8">
-                                                        <SelectableTextBlock Text="{Binding Content}"
-                                                                             TextWrapping="Wrap"
-                                                                             LineHeight="21"/>
-                                                    </Border>
+                                                <StackPanel Spacing="10">
+                                                    <!-- 长间隔显式时间分隔线（纯展示，不影响上下文） -->
+                                                    <Grid ColumnDefinitions="*,Auto,*"
+                                                          ColumnSpacing="12"
+                                                          Margin="0,8,0,2"
+                                                          IsVisible="{Binding ShowTimeDivider}">
+                                                        <Rectangle Grid.Column="0"
+                                                                   Height="1"
+                                                                   VerticalAlignment="Center"
+                                                                   Fill="{DynamicResource App.SurfaceBorder}"
+                                                                   Opacity="0.65"/>
+                                                        <TextBlock Grid.Column="1"
+                                                                   Text="{Binding TimeDividerText}"
+                                                                   FontSize="11.5"
+                                                                   Foreground="{DynamicResource App.TextMuted}"
+                                                                   VerticalAlignment="Center"/>
+                                                        <Rectangle Grid.Column="2"
+                                                                   Height="1"
+                                                                   VerticalAlignment="Center"
+                                                                   Fill="{DynamicResource App.SurfaceBorder}"
+                                                                   Opacity="0.65"/>
+                                                    </Grid>
 
-                                                    <!-- Glaux 消息流 -->
+                                                    <!-- 用户消息（附件卡片 + 正文气泡，纯附件消息不显示空气泡） -->
+                                                    <StackPanel IsVisible="{Binding IsUser}"
+                                                                HorizontalAlignment="Right"
+                                                                MaxWidth="600"
+                                                                Spacing="6">
+                                                        <ItemsControl ItemsSource="{Binding Attachments}"
+                                                                      IsVisible="{Binding HasAttachments}"
+                                                                      HorizontalAlignment="Right">
+                                                            <ItemsControl.ItemsPanel>
+                                                                <ItemsPanelTemplate>
+                                                                    <WrapPanel Orientation="Horizontal"/>
+                                                                </ItemsPanelTemplate>
+                                                            </ItemsControl.ItemsPanel>
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate x:DataType="models:ChatAttachment">
+                                                                    <Grid Margin="6,0,0,6">
+                                                                        <Button IsVisible="{Binding IsImage}"
+                                                                                Command="{Binding $parent[UserControl].((vm:GlauxModalViewModel)DataContext).OpenImageAttachmentCommand}"
+                                                                                CommandParameter="{Binding}"
+                                                                                Padding="0"
+                                                                                Background="Transparent"
+                                                                                BorderThickness="0"
+                                                                                Cursor="Hand"
+                                                                                ToolTip.Tip="{Binding DisplayName}"
+                                                                                AutomationProperties.Name="{Binding DisplayName}">
+                                                                            <Border Classes="glaux-attachment-card">
+                                                                                <Grid RowDefinitions="54,Auto,Auto">
+                                                                                    <Border Grid.Row="0"
+                                                                                            CornerRadius="5"
+                                                                                            ClipToBounds="True"
+                                                                                            Background="{DynamicResource App.RaisedBackground}">
+                                                                                        <Image Source="{Binding PreviewImage}" Stretch="UniformToFill"/>
+                                                                                    </Border>
+                                                                                    <TextBlock Grid.Row="1"
+                                                                                               Text="{Binding DisplayName}"
+                                                                                               TextTrimming="CharacterEllipsis"
+                                                                                               FontSize="11.5"
+                                                                                               Margin="0,5,0,0"/>
+                                                                                    <TextBlock Grid.Row="2"
+                                                                                               Text="{Binding DisplaySize}"
+                                                                                               FontSize="10.5"
+                                                                                               Foreground="{DynamicResource App.TextMuted}"/>
+                                                                                </Grid>
+                                                                            </Border>
+                                                                        </Button>
+
+                                                                        <Border IsVisible="{Binding !IsImage}"
+                                                                                Classes="glaux-attachment-card"
+                                                                                ToolTip.Tip="{Binding DisplayName}">
+                                                                            <Grid RowDefinitions="54,Auto,Auto">
+                                                                                <Border Grid.Row="0"
+                                                                                        CornerRadius="5"
+                                                                                        Background="{DynamicResource App.RaisedBackground}">
+                                                                                    <TextBlock Text="{Binding FileExtension}"
+                                                                                               HorizontalAlignment="Center"
+                                                                                               VerticalAlignment="Center"
+                                                                                               FontSize="13"
+                                                                                               FontWeight="SemiBold"
+                                                                                               Foreground="{DynamicResource App.TextSecondary}"/>
+                                                                                </Border>
+                                                                                <TextBlock Grid.Row="1"
+                                                                                           Text="{Binding DisplayName}"
+                                                                                           TextTrimming="CharacterEllipsis"
+                                                                                           FontSize="11.5"
+                                                                                           Margin="0,5,0,0"/>
+                                                                                <TextBlock Grid.Row="2"
+                                                                                           Text="{Binding DisplaySize}"
+                                                                                           FontSize="10.5"
+                                                                                           Foreground="{DynamicResource App.TextMuted}"/>
+                                                                            </Grid>
+                                                                        </Border>
+                                                                    </Grid>
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+
+                                                        <Border IsVisible="{Binding HasContent}"
+                                                                HorizontalAlignment="Right"
+                                                                Background="{DynamicResource App.RaisedBackground}"
+                                                                CornerRadius="14,14,4,14"
+                                                                Padding="13,9">
+                                                            <SelectableTextBlock Text="{Binding Content}"
+                                                                                 TextWrapping="Wrap"
+                                                                                 LineHeight="22"/>
+                                                        </Border>
+                                                    </StackPanel>
+
+                                                    <!-- Glaux 消息流（含内联处理中 Loading 动效） -->
                                                     <StackPanel IsVisible="{Binding IsAssistant}"
-                                                                Spacing="4"
+                                                                Spacing="6"
                                                                 HorizontalAlignment="Stretch">
                                                         <StackPanel Orientation="Horizontal"
                                                                     Spacing="8"
@@ -320,428 +445,261 @@
                                                                    Foreground="{DynamicResource App.TextMuted}"
                                                                    TextWrapping="Wrap"/>
 
-                                                        <lmd:MarkdownRenderer loc:MarkdownHelper.Text="{Binding Content}"/>
+                                                        <lmd:MarkdownRenderer loc:MarkdownHelper.Text="{Binding Content}"
+                                                                              IsVisible="{Binding HasContent}"/>
+
+                                                        <!-- 停止生成时的内联标记：有正文时位于回复左下方，无正文时处于原本要打印消息的位置 -->
+                                                        <TextBlock x:Name="StoppedMessageLabel"
+                                                                   Text="已停止"
+                                                                   IsVisible="{Binding IsStopped}"
+                                                                   FontSize="12"
+                                                                   Foreground="{DynamicResource App.TextMuted}"
+                                                                   HorizontalAlignment="Left"
+                                                                   Margin="0,2,0,0"/>
+
+                                                        <!-- 思考 / 执行工具 / 整理记忆期间的 Loading 动效 -->
+                                                        <StackPanel Orientation="Horizontal"
+                                                                    Spacing="8"
+                                                                    VerticalAlignment="Center"
+                                                                    Margin="0,2,0,0"
+                                                                    IsVisible="{Binding IsProcessing}">
+                                                            <StackPanel Orientation="Horizontal"
+                                                                        Spacing="4"
+                                                                        VerticalAlignment="Center">
+                                                                <Ellipse Classes="glaux-loading-dot dot1"
+                                                                         Classes.animating="{Binding IsProcessing}"/>
+                                                                <Ellipse Classes="glaux-loading-dot dot2"
+                                                                         Classes.animating="{Binding IsProcessing}"/>
+                                                                <Ellipse Classes="glaux-loading-dot dot3"
+                                                                         Classes.animating="{Binding IsProcessing}"/>
+                                                            </StackPanel>
+                                                            <TextBlock Text="{Binding ActiveActivityText}"
+                                                                       IsVisible="{Binding ActiveActivityText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                                                       FontSize="12"
+                                                                       Foreground="{DynamicResource App.TextMuted}"
+                                                                       VerticalAlignment="Center"
+                                                                       TextTrimming="CharacterEllipsis"/>
+                                                        </StackPanel>
                                                     </StackPanel>
-                                                </Grid>
+                                                </StackPanel>
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
                                 </StackPanel>
                             </ScrollViewer>
 
-                            <!-- 轻量状态提示条（执行工具 / 错误 / 还原反馈） -->
-                            <StackPanel Grid.Row="1"
-                                        Margin="20,0,20,4"
-                                        Spacing="2">
-                                <TextBlock Text="{Binding LiveToolActivity}"
-                                           IsVisible="{Binding LiveToolActivity, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                                           FontSize="12"
-                                           Foreground="{DynamicResource App.TextMuted}"
-                                           TextTrimming="CharacterEllipsis"/>
-                                <TextBlock Text="{Binding StatusNotice}"
-                                           IsVisible="{Binding StatusNotice, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                                           FontSize="12"
-                                           Foreground="{DynamicResource App.TextSecondary}"
-                                           TextWrapping="Wrap"/>
-                            </StackPanel>
-
-                            <!-- 底部单栏输入条 -->
-                            <Border Grid.Row="2"
-                                    Padding="18,8,18,16">
-                                <Border Background="{DynamicResource App.CanvasBackground}"
-                                        BorderBrush="{DynamicResource App.InputBorderBrush}"
-                                        BorderThickness="1"
-                                        CornerRadius="14"
-                                        Padding="12,6,8,6">
-                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                        <TextBox x:Name="GlauxInputBox"
-                                                 Grid.Column="0"
-                                                 Text="{Binding InputText, Mode=TwoWay}"
-                                                 PlaceholderText="要做什么"
-                                                 AcceptsReturn="True"
-                                                 TextWrapping="Wrap"
-                                                 MaxHeight="120"
-                                                 BorderThickness="0"
-                                                 Background="Transparent"
-                                                 VerticalContentAlignment="Center"
-                                                 KeyDown="OnInputKeyDown"/>
-
-                                        <StackPanel Grid.Column="1"
-                                                    Orientation="Horizontal"
-                                                    Spacing="4"
-                                                    VerticalAlignment="Bottom">
-                                            <Button x:Name="VoiceInputGlauxButton"
-                                                    Classes="glaux-icon-btn"
-                                                    Classes.active="{Binding IsRecordingVoice}"
-                                                    Command="{Binding ToggleVoiceInputCommand}"
-                                                    ToolTip.Tip="{loc:Loc Glaux.Voice.ToggleTip}"
-                                                    AutomationProperties.Name="{loc:Loc Glaux.Voice.ToggleTip}">
-                                                <PathIcon Data="{StaticResource AthenaIconMicrophone}"
-                                                          Width="14"
-                                                          Height="14"
-                                                          Foreground="{DynamicResource App.IconForeground}"/>
-                                            </Button>
-                                            <Button x:Name="SendGlauxButton"
-                                                    Width="30"
-                                                    Height="30"
-                                                    CornerRadius="15"
+                            <!-- 底部居中交互区（严格对齐 820px 主内容列：瞬态提示条 + 附件/输入卡片） -->
+                            <Border Grid.Row="1"
+                                    Padding="24,8,24,18">
+                                <StackPanel MaxWidth="820"
+                                            HorizontalAlignment="Stretch"
+                                            Spacing="8">
+                                    <!-- 居中对齐且与上方回复区明确区隔的瞬态提示条（录音 / 转写 / 附件错误等） -->
+                                    <Border x:Name="StatusNoticeBanner"
+                                            IsVisible="{Binding HasStatusNotice}"
+                                            Background="{DynamicResource App.RaisedBackground}"
+                                            BorderBrush="{DynamicResource App.SurfaceBorder}"
+                                            BorderThickness="1"
+                                            CornerRadius="10"
+                                            Padding="12,8">
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                            <TextBlock x:Name="StatusNoticeText"
+                                                       Grid.Column="0"
+                                                       Text="{Binding StatusNotice}"
+                                                       FontSize="12"
+                                                       LineHeight="18"
+                                                       Foreground="{DynamicResource App.TextSecondary}"
+                                                       TextWrapping="Wrap"
+                                                       VerticalAlignment="Center"/>
+                                            <Button x:Name="DismissStatusNoticeButton"
+                                                    Grid.Column="1"
+                                                    Width="22"
+                                                    Height="22"
+                                                    MinWidth="0"
+                                                    MinHeight="0"
+                                                    CornerRadius="6"
                                                     Padding="0"
                                                     BorderThickness="0"
-                                                    Background="{DynamicResource App.ButtonPrimaryBackground}"
-                                                    Foreground="{DynamicResource App.ButtonPrimaryForeground}"
-                                                    IsVisible="{Binding !IsSending}"
-                                                    Command="{Binding SendCommand}"
-                                                    ToolTip.Tip="发送"
-                                                    AutomationProperties.Name="发送">
-                                                <PathIcon Data="{StaticResource AthenaIconSend}"
-                                                          Width="13"
-                                                          Height="13"
-                                                          Foreground="{DynamicResource App.ButtonPrimaryForeground}"/>
+                                                    Background="Transparent"
+                                                    HorizontalContentAlignment="Center"
+                                                    VerticalContentAlignment="Center"
+                                                    Cursor="Hand"
+                                                    VerticalAlignment="Center"
+                                                    Command="{Binding ClearStatusNoticeCommand}"
+                                                    ToolTip.Tip="关闭提示"
+                                                    AutomationProperties.Name="关闭提示">
+                                                <PathIcon Data="{StaticResource AthenaIconClose}"
+                                                          Width="10"
+                                                          Height="10"
+                                                          Foreground="{DynamicResource App.TextMuted}"/>
                                             </Button>
-                                            <Button x:Name="StopGlauxButton"
-                                                    Width="30"
-                                                    Height="30"
-                                                    CornerRadius="15"
-                                                    Padding="0"
-                                                    BorderThickness="0"
-                                                    Background="{DynamicResource App.ButtonDangerBackground}"
-                                                    IsVisible="{Binding IsSending}"
-                                                    Command="{Binding StopSendingCommand}"
-                                                    ToolTip.Tip="停止"
-                                                    AutomationProperties.Name="停止">
-                                                <PathIcon Data="{StaticResource AthenaIconStop}"
-                                                          Width="12"
-                                                          Height="12"
-                                                          Foreground="{DynamicResource App.ButtonDangerForeground}"/>
-                                            </Button>
-                                        </StackPanel>
-                                    </Grid>
-                                </Border>
-                            </Border>
-                        </Grid>
+                                        </Grid>
+                                    </Border>
 
-                        <!-- 3. 右侧按需滑出抽屉（定时与主动 / 记忆与备忘 / 能力 / 记录与回收站） -->
-                        <Border x:Name="GlauxDrawerHost"
-                                Grid.Column="1"
-                                Width="312"
-                                IsVisible="{Binding IsDrawerOpen}"
-                                Background="{DynamicResource App.CanvasBackground}"
-                                BorderBrush="{DynamicResource App.SurfaceBorder}"
-                                BorderThickness="1,0,0,0">
-                            <Grid RowDefinitions="Auto,*">
-                                <!-- 抽屉标题 -->
-                                <Border Grid.Row="0"
-                                        Padding="14,10,10,10"
-                                        BorderBrush="{DynamicResource App.SurfaceBorder}"
-                                        BorderThickness="0,0,0,1">
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="定时与主动" FontWeight="SemiBold" VerticalAlignment="Center" IsVisible="{Binding IsScheduleDrawer}"/>
-                                        <TextBlock Text="记忆与备忘" FontWeight="SemiBold" VerticalAlignment="Center" IsVisible="{Binding IsMemoryDrawer}"/>
-                                        <TextBlock Text="能力" FontWeight="SemiBold" VerticalAlignment="Center" IsVisible="{Binding IsCapabilitiesDrawer}"/>
-                                        <TextBlock Text="记录与回收站" FontWeight="SemiBold" VerticalAlignment="Center" IsVisible="{Binding IsAuditDrawer}"/>
-                                        <Button Grid.Column="1"
-                                                Classes="glaux-icon-btn"
-                                                Command="{Binding CloseDrawerCommand}"
-                                                ToolTip.Tip="收起">
-                                            <PathIcon Data="{StaticResource AthenaIconClose}" Width="11" Height="11" Foreground="{DynamicResource App.IconMutedForeground}"/>
-                                        </Button>
-                                    </Grid>
-                                </Border>
-
-                                <!-- 抽屉内容 -->
-                                <ScrollViewer Grid.Row="1" Padding="14,12">
-                                    <Panel>
-                                        <!-- A. 定时与主动 -->
-                                        <StackPanel Spacing="12" IsVisible="{Binding IsScheduleDrawer}">
-                                            <Border Background="{DynamicResource App.SurfaceBackground}"
-                                                    BorderBrush="{DynamicResource App.SurfaceBorder}"
-                                                    BorderThickness="1"
-                                                    CornerRadius="10"
-                                                    Padding="12">
-                                                <StackPanel Spacing="8">
-                                                    <Grid ColumnDefinitions="*,Auto">
-                                                        <TextBlock Text="后台自主静默探索" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                                        <Button x:Name="PauseAutonomousButton"
-                                                                Grid.Column="1"
-                                                                Classes="btn-secondary compact"
-                                                                Command="{Binding ToggleAutonomousPausedCommand}"
-                                                                Content="{Binding PauseButtonText}"/>
-                                                    </Grid>
-                                                    <CheckBox Content="暂停后台主动探索（仅响应你的对话）"
-                                                              IsChecked="{Binding AutonomousPaused, Mode=TwoWay}"/>
-                                                    <CheckBox Content="允许主动观察并提醒"
-                                                              IsChecked="{Binding ProactiveEnabled, Mode=TwoWay}"/>
-                                                    <CheckBox Content="勿扰时段保持安静"
-                                                              IsChecked="{Binding QuietHoursEnabled, Mode=TwoWay}"/>
-                                                    <CheckBox Content="晨间简报"
-                                                              IsChecked="{Binding MorningBriefingEnabled, Mode=TwoWay}"/>
-                                                    <CheckBox Content="收工小结"
-                                                              IsChecked="{Binding EveningBriefingEnabled, Mode=TwoWay}"/>
-                                                    <CheckBox Content="轻声语音播报回复"
-                                                              IsChecked="{Binding VoiceOutputEnabled, Mode=TwoWay}"/>
-                                                    <TextBlock Text="{Binding DailyBudgetSummaryText}"
-                                                               FontSize="12"
-                                                               Foreground="{DynamicResource App.TextMuted}"
-                                                               TextWrapping="Wrap"/>
-                                                </StackPanel>
-                                            </Border>
-
-                                            <Border Background="{DynamicResource App.SurfaceBackground}"
-                                                    BorderBrush="{DynamicResource App.SurfaceBorder}"
-                                                    BorderThickness="1"
-                                                    CornerRadius="10"
-                                                    Padding="12">
-                                                <StackPanel Spacing="8">
-                                                    <TextBlock Text="每日探索预算（0 为不限）" FontWeight="SemiBold"/>
-                                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                                        <TextBlock Text="每日最大次数" VerticalAlignment="Center" FontSize="12.5" Foreground="{DynamicResource App.TextSecondary}"/>
-                                                        <NumericUpDown Grid.Column="1"
-                                                                       Width="110"
-                                                                       Minimum="0"
-                                                                       Maximum="1000"
-                                                                       Increment="1"
-                                                                       FormatString="0"
-                                                                       Value="{Binding MaxDailyAutonomousRunsDecimal, Mode=TwoWay}"/>
-                                                    </Grid>
-                                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                                        <TextBlock Text="每日 Token 上限" VerticalAlignment="Center" FontSize="12.5" Foreground="{DynamicResource App.TextSecondary}"/>
-                                                        <NumericUpDown Grid.Column="1"
-                                                                       Width="132"
-                                                                       Minimum="0"
-                                                                       Maximum="100000000"
-                                                                       Increment="100000"
-                                                                       FormatString="0"
-                                                                       Value="{Binding MaxDailyAutonomousTokensDecimal, Mode=TwoWay}"/>
-                                                    </Grid>
-                                                    <Button Classes="btn-primary compact"
-                                                            HorizontalAlignment="Right"
-                                                            Content="保存设置"
-                                                            Command="{Binding SaveGlauxSettingsCommand}"/>
-                                                </StackPanel>
-                                            </Border>
-
-                                            <StackPanel Spacing="6">
-                                                <TextBlock Text="定时任务" FontWeight="SemiBold" FontSize="12.5"/>
-                                                <ItemsControl ItemsSource="{Binding CronTasks}">
-                                                    <ItemsControl.ItemTemplate>
-                                                        <DataTemplate x:DataType="vm:GlauxCronRowViewModel">
-                                                            <Border Background="{DynamicResource App.SurfaceBackground}"
-                                                                    BorderBrush="{DynamicResource App.SurfaceBorder}"
-                                                                    BorderThickness="1"
-                                                                    CornerRadius="8"
-                                                                    Padding="10,8"
-                                                                    Margin="0,0,0,6">
-                                                                <StackPanel Spacing="2">
-                                                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                                                    <TextBlock Text="{Binding ScheduleText}" FontSize="11.5" Foreground="{DynamicResource App.TextMuted}"/>
-                                                                </StackPanel>
-                                                            </Border>
-                                                        </DataTemplate>
-                                                    </ItemsControl.ItemTemplate>
-                                                </ItemsControl>
-                                            </StackPanel>
-                                        </StackPanel>
-
-                                        <!-- B. 记忆与备忘 -->
-                                        <StackPanel Spacing="12" IsVisible="{Binding IsMemoryDrawer}">
-                                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
-                                                <TextBox Grid.Column="0"
-                                                         Text="{Binding RecallSearchQuery, Mode=TwoWay}"
-                                                         PlaceholderText="检索过往对话"/>
-                                                <Button Grid.Column="1"
-                                                        Classes="btn-secondary compact"
-                                                        Content="查"
-                                                        Command="{Binding SearchRecallCommand}"/>
-                                            </Grid>
-
-                                            <ItemsControl ItemsSource="{Binding RecallHits}">
+                                    <!-- 底部纯净输入卡片（支持附件预览与上传、零聚焦底色、Enter 直接发送 / Shift+Enter 换行） -->
+                                    <Border x:Name="GlauxComposerCard"
+                                            Classes="glaux-composer-card"
+                                            HorizontalAlignment="Stretch"
+                                            Background="{DynamicResource App.CanvasBackground}"
+                                            BorderBrush="{DynamicResource App.InputBorderBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="14"
+                                            Padding="10,8,10,8">
+                                        <StackPanel Spacing="6">
+                                            <!-- 待发送附件预览条 -->
+                                            <ItemsControl x:Name="PendingAttachmentsList"
+                                                          ItemsSource="{Binding PendingAttachments}"
+                                                          IsVisible="{Binding HasPendingAttachments}"
+                                                          Margin="4,2,4,2">
+                                                <ItemsControl.ItemsPanel>
+                                                    <ItemsPanelTemplate>
+                                                        <WrapPanel Orientation="Horizontal"/>
+                                                    </ItemsPanelTemplate>
+                                                </ItemsControl.ItemsPanel>
                                                 <ItemsControl.ItemTemplate>
-                                                    <DataTemplate x:DataType="vm:GlauxRecallRowViewModel">
-                                                        <Border Background="{DynamicResource App.SurfaceBackground}"
-                                                                BorderBrush="{DynamicResource App.SurfaceBorder}"
-                                                                BorderThickness="1"
-                                                                CornerRadius="8"
-                                                                Padding="9,7"
-                                                                Margin="0,0,0,6">
-                                                            <StackPanel Spacing="3">
-                                                                <TextBlock Text="{Binding TimeText}" FontSize="11" Foreground="{DynamicResource App.TextMuted}"/>
-                                                                <TextBlock Text="{Binding Snippet}" FontSize="12" TextWrapping="Wrap"/>
-                                                            </StackPanel>
-                                                        </Border>
-                                                    </DataTemplate>
-                                                </ItemsControl.ItemTemplate>
-                                            </ItemsControl>
-
-                                            <TextBlock Text="备忘与提醒" FontWeight="SemiBold" FontSize="12.5"/>
-                                            <ItemsControl ItemsSource="{Binding Notes}">
-                                                <ItemsControl.ItemTemplate>
-                                                    <DataTemplate x:DataType="vm:GlauxNoteRowViewModel">
-                                                        <Border Background="{DynamicResource App.SurfaceBackground}"
-                                                                BorderBrush="{DynamicResource App.SurfaceBorder}"
-                                                                BorderThickness="1"
-                                                                CornerRadius="8"
-                                                                Padding="10,8"
-                                                                Margin="0,0,0,6">
-                                                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
-                                                                <StackPanel Grid.Column="0" Spacing="2">
-                                                                    <TextBlock Text="{Binding KindText}" FontSize="11" Foreground="{DynamicResource App.IconAccentForeground}"/>
-                                                                    <TextBlock Text="{Binding Content}" FontSize="12.5" TextWrapping="Wrap"/>
-                                                                    <TextBlock Text="{Binding DueText}"
-                                                                               FontSize="11"
-                                                                               Foreground="{DynamicResource App.TextMuted}"
-                                                                               IsVisible="{Binding DueText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
-                                                                </StackPanel>
-                                                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" VerticalAlignment="Top">
-                                                                    <Button Classes="glaux-icon-btn"
-                                                                            Command="{Binding $parent[UserControl].((vm:GlauxModalViewModel)DataContext).CompleteNoteCommand}"
-                                                                            CommandParameter="{Binding Id}"
-                                                                            ToolTip.Tip="完成">
-                                                                        <PathIcon Data="{StaticResource AthenaIconConfirm}" Width="12" Height="12" Foreground="{DynamicResource App.IconForeground}"/>
-                                                                    </Button>
-                                                                    <Button Classes="glaux-icon-btn"
-                                                                            Command="{Binding $parent[UserControl].((vm:GlauxModalViewModel)DataContext).DeleteNoteCommand}"
-                                                                            CommandParameter="{Binding Id}"
-                                                                            ToolTip.Tip="删除">
-                                                                        <PathIcon Data="{StaticResource AthenaIconDelete}" Width="12" Height="12" Foreground="{DynamicResource App.IconDangerForeground}"/>
-                                                                    </Button>
-                                                                </StackPanel>
+                                                    <DataTemplate x:DataType="models:ChatAttachment">
+                                                        <Border Classes="glaux-attachment-card"
+                                                                Margin="0,0,8,6"
+                                                                ToolTip.Tip="{Binding DisplayName}">
+                                                            <Grid RowDefinitions="52,Auto,Auto">
+                                                                <Border Grid.Row="0"
+                                                                        CornerRadius="5"
+                                                                        ClipToBounds="True"
+                                                                        IsVisible="{Binding IsImage}"
+                                                                        Background="{DynamicResource App.RaisedBackground}">
+                                                                    <Image Source="{Binding PreviewImage}"
+                                                                           Stretch="UniformToFill"/>
+                                                                </Border>
+                                                                <Border Grid.Row="0"
+                                                                        CornerRadius="5"
+                                                                        IsVisible="{Binding !IsImage}"
+                                                                        Background="{DynamicResource App.RaisedBackground}">
+                                                                    <TextBlock Text="{Binding FileExtension}"
+                                                                               HorizontalAlignment="Center"
+                                                                               VerticalAlignment="Center"
+                                                                               FontSize="13"
+                                                                               FontWeight="SemiBold"
+                                                                               Foreground="{DynamicResource App.TextSecondary}"/>
+                                                                </Border>
+                                                                <Button Grid.Row="0"
+                                                                        Classes="glaux-attachment-remove-btn"
+                                                                        Command="{Binding $parent[ItemsControl].((vm:GlauxModalViewModel)DataContext).RemovePendingAttachmentCommand}"
+                                                                        CommandParameter="{Binding}"
+                                                                        ToolTip.Tip="{loc:Loc Chat.Attach.Remove}"
+                                                                        AutomationProperties.Name="{loc:Loc Chat.Attach.Remove}">
+                                                                    <PathIcon Data="{StaticResource AthenaIconClose}"
+                                                                              Width="9"
+                                                                              Height="9"
+                                                                              Foreground="{DynamicResource App.IconForeground}"/>
+                                                                </Button>
+                                                                <TextBlock Grid.Row="1"
+                                                                           Text="{Binding DisplayName}"
+                                                                           TextTrimming="CharacterEllipsis"
+                                                                           FontSize="11.5"
+                                                                           Margin="0,4,0,0"/>
+                                                                <TextBlock Grid.Row="2"
+                                                                           Text="{Binding DisplaySize}"
+                                                                           FontSize="10.5"
+                                                                           Foreground="{DynamicResource App.TextMuted}"/>
                                                             </Grid>
                                                         </Border>
                                                     </DataTemplate>
                                                 </ItemsControl.ItemTemplate>
                                             </ItemsControl>
 
-                                            <Border Background="{DynamicResource App.SurfaceBackground}"
-                                                    BorderBrush="{DynamicResource App.SurfaceBorder}"
-                                                    BorderThickness="1"
-                                                    CornerRadius="8"
-                                                    Padding="10,8"
-                                                    IsVisible="{Binding RollingSummaryPreview, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
-                                                <StackPanel Spacing="4">
-                                                    <TextBlock Text="近期对话摘要" FontWeight="SemiBold" FontSize="12"/>
-                                                    <TextBlock Text="{Binding RollingSummaryPreview}"
-                                                               FontSize="12"
-                                                               Foreground="{DynamicResource App.TextSecondary}"
-                                                               TextWrapping="Wrap"/>
+                                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
+                                                <Button x:Name="AttachFileGlauxButton"
+                                                        Grid.Column="0"
+                                                        Classes="glaux-icon-btn"
+                                                        VerticalAlignment="Bottom"
+                                                        IsEnabled="{Binding CanAcceptAttachments}"
+                                                        Click="OnAttachFileClicked"
+                                                        ToolTip.Tip="{loc:Loc Chat.Attach.Add}"
+                                                        AutomationProperties.Name="{loc:Loc Chat.Attach.Add}">
+                                                    <PathIcon Data="{StaticResource AthenaIconAdd}"
+                                                              Width="15"
+                                                              Height="15"
+                                                              Foreground="{DynamicResource App.IconForeground}"/>
+                                                </Button>
+
+                                                <TextBox x:Name="GlauxInputBox"
+                                                         Grid.Column="1"
+                                                         Classes="glaux-input"
+                                                         Text="{Binding InputText, Mode=TwoWay}"
+                                                         PlaceholderText="{loc:Loc Glaux.Composer.Placeholder}"
+                                                         AcceptsReturn="True"
+                                                         TextWrapping="Wrap"
+                                                         MaxHeight="140"
+                                                         BorderThickness="0"
+                                                         Background="Transparent"
+                                                         VerticalContentAlignment="Center">
+                                                    <TextBox.Resources>
+                                                        <SolidColorBrush x:Key="TextBoxDefaultBackground" Color="Transparent"/>
+                                                        <SolidColorBrush x:Key="TextBoxDefaultBorderBrush" Color="Transparent"/>
+                                                        <SolidColorBrush x:Key="TextBoxPointeroverBackground" Color="Transparent"/>
+                                                        <SolidColorBrush x:Key="TextBoxPointeroverBorderBrush" Color="Transparent"/>
+                                                        <SolidColorBrush x:Key="TextBoxFocusBackground" Color="Transparent"/>
+                                                        <SolidColorBrush x:Key="TextBoxFocusBorderBrush" Color="Transparent"/>
+                                                        <SolidColorBrush x:Key="TextBoxPressedBackground" Color="Transparent"/>
+                                                        <Thickness x:Key="TextBoxBorderThickness">0</Thickness>
+                                                    </TextBox.Resources>
+                                                </TextBox>
+
+                                                <StackPanel Grid.Column="2"
+                                                            Orientation="Horizontal"
+                                                            Spacing="4"
+                                                            VerticalAlignment="Bottom">
+                                                    <Button x:Name="VoiceInputGlauxButton"
+                                                            Classes="glaux-icon-btn"
+                                                            Classes.active="{Binding IsRecordingVoice}"
+                                                            Command="{Binding ToggleVoiceInputCommand}"
+                                                            ToolTip.Tip="{loc:Loc Glaux.Voice.ToggleTip}"
+                                                            AutomationProperties.Name="{loc:Loc Glaux.Voice.ToggleTip}">
+                                                        <PathIcon Data="{StaticResource AthenaIconMicrophone}"
+                                                                  Width="14"
+                                                                  Height="14"
+                                                                  Foreground="{DynamicResource App.IconForeground}"/>
+                                                    </Button>
+                                                    <Button x:Name="SendGlauxButton"
+                                                            Width="32"
+                                                            Height="32"
+                                                            CornerRadius="16"
+                                                            Padding="0"
+                                                            BorderThickness="0"
+                                                            Background="{DynamicResource App.ButtonPrimaryBackground}"
+                                                            Foreground="{DynamicResource App.ButtonPrimaryForeground}"
+                                                            IsVisible="{Binding !IsSending}"
+                                                            Command="{Binding SendCommand}"
+                                                            ToolTip.Tip="发送"
+                                                            AutomationProperties.Name="发送">
+                                                        <PathIcon Data="{StaticResource AthenaIconSend}"
+                                                                  Width="13"
+                                                                  Height="13"
+                                                                  Foreground="{DynamicResource App.ButtonPrimaryForeground}"/>
+                                                    </Button>
+                                                    <Button x:Name="StopGlauxButton"
+                                                            Width="32"
+                                                            Height="32"
+                                                            CornerRadius="16"
+                                                            Padding="0"
+                                                            BorderThickness="0"
+                                                            Background="{DynamicResource App.ButtonDangerBackground}"
+                                                            IsVisible="{Binding IsSending}"
+                                                            Command="{Binding StopSendingCommand}"
+                                                            ToolTip.Tip="停止"
+                                                            AutomationProperties.Name="停止">
+                                                        <PathIcon Data="{StaticResource AthenaIconStop}"
+                                                                  Width="12"
+                                                                  Height="12"
+                                                                  Foreground="{DynamicResource App.ButtonDangerForeground}"/>
+                                                    </Button>
                                                 </StackPanel>
-                                            </Border>
-                                        </StackPanel>
-
-                                        <!-- C. 能力 -->
-                                        <StackPanel Spacing="8" IsVisible="{Binding IsCapabilitiesDrawer}">
-                                            <ItemsControl ItemsSource="{Binding Capabilities}">
-                                                <ItemsControl.ItemTemplate>
-                                                    <DataTemplate x:DataType="vm:GlauxCapabilityRowViewModel">
-                                                        <Border Background="{DynamicResource App.SurfaceBackground}"
-                                                                BorderBrush="{DynamicResource App.SurfaceBorder}"
-                                                                BorderThickness="1"
-                                                                CornerRadius="9"
-                                                                Padding="11,9"
-                                                                Margin="0,0,0,8">
-                                                            <StackPanel Spacing="4">
-                                                                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="12.5"/>
-                                                                <TextBlock Text="{Binding Detail}" FontSize="12" Foreground="{DynamicResource App.TextSecondary}" TextWrapping="Wrap"/>
-                                                            </StackPanel>
-                                                        </Border>
-                                                    </DataTemplate>
-                                                </ItemsControl.ItemTemplate>
-                                            </ItemsControl>
-                                        </StackPanel>
-
-                                        <!-- D. 记录与回收站 -->
-                                        <StackPanel Spacing="10" IsVisible="{Binding IsAuditDrawer}">
-                                            <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
-                                                <Button Grid.Column="0"
-                                                        Classes="btn-secondary compact"
-                                                        HorizontalAlignment="Stretch"
-                                                        Content="操作记录"
-                                                        Command="{Binding SelectAuditSubTabCommand}"
-                                                        CommandParameter="audit"/>
-                                                <Button Grid.Column="1"
-                                                        Classes="btn-secondary compact"
-                                                        HorizontalAlignment="Stretch"
-                                                        Content="回收站"
-                                                        Command="{Binding SelectAuditSubTabCommand}"
-                                                        CommandParameter="recycle"/>
                                             </Grid>
-
-                                            <!-- 操作记录列表 -->
-                                            <ItemsControl ItemsSource="{Binding AuditEntries}" IsVisible="{Binding ShowAuditList}">
-                                                <ItemsControl.ItemTemplate>
-                                                    <DataTemplate x:DataType="vm:GlauxAuditRowViewModel">
-                                                        <Border Background="{DynamicResource App.SurfaceBackground}"
-                                                                BorderBrush="{DynamicResource App.SurfaceBorder}"
-                                                                BorderThickness="1"
-                                                                CornerRadius="8"
-                                                                Padding="10,8"
-                                                                Margin="0,0,0,6">
-                                                            <StackPanel Spacing="4">
-                                                                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
-                                                                    <TextBlock Grid.Column="0" Text="{Binding SourceText}" FontSize="11" Foreground="{DynamicResource App.IconAccentForeground}"/>
-                                                                    <TextBlock Grid.Column="2" Text="{Binding TimeText}" FontSize="11" Foreground="{DynamicResource App.TextMuted}"/>
-                                                                </Grid>
-                                                                <TextBlock Text="{Binding Summary}" FontSize="12" TextWrapping="Wrap"/>
-                                                                <Button Classes="btn-secondary compact"
-                                                                        HorizontalAlignment="Right"
-                                                                        Content="恢复"
-                                                                        IsVisible="{Binding CanRestore}"
-                                                                        Command="{Binding $parent[UserControl].((vm:GlauxModalViewModel)DataContext).RestoreRecycleItemCommand}"
-                                                                        CommandParameter="{Binding RecycleBinId}"/>
-                                                            </StackPanel>
-                                                        </Border>
-                                                    </DataTemplate>
-                                                </ItemsControl.ItemTemplate>
-                                            </ItemsControl>
-
-                                            <!-- 回收站列表 + 保留天数设置 -->
-                                            <StackPanel Spacing="8" IsVisible="{Binding ShowRecycleList}">
-                                                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
-                                                    <TextBlock Grid.Column="0" Text="保留天数" VerticalAlignment="Center" FontSize="12.5" Foreground="{DynamicResource App.TextSecondary}"/>
-                                                    <NumericUpDown Grid.Column="1"
-                                                                   Width="96"
-                                                                   Minimum="1"
-                                                                   Maximum="365"
-                                                                   Increment="1"
-                                                                   FormatString="0"
-                                                                   Value="{Binding RecycleBinRetentionDaysDecimal, Mode=TwoWay}"/>
-                                                    <Button Grid.Column="2"
-                                                            Classes="btn-secondary compact"
-                                                            Content="保存"
-                                                            Command="{Binding SaveGlauxSettingsCommand}"/>
-                                                </Grid>
-
-                                                <ItemsControl ItemsSource="{Binding RecycleItems}">
-                                                    <ItemsControl.ItemTemplate>
-                                                        <DataTemplate x:DataType="vm:GlauxRecycleRowViewModel">
-                                                            <Border Background="{DynamicResource App.SurfaceBackground}"
-                                                                    BorderBrush="{DynamicResource App.SurfaceBorder}"
-                                                                    BorderThickness="1"
-                                                                    CornerRadius="8"
-                                                                    Padding="10,8"
-                                                                    Margin="0,0,0,6">
-                                                                <StackPanel Spacing="4">
-                                                                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
-                                                                        <TextBlock Grid.Column="0" Text="{Binding KindText}" FontSize="11" Foreground="{DynamicResource App.IconAccentForeground}"/>
-                                                                        <TextBlock Grid.Column="2" Text="{Binding RemainingDaysText}" FontSize="11" Foreground="{DynamicResource App.TextMuted}"/>
-                                                                    </Grid>
-                                                                    <TextBlock Text="{Binding DisplayTitle}" FontWeight="SemiBold" FontSize="12.5" TextWrapping="Wrap"/>
-                                                                    <TextBlock Text="{Binding Reason}" FontSize="11.5" Foreground="{DynamicResource App.TextMuted}" TextWrapping="Wrap"/>
-                                                                    <Button Classes="btn-primary compact"
-                                                                            HorizontalAlignment="Right"
-                                                                            Content="恢复"
-                                                                            Command="{Binding $parent[UserControl].((vm:GlauxModalViewModel)DataContext).RestoreRecycleItemCommand}"
-                                                                            CommandParameter="{Binding Id}"/>
-                                                                </StackPanel>
-                                                            </Border>
-                                                        </DataTemplate>
-                                                    </ItemsControl.ItemTemplate>
-                                                </ItemsControl>
-                                            </StackPanel>
                                         </StackPanel>
-                                    </Panel>
-                                </ScrollViewer>
-                            </Grid>
-                        </Border>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
                     </Grid>
                 </Grid>
             </Border>

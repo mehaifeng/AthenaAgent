@@ -1497,7 +1497,7 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetRequiredService<ILocalizationService>(),
                 Log.ForContext<Athena.UI.Services.Composer.ComposerTurnResolver>()));
 
-        // --- Glaux 核心存储、永续记忆、回收站与跨模式编排栈 ---
+        // --- Glaux 核心存储、永续记忆与跨模式编排栈 ---
         services.AddSingleton<Athena.UI.Services.Glaux.GlauxDatabase>(sp =>
             new Athena.UI.Services.Glaux.GlauxDatabase(
                 sp.GetRequiredService<IPlatformPathService>(),
@@ -1508,20 +1508,6 @@ public partial class App : Application, IAsyncDisposable
         services.AddSingleton<IGlauxAuditLedger>(sp =>
             new Athena.UI.Services.Glaux.GlauxAuditLedger(
                 sp.GetRequiredService<Athena.UI.Services.Glaux.GlauxDatabase>()));
-        services.AddSingleton<IGlauxRecycleBin>(sp =>
-        {
-            var bin = new Athena.UI.Services.Glaux.GlauxRecycleBin(
-                sp.GetRequiredService<Athena.UI.Services.Glaux.GlauxDatabase>(),
-                sp.GetRequiredService<IPlatformPathService>(),
-                sp.GetRequiredService<IConfigService>(),
-                Log.ForContext<Athena.UI.Services.Glaux.GlauxRecycleBin>());
-            _ = Task.Run(async () =>
-            {
-                try { await bin.PurgeExpiredAsync(); }
-                catch (Exception ex) { Log.Warning(ex, "Startup Glaux recycle-bin expiry purge failed"); }
-            });
-            return bin;
-        });
         services.AddSingleton<IGlauxNoteStore>(sp =>
             new Athena.UI.Services.Glaux.GlauxNoteStore(
                 sp.GetRequiredService<Athena.UI.Services.Glaux.GlauxDatabase>()));
@@ -1543,17 +1529,13 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetRequiredService<IConversationArchiveStore>(),
                 sp.GetRequiredService<IConversationArchiveReader>(),
                 sp.GetRequiredService<IGlauxNoteStore>(),
-                sp.GetRequiredService<IGlauxRecycleBin>(),
                 sp.GetRequiredService<IGlauxAuditLedger>(),
-                sp.GetRequiredService<IPlatformPathService>(),
-                Log.ForContext<Athena.UI.Services.Glaux.GlauxSessionOrchestrator>(),
-                sp.GetService<ICronTaskService>()));
+                Log.ForContext<Athena.UI.Services.Glaux.GlauxSessionOrchestrator>()));
         services.AddSingleton<GlauxMemoryFunctions>(sp =>
             new GlauxMemoryFunctions(
                 sp.GetRequiredService<IGlauxMemoryIndexService>(),
                 sp.GetRequiredService<IGlauxThreadStore>(),
                 sp.GetRequiredService<IGlauxNoteStore>(),
-                sp.GetRequiredService<IGlauxRecycleBin>(),
                 sp.GetRequiredService<IGlauxAuditLedger>(),
                 Log.ForContext<GlauxMemoryFunctions>()));
         services.AddSingleton<GlauxOrchestrationFunctions>(sp =>
@@ -1771,7 +1753,6 @@ public partial class App : Application, IAsyncDisposable
             new Athena.UI.Services.Glaux.GlauxSystemObserver(
                 sp.GetRequiredService<IConfigService>(),
                 sp.GetRequiredService<IGlauxNoteStore>(),
-                sp.GetRequiredService<IGlauxThreadStore>(),
                 sp.GetRequiredService<IGlauxSessionOrchestrator>(),
                 Log.ForContext<Athena.UI.Services.Glaux.GlauxSystemObserver>(),
                 sp.GetService<IWorkspaceWatcherService>(),
@@ -1784,7 +1765,6 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetRequiredService<IGlauxAgentService>(),
                 sp.GetRequiredService<IGlauxThreadStore>(),
                 sp.GetRequiredService<IGlauxAuditLedger>(),
-                sp.GetRequiredService<IGlauxNoteStore>(),
                 Log.ForContext<Athena.UI.Services.Glaux.GlauxProactiveEngine>(),
                 sp.GetService<ISystemNotificationService>(),
                 sp.GetService<IAppForegroundProbe>()));
@@ -1793,9 +1773,7 @@ public partial class App : Application, IAsyncDisposable
             new Athena.UI.Services.Audio.GlauxVoiceService(
                 sp.GetRequiredService<IConfigService>(),
                 sp.GetRequiredService<IPlatformPathService>(),
-                Log.ForContext<Athena.UI.Services.Audio.GlauxVoiceService>(),
-                sp.GetService<IChatService>(),
-                sp.GetService<ISystemAudioService>()));
+                Log.ForContext<Athena.UI.Services.Audio.GlauxVoiceService>()));
 
         services.AddSingleton<Athena.UI.Services.Platform.IGlauxGlobalHotkeyService>(sp =>
         {
@@ -1814,19 +1792,11 @@ public partial class App : Application, IAsyncDisposable
             var vm = new GlauxModalViewModel(
                 sp.GetRequiredService<IConfigService>(),
                 sp.GetRequiredService<IGlauxThreadStore>(),
-                sp.GetRequiredService<IGlauxAuditLedger>(),
-                sp.GetRequiredService<IGlauxRecycleBin>(),
-                sp.GetRequiredService<IGlauxNoteStore>(),
-                sp.GetRequiredService<IGlauxMemoryIndexService>(),
-                sp.GetRequiredService<IGlauxSessionOrchestrator>(),
                 sp.GetRequiredService<IGlauxAgentService>(),
                 Log.ForContext<GlauxModalViewModel>(),
-                sp.GetService<ICronTaskReader>(),
-                sp.GetService<IWorkspaceService>(),
-                sp.GetService<ISkillCatalogService>(),
-                sp.GetService<Athena.UI.Services.Mcp.IMcpToolHost>(),
-                sp.GetService<IFunctionRegistry>(),
-                sp.GetService<IGlauxVoiceService>());
+                sp.GetService<IGlauxVoiceService>(),
+                sp.GetService<IAttachmentStoreService>(),
+                sp.GetService<IUserInteractionService>());
 
             if (sp.GetService<Athena.UI.Services.Platform.IGlauxGlobalHotkeyService>() is { } hotkey)
             {

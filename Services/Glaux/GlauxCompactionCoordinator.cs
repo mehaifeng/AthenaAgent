@@ -140,7 +140,7 @@ public sealed class GlauxCompactionCoordinator : IGlauxCompactionCoordinator
         {
             var m = active[i];
             if (string.Equals(m.Role, "user", StringComparison.OrdinalIgnoreCase)
-                || m.Kind is GlauxMessageKind.ProactiveCard or GlauxMessageKind.BriefingCard or GlauxMessageKind.SystemEventCard)
+                || m.Kind is GlauxMessageKind.ProactiveCard or GlauxMessageKind.SystemEventCard)
             {
                 boundaryIndices.Add(i);
             }

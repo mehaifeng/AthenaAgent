@@ -18,9 +18,8 @@ internal static class GlauxOrchestrationTests
         var wsService = new WorkspaceService(env.Paths, env.Logger);
         using var archive = new ConversationArchiveStore(env.Paths, env.Logger);
         var notes = new GlauxNoteStore(env.Db);
-        var bin = new GlauxRecycleBin(env.Db, env.Paths, env.ConfigService, env.Logger);
         var audit = new GlauxAuditLedger(env.Db);
-        var orch = new GlauxSessionOrchestrator(wsService, archive, archive, notes, bin, audit, env.Paths, env.Logger);
+        var orch = new GlauxSessionOrchestrator(wsService, archive, archive, notes, audit, env.Logger);
 
         var dirBid = Path.Combine(env.TempRoot, "Smart-Bidding-Tool");
         var dirTender = Path.Combine(env.TempRoot, "Tender-Intel-Skill");
@@ -40,31 +39,27 @@ internal static class GlauxOrchestrationTests
             string.Empty, GlauxNoteKind.ContextMapping, "标讯采集、飞书台账、QUOTA 配额对应 Tender-Intel-Skill",
             wsTender.Id, null, "test", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null, false));
 
-        // 1) 通过工作区知识关键词命中 Smart-Bidding-Tool
         var r1 = await orch.ResolveWorkspaceForIntentAsync("看下项目83的评分表为什么解析失败");
         Assert(r1.RecommendedMode == AppMode.Ergasterion && r1.RecommendedWorkspaceId == wsBid.Id,
             $"Expected ws-bid, got {r1.RecommendedMode}/{r1.RecommendedWorkspaceId}");
 
-        // 2) 通过 Glaux 业务语境映射命中 Tender-Intel-Skill
         var r2 = await orch.ResolveWorkspaceForIntentAsync("查一下今天下午的标讯采集配额异常");
         Assert(r2.RecommendedMode == AppMode.Ergasterion && r2.RecommendedWorkspaceId == wsTender.Id,
             $"Expected ws-tender, got {r2.RecommendedMode}/{r2.RecommendedWorkspaceId}");
 
-        // 3) 通用周报整理归入 Peripatos
         var r3 = await orch.ResolveWorkspaceForIntentAsync("帮我把这周的工作写成一篇 300 字以内的周报总结");
         Assert(r3.RecommendedMode == AppMode.Peripatos && r3.RecommendedWorkspaceId == null,
             $"Expected Peripatos for generic weekly report, got {r3.RecommendedMode}/{r3.RecommendedWorkspaceId}");
     }
 
-    public static async Task TestParallelDispatchChainingAndSoftDeleteRestoreAsync()
+    public static async Task TestParallelDispatchChainingAndDirectDeleteAsync()
     {
         using var env = new GlauxCoreTests.TempGlauxEnv();
         var wsService = new WorkspaceService(env.Paths, env.Logger);
         using var archive = new ConversationArchiveStore(env.Paths, env.Logger);
         var notes = new GlauxNoteStore(env.Db);
-        var bin = new GlauxRecycleBin(env.Db, env.Paths, env.ConfigService, env.Logger);
         var audit = new GlauxAuditLedger(env.Db);
-        var orch = new GlauxSessionOrchestrator(wsService, archive, archive, notes, bin, audit, env.Paths, env.Logger);
+        var orch = new GlauxSessionOrchestrator(wsService, archive, archive, notes, audit, env.Logger);
         var host = new FakeGlauxHost(archive);
         orch.AttachHost(host);
         var funcs = new GlauxOrchestrationFunctions(orch, env.Logger);
@@ -80,46 +75,32 @@ internal static class GlauxOrchestrationTests
             var (createdOk, ws, _) = await orch.CreateWorkspaceAsync("MyRepo", srcDir);
             Assert(createdOk && ws != null && ws.CreatedByGlaux, "CreateWorkspaceAsync failed or missing CreatedByGlaux.");
 
-            // 写入项目知识文件用于验证软删+还原
-            var kbPath = Path.Combine(env.Paths.GetWorkspaceKnowledgeDirectory(ws!.Id), "workspace.md");
-            Directory.CreateDirectory(Path.GetDirectoryName(kbPath)!);
-            await File.WriteAllTextAsync(kbPath, "# MyRepo Notes");
-
             // 2) 并行派发 2 个跨模式会话（Ergasterion + Peripatos）并回收结果
             var tasksJson = $$"""
                 [
-                  {"mode":"ergasterion","workspaceId":"{{ws.Id}}","title":"分析改动","instruction":"列出未提交文件"},
+                  {"mode":"ergasterion","workspaceId":"{{ws!.Id}}","title":"分析改动","instruction":"列出未提交文件"},
                   {"mode":"peripatos","title":"整理简报","instruction":"准备业务简报模板"}
                 ]
                 """;
             var dispatchRes = await funcs.DispatchSessionsAsync(tasksJson, waitForAll: true);
             Assert(dispatchRes.Success && host.CreatedSessions.Count == 2, "Parallel dispatch of 2 cross-mode sessions failed.");
 
-            // 3) 校验归档索引（ix_conversation_directory_v4）保留 Glaux 操作标记
+            // 3) 校验归档索引保留 Glaux 操作标记
             var dirEntries = await ((IConversationDirectory)archive).ReadDirectoryAsync();
             Assert(dirEntries.Count == 2 && dirEntries.All(e => e.IsOperatedByGlaux),
                 "ConversationArchiveStore directory index must expose IsOperatedByGlaux without reading message JSON.");
 
-            // 4) 软删会话 -> 进回收站 -> 一键还原回原库与宿主树
+            // 4) 直接删除会话（无回收站）
             var targetId = host.CreatedSessions[0].Id;
-            var (delSessOk, sessRecId, _) = await orch.DeleteSessionAsync(targetId, "测试清理");
-            Assert(delSessOk && !string.IsNullOrEmpty(sessRecId), "Soft-delete session failed.");
+            var (delSessOk, _) = await orch.DeleteSessionAsync(targetId, "测试清理");
+            Assert(delSessOk, "Direct delete session failed.");
             Assert(await archive.LoadConversationAsync(targetId) == null, "Deleted session must be removed from live archive.");
 
-            var restoreSess = await orch.RestoreFromRecycleBinAsync(sessRecId!);
-            Assert(restoreSess.Succeeded && restoreSess.RestoredId == targetId, "Restore session failed.");
-            var restoredConv = await archive.LoadConversationAsync(targetId);
-            Assert(restoredConv != null && restoredConv.IsOperatedByGlaux, "Restored session lost Glaux metadata.");
-
-            // 5) 软删项目 -> 确认磁盘源码绝未被删 -> 还原项目及知识目录
-            var (delWsOk, wsRecId, _) = await orch.DeleteWorkspaceAsync(ws.Id, "清理项目注册");
-            Assert(delWsOk && !string.IsNullOrEmpty(wsRecId), "Soft-delete workspace failed.");
+            // 5) 直接移除项目注册 -> 确认磁盘源码绝未被删
+            var (delWsOk, _) = await orch.DeleteWorkspaceAsync(ws.Id, "清理项目注册");
+            Assert(delWsOk, "Direct delete workspace failed.");
             Assert(File.Exists(sourceCodeFile), "CRITICAL: DeleteWorkspaceAsync must NEVER delete user source files on disk!");
             Assert(await wsService.LoadByIdAsync(ws.Id) == null, "Workspace registration should be removed.");
-
-            var restoreWs = await orch.RestoreFromRecycleBinAsync(wsRecId!);
-            Assert(restoreWs.Succeeded && restoreWs.RestoredId == ws.Id, "Restore workspace failed.");
-            Assert(await wsService.LoadByIdAsync(ws.Id) != null && File.Exists(kbPath), "Restored workspace or knowledge file missing.");
         }
     }
 
@@ -173,7 +154,6 @@ internal static class GlauxOrchestrationTests
             => Task.FromResult(true);
 
         public Task<bool> RemoveSessionFromTreeAsync(string historyId, CancellationToken cancellationToken = default) => Task.FromResult(true);
-        public Task<bool> RestoreSessionToTreeAsync(ConversationHistoryItem item, CancellationToken cancellationToken = default) => Task.FromResult(true);
         public Task RefreshWorkspacesAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task NavigateToSessionAsync(string historyId, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task<IReadOnlyList<GlauxLiveSessionSummary>> GetLiveSessionsSnapshotAsync(CancellationToken cancellationToken = default)

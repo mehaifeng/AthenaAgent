@@ -10,7 +10,7 @@ namespace Athena.UI.Services.Glaux;
 
 /// <summary>
 /// Glaux 专属 SQLite WAL 数据库底座（<c>AthenaData/Glaux/glaux.db</c>）。
-/// 所有 Glaux 存储服务（永续对话、冷章节、混合回忆索引、轻备忘、全量操作账本、可逆回收站、每日预算）
+/// 所有 Glaux 存储服务（永续对话、冷章节、混合回忆索引、轻备忘、内部操作记录）
 /// 共用同一连接串与写闸门，绝不污染普通 <c>conversations.db</c> 与 Rule-2 消息白名单。
 /// </summary>
 public sealed class GlauxDatabase : IDisposable
@@ -164,38 +164,10 @@ public sealed class GlauxDatabase : IDisposable
                 arguments_preview TEXT NULL,
                 result_summary TEXT NULL,
                 succeeded INTEGER NOT NULL DEFAULT 1,
-                duration_ms INTEGER NOT NULL DEFAULT 0,
-                recycle_bin_id TEXT NULL,
-                is_undone INTEGER NOT NULL DEFAULT 0
+                duration_ms INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS ix_glaux_audit_ts
                 ON glaux_audit_log(seq_id DESC);
-            CREATE INDEX IF NOT EXISTS ix_glaux_audit_recycle
-                ON glaux_audit_log(recycle_bin_id);
-
-            CREATE TABLE IF NOT EXISTS glaux_recycle_bin (
-                id TEXT PRIMARY KEY,
-                kind INTEGER NOT NULL,
-                original_id TEXT NOT NULL,
-                display_title TEXT NOT NULL,
-                workspace_id TEXT NULL,
-                deleted_by_source INTEGER NOT NULL,
-                reason TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                auxiliary_payload_path TEXT NULL,
-                deleted_at_utc TEXT NOT NULL,
-                expires_at_utc TEXT NOT NULL,
-                restored_at_utc TEXT NULL
-            );
-            CREATE INDEX IF NOT EXISTS ix_glaux_recycle_expires
-                ON glaux_recycle_bin(restored_at_utc, expires_at_utc);
-
-            CREATE TABLE IF NOT EXISTS glaux_daily_budget (
-                date_key TEXT PRIMARY KEY,
-                autonomous_runs INTEGER NOT NULL DEFAULT 0,
-                autonomous_tokens INTEGER NOT NULL DEFAULT 0,
-                updated_at_utc TEXT NOT NULL
-            );
 
             CREATE TABLE IF NOT EXISTS glaux_memory_chunks (
                 chunk_id TEXT PRIMARY KEY,

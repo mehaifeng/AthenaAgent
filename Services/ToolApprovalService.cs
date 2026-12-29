@@ -161,7 +161,7 @@ public class ToolApprovalService : IToolApprovalService
         }
 
         // Glaux 完全运行模式：经用户首次入场确认后放行全部工具调用（无论全局审批模式是 Strict/Balanced/Automatic），
-        // 仅在未确认（fail-closed）或一键暂停后台自主活动时阻断；文件防自毁与读黑名单仍由 FileSystemService 兜底。
+        // 仅在未确认（fail-closed）时阻断；文件防自毁与读黑名单仍由 FileSystemService 兜底。
         if (execMode == ToolApprovalContext.ExecutionMode.GlauxAutonomous)
         {
             barrier?.MarkNoPromptNeeded();
@@ -173,19 +173,9 @@ public class ToolApprovalService : IToolApprovalService
             }
 
             var glauxCfg = config.Glaux ?? new GlauxConfig();
-            ToolApprovalDecision glauxDecision;
-            if (!glauxCfg.FullAutonomyConfirmed)
-            {
-                glauxDecision = ToolApprovalDecision.Deny("Glaux 尚未完成初次进入的「完全运行模式」确认，已阻止工具调用。");
-            }
-            else if (ToolApprovalContext.CurrentGlauxSource != GlauxTriggerSource.UserChat && glauxCfg.AutonomousPaused)
-            {
-                glauxDecision = ToolApprovalDecision.Deny("Glaux 后台自主活动已处于一键暂停状态，已阻止非对话触发的工具调用。");
-            }
-            else
-            {
-                glauxDecision = ToolApprovalDecision.AllowOnce($"Glaux 完全运行模式放行（来源：{ToolApprovalContext.CurrentGlauxSource}）");
-            }
+            var glauxDecision = !glauxCfg.FullAutonomyConfirmed
+                ? ToolApprovalDecision.Deny("Glaux 尚未完成初次进入的「完全运行模式」确认，已阻止工具调用。")
+                : ToolApprovalDecision.AllowOnce($"Glaux 完全运行模式放行（来源：{ToolApprovalContext.CurrentGlauxSource}）");
             Audit(functionName, null, execMode, glauxDecision);
             return glauxDecision;
         }

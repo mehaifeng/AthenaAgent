@@ -55,13 +55,6 @@ public sealed record GlauxWorkspaceIntentResolution(
     string Rationale,
     IReadOnlyList<GlauxWorkspaceIntentCandidate> Candidates);
 
-/// <summary>回收站还原结果。</summary>
-public sealed record GlauxRestoreOutcome(
-    bool Succeeded,
-    GlauxRecycleKind? Kind,
-    string? RestoredId,
-    string Message);
-
 /// <summary>
 /// UI 壳层向 Glaux 服务层挂载的反向宿主接口（仿 <see cref="ICronSessionHost"/>，零 Avalonia/VM 依赖）。
 /// </summary>
@@ -87,13 +80,12 @@ public interface IGlauxSessionHost
         CancellationToken cancellationToken = default);
 
     Task<bool> RemoveSessionFromTreeAsync(string historyId, CancellationToken cancellationToken = default);
-    Task<bool> RestoreSessionToTreeAsync(ConversationHistoryItem item, CancellationToken cancellationToken = default);
     Task RefreshWorkspacesAsync(CancellationToken cancellationToken = default);
     Task NavigateToSessionAsync(string historyId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<GlauxLiveSessionSummary>> GetLiveSessionsSnapshotAsync(CancellationToken cancellationToken = default);
 }
 
-/// <summary>Glaux 跨模式会话/工作区编排与可逆回收站还原核心服务。</summary>
+/// <summary>Glaux 跨模式会话与工作区编排核心服务（删除直接生效，是否提前备份由 LLM 自主决断）。</summary>
 public interface IGlauxSessionOrchestrator
 {
     bool IsHostReady { get; }
@@ -115,7 +107,7 @@ public interface IGlauxSessionOrchestrator
 
     Task<bool> AdoptSessionAsync(string historyId, string? note = null, CancellationToken cancellationToken = default);
 
-    Task<(bool Succeeded, string? RecycleBinId, string Message)> DeleteSessionAsync(
+    Task<(bool Succeeded, string Message)> DeleteSessionAsync(
         string historyId,
         string reason,
         CancellationToken cancellationToken = default);
@@ -125,12 +117,11 @@ public interface IGlauxSessionOrchestrator
         string directoryPath,
         CancellationToken cancellationToken = default);
 
-    Task<(bool Succeeded, string? RecycleBinId, string Message)> DeleteWorkspaceAsync(
+    Task<(bool Succeeded, string Message)> DeleteWorkspaceAsync(
         string workspaceId,
         string reason,
         CancellationToken cancellationToken = default);
 
-    Task<GlauxRestoreOutcome> RestoreFromRecycleBinAsync(string recycleBinId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<GlauxLiveSessionSummary>> GetLiveSessionsSnapshotAsync(CancellationToken cancellationToken = default);
     Task NavigateToSessionAsync(string historyId, CancellationToken cancellationToken = default);
 }

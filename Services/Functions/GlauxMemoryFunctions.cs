@@ -1,6 +1,5 @@
 using System;
 using System.Linq;
-using System.Text.Json;
 using System.Threading.Tasks;
 using Athena.UI.Models;
 using Athena.UI.Services.Interfaces;
@@ -13,14 +12,13 @@ namespace Athena.UI.Services.Functions;
 /// Glaux 专属永续回忆与轻备忘工具集（仅在 <see cref="ToolApprovalContext.ExecutionMode.GlauxAutonomous"/> 下可见）：
 /// - glaux_recall_history：三路混合回忆（向量 + 中文 BM25 + 精确关键词 + 时间/工作区过滤）；
 /// - glaux_read_history_slice：按 seq_id 区间精读被封存的原始对话前后文；
-/// - glaux_save_note / glaux_list_notes / glaux_manage_note：管理一次性提醒、项目挂念、语境映射与个人记忆。
+/// - glaux_save_note / glaux_list_notes / glaux_manage_note：管理一次性提醒、项目挂念、语境映射与个人习惯/作息记忆。
 /// </summary>
 public sealed class GlauxMemoryFunctions
 {
     private readonly IGlauxMemoryIndexService _memoryIndex;
     private readonly IGlauxThreadStore _threadStore;
     private readonly IGlauxNoteStore _noteStore;
-    private readonly IGlauxRecycleBin _recycleBin;
     private readonly IGlauxAuditLedger _auditLedger;
     private readonly ILogger _logger;
 
@@ -28,14 +26,12 @@ public sealed class GlauxMemoryFunctions
         IGlauxMemoryIndexService memoryIndex,
         IGlauxThreadStore threadStore,
         IGlauxNoteStore noteStore,
-        IGlauxRecycleBin recycleBin,
         IGlauxAuditLedger auditLedger,
         ILogger logger)
     {
         _memoryIndex = memoryIndex ?? throw new ArgumentNullException(nameof(memoryIndex));
         _threadStore = threadStore ?? throw new ArgumentNullException(nameof(threadStore));
         _noteStore = noteStore ?? throw new ArgumentNullException(nameof(noteStore));
-        _recycleBin = recycleBin ?? throw new ArgumentNullException(nameof(recycleBin));
         _auditLedger = auditLedger ?? throw new ArgumentNullException(nameof(auditLedger));
         _logger = logger.ForContext<GlauxMemoryFunctions>();
     }
@@ -182,9 +178,7 @@ public sealed class GlauxMemoryFunctions
                 ArgumentsPreview: null,
                 ResultSummary: "Saved",
                 Succeeded: true,
-                DurationMs: 0,
-                RecycleBinId: null,
-                IsUndone: false), ct).ConfigureAwait(false);
+                DurationMs: 0), ct).ConfigureAwait(false);
 
             return FunctionResult.SuccessResult($"Saved {parsedKind} note '{saved.Id}'.", new
             {
@@ -261,16 +255,6 @@ public sealed class GlauxMemoryFunctions
                 var removed = await _noteStore.DeleteAsync(noteId.Trim(), ct).ConfigureAwait(false);
                 if (removed == null) return FunctionResult.FailureResult($"Note '{noteId}' not found.");
 
-                var recycle = await _recycleBin.AddAsync(
-                    GlauxRecycleKind.Note,
-                    removed.Id,
-                    TrimTitle(removed.Content),
-                    removed.WorkspaceId,
-                    ToolApprovalContext.CurrentGlauxSource,
-                    reason ?? "由 Glaux 删除备忘/记忆",
-                    JsonSerializer.Serialize(removed),
-                    cancellationToken: ct).ConfigureAwait(false);
-
                 await _auditLedger.RecordAsync(new GlauxAuditEntry(
                     Id: string.Empty,
                     SeqId: 0,
@@ -281,18 +265,14 @@ public sealed class GlauxMemoryFunctions
                     TargetType: removed.Kind.ToString(),
                     TargetId: removed.Id,
                     Summary: $"删除{NoteKindLabel(removed.Kind)}：{TrimTitle(removed.Content)}",
-                    ArgumentsPreview: null,
-                    ResultSummary: $"Moved to recycle bin ({recycle.Id})",
+                    ArgumentsPreview: reason,
+                    ResultSummary: "Deleted directly",
                     Succeeded: true,
-                    DurationMs: 0,
-                    RecycleBinId: recycle.Id,
-                    IsUndone: false), ct).ConfigureAwait(false);
+                    DurationMs: 0), ct).ConfigureAwait(false);
 
-                return FunctionResult.SuccessResult($"Moved note '{removed.Id}' to Glaux recycle bin (reversible).", new
+                return FunctionResult.SuccessResult($"Deleted note '{removed.Id}'.", new
                 {
-                    deletedNoteId = removed.Id,
-                    recycleBinId = recycle.Id,
-                    expiresAt = recycle.ExpiresAtUtc.ToLocalTime().ToString("yyyy-MM-dd")
+                    deletedNoteId = removed.Id
                 });
             }
 
@@ -313,7 +293,6 @@ public sealed class GlauxMemoryFunctions
             "user" or "userchat" or "chat" => GlauxTriggerSource.UserChat,
             "proactive" or "exploration" or "proactiveexploration" => GlauxTriggerSource.ProactiveExploration,
             "cron" or "scheduled" or "scheduledtask" => GlauxTriggerSource.ScheduledTask,
-            "briefing" => GlauxTriggerSource.Briefing,
             "system" or "systemevent" => GlauxTriggerSource.SystemEvent,
             _ => null
         };

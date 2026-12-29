@@ -6,8 +6,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using Athena.UI.Models;
 using Athena.UI.Services;
+using Athena.UI.Services.Context;
 using Athena.UI.Services.Glaux;
 using Athena.UI.Services.Interfaces;
+using OpenAI.Chat;
 using Serilog;
 
 internal static class GlauxCoreTests
@@ -70,41 +72,18 @@ internal static class GlauxCoreTests
         Assert(slice.Count == 4 && slice[0].Content == "Message #2" && slice[0].ChapterId == "chap-1", "Cold chapter verbatim slice failed.");
     }
 
-    public static async Task TestRecycleBinRetentionAndAuditBudgetAsync()
+    public static async Task TestAuditLedgerCompanionPromptAndWireTimestampsAsync()
     {
         using var env = new TempGlauxEnv();
-        var bin = new GlauxRecycleBin(env.Db, env.Paths, env.ConfigService, env.Logger);
         var audit = new GlauxAuditLedger(env.Db);
 
-        // 验证默认配置：30 天回收站、12 次/天、1,000,000 tokens/天
+        // 1) 精简配置归一化（不再存在回收站与预算字段）
         var cfg = env.ConfigService.Load();
         AppConfigNormalizer.NormalizeGlaux(cfg);
-        Assert(cfg.Glaux.RecycleBinRetentionDays == 30, "Default RecycleBinRetentionDays must be 30.");
-        Assert(cfg.Glaux.MaxDailyAutonomousRuns == 12, "Default MaxDailyAutonomousRuns must be 12.");
-        Assert(cfg.Glaux.MaxDailyAutonomousTokens == 1_000_000L, "Default MaxDailyAutonomousTokens must be 1,000,000.");
+        Assert(cfg.Glaux.WakeUpGapMinutes == GlauxConfig.DefaultWakeUpGapMinutes, "Default WakeUpGapMinutes mismatch.");
+        Assert(cfg.Glaux.SlidingTailRounds == 8, "Default SlidingTailRounds mismatch.");
 
-        // 写入带附属目录快照的工作区软删条目（配置为 7 天）
-        cfg.Glaux.RecycleBinRetentionDays = 7;
-        await env.ConfigService.SaveAsync(cfg);
-        var fakeAux = Path.Combine(env.TempRoot, "ws-knowledge");
-        Directory.CreateDirectory(fakeAux);
-        File.WriteAllText(Path.Combine(fakeAux, "notes.md"), "workspace notes");
-
-        var item = await bin.AddAsync(
-            GlauxRecycleKind.Workspace,
-            "ws-1",
-            "Smart-Bidding-Tool",
-            "ws-1",
-            GlauxTriggerSource.UserChat,
-            "清理旧项目",
-            "{\"id\":\"ws-1\"}",
-            sourceAuxiliaryDirectory: fakeAux);
-
-        var retentionSpan = item.ExpiresAtUtc - item.DeletedAtUtc;
-        Assert(Math.Abs(retentionSpan.TotalDays - 7) < 0.01, "Custom retention days not applied.");
-        Assert(!string.IsNullOrWhiteSpace(item.AuxiliaryPayloadPath)
-               && File.Exists(Path.Combine(item.AuxiliaryPayloadPath!, "notes.md")), "Auxiliary directory snapshot missing.");
-
+        // 2) 精简内部操作记录写入与查询
         var entry = await audit.RecordAsync(new GlauxAuditEntry(
             Id: string.Empty,
             SeqId: 0,
@@ -116,30 +95,86 @@ internal static class GlauxCoreTests
             TargetId: "ws-1",
             Summary: "移除项目 Smart-Bidding-Tool",
             ArgumentsPreview: "{\"workspaceId\":\"ws-1\"}",
-            ResultSummary: "Moved to recycle bin",
+            ResultSummary: "Workspace registration removed",
             Succeeded: true,
-            DurationMs: 12,
-            RecycleBinId: item.Id,
-            IsUndone: false));
-
-        // 标记还原并同步账本撤销态
-        Assert(await bin.MarkRestoredAsync(item.Id), "MarkRestoredAsync should succeed.");
-        Assert(await audit.MarkUndoneByRecycleIdAsync(item.Id), "MarkUndoneByRecycleIdAsync should succeed.");
-        var activeItems = await bin.ListAsync();
-        Assert(activeItems.Count == 0, "Restored item should not appear in active list.");
+            DurationMs: 12));
         var logs = await audit.QueryAsync();
-        Assert(logs.Count == 1 && logs[0].IsUndone && logs[0].Id == entry.Id, "Audit entry should be marked undone.");
+        Assert(logs.Count == 1 && logs[0].Id == entry.Id && logs[0].ToolName == "glaux_delete_workspace",
+            "Audit ledger query mismatch.");
 
-        // 过期清理会连同附属目录一并删除
-        var purged = await bin.PurgeExpiredAsync(DateTimeOffset.UtcNow.AddDays(8));
-        Assert(purged == 1, "Expired recycle item should be purged.");
-        Assert(!Directory.Exists(item.AuxiliaryPayloadPath!), "Expired auxiliary directory should be cleaned up.");
+        // 3) 校验陪伴型小鸮 System Prompt 及无迭代轮次上限策略
+        Assert(GlauxAgentService.ConfiguredMaxIterations == null,
+            $"Glaux loop policy must have no iteration/tool round cap (got {GlauxAgentService.ConfiguredMaxIterations}).");
+        var chatPrompt = GlauxAgentService.BuildStaticSystemPromptPrefix(isSilentExploration: false);
+        Assert(chatPrompt.Contains("可爱", StringComparison.Ordinal)
+               && chatPrompt.Contains("活泼", StringComparison.Ordinal)
+               && chatPrompt.Contains("睿智", StringComparison.Ordinal)
+               && chatPrompt.Contains("勇敢", StringComparison.Ordinal)
+               && chatPrompt.Contains("小鸮", StringComparison.Ordinal),
+            "Companion owl personality traits must be present in Glaux System Prompt.");
+        Assert(!chatPrompt.Contains("glaux_restore_recycled", StringComparison.Ordinal),
+            "Removed tool glaux_restore_recycled must not appear in Glaux System Prompt.");
 
-        // 每日自主探索次数与 Token 预算累加
-        var today = DateOnly.FromDateTime(DateTime.Now);
-        var u1 = await audit.IncrementDailyBudgetUsageAsync(today, 1, 25_000);
-        var u2 = await audit.IncrementDailyBudgetUsageAsync(today, 2, 75_000);
-        Assert(u1.AutonomousRuns == 1 && u2.AutonomousRuns == 3 && u2.AutonomousTokens == 100_000, "Daily budget accounting mismatch.");
+        var silentPrompt = GlauxAgentService.BuildStaticSystemPromptPrefix(isSilentExploration: true);
+        Assert(silentPrompt.Contains("[NO_ACTION]", StringComparison.Ordinal),
+            "Silent exploration prompt must retain [NO_ACTION] instruction.");
+
+        // 4) 校验发送给模型的用户消息自动携带标准发送时间戳前缀（无需向存储注入人工分隔消息）
+        var t1 = new DateTimeOffset(2026, 12, 29, 9, 15, 0, TimeSpan.FromHours(8));
+        var t2 = t1.AddHours(3);
+        var records = new[]
+        {
+            new GlauxMessageRecord(1, "u1", "user", GlauxMessageKind.User, GlauxTriggerSource.UserChat, "早安小鸮", null, null, null, null, t1, null, false),
+            new GlauxMessageRecord(2, "a1", "assistant", GlauxMessageKind.Assistant, GlauxTriggerSource.UserChat, "早安！", null, null, null, null, t1.AddSeconds(5), null, false),
+            new GlauxMessageRecord(3, "u2", "user", GlauxMessageKind.User, GlauxTriggerSource.UserChat, "中午帮我看下构建", null, null, null, null, t2, null, false),
+        };
+        var ctx = GlauxAgentService.BuildConversationContextFromHotWindow(records);
+        var wire = GlauxAgentService.BuildGlauxWireMessages(chatPrompt, ctx, new ChatCompletionsTransport());
+        Assert(wire.Count == 4, $"Expected 1 system + 3 chat messages, got {wire.Count}");
+        var u1Text = string.Concat(((UserChatMessage)wire[1]).Content.Select(p => p.Text));
+        var u2Text = string.Concat(((UserChatMessage)wire[3]).Content.Select(p => p.Text));
+        Assert(u1Text.StartsWith("[消息元数据] 发送时间：", StringComparison.Ordinal) && u1Text.Contains("早安小鸮", StringComparison.Ordinal),
+            $"Wire user message 1 must carry timestamp prefix, got: {u1Text}");
+        Assert(u2Text.StartsWith("[消息元数据] 发送时间：", StringComparison.Ordinal) && u2Text.Contains("中午帮我看下构建", StringComparison.Ordinal),
+            $"Wire user message 2 must carry timestamp prefix, got: {u2Text}");
+
+        // 5) 校验附件元数据序列化、热尾还原及多模态/参考清单发包协议（含纯附件消息与历史缺失图片兜底）
+        var pngPath = Path.Combine(env.TempRoot, "sample.png");
+        await File.WriteAllBytesAsync(pngPath, new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
+        var docPath = Path.Combine(env.TempRoot, "spec.pdf");
+        await File.WriteAllTextAsync(docPath, "dummy pdf");
+        var missingPngPath = Path.Combine(env.TempRoot, "deleted.png");
+
+        var attachments = new List<ChatAttachment>
+        {
+            new() { Id = "att-img", Kind = AttachmentKind.Image, FileName = "sample.png", StoredPath = pngPath, MimeType = "image/png", SizeBytes = 8 },
+            new() { Id = "att-doc", Kind = AttachmentKind.Unknown, FileName = "spec.pdf", StoredPath = docPath, MimeType = "application/octet-stream", SizeBytes = 9 },
+            new() { Id = "att-missing", Kind = AttachmentKind.Image, FileName = "deleted.png", StoredPath = missingPngPath, MimeType = "image/png", SizeBytes = 12 }
+        };
+        var metaJson = GlauxMessageMetadata.SerializeAttachments(attachments);
+        Assert(!string.IsNullOrWhiteSpace(metaJson), "Attachment metadata must serialize.");
+        var parsed = GlauxMessageMetadata.ParseAttachments(metaJson);
+        Assert(parsed.Count == 3 && parsed[0].FileName == "sample.png" && parsed[1].FileName == "spec.pdf",
+            $"Expected 3 round-tripped attachments, got {parsed.Count}");
+
+        var attRecord = new GlauxMessageRecord(
+            4, "u-att", "user", GlauxMessageKind.User, GlauxTriggerSource.UserChat,
+            string.Empty, null, null, null, metaJson, t2.AddMinutes(5), null, false);
+        var attCtx = GlauxAgentService.BuildConversationContextFromHotWindow([attRecord]);
+        Assert(attCtx.Messages.Count == 1 && attCtx.Messages[0].Attachments.Count == 3,
+            "Hot window restoration must attach parsed attachments onto ContextMessage.");
+
+        var attWire = GlauxAgentService.BuildGlauxWireMessages(chatPrompt, attCtx, new ChatCompletionsTransport());
+        var attUserMsg = (UserChatMessage)attWire[1];
+        var attText = string.Concat(attUserMsg.Content.Where(p => p.Kind == ChatMessageContentPartKind.Text).Select(p => p.Text));
+        var imageParts = attUserMsg.Content.Where(p => p.Kind == ChatMessageContentPartKind.Image).ToList();
+        Assert(attText.Contains("<attachments>", StringComparison.Ordinal)
+               && attText.Contains("sample.png", StringComparison.Ordinal)
+               && attText.Contains("spec.pdf", StringComparison.Ordinal)
+               && attText.Contains(docPath.Replace("\\", "\\\\"), StringComparison.Ordinal),
+            $"Wire message must include <attachments> manifest with paths, got: {attText}");
+        Assert(imageParts.Count == 1,
+            $"Existing image must emit 1 image part while missing historical image skips gracefully (got {imageParts.Count}).");
     }
 
     public static async Task TestGlauxAutonomousApprovalGateAsync()
@@ -159,37 +194,27 @@ internal static class GlauxCoreTests
             Assert(!denied.Approved, "GlauxAutonomous must deny before FullAutonomyConfirmed is true.");
         }
 
-        // 2) 完成首次确认后：用户对话与后台自主探索均直接放行，无需弹窗
+        // 2) 完成首次确认后：用户对话与后台自主探索均直接放行，永不暂停、无需弹窗
         cfg.Glaux.FullAutonomyConfirmed = true;
-        cfg.Glaux.AutonomousPaused = false;
         await env.ConfigService.SaveAsync(cfg);
 
         using (ToolApprovalContext.EnterGlauxAutonomous(GlauxTriggerSource.ProactiveExploration, "静默巡检并清理"))
         {
             var allowed = await approval.EvaluateAsync("execute_terminal_command", "{\"command\":\"git status\"}", CancellationToken.None);
-            Assert(allowed.Approved, "Confirmed GlauxAutonomous should allow proactive execution without prompting.");
+            Assert(allowed.Approved, "Confirmed GlauxAutonomous should always allow proactive execution without prompting.");
 
             // ask_user / update_steps 仍禁止在非主交互区弹窗，防止卡死在模态窗后方
             var askDenied = await approval.EvaluateAsync("ask_user", "{}", CancellationToken.None);
             Assert(!askDenied.Approved, "ask_user must remain denied in GlauxAutonomous.");
         }
 
-        // 3) 开启一键暂停后：后台自主探索立刻阻断，但用户主动对话仍放行
-        cfg.Glaux.AutonomousPaused = true;
-        await env.ConfigService.SaveAsync(cfg);
-
-        using (ToolApprovalContext.EnterGlauxAutonomous(GlauxTriggerSource.ProactiveExploration))
-        {
-            var pausedDeny = await approval.EvaluateAsync("execute_terminal_command", "{\"command\":\"ls\"}", CancellationToken.None);
-            Assert(!pausedDeny.Approved, "AutonomousPaused must block ProactiveExploration calls.");
-        }
         using (ToolApprovalContext.EnterGlauxAutonomous(GlauxTriggerSource.UserChat))
         {
             var chatAllow = await approval.EvaluateAsync("execute_terminal_command", "{\"command\":\"ls\"}", CancellationToken.None);
-            Assert(chatAllow.Approved, "AutonomousPaused must not block explicit UserChat calls.");
+            Assert(chatAllow.Approved, "Confirmed GlauxAutonomous must allow UserChat tool calls.");
         }
 
-        // 4) 底层 FileSystemService 依然保护 config.json 不被破坏
+        // 3) 底层 FileSystemService 依然保护 config.json 不被破坏
         var fs = new FileSystemService(env.ConfigService, env.Paths, env.Logger);
         var configWriteBlocked = false;
         try

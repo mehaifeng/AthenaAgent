@@ -92,7 +92,4 @@ public interface IPlatformPathService
 
     /// <summary>获取 Glaux 独立 SQLite 数据库路径（<c>AthenaData/Glaux/glaux.db</c>）。</summary>
     string GetGlauxDatabaseFilePath() => Path.Combine(GetGlauxDirectory(), "glaux.db");
-
-    /// <summary>获取 Glaux 回收站附属文件快照目录。</summary>
-    string GetGlauxRecycleArtifactsDirectory() => Path.Combine(GetGlauxDirectory(), "RecycleBin");
 }

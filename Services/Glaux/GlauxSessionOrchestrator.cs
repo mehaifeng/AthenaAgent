@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Athena.UI.Models;
@@ -16,17 +15,11 @@ namespace Athena.UI.Services.Glaux;
 /// - 依据用户意图自动识别目标工作区或落入 Peripatos；
 /// - 支持单发或 1–8 个并行派发并回收结果（支撑跨模式接力串联）；
 /// - 统一给被操作会话与项目打上 Glaux 标记；
-/// - 删除会话与项目一律先写入可配置的 Glaux 回收站并记入全量操作账本，绝不静默删用户硬盘源码目录。
+/// - 删除会话与移除工作区注册直接生效（不设回收站，是否提前备份完全由 LLM 自主决断；移除工作区注册不触碰硬盘源码目录）。
 /// </summary>
 public sealed class GlauxSessionOrchestrator : IGlauxSessionOrchestrator
 {
     private const int MaxParallelDispatches = 8;
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = false,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-    };
 
     private static readonly string[] RoamingIntentHints =
     [
@@ -37,10 +30,7 @@ public sealed class GlauxSessionOrchestrator : IGlauxSessionOrchestrator
     private readonly IConversationArchiveStore _archiveStore;
     private readonly IConversationArchiveReader _archiveReader;
     private readonly IGlauxNoteStore _noteStore;
-    private readonly IGlauxRecycleBin _recycleBin;
     private readonly IGlauxAuditLedger _auditLedger;
-    private readonly IPlatformPathService _paths;
-    private readonly ICronTaskService? _cronTaskService;
     private readonly ILogger _logger;
     private IGlauxSessionHost? _host;
 
@@ -51,20 +41,14 @@ public sealed class GlauxSessionOrchestrator : IGlauxSessionOrchestrator
         IConversationArchiveStore archiveStore,
         IConversationArchiveReader archiveReader,
         IGlauxNoteStore noteStore,
-        IGlauxRecycleBin recycleBin,
         IGlauxAuditLedger auditLedger,
-        IPlatformPathService paths,
-        ILogger logger,
-        ICronTaskService? cronTaskService = null)
+        ILogger logger)
     {
         _workspaceService = workspaceService ?? throw new ArgumentNullException(nameof(workspaceService));
         _archiveStore = archiveStore ?? throw new ArgumentNullException(nameof(archiveStore));
         _archiveReader = archiveReader ?? throw new ArgumentNullException(nameof(archiveReader));
         _noteStore = noteStore ?? throw new ArgumentNullException(nameof(noteStore));
-        _recycleBin = recycleBin ?? throw new ArgumentNullException(nameof(recycleBin));
         _auditLedger = auditLedger ?? throw new ArgumentNullException(nameof(auditLedger));
-        _paths = paths ?? throw new ArgumentNullException(nameof(paths));
-        _cronTaskService = cronTaskService;
         _logger = logger.ForContext<GlauxSessionOrchestrator>();
     }
 
@@ -115,7 +99,6 @@ public sealed class GlauxSessionOrchestrator : IGlauxSessionOrchestrator
                 ? string.Empty
                 : Path.GetFileName(ws.DirectoryPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
 
-            // 1) 显式提及工作区名称或目录名
             if (!string.IsNullOrWhiteSpace(ws.Name) && text.Contains(ws.Name, StringComparison.OrdinalIgnoreCase))
             {
                 score += 10.0;
@@ -127,7 +110,6 @@ public sealed class GlauxSessionOrchestrator : IGlauxSessionOrchestrator
                 reasons.Add($"直接提到了目录名「{folderName}」");
             }
 
-            // 2) Glaux 个人业务语境映射命中
             foreach (var map in mappings.Where(m => string.Equals(m.WorkspaceId, ws.Id, StringComparison.OrdinalIgnoreCase)))
             {
                 var mapTerms = GlauxCjkTokenizer.ExtractQueryTerms(map.Content);
@@ -140,7 +122,6 @@ public sealed class GlauxSessionOrchestrator : IGlauxSessionOrchestrator
                 }
             }
 
-            // 3) 工作区知识文件（workspace.md）关键词命中
             var kbPath = await _workspaceService.GetKnowledgeFilePathAsync(ws.Id).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(kbPath) && File.Exists(kbPath))
             {
@@ -161,7 +142,6 @@ public sealed class GlauxSessionOrchestrator : IGlauxSessionOrchestrator
                 }
             }
 
-            // 4) 最近两周同类标题活跃度加成
             var matchedRecent = recentSessions.Count(s =>
                 string.Equals(s.WorkspaceId, ws.Id, StringComparison.OrdinalIgnoreCase)
                 && queryTerms.Any(t => t.Length >= 2 && s.Title.Contains(t, StringComparison.OrdinalIgnoreCase)));
@@ -251,9 +231,7 @@ public sealed class GlauxSessionOrchestrator : IGlauxSessionOrchestrator
                 ArgumentsPreview: normalizedSpec.Instruction,
                 ResultSummary: outcome.Succeeded ? Trim(outcome.FinalReplyText, 240) : outcome.Error,
                 Succeeded: outcome.Succeeded,
-                DurationMs: sw.ElapsedMilliseconds,
-                RecycleBinId: null,
-                IsUndone: false), cancellationToken).ConfigureAwait(false);
+                DurationMs: sw.ElapsedMilliseconds), cancellationToken).ConfigureAwait(false);
 
             return outcome;
         }
@@ -289,9 +267,7 @@ public sealed class GlauxSessionOrchestrator : IGlauxSessionOrchestrator
             ArgumentsPreview: instruction,
             ResultSummary: outcome.Succeeded ? Trim(outcome.FinalReplyText, 240) : outcome.Error,
             Succeeded: outcome.Succeeded,
-            DurationMs: sw.ElapsedMilliseconds,
-            RecycleBinId: null,
-            IsUndone: false), cancellationToken).ConfigureAwait(false);
+            DurationMs: sw.ElapsedMilliseconds), cancellationToken).ConfigureAwait(false);
 
         return outcome;
     }
@@ -329,36 +305,23 @@ public sealed class GlauxSessionOrchestrator : IGlauxSessionOrchestrator
             ArgumentsPreview: note,
             ResultSummary: "Adopted and tagged",
             Succeeded: ok,
-            DurationMs: 0,
-            RecycleBinId: null,
-            IsUndone: false), cancellationToken).ConfigureAwait(false);
+            DurationMs: 0), cancellationToken).ConfigureAwait(false);
         return ok;
     }
 
-    public async Task<(bool Succeeded, string? RecycleBinId, string Message)> DeleteSessionAsync(
+    public async Task<(bool Succeeded, string Message)> DeleteSessionAsync(
         string historyId,
         string reason,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(historyId))
-            return (false, null, "historyId is required.");
+            return (false, "historyId is required.");
 
         var item = await _archiveReader.LoadConversationAsync(historyId.Trim(), cancellationToken).ConfigureAwait(false);
         if (item == null)
-            return (false, null, $"Conversation '{historyId}' not found.");
+            return (false, $"Conversation '{historyId}' not found.");
 
-        var source = ToolApprovalContext.CurrentGlauxSource;
-        var payloadJson = JsonSerializer.Serialize(item, JsonOptions);
-        var recycle = await _recycleBin.AddAsync(
-            GlauxRecycleKind.Conversation,
-            item.Id,
-            string.IsNullOrWhiteSpace(item.Summary) ? item.Id : item.Summary,
-            item.WorkspaceId,
-            source,
-            string.IsNullOrWhiteSpace(reason) ? "由 Glaux 删除会话" : reason.Trim(),
-            payloadJson,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
-
+        var title = string.IsNullOrWhiteSpace(item.Summary) ? item.Id : item.Summary;
         if (_host != null)
         {
             await _host.RemoveSessionFromTreeAsync(item.Id, cancellationToken).ConfigureAwait(false);
@@ -369,20 +332,18 @@ public sealed class GlauxSessionOrchestrator : IGlauxSessionOrchestrator
             Id: string.Empty,
             SeqId: 0,
             TimestampUtc: DateTimeOffset.UtcNow,
-            TriggerSource: source,
+            TriggerSource: ToolApprovalContext.CurrentGlauxSource,
             ActionType: "delete_session",
             ToolName: "glaux_delete_session",
             TargetType: "conversation",
             TargetId: item.Id,
-            Summary: $"删除会话「{recycle.DisplayTitle}」（可恢复）",
+            Summary: $"删除会话「{title}」",
             ArgumentsPreview: reason,
-            ResultSummary: $"Moved to recycle bin {recycle.Id}",
+            ResultSummary: "Deleted directly",
             Succeeded: true,
-            DurationMs: 0,
-            RecycleBinId: recycle.Id,
-            IsUndone: false), cancellationToken).ConfigureAwait(false);
+            DurationMs: 0), cancellationToken).ConfigureAwait(false);
 
-        return (true, recycle.Id, $"会话「{recycle.DisplayTitle}」已移入 Glaux 回收站（保留至 {recycle.ExpiresAtUtc.ToLocalTime():yyyy-MM-dd}）。");
+        return (true, $"会话「{title}」已删除。");
     }
 
     public async Task<(bool Succeeded, WorkspaceProfile? Workspace, string Message)> CreateWorkspaceAsync(
@@ -431,42 +392,27 @@ public sealed class GlauxSessionOrchestrator : IGlauxSessionOrchestrator
             ArgumentsPreview: fullPath,
             ResultSummary: $"Workspace {profile.Id} created",
             Succeeded: true,
-            DurationMs: 0,
-            RecycleBinId: null,
-            IsUndone: false), cancellationToken).ConfigureAwait(false);
+            DurationMs: 0), cancellationToken).ConfigureAwait(false);
 
         return (true, profile, $"已新建项目「{profile.Name}」并绑定目录 {fullPath}。");
     }
 
-    public async Task<(bool Succeeded, string? RecycleBinId, string Message)> DeleteWorkspaceAsync(
+    public async Task<(bool Succeeded, string Message)> DeleteWorkspaceAsync(
         string workspaceId,
         string reason,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(workspaceId))
-            return (false, null, "workspaceId is required.");
+            return (false, "workspaceId is required.");
 
         var profile = await _workspaceService.LoadByIdAsync(workspaceId.Trim()).ConfigureAwait(false);
         if (profile == null)
-            return (false, null, $"Workspace '{workspaceId}' not found.");
+            return (false, $"Workspace '{workspaceId}' not found.");
 
-        // 仅软删 Athena 内的项目注册与工作区知识目录快照，绝不触碰硬盘上的真实源码目录。
-        var wsMetaDir = Path.Combine(_paths.GetWorkspacesDirectory(), profile.Id);
-        var source = ToolApprovalContext.CurrentGlauxSource;
-        var recycle = await _recycleBin.AddAsync(
-            GlauxRecycleKind.Workspace,
-            profile.Id,
-            profile.Name,
-            profile.Id,
-            source,
-            string.IsNullOrWhiteSpace(reason) ? "由 Glaux 移除项目注册" : reason.Trim(),
-            JsonSerializer.Serialize(profile, JsonOptions),
-            sourceAuxiliaryDirectory: Directory.Exists(wsMetaDir) ? wsMetaDir : null,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
-
+        // 仅移除 Athena 内的项目注册与工作区元数据，绝不触碰硬盘上的真实源码目录。
         var deleted = await _workspaceService.DeleteAsync(profile.Id).ConfigureAwait(false);
         if (!deleted)
-            return (false, null, $"Failed to delete workspace '{profile.Id}'.");
+            return (false, $"Failed to delete workspace '{profile.Id}'.");
 
         if (_host != null)
         {
@@ -477,121 +423,18 @@ public sealed class GlauxSessionOrchestrator : IGlauxSessionOrchestrator
             Id: string.Empty,
             SeqId: 0,
             TimestampUtc: DateTimeOffset.UtcNow,
-            TriggerSource: source,
+            TriggerSource: ToolApprovalContext.CurrentGlauxSource,
             ActionType: "delete_workspace",
             ToolName: "glaux_delete_workspace",
             TargetType: "workspace",
             TargetId: profile.Id,
-            Summary: $"移除项目「{profile.Name}」（源码目录未动，可恢复）",
+            Summary: $"移除项目「{profile.Name}」（源码目录未动）",
             ArgumentsPreview: reason,
-            ResultSummary: $"Moved registration & knowledge to recycle bin {recycle.Id}",
+            ResultSummary: "Workspace registration removed",
             Succeeded: true,
-            DurationMs: 0,
-            RecycleBinId: recycle.Id,
-            IsUndone: false), cancellationToken).ConfigureAwait(false);
+            DurationMs: 0), cancellationToken).ConfigureAwait(false);
 
-        return (true, recycle.Id, $"项目「{profile.Name}」已从 Athena 移除并放入回收站（源码目录 {profile.DirectoryPath} 保留未动）。");
-    }
-
-    public async Task<GlauxRestoreOutcome> RestoreFromRecycleBinAsync(
-        string recycleBinId,
-        CancellationToken cancellationToken = default)
-    {
-        var item = await _recycleBin.GetByIdAsync(recycleBinId, cancellationToken).ConfigureAwait(false);
-        if (item == null)
-            return new GlauxRestoreOutcome(false, null, null, $"Recycle bin item '{recycleBinId}' not found.");
-        if (item.RestoredAtUtc.HasValue)
-            return new GlauxRestoreOutcome(false, item.Kind, item.OriginalId, "该条目已经还原过了。");
-
-        string? restoredId = null;
-        switch (item.Kind)
-        {
-            case GlauxRecycleKind.Conversation:
-            {
-                var conv = JsonSerializer.Deserialize<ConversationHistoryItem>(item.PayloadJson, JsonOptions);
-                if (conv == null)
-                    return new GlauxRestoreOutcome(false, item.Kind, null, "会话快照损坏，无法还原。");
-                conv.Revision = Math.Max(1, conv.Revision + 1);
-                await _archiveStore.SaveLatestAsync(conv).ConfigureAwait(false);
-                if (_host != null)
-                {
-                    await _host.RestoreSessionToTreeAsync(conv, cancellationToken).ConfigureAwait(false);
-                }
-                restoredId = conv.Id;
-                break;
-            }
-            case GlauxRecycleKind.Workspace:
-            {
-                var ws = JsonSerializer.Deserialize<WorkspaceProfile>(item.PayloadJson, JsonOptions);
-                if (ws == null)
-                    return new GlauxRestoreOutcome(false, item.Kind, null, "项目快照损坏，无法还原。");
-                await _workspaceService.SaveAsync(ws).ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(item.AuxiliaryPayloadPath) && Directory.Exists(item.AuxiliaryPayloadPath))
-                {
-                    var destDir = Path.Combine(_paths.GetWorkspacesDirectory(), ws.Id);
-                    await Task.Run(() => CopyDirectoryRecursive(item.AuxiliaryPayloadPath!, destDir), cancellationToken).ConfigureAwait(false);
-                }
-                if (_host != null)
-                {
-                    await _host.RefreshWorkspacesAsync(cancellationToken).ConfigureAwait(false);
-                }
-                restoredId = ws.Id;
-                break;
-            }
-            case GlauxRecycleKind.Note:
-            {
-                var note = JsonSerializer.Deserialize<GlauxNoteRecord>(item.PayloadJson);
-                if (note == null)
-                    return new GlauxRestoreOutcome(false, item.Kind, null, "备忘快照损坏，无法还原。");
-                await _noteStore.UpsertAsync(note, cancellationToken).ConfigureAwait(false);
-                restoredId = note.Id;
-                break;
-            }
-            case GlauxRecycleKind.CronTask:
-            {
-                if (_cronTaskService == null)
-                    return new GlauxRestoreOutcome(false, item.Kind, null, "定时任务服务未就绪，无法还原。");
-                var task = JsonSerializer.Deserialize<CronTask>(item.PayloadJson, JsonOptions);
-                if (task == null)
-                    return new GlauxRestoreOutcome(false, item.Kind, null, "定时任务快照损坏，无法还原。");
-                var created = await _cronTaskService.CreateAsync(new CronTaskDraft
-                {
-                    Name = task.Name,
-                    CronExpression = task.CronExpression,
-                    TimeZoneId = task.TimeZoneId,
-                    RunOnce = task.RunOnce,
-                    Instruction = task.Instruction,
-                    WorkspaceId = task.WorkspaceId,
-                    IsEnabled = task.IsEnabled,
-                    NotifyOnCompletion = task.NotifyOnCompletion
-                }).ConfigureAwait(false);
-                if (!created.Success || created.Task == null)
-                    return new GlauxRestoreOutcome(false, item.Kind, null, "定时任务校验失败，无法还原。");
-                restoredId = created.Task.Id;
-                break;
-            }
-        }
-
-        await _recycleBin.MarkRestoredAsync(item.Id, cancellationToken).ConfigureAwait(false);
-        await _auditLedger.MarkUndoneByRecycleIdAsync(item.Id, cancellationToken).ConfigureAwait(false);
-        await _auditLedger.RecordAsync(new GlauxAuditEntry(
-            Id: string.Empty,
-            SeqId: 0,
-            TimestampUtc: DateTimeOffset.UtcNow,
-            TriggerSource: ToolApprovalContext.CurrentGlauxSource,
-            ActionType: "restore_recycled",
-            ToolName: "glaux_restore_recycled",
-            TargetType: item.Kind.ToString(),
-            TargetId: restoredId,
-            Summary: $"已从回收站还原「{item.DisplayTitle}」",
-            ArgumentsPreview: recycleBinId,
-            ResultSummary: "Restored",
-            Succeeded: true,
-            DurationMs: 0,
-            RecycleBinId: null,
-            IsUndone: false), cancellationToken).ConfigureAwait(false);
-
-        return new GlauxRestoreOutcome(true, item.Kind, restoredId, $"已还原「{item.DisplayTitle}」。");
+        return (true, $"项目「{profile.Name}」已从 Athena 移除（源码目录 {profile.DirectoryPath} 保留未动）。");
     }
 
     public Task<IReadOnlyList<GlauxLiveSessionSummary>> GetLiveSessionsSnapshotAsync(CancellationToken cancellationToken = default)
@@ -614,19 +457,6 @@ public sealed class GlauxSessionOrchestrator : IGlauxSessionOrchestrator
         catch (Exception ex)
         {
             _logger.Debug(ex, "Failed to update LastOperatedByGlauxAtUtc for workspace {WorkspaceId}", workspaceId);
-        }
-    }
-
-    private static void CopyDirectoryRecursive(string sourceDir, string destDir)
-    {
-        Directory.CreateDirectory(destDir);
-        foreach (var file in Directory.GetFiles(sourceDir))
-        {
-            File.Copy(file, Path.Combine(destDir, Path.GetFileName(file)), overwrite: true);
-        }
-        foreach (var sub in Directory.GetDirectories(sourceDir))
-        {
-            CopyDirectoryRecursive(sub, Path.Combine(destDir, Path.GetFileName(sub)));
         }
     }
 

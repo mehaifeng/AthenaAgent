@@ -11,10 +11,11 @@ using SkiaSharp;
 namespace Athena.UI.Controls;
 
 /// <summary>
-/// 主窗体左下角「C·角」L 形呼吸边框光带（纯 SkiaSharp 60fps 渲染，默认零点击遮挡）：
-/// - 紧贴窗体左下边缘（高/宽约 230px、圆角 12px），波纹从两端向拐角缓慢起伏；
-/// - 颜色完全跟随 Athena 当前 9 套配色强调色与浅/深色模式（浅色自动压柔外发光）；
-/// - 支持四种视觉态：闲置慢呼吸、悬停亮涨、后台忙碌加速脉冲、主动消息高亮提醒。
+/// 主窗体左下角「C·角」L 形呼吸边框光带（纯 SkiaSharp 60fps 渲染，全程零点击遮挡）：
+/// - 紧贴窗体左下边缘（高/宽约 230px、圆角 12px），波纹从两端向拐角柔和起伏；
+/// - 当 Glaux 圆形入口按钮滑出（<see cref="IsCornerHovered"/> 为真）时，律动条平滑淡出让位；
+/// - 当 Glaux 有未读消息且窗口不在前台（<see cref="HasUnreadMessage"/> 为真）时，自动变色并加快律动速率：
+///   默认主题保持无彩色深浅对比（浅色灰黑、深色灰白），其余 8 套彩色主题自适应切换高辨识提醒色。
 /// </summary>
 public sealed class GlauxCornerEdgeControl : Control
 {
@@ -36,8 +37,8 @@ public sealed class GlauxCornerEdgeControl : Control
     public static readonly StyledProperty<bool> IsBusyProperty =
         AvaloniaProperty.Register<GlauxCornerEdgeControl, bool>(nameof(IsBusy));
 
-    public static readonly StyledProperty<bool> HasProactiveAlertProperty =
-        AvaloniaProperty.Register<GlauxCornerEdgeControl, bool>(nameof(HasProactiveAlert));
+    public static readonly StyledProperty<bool> HasUnreadMessageProperty =
+        AvaloniaProperty.Register<GlauxCornerEdgeControl, bool>(nameof(HasUnreadMessage));
 
     public static readonly StyledProperty<bool> ReducedMotionProperty =
         AvaloniaProperty.Register<GlauxCornerEdgeControl, bool>(nameof(ReducedMotion));
@@ -47,15 +48,18 @@ public sealed class GlauxCornerEdgeControl : Control
     public Color ThemeTextColor { get => GetValue(ThemeTextColorProperty); set => SetValue(ThemeTextColorProperty, value); }
     public bool IsCornerHovered { get => GetValue(IsCornerHoveredProperty); set => SetValue(IsCornerHoveredProperty, value); }
     public bool IsBusy { get => GetValue(IsBusyProperty); set => SetValue(IsBusyProperty, value); }
-    public bool HasProactiveAlert { get => GetValue(HasProactiveAlertProperty); set => SetValue(HasProactiveAlertProperty, value); }
+    public bool HasUnreadMessage { get => GetValue(HasUnreadMessageProperty); set => SetValue(HasUnreadMessageProperty, value); }
     public bool ReducedMotion { get => GetValue(ReducedMotionProperty); set => SetValue(ReducedMotionProperty, value); }
 
     private static readonly long ClockOrigin = Stopwatch.GetTimestamp();
     private DispatcherTimer? _timer;
     private double _lastTickSec;
     private float _phase;
-    private float _hoverLerp;
-    private float _alertPulse;
+    private float _wavePhase;
+    private float _visibilityLerp = 1f;
+    private float _alertLerp;
+
+    internal float CurrentVisibility => ReducedMotion ? (IsCornerHovered ? 0f : 1f) : _visibilityLerp;
 
     static GlauxCornerEdgeControl()
     {
@@ -65,7 +69,7 @@ public sealed class GlauxCornerEdgeControl : Control
             ThemeTextColorProperty,
             IsCornerHoveredProperty,
             IsBusyProperty,
-            HasProactiveAlertProperty,
+            HasUnreadMessageProperty,
             ReducedMotionProperty);
     }
 
@@ -79,7 +83,7 @@ public sealed class GlauxCornerEdgeControl : Control
         _lastTickSec = NowSec();
     }
 
-    /// <summary>判断相对主窗体的指针坐标是否进入左下 L 形触发区（不遮挡其他侧栏交互）。</summary>
+    /// <summary>判断相对主窗体的指针坐标是否进入左下 L 形触发区（覆盖 56×56 滑出按钮热区且不遮挡其他侧栏）。</summary>
     public static bool IsPointInTriggerZone(Point windowPoint, double windowHeight)
     {
         var x = windowPoint.X;
@@ -87,7 +91,55 @@ public sealed class GlauxCornerEdgeControl : Control
         if (x < 0 || y < 0 || windowHeight <= 0) return false;
         return (x < 24 && y > windowHeight - EdgeLength)
                || (y > windowHeight - 24 && x < EdgeLength)
-               || (x < 78 && y > windowHeight - 78);
+               || (x < 88 && y > windowHeight - 88);
+    }
+
+    /// <summary>
+    /// 按当前配色与明暗模式解析已读常态色与未读提醒色：
+    /// - 默认无彩色主题：仅通过同色系深浅对比区分（浅色态柔灰 → 未读灰黑；深色态柔灰 → 未读灰白）；
+    /// - 暖沙色系（Sandstone）：未读切换为清透翡翠青；
+    /// - 其余 7 套彩色主题：未读切换为暖琥珀金。
+    /// </summary>
+    internal static (Color IdleAccent, Color IdleCore, Color AlertAccent, Color AlertCore, bool IsAchromatic)
+        ResolveRibbonColors(Color themeAccent, Color themeText, bool isLight)
+    {
+        RgbToHsl(themeAccent, out var hueDeg, out var sat);
+
+        if (sat < 0.08)
+        {
+            if (isLight)
+            {
+                // 默认浅色：已读用克制浅中灰，未读加深为浓郁灰黑色
+                return (
+                    IdleAccent: Color.Parse("#8C8C94"),
+                    IdleCore: Color.Parse("#6E6E76"),
+                    AlertAccent: Color.Parse("#222226"),
+                    AlertCore: Color.Parse("#0F0F12"),
+                    IsAchromatic: true);
+            }
+
+            // 默认深色：已读用克制中暗灰，未读提亮为通透灰白色
+            return (
+                IdleAccent: Color.Parse("#74747E"),
+                IdleCore: Color.Parse("#9A9AA4"),
+                AlertAccent: Color.Parse("#DCDCE2"),
+                AlertCore: Color.Parse("#F5F5F8"),
+                IsAchromatic: true);
+        }
+
+        var idleCore = MixColor(themeAccent, themeText, 0.35f);
+        if (hueDeg is >= 20.0 and <= 65.0)
+        {
+            // Sandstone 暖沙主题：未读使用高辨识翡翠青
+            return isLight
+                ? (themeAccent, idleCore, Color.Parse("#0D9488"), Color.Parse("#14B8A6"), false)
+                : (themeAccent, idleCore, Color.Parse("#38D9C0"), Color.Parse("#A7F3D0"), false);
+        }
+
+        // 其余彩色主题：未读使用温暖明亮的琥珀金
+        return isLight
+            ? (themeAccent, idleCore, Color.Parse("#D97706"), Color.Parse("#F59E0B"), false)
+            : (themeAccent, idleCore, Color.Parse("#FFAD33"), Color.Parse("#FFE08A"), false);
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
@@ -148,15 +200,24 @@ public sealed class GlauxCornerEdgeControl : Control
         var dt = (float)Math.Clamp(now - _lastTickSec, 0.0, 0.05);
         _lastTickSec = now;
 
-        var hoverTarget = IsCornerHovered ? 1f : 0f;
-        _hoverLerp += (hoverTarget - _hoverLerp) * 0.09f;
+        // Glaux 按钮滑出时平滑淡出，收回时平滑淡入
+        var visibilityTarget = IsCornerHovered ? 0f : 1f;
+        _visibilityLerp += (visibilityTarget - _visibilityLerp) * 0.14f;
+        if (MathF.Abs(_visibilityLerp - visibilityTarget) < 0.004f)
+            _visibilityLerp = visibilityTarget;
 
-        var period = IsBusy ? 2.6f : (HasProactiveAlert ? 3.4f : 6.2f);
+        var alertTarget = HasUnreadMessage ? 1f : 0f;
+        _alertLerp += (alertTarget - _alertLerp) * 0.10f;
+
+        // 律动速率：闲置 6.2s → 忙碌 2.8s → 未读提醒 2.1s（明显加快、轻快醒目）
+        var period = HasUnreadMessage ? 2.1f : (IsBusy ? 2.8f : 6.2f);
+        var waveSpeed = HasUnreadMessage ? 3.2f : (IsBusy ? 2.2f : 1.1f);
+
         _phase += dt * 2f * MathF.PI / period;
         if (_phase > MathF.PI * 200f) _phase -= MathF.PI * 200f;
 
-        var alertTarget = HasProactiveAlert ? 1f : 0f;
-        _alertPulse += (alertTarget - _alertPulse) * 0.08f;
+        _wavePhase += dt * waveSpeed;
+        if (_wavePhase > MathF.PI * 200f) _wavePhase -= MathF.PI * 200f;
 
         InvalidateVisual();
     }
@@ -168,23 +229,30 @@ public sealed class GlauxCornerEdgeControl : Control
         base.Render(context);
         if (Bounds.Width <= 1 || Bounds.Height <= 1) return;
 
-        var now = ReducedMotion ? 0.0 : NowSec();
-        var hover = ReducedMotion ? (IsCornerHovered ? 1f : 0f) : _hoverLerp;
-        var phase = ReducedMotion ? MathF.PI * 0.35f : _phase;
-        var alert = ReducedMotion ? (HasProactiveAlert ? 1f : 0f) : _alertPulse;
+        var visibility = ReducedMotion ? (IsCornerHovered ? 0f : 1f) : _visibilityLerp;
+        if (visibility <= 0.005f) return;
 
-        var accent = ThemeAccentColor;
-        var core = MixColor(accent, ThemeTextColor, 0.35f);
+        var phase = ReducedMotion ? MathF.PI * 0.35f : _phase;
+        var wavePhase = ReducedMotion ? 0f : _wavePhase;
+        var alert = ReducedMotion ? (HasUnreadMessage ? 1f : 0f) : _alertLerp;
+
+        var (idleAccent, idleCore, alertAccent, alertCore, isAchromatic) =
+            ResolveRibbonColors(ThemeAccentColor, ThemeTextColor, IsLightTheme);
+
+        var activeAccent = MixColor(idleAccent, alertAccent, alert);
+        var activeCore = MixColor(idleCore, alertCore, alert);
 
         context.Custom(new CornerRibbonDrawOperation(
             new Rect(0, 0, Bounds.Width, Bounds.Height),
-            accent,
-            core,
+            activeAccent,
+            activeCore,
             IsLightTheme,
-            hover,
+            isAchromatic,
+            visibility,
             alert,
+            IsBusy ? 1f : 0f,
             phase,
-            (float)now));
+            wavePhase));
     }
 
     private static Color MixColor(Color a, Color b, float t)
@@ -194,6 +262,30 @@ public sealed class GlauxCornerEdgeControl : Control
             (byte)Math.Clamp(a.G + (b.G - a.G) * t, 0, 255),
             (byte)Math.Clamp(a.B + (b.B - a.B) * t, 0, 255));
 
+    private static void RgbToHsl(Color color, out double hueDeg, out double saturation)
+    {
+        var r = color.R / 255.0;
+        var g = color.G / 255.0;
+        var b = color.B / 255.0;
+        var max = Math.Max(r, Math.Max(g, b));
+        var min = Math.Min(r, Math.Min(g, b));
+        var l = (max + min) * 0.5;
+        var d = max - min;
+        if (d < 1e-6)
+        {
+            hueDeg = 0;
+            saturation = 0;
+            return;
+        }
+
+        saturation = l > 0.5 ? d / (2.0 - max - min) : d / (max + min);
+        double h;
+        if (max == r) h = ((g - b) / d + (g < b ? 6.0 : 0.0)) / 6.0;
+        else if (max == g) h = ((b - r) / d + 2.0) / 6.0;
+        else h = ((r - g) / d + 4.0) / 6.0;
+        hueDeg = h * 360.0;
+    }
+
     private static double NowSec()
         => (Stopwatch.GetTimestamp() - ClockOrigin) / (double)Stopwatch.Frequency;
 
@@ -202,10 +294,12 @@ public sealed class GlauxCornerEdgeControl : Control
         Color accent,
         Color core,
         bool isLight,
-        float hover,
+        bool isAchromatic,
+        float visibility,
         float alert,
+        float busy,
         float phase,
-        float timeSec) : ICustomDrawOperation
+        float wavePhase) : ICustomDrawOperation
     {
         public Rect Bounds => bounds;
         public bool HitTest(Point p) => false;
@@ -227,7 +321,7 @@ public sealed class GlauxCornerEdgeControl : Control
             var arc = MathF.PI * CornerRadius * 0.5f;
             var total = 2f * seg + arc;
             var breathe = 0.5f + 0.5f * MathF.Sin(phase);
-            var lift = MathF.Max(hover, alert * 0.55f);
+            var energy = MathF.Max(alert, busy * 0.45f);
 
             const int step = 2;
             var sampleCount = (int)(total / step) + 2;
@@ -240,8 +334,8 @@ public sealed class GlauxCornerEdgeControl : Control
                 SampleL(s, seg, arc, len, h, out var px, out var py, out var nx, out var ny);
                 var env = MathF.Pow(MathF.Sin(MathF.PI * s / total), 1.4f);
                 var distCenter = MathF.Abs(s - total * 0.5f);
-                var wave = 0.72f + 0.28f * MathF.Sin(distCenter * 0.06f + timeSec * 1.1f);
-                var width = 0.4f + env * (3f + 6f * lift) * (0.35f + 0.65f * breathe) * wave;
+                var wave = 0.72f + 0.28f * MathF.Sin(distCenter * 0.06f + wavePhase);
+                var width = 0.4f + env * (3.0f + 3.4f * energy) * (0.38f + 0.62f * breathe) * wave;
 
                 outer[count] = new SKPoint(px - nx, py - ny);
                 inner[count] = new SKPoint(px + nx * width, py + ny * width);
@@ -257,10 +351,14 @@ public sealed class GlauxCornerEdgeControl : Control
             for (var i = count - 1; i >= 0; i--) path.LineTo(inner[i]);
             path.Close();
 
-            var lightScale = isLight ? 0.48f : 1.0f;
-            var midAlpha = (byte)(Math.Clamp(0.50f + 0.35f * breathe + 0.15f * lift, 0f, 1f) * 255f);
-            var glowAlpha = (byte)(Math.Clamp((0.25f + 0.35f * breathe + 0.25f * lift) * lightScale, 0f, 1f) * 255f);
-            var blurRadius = (10f + 12f * breathe + 8f * lift) * lightScale;
+            // 默认主题下：已读态克制柔和，未读态大幅拉高灰黑/灰白浓度对比
+            var idleAlphaBase = isAchromatic ? 0.36f : 0.48f;
+            var alertAlphaBoost = isAchromatic ? 0.46f : 0.34f;
+            var lightGlowScale = isLight ? (0.48f + 0.26f * alert) : 1.0f;
+
+            var midAlpha = (byte)(Math.Clamp((idleAlphaBase + 0.24f * breathe + alertAlphaBoost * alert + 0.12f * busy) * visibility, 0f, 1f) * 255f);
+            var glowAlpha = (byte)(Math.Clamp((0.20f + 0.28f * breathe + 0.34f * alert + 0.14f * busy) * lightGlowScale * visibility, 0f, 1f) * 255f);
+            var blurRadius = (9f + 11f * breathe + 7f * alert) * lightGlowScale;
 
             // 外发光底层
             if (blurRadius > 0.5f && glowAlpha > 2)

@@ -13,10 +13,9 @@ using Serilog;
 namespace Athena.UI.Services.Audio;
 
 /// <summary>
-/// Glaux 轻量语音服务：
-/// - 遵循仓库零音频库约定：麦克风录音调用本机已有工具（sox `rec` / `ffmpeg` / Linux `arecord`），
-///   转写调用 OpenAI SDK <c>AudioClient.TranscribeAudioAsync</c>；
-/// - 朗读回复直接复用 <see cref="IChatService.GenerateAssistantSpeechAsync"/> 与 <see cref="ISystemAudioService"/>。
+/// Glaux 轻量语音输入服务（零音频原生库）：
+/// 麦克风录音调用本机已有工具（sox `rec` / `ffmpeg` / Linux `arecord`），
+/// 转写调用 OpenAI SDK <c>AudioClient.TranscribeAudioAsync</c>。
 /// </summary>
 public sealed class GlauxVoiceService : IGlauxVoiceService
 {
@@ -25,8 +24,6 @@ public sealed class GlauxVoiceService : IGlauxVoiceService
     private readonly IConfigService _configService;
     private readonly IPlatformPathService _paths;
     private readonly ILogger _logger;
-    private readonly IChatService? _chatService;
-    private readonly ISystemAudioService? _systemAudio;
 
     private readonly object _recLock = new();
     private Process? _recProcess;
@@ -44,15 +41,11 @@ public sealed class GlauxVoiceService : IGlauxVoiceService
     public GlauxVoiceService(
         IConfigService configService,
         IPlatformPathService paths,
-        ILogger logger,
-        IChatService? chatService = null,
-        ISystemAudioService? systemAudio = null)
+        ILogger logger)
     {
         _configService = configService ?? throw new ArgumentNullException(nameof(configService));
         _paths = paths ?? throw new ArgumentNullException(nameof(paths));
         _logger = (logger ?? throw new ArgumentNullException(nameof(logger))).ForContext<GlauxVoiceService>();
-        _chatService = chatService;
-        _systemAudio = systemAudio;
     }
 
     public Task<(bool Started, string? Error)> StartRecordingAsync(CancellationToken cancellationToken = default)
@@ -114,7 +107,6 @@ public sealed class GlauxVoiceService : IGlauxVoiceService
             {
                 if (!proc.HasExited)
                 {
-                    // 先优雅通知退出让 WAV 头正确刷新；超时再强制结束
                     try { proc.StandardInput.Write('q'); proc.StandardInput.Flush(); } catch { }
                     if (!proc.WaitForExit(1200))
                     {
@@ -182,35 +174,6 @@ public sealed class GlauxVoiceService : IGlauxVoiceService
         }
     }
 
-    public async Task SpeakReplyAsync(string text, CancellationToken cancellationToken = default)
-    {
-        if (string.IsNullOrWhiteSpace(text) || _chatService == null || _systemAudio is not { IsSupported: true })
-            return;
-
-        var config = _configService.Load();
-        if (!config.Glaux.VoiceOutputEnabled)
-            return;
-
-        try
-        {
-            var trimmed = text.Trim();
-            if (trimmed.Length > 1200) trimmed = trimmed[..1200];
-            var (attachment, error) = await _chatService.GenerateAssistantSpeechAsync(trimmed, cancellationToken).ConfigureAwait(false);
-            if (attachment == null || string.IsNullOrWhiteSpace(attachment.StoredPath))
-            {
-                if (!string.IsNullOrWhiteSpace(error))
-                    _logger.Debug("Glaux TTS skipped: {Error}", error);
-                return;
-            }
-            await _systemAudio.PlayFileAsync(attachment.StoredPath, cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception ex)
-        {
-            _logger.Debug(ex, "Glaux TTS playback failed");
-        }
-    }
-
     private static (string BaseUrl, string ApiKey, string Model) ResolveTranscriptionEndpoint(AppConfig config)
     {
         var audio = AudioConfigResolver.Resolve(config);
@@ -242,35 +205,25 @@ public sealed class GlauxVoiceService : IGlauxVoiceService
         if (OperatingSystem.IsMacOS())
         {
             if (CommandExists("ffmpeg"))
-            {
                 return CreateHiddenProcess("ffmpeg", $"-y -f avfoundation -i \":0\" -ac 1 -ar 16000 \"{outputPath}\"");
-            }
             if (CommandExists("rec"))
-            {
                 return CreateHiddenProcess("rec", $"-q -c 1 -r 16000 \"{outputPath}\"");
-            }
             return null;
         }
 
         if (OperatingSystem.IsLinux())
         {
             if (CommandExists("arecord"))
-            {
                 return CreateHiddenProcess("arecord", $"-q -f S16_LE -c 1 -r 16000 \"{outputPath}\"");
-            }
             if (CommandExists("ffmpeg"))
-            {
                 return CreateHiddenProcess("ffmpeg", $"-y -f pulse -i default -ac 1 -ar 16000 \"{outputPath}\"");
-            }
             return null;
         }
 
         if (OperatingSystem.IsWindows())
         {
             if (CommandExists("ffmpeg"))
-            {
                 return CreateHiddenProcess("ffmpeg", $"-y -f dshow -i audio=\"default\" -ac 1 -ar 16000 \"{outputPath}\"");
-            }
         }
 
         return null;

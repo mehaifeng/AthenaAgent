@@ -13,11 +13,11 @@ using Serilog;
 namespace Athena.UI.Services.Glaux;
 
 /// <summary>
-/// Glaux 后台自主静默探索与主动关怀引擎：
-/// - 消费 <see cref="IGlauxSystemObserver"/> 信号，执行去重冷却、每日次数/Token 预算硬门槛、一键暂停门控、
-///   低优先级 Companion 分诊（严守仓库约定：辅助角色不发送 temperature）与隔离静默探索；
+/// Glaux 后台自主探索与主动关怀引擎（始终在线，不做暂停、硬预算、外部勿扰或固定简报配置拦截）：
+/// - 消费 <see cref="IGlauxSystemObserver"/> 信号，执行去重冷却、低优先级 Companion 分诊（严守辅助角色不发送 temperature）
+///   与隔离静默探索；
 /// - 识别高频重复手工指令并在巡检中主动建议转为定时任务；
-/// - 遵守勿扰时段与专注免打扰礼仪：期间后台探索可照常记录，仅抑制外部系统通知打断。
+/// - 何时保持安静、何时主动打招呼或汇报，全部由 Glaux 结合用户过往口头约定与当下语境自主决断。
 /// </summary>
 public sealed class GlauxProactiveEngine : IGlauxProactiveEngine
 {
@@ -28,7 +28,6 @@ public sealed class GlauxProactiveEngine : IGlauxProactiveEngine
     private readonly IGlauxAgentService _agentService;
     private readonly IGlauxThreadStore _threadStore;
     private readonly IGlauxAuditLedger _auditLedger;
-    private readonly IGlauxNoteStore _noteStore;
     private readonly ILogger _logger;
     private readonly ISystemNotificationService? _notifications;
     private readonly IAppForegroundProbe? _foregroundProbe;
@@ -49,7 +48,6 @@ public sealed class GlauxProactiveEngine : IGlauxProactiveEngine
         IGlauxAgentService agentService,
         IGlauxThreadStore threadStore,
         IGlauxAuditLedger auditLedger,
-        IGlauxNoteStore noteStore,
         ILogger logger,
         ISystemNotificationService? notifications = null,
         IAppForegroundProbe? foregroundProbe = null,
@@ -61,7 +59,6 @@ public sealed class GlauxProactiveEngine : IGlauxProactiveEngine
         _agentService = agentService ?? throw new ArgumentNullException(nameof(agentService));
         _threadStore = threadStore ?? throw new ArgumentNullException(nameof(threadStore));
         _auditLedger = auditLedger ?? throw new ArgumentNullException(nameof(auditLedger));
-        _noteStore = noteStore ?? throw new ArgumentNullException(nameof(noteStore));
         _logger = (logger ?? throw new ArgumentNullException(nameof(logger))).ForContext<GlauxProactiveEngine>();
         _notifications = notifications;
         _foregroundProbe = foregroundProbe;
@@ -92,65 +89,6 @@ public sealed class GlauxProactiveEngine : IGlauxProactiveEngine
         _logger.Information("GlauxProactiveEngine stopped");
     }
 
-    public async Task<GlauxBudgetCheckResult> CheckDailyBudgetAsync(
-        DateOnly localDate,
-        GlauxConfig config,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(config);
-        var usage = await _auditLedger.GetDailyBudgetUsageAsync(localDate, cancellationToken).ConfigureAwait(false);
-        var runLimit = Math.Max(0, config.MaxDailyAutonomousRuns);
-        var tokLimit = Math.Max(0L, config.MaxDailyAutonomousTokens);
-
-        if (runLimit > 0 && usage.AutonomousRuns >= runLimit)
-        {
-            return new GlauxBudgetCheckResult(
-                Allowed: false,
-                RunsUsedToday: usage.AutonomousRuns,
-                RunsLimit: runLimit,
-                TokensUsedToday: usage.AutonomousTokens,
-                TokensLimit: tokLimit,
-                DenyReason: $"今日静默探索次数已达上限（{usage.AutonomousRuns}/{runLimit}）");
-        }
-
-        if (tokLimit > 0 && usage.AutonomousTokens >= tokLimit)
-        {
-            return new GlauxBudgetCheckResult(
-                Allowed: false,
-                RunsUsedToday: usage.AutonomousRuns,
-                RunsLimit: runLimit,
-                TokensUsedToday: usage.AutonomousTokens,
-                TokensLimit: tokLimit,
-                DenyReason: $"今日静默探索 Token 预算已达上限（{usage.AutonomousTokens:N0}/{tokLimit:N0}）");
-        }
-
-        return new GlauxBudgetCheckResult(
-            Allowed: true,
-            RunsUsedToday: usage.AutonomousRuns,
-            RunsLimit: runLimit,
-            TokensUsedToday: usage.AutonomousTokens,
-            TokensLimit: tokLimit,
-            DenyReason: null);
-    }
-
-    public bool IsWithinQuietHours(DateTimeOffset localTime, GlauxConfig config)
-    {
-        ArgumentNullException.ThrowIfNull(config);
-        if (!config.QuietHoursEnabled) return false;
-        if (!GlauxSystemObserver.TryParseHourMinute(config.QuietHoursStart, out var start)
-            || !GlauxSystemObserver.TryParseHourMinute(config.QuietHoursEnd, out var end))
-            return false;
-
-        var nowMin = localTime.Hour * 60 + localTime.Minute;
-        var startMin = start.Hour * 60 + start.Minute;
-        var endMin = end.Hour * 60 + end.Minute;
-
-        if (startMin == endMin) return false;
-        return startMin < endMin
-            ? nowMin >= startMin && nowMin < endMin
-            : nowMin >= startMin || nowMin < endMin;
-    }
-
     public async Task<GlauxProactiveDecision> HandleSignalAsync(
         GlauxObservedSignal signal,
         CancellationToken cancellationToken = default)
@@ -162,20 +100,12 @@ public sealed class GlauxProactiveEngine : IGlauxProactiveEngine
             return new GlauxProactiveDecision(false, false, "Glaux is disabled or not yet confirmed.");
 
         var nowUtc = _utcNow();
-        var localNow = nowUtc.ToLocalTime();
 
-        // 1. 一次性提醒直达（不受暂停自主探索或每日静默预算限制，这是用户亲手设定的提醒）
+        // 1. 一次性提醒直达
         if (signal.Kind == GlauxSignalKind.ReminderDue)
         {
-            return await DeliverDueReminderAsync(signal, config, localNow, cancellationToken).ConfigureAwait(false);
+            return await DeliverDueReminderAsync(signal, cancellationToken).ConfigureAwait(false);
         }
-
-        if (config.AutonomousPaused)
-            return new GlauxProactiveDecision(false, false, "Glaux autonomous activity is paused.");
-
-        var isBriefing = signal.Kind is GlauxSignalKind.MorningBriefing or GlauxSignalKind.EveningBriefing;
-        if (!isBriefing && !config.ProactiveEnabled)
-            return new GlauxProactiveDecision(false, false, "Glaux proactivity is disabled.");
 
         // 2. 去重冷却（避免同一工作区抖动或磁盘告警反复触发）
         var cooldown = GetCooldownForSignal(signal.Kind);
@@ -184,33 +114,14 @@ public sealed class GlauxProactiveEngine : IGlauxProactiveEngine
             return new GlauxProactiveDecision(false, false, $"Signal '{signal.DedupKey}' is within cooldown.");
         }
 
-        // 3. 每日静默探索次数与 Token 预算硬闸门（0 = 不限；默认 12 次 / 1,000,000 tokens）
-        if (!isBriefing)
-        {
-            var budget = await CheckDailyBudgetAsync(DateOnly.FromDateTime(localNow.DateTime), config, cancellationToken).ConfigureAwait(false);
-            if (!budget.Allowed)
-            {
-                _logger.Information("Glaux skipped autonomous signal {Kind}: {Reason}", signal.Kind, budget.DenyReason);
-                return new GlauxProactiveDecision(false, false, budget.DenyReason ?? "Daily autonomous budget reached.");
-            }
-        }
-
         await _signalGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            // 二次复核冷却与预算（串行门内）
             if (_cooldowns.TryGetValue(signal.DedupKey, out lastHandled) && (nowUtc - lastHandled) < cooldown)
                 return new GlauxProactiveDecision(false, false, $"Signal '{signal.DedupKey}' already handled.");
 
-            if (!isBriefing)
-            {
-                var budgetRecheck = await CheckDailyBudgetAsync(DateOnly.FromDateTime(localNow.DateTime), config, cancellationToken).ConfigureAwait(false);
-                if (!budgetRecheck.Allowed)
-                    return new GlauxProactiveDecision(false, false, budgetRecheck.DenyReason ?? "Daily autonomous budget reached.");
-            }
-
-            // 4. 低优先级信号先走轻量 Companion 分诊（严禁发 temperature）
-            if (!signal.HighPriority && !isBriefing)
+            // 3. 低优先级信号先走轻量 Companion 分诊（严禁发 temperature）
+            if (!signal.HighPriority)
             {
                 var worthExploring = await TriageLowPrioritySignalAsync(appConfig, signal, cancellationToken).ConfigureAwait(false);
                 if (!worthExploring)
@@ -222,7 +133,7 @@ public sealed class GlauxProactiveEngine : IGlauxProactiveEngine
 
             _cooldowns[signal.DedupKey] = nowUtc;
 
-            // 5. 组装隔离探索指令并执行
+            // 4. 组装隔离探索指令并执行
             var (triggerSource, cardKind, prompt) = await BuildTriggerPromptAsync(signal, cancellationToken).ConfigureAwait(false);
             var turnResult = await _agentService.RunSilentAutonomousTurnAsync(
                 prompt,
@@ -235,11 +146,9 @@ public sealed class GlauxProactiveEngine : IGlauxProactiveEngine
             if (turnResult.Succeeded && turnResult.PersistedMessage != null)
             {
                 notified = await TryNotifyUserAsync(
-                    title: isBriefing ? "Glaux 简报" : "Glaux",
+                    title: "Glaux",
                     body: turnResult.PersistedMessage.Content,
                     highPriority: signal.HighPriority,
-                    config: config,
-                    localNow: localNow,
                     cancellationToken: cancellationToken).ConfigureAwait(false);
             }
 
@@ -259,8 +168,6 @@ public sealed class GlauxProactiveEngine : IGlauxProactiveEngine
 
     private async Task<GlauxProactiveDecision> DeliverDueReminderAsync(
         GlauxObservedSignal signal,
-        GlauxConfig config,
-        DateTimeOffset localNow,
         CancellationToken cancellationToken)
     {
         var text = $"到点提醒：{signal.Summary}";
@@ -292,11 +199,9 @@ public sealed class GlauxProactiveEngine : IGlauxProactiveEngine
             ArgumentsPreview: null,
             ResultSummary: "delivered",
             Succeeded: true,
-            DurationMs: 0,
-            RecycleBinId: null,
-            IsUndone: false), cancellationToken).ConfigureAwait(false);
+            DurationMs: 0), cancellationToken).ConfigureAwait(false);
 
-        var notified = await TryNotifyUserAsync("Glaux 提醒", signal.Summary, highPriority: true, config, localNow, cancellationToken).ConfigureAwait(false);
+        var notified = await TryNotifyUserAsync("Glaux 提醒", signal.Summary, highPriority: true, cancellationToken).ConfigureAwait(false);
         return new GlauxProactiveDecision(true, notified, "Reminder delivered.", record);
     }
 
@@ -361,44 +266,19 @@ public sealed class GlauxProactiveEngine : IGlauxProactiveEngine
         var sb = new StringBuilder();
         switch (signal.Kind)
         {
-            case GlauxSignalKind.MorningBriefing:
-            {
-                var notes = await _noteStore.ListAsync(includeCompleted: false, cancellationToken: cancellationToken).ConfigureAwait(false);
-                sb.AppendLine("Generate a concise, plain-language morning briefing for the user.");
-                sb.AppendLine("Check pending notes/reminders, recent cron task outcomes, and any notable unfinished items. Keep it scannable (under 8 bullets).");
-                if (notes.Count > 0)
-                {
-                    sb.AppendLine("Active notes/reminders:");
-                    foreach (var n in notes.Take(10))
-                        sb.AppendLine($"- [{n.Kind}] {n.Content}");
-                }
-                return (GlauxTriggerSource.Briefing, GlauxMessageKind.BriefingCard, sb.ToString());
-            }
-            case GlauxSignalKind.EveningBriefing:
-            {
-                var recentAudit = await _auditLedger.QueryAsync(limit: 20, cancellationToken: cancellationToken).ConfigureAwait(false);
-                sb.AppendLine("Generate a concise end-of-day recap for the user.");
-                sb.AppendLine("Summarize what was completed today, any remaining loose ends or uncommitted changes worth noting, and tomorrow's top reminders.");
-                if (recentAudit.Count > 0)
-                {
-                    sb.AppendLine("Recent Glaux actions today:");
-                    foreach (var a in recentAudit.Take(10))
-                        sb.AppendLine($"- {a.Summary}");
-                }
-                return (GlauxTriggerSource.Briefing, GlauxMessageKind.BriefingCard, sb.ToString());
-            }
             case GlauxSignalKind.PeriodicExploration:
             {
                 var repeated = await DetectRepeatedManualPatternsAsync(cancellationToken).ConfigureAwait(false);
                 sb.AppendLine($"Background signal: {signal.Summary}");
-                sb.AppendLine("Silently check if there are stalled/failed sessions, important workspace changes, or overdue tasks worth acting on or summarizing.");
+                sb.AppendLine("Check active notes/user preferences (including any quiet/schedule requests the user gave you), stalled or failed sessions, important workspace changes, or overdue tasks.");
+                sb.AppendLine("Decide autonomously whether a brief helpful update, check-in, or wrap-up is genuinely welcome right now.");
                 if (repeated.Count > 0)
                 {
                     sb.AppendLine("Potential repeated manual patterns observed (consider suggesting turning one into a scheduled Cron task if helpful):");
                     foreach (var p in repeated)
                         sb.AppendLine($"- {p}");
                 }
-                sb.AppendLine("If nothing actionable is found, reply with exactly `[NO_ACTION]`.");
+                sb.AppendLine("If everything is calm or the user asked not to be disturbed right now, reply with exactly `[NO_ACTION]`.");
                 return (GlauxTriggerSource.ProactiveExploration, GlauxMessageKind.ProactiveCard, sb.ToString());
             }
             case GlauxSignalKind.CronFailed:
@@ -418,13 +298,13 @@ public sealed class GlauxProactiveEngine : IGlauxProactiveEngine
                 sb.AppendLine($"Observed local event ({signal.Kind}): {signal.Summary}");
                 if (!string.IsNullOrWhiteSpace(signal.WorkspaceId))
                     sb.AppendLine($"WorkspaceId: {signal.WorkspaceId}");
-                sb.AppendLine("Silently check whether anything useful needs attention. Act if clearly helpful, or reply `[NO_ACTION]` if nothing needs interrupting the user.");
+                sb.AppendLine("Silently check whether anything useful needs attention. Respect any preferences the user has told you. Act if clearly helpful, or reply `[NO_ACTION]` if nothing needs interrupting the user.");
                 return (GlauxTriggerSource.ProactiveExploration, GlauxMessageKind.ProactiveCard, sb.ToString());
             }
         }
     }
 
-    /// <summary>从账本与对话历史中识别跨多天重复执行 >= 3 次的手工习惯，用于主动建议转为定时任务。</summary>
+    /// <summary>从账本中识别跨多天重复执行 >= 3 次的手工习惯，用于主动建议转为定时任务。</summary>
     internal async Task<IReadOnlyList<string>> DetectRepeatedManualPatternsAsync(CancellationToken cancellationToken = default)
     {
         var entries = await _auditLedger.QueryAsync(GlauxTriggerSource.UserChat, limit: 120, cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -449,21 +329,12 @@ public sealed class GlauxProactiveEngine : IGlauxProactiveEngine
         string title,
         string body,
         bool highPriority,
-        GlauxConfig config,
-        DateTimeOffset localNow,
         CancellationToken cancellationToken)
     {
         if (_notifications == null || !_notifications.IsSupported)
             return false;
 
-        // 勿扰时段或专注打字期间：不弹系统通知打断
-        if (IsWithinQuietHours(localNow, config))
-            return false;
-
-        if (config.RespectFocusMode && _observer.IsUserActivelyFocused())
-            return false;
-
-        // 前台时用户已能看到左下角 L 边框微亮，仅在后台切走时发 OS 通知
+        // Athena 在前台时由左下角未读变色律动条提醒，仅在切到后台时发 OS 通知
         if (_foregroundProbe?.IsForeground == true)
             return false;
 
@@ -514,7 +385,6 @@ public sealed class GlauxProactiveEngine : IGlauxProactiveEngine
         GlauxSignalKind.SessionStalled => TimeSpan.FromMinutes(30),
         GlauxSignalKind.WatchedDirectoryChanged => TimeSpan.FromMinutes(10),
         GlauxSignalKind.PeriodicExploration => TimeSpan.FromMinutes(30),
-        GlauxSignalKind.MorningBriefing or GlauxSignalKind.EveningBriefing => TimeSpan.FromHours(12),
         _ => TimeSpan.FromMinutes(5)
     };
 

@@ -11,7 +11,7 @@ using Serilog;
 namespace Athena.UI.Services.Functions;
 
 /// <summary>
-/// Glaux 跨模式会话/工作区编排与回收站工具组（仅在 <see cref="ToolApprovalContext.ExecutionMode.GlauxAutonomous"/> 下可见）。
+/// Glaux 跨模式会话与工作区编排工具组（仅在 <see cref="ToolApprovalContext.ExecutionMode.GlauxAutonomous"/> 下可见）。
 /// </summary>
 public sealed class GlauxOrchestrationFunctions
 {
@@ -142,9 +142,9 @@ public sealed class GlauxOrchestrationFunctions
         try
         {
             var ct = ToolExecutionContext.CurrentCancellationToken;
-            var (ok, recycleId, msg) = await _orchestrator.DeleteSessionAsync(historyId, reason, ct).ConfigureAwait(false);
+            var (ok, msg) = await _orchestrator.DeleteSessionAsync(historyId, reason, ct).ConfigureAwait(false);
             return ok
-                ? FunctionResult.SuccessResult(msg, new { historyId, recycleBinId = recycleId })
+                ? FunctionResult.SuccessResult(msg, new { historyId })
                 : FunctionResult.FailureResult(msg);
         }
         catch (Exception ex)
@@ -176,35 +176,15 @@ public sealed class GlauxOrchestrationFunctions
         try
         {
             var ct = ToolExecutionContext.CurrentCancellationToken;
-            var (ok, recycleId, msg) = await _orchestrator.DeleteWorkspaceAsync(workspaceId, reason, ct).ConfigureAwait(false);
+            var (ok, msg) = await _orchestrator.DeleteWorkspaceAsync(workspaceId, reason, ct).ConfigureAwait(false);
             return ok
-                ? FunctionResult.SuccessResult(msg, new { workspaceId, recycleBinId = recycleId })
+                ? FunctionResult.SuccessResult(msg, new { workspaceId })
                 : FunctionResult.FailureResult(msg);
         }
         catch (Exception ex)
         {
             _logger.Warning(ex, "glaux_delete_workspace failed");
             return FunctionResult.FailureResult($"Failed to delete workspace: {ex.Message}");
-        }
-    }
-
-    public async Task<FunctionResult> RestoreRecycledAsync(string recycleBinId)
-    {
-        try
-        {
-            if (string.IsNullOrWhiteSpace(recycleBinId))
-                return FunctionResult.FailureResult("Error: 'recycleBinId' is required.");
-
-            var ct = ToolExecutionContext.CurrentCancellationToken;
-            var res = await _orchestrator.RestoreFromRecycleBinAsync(recycleBinId.Trim(), ct).ConfigureAwait(false);
-            return res.Succeeded
-                ? FunctionResult.SuccessResult(res.Message, new { kind = res.Kind?.ToString(), restoredId = res.RestoredId })
-                : FunctionResult.FailureResult(res.Message);
-        }
-        catch (Exception ex)
-        {
-            _logger.Warning(ex, "glaux_restore_recycled failed");
-            return FunctionResult.FailureResult($"Failed to restore item: {ex.Message}");
         }
     }
 

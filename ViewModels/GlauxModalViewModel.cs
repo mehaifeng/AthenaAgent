@@ -6,25 +6,15 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Athena.UI.Models;
-using Athena.UI.Models.Mcp;
-using Athena.UI.Models.Skills;
 using Athena.UI.Services.Interfaces;
-using Athena.UI.Services.Mcp;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Serilog;
 
 namespace Athena.UI.ViewModels;
-
-public enum GlauxDrawerTab
-{
-    None = 0,
-    Schedule = 1,
-    Memory = 2,
-    Capabilities = 3,
-    Audit = 4
-}
 
 public sealed partial class GlauxMessageItemViewModel : ObservableObject
 {
@@ -36,13 +26,34 @@ public sealed partial class GlauxMessageItemViewModel : ObservableObject
     public DateTimeOffset TimestampUtc { get; }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasContent))]
     private string _content;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasToolSummary))]
     private string _toolStatusSummary;
+
+    [ObservableProperty]
+    private bool _showTimeDivider;
+
+    [ObservableProperty]
+    private string _timeDividerText = string.Empty;
+
+    [ObservableProperty]
+    private bool _isProcessing;
+
+    [ObservableProperty]
+    private string _activeActivityText = string.Empty;
+
+    [ObservableProperty]
+    private bool _isStopped;
+
+    public ObservableCollection<ChatAttachment> Attachments { get; } = new();
 
     public bool IsUser => string.Equals(Role, "user", StringComparison.OrdinalIgnoreCase);
     public bool IsAssistant => !IsUser;
+    public bool HasContent => !string.IsNullOrWhiteSpace(Content);
+    public bool HasAttachments => Attachments.Count > 0;
     public bool HasToolSummary => !string.IsNullOrWhiteSpace(ToolStatusSummary);
     public bool HasSourceTag => TriggerSource != GlauxTriggerSource.UserChat;
 
@@ -50,7 +61,6 @@ public sealed partial class GlauxMessageItemViewModel : ObservableObject
     {
         GlauxTriggerSource.ProactiveExploration => "自主发现",
         GlauxTriggerSource.ScheduledTask => "定时任务",
-        GlauxTriggerSource.Briefing => "简报",
         GlauxTriggerSource.SystemEvent => "系统变化",
         _ => string.Empty
     };
@@ -67,18 +77,35 @@ public sealed partial class GlauxMessageItemViewModel : ObservableObject
         TimestampUtc = record.TimestampUtc;
         _content = record.Content ?? string.Empty;
         _toolStatusSummary = FormatToolSummary(record.ToolCallsJson);
+        foreach (var attachment in GlauxMessageMetadata.ParseAttachments(record.MetadataJson))
+        {
+            Attachments.Add(attachment);
+        }
     }
 
-    public GlauxMessageItemViewModel(string id, string role, string content, GlauxTriggerSource source = GlauxTriggerSource.UserChat)
+    public GlauxMessageItemViewModel(
+        string id,
+        string role,
+        string content,
+        GlauxTriggerSource source = GlauxTriggerSource.UserChat,
+        DateTimeOffset? timestampUtc = null,
+        IEnumerable<ChatAttachment>? attachments = null)
     {
         SeqId = long.MaxValue;
         Id = id;
         Role = role;
         Kind = role == "user" ? GlauxMessageKind.User : GlauxMessageKind.Assistant;
         TriggerSource = source;
-        TimestampUtc = DateTimeOffset.UtcNow;
+        TimestampUtc = timestampUtc ?? DateTimeOffset.UtcNow;
         _content = content;
         _toolStatusSummary = string.Empty;
+        if (attachments != null)
+        {
+            foreach (var attachment in attachments)
+            {
+                Attachments.Add(attachment);
+            }
+        }
     }
 
     private static string FormatToolSummary(string? toolCallsJson)
@@ -110,70 +137,22 @@ public sealed partial class GlauxMessageItemViewModel : ObservableObject
     }
 }
 
-public sealed record GlauxAuditRowViewModel(
-    string Id,
-    string TimeText,
-    string SourceText,
-    string Summary,
-    string? ToolName,
-    bool Succeeded,
-    string? RecycleBinId,
-    bool CanRestore);
-
-public sealed record GlauxRecycleRowViewModel(
-    string Id,
-    string KindText,
-    string DisplayTitle,
-    string Reason,
-    string RemainingDaysText,
-    bool IsRestored);
-
-public sealed record GlauxNoteRowViewModel(
-    string Id,
-    string KindText,
-    string Content,
-    string? DueText,
-    bool IsCompleted);
-
-public sealed record GlauxRecallRowViewModel(
-    long StartSeqId,
-    long EndSeqId,
-    string TimeText,
-    string ModeText,
-    string Snippet);
-
-public sealed record GlauxCapabilityRowViewModel(
-    string Title,
-    string Detail);
-
-public sealed record GlauxCronRowViewModel(
-    string Id,
-    string Name,
-    string ScheduleText,
-    bool IsEnabled);
-
 /// <summary>
-/// Glaux「A·静」主弹窗与左下角入口的视图模型。
-/// 订阅底层存储与代理事件，管理初次确认、久别唤醒、永续懒加载分页与 4 个侧抽屉。
+/// Glaux 纯净单栏模态弹窗与左下角入口视图模型：
+/// - 专注永续对话流、初次确认、久别唤醒、标题栏小鸮登场交接、长间隔时间线分隔、处理中 loading 与未读消息提醒；
+/// - 彻底移除所有侧边栏抽屉与配置开关，一切自主探索、作息与备份删除交由 LLM 与 harness 自主决断。
 /// </summary>
 public partial class GlauxModalViewModel : ObservableObject, IDisposable
 {
     private const int InitialPageSize = 50;
+    internal static readonly TimeSpan TimelineDividerGap = TimeSpan.FromMinutes(30);
 
     private readonly IConfigService _configService;
     private readonly IGlauxThreadStore _threadStore;
-    private readonly IGlauxAuditLedger _auditLedger;
-    private readonly IGlauxRecycleBin _recycleBin;
-    private readonly IGlauxNoteStore _noteStore;
-    private readonly IGlauxMemoryIndexService _memoryIndexService;
-    private readonly IGlauxSessionOrchestrator _orchestrator;
     private readonly IGlauxAgentService _agentService;
-    private readonly ICronTaskReader? _cronTaskReader;
-    private readonly IWorkspaceService? _workspaceService;
-    private readonly ISkillCatalogService? _skillCatalogService;
-    private readonly IMcpToolHost? _mcpToolHost;
-    private readonly IFunctionRegistry? _functionRegistry;
     private readonly IGlauxVoiceService? _voiceService;
+    private readonly IAttachmentStoreService? _attachmentStoreService;
+    private readonly IUserInteractionService? _userInteractionService;
     private readonly ILogger _logger;
 
     private bool _disposed;
@@ -181,7 +160,7 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
     private bool _hasMoreHistory;
     private bool _initialHistoryLoaded;
 
-    /// <summary>通知视图层播放对应猫头鹰动画（"land" / "wake" / "live"）。</summary>
+    /// <summary>通知视图层播放对应猫头鹰动画（"land" / "wake" / "header-entrance" / "live"）。</summary>
     public event EventHandler<string>? AvatarSequenceRequested;
 
     /// <summary>通知视图层滚动到底部。</summary>
@@ -192,6 +171,7 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
     [NotifyPropertyChangedFor(nameof(ShowChatFlow))]
     [NotifyPropertyChangedFor(nameof(ShowHeroEmptyStage))]
     [NotifyPropertyChangedFor(nameof(ShowMessageList))]
+    [NotifyPropertyChangedFor(nameof(ShowHeaderOwl))]
     private bool _isOpen;
 
     [ObservableProperty]
@@ -199,16 +179,22 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
     [NotifyPropertyChangedFor(nameof(ShowChatFlow))]
     [NotifyPropertyChangedFor(nameof(ShowHeroEmptyStage))]
     [NotifyPropertyChangedFor(nameof(ShowMessageList))]
+    [NotifyPropertyChangedFor(nameof(ShowHeaderOwl))]
+    [NotifyPropertyChangedFor(nameof(CanAcceptAttachments))]
     private bool _isFullAutonomyConfirmed;
 
     [ObservableProperty]
     private bool _isConfirmationCardVisible;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowHeroEmptyStage))]
+    [NotifyPropertyChangedFor(nameof(ShowMessageList))]
+    [NotifyPropertyChangedFor(nameof(ShowHeaderOwl))]
     private bool _isWakeUpAnimating;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowCornerBusy))]
+    [NotifyPropertyChangedFor(nameof(CanAcceptAttachments))]
     private bool _isSending;
 
     [ObservableProperty]
@@ -216,78 +202,18 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
     private bool _isBackgroundBusy;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasUnreadProactive))]
-    private int _unreadProactiveCount;
+    [NotifyPropertyChangedFor(nameof(HasUnreadMessages))]
+    private int _unreadMessageCount;
 
     [ObservableProperty]
     private string _inputText = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasStatusNotice))]
     private string _statusNotice = string.Empty;
 
     [ObservableProperty]
-    private string _liveToolActivity = string.Empty;
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsDrawerOpen))]
-    [NotifyPropertyChangedFor(nameof(IsScheduleDrawer))]
-    [NotifyPropertyChangedFor(nameof(IsMemoryDrawer))]
-    [NotifyPropertyChangedFor(nameof(IsCapabilitiesDrawer))]
-    [NotifyPropertyChangedFor(nameof(IsAuditDrawer))]
-    private GlauxDrawerTab _activeDrawer = GlauxDrawerTab.None;
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ShowAuditList))]
-    [NotifyPropertyChangedFor(nameof(ShowRecycleList))]
-    private bool _showingRecycleTab;
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(PauseButtonText))]
-    [NotifyPropertyChangedFor(nameof(AutonomyBoltTooltip))]
-    private bool _autonomousPaused;
-
-    [ObservableProperty]
-    private bool _proactiveEnabled = true;
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(MaxDailyAutonomousRunsDecimal))]
-    private int _maxDailyAutonomousRuns = GlauxConfig.DefaultMaxDailyAutonomousRuns;
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(MaxDailyAutonomousTokensDecimal))]
-    private long _maxDailyAutonomousTokens = GlauxConfig.DefaultMaxDailyAutonomousTokens;
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(RecycleBinRetentionDaysDecimal))]
-    [NotifyPropertyChangedFor(nameof(ConfirmationRetentionText))]
-    private int _recycleBinRetentionDays = GlauxConfig.DefaultRecycleBinRetentionDays;
-
-    [ObservableProperty]
-    private bool _quietHoursEnabled = true;
-
-    [ObservableProperty]
-    private bool _morningBriefingEnabled = true;
-
-    [ObservableProperty]
-    private bool _eveningBriefingEnabled = true;
-
-    [ObservableProperty]
-    private bool _voiceOutputEnabled;
-
-    [ObservableProperty]
     private bool _isRecordingVoice;
-
-    [ObservableProperty]
-    private string _dailyBudgetSummaryText = string.Empty;
-
-    [ObservableProperty]
-    private string _recallSearchQuery = string.Empty;
-
-    [ObservableProperty]
-    private string _rollingSummaryPreview = string.Empty;
-
-    [ObservableProperty]
-    private int _chapterCount;
 
     [ObservableProperty]
     private bool _canLoadOlderHistory;
@@ -296,109 +222,45 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
     private bool _isGlauxEntryEnabled = true;
 
     public ObservableCollection<GlauxMessageItemViewModel> Messages { get; } = new();
-    public ObservableCollection<GlauxAuditRowViewModel> AuditEntries { get; } = new();
-    public ObservableCollection<GlauxRecycleRowViewModel> RecycleItems { get; } = new();
-    public ObservableCollection<GlauxNoteRowViewModel> Notes { get; } = new();
-    public ObservableCollection<GlauxRecallRowViewModel> RecallHits { get; } = new();
-    public ObservableCollection<GlauxCapabilityRowViewModel> Capabilities { get; } = new();
-    public ObservableCollection<GlauxCronRowViewModel> CronTasks { get; } = new();
+    public ObservableCollection<ChatAttachment> PendingAttachments { get; } = new();
 
     public bool ShowConfirmationFlow => IsOpen && !IsFullAutonomyConfirmed;
     public bool ShowChatFlow => IsOpen && IsFullAutonomyConfirmed;
     public bool ShowHeroEmptyStage => ShowChatFlow && (Messages.Count == 0 || IsWakeUpAnimating);
     public bool ShowMessageList => ShowChatFlow && Messages.Count > 0 && !IsWakeUpAnimating;
 
-    public bool IsDrawerOpen => ActiveDrawer != GlauxDrawerTab.None;
-    public bool IsScheduleDrawer => ActiveDrawer == GlauxDrawerTab.Schedule;
-    public bool IsMemoryDrawer => ActiveDrawer == GlauxDrawerTab.Memory;
-    public bool IsCapabilitiesDrawer => ActiveDrawer == GlauxDrawerTab.Capabilities;
-    public bool IsAuditDrawer => ActiveDrawer == GlauxDrawerTab.Audit;
-    public bool ShowAuditList => !ShowingRecycleTab;
-    public bool ShowRecycleList => ShowingRecycleTab;
+    /// <summary>首次进入/无消息/久别唤醒大舞台时标题栏无小鸮；发送首条消息进入对话流后标题栏小鸮登场。</summary>
+    public bool ShowHeaderOwl => ShowMessageList;
 
     public bool ShowCornerBusy => IsSending || IsBackgroundBusy;
-    public bool HasUnreadProactive => UnreadProactiveCount > 0;
-
-    public string PauseButtonText => AutonomousPaused ? "恢复" : "暂停";
-
-    public decimal? MaxDailyAutonomousRunsDecimal
-    {
-        get => MaxDailyAutonomousRuns;
-        set
-        {
-            if (value.HasValue)
-                MaxDailyAutonomousRuns = Math.Clamp((int)value.Value, 0, GlauxConfig.MaxAllowedDailyAutonomousRuns);
-        }
-    }
-
-    public decimal? MaxDailyAutonomousTokensDecimal
-    {
-        get => MaxDailyAutonomousTokens;
-        set
-        {
-            if (value.HasValue)
-                MaxDailyAutonomousTokens = Math.Clamp((long)value.Value, 0, GlauxConfig.MaxAllowedDailyAutonomousTokens);
-        }
-    }
-
-    public decimal? RecycleBinRetentionDaysDecimal
-    {
-        get => RecycleBinRetentionDays;
-        set
-        {
-            if (value.HasValue)
-                RecycleBinRetentionDays = Math.Clamp((int)value.Value, GlauxConfig.MinRecycleBinRetentionDays, GlauxConfig.MaxRecycleBinRetentionDays);
-        }
-    }
-
-    public string ConfirmationRetentionText =>
-        $"每一步都有记录，删除的会话和项目 {RecycleBinRetentionDays} 天内可以恢复；删除硬盘上的单个普通文件会直接删除并记入账本。";
-
-    public string AutonomyBoltTooltip =>
-        AutonomousPaused
-            ? "完全运行模式（后台自主探索已暂停）"
-            : "完全运行模式";
+    public bool HasUnreadMessages => UnreadMessageCount > 0;
+    public bool HasStatusNotice => !string.IsNullOrWhiteSpace(StatusNotice);
+    public bool HasPendingAttachments => PendingAttachments.Count > 0;
+    public bool CanAcceptAttachments => !IsSending && IsFullAutonomyConfirmed;
 
     public GlauxModalViewModel(
         IConfigService configService,
         IGlauxThreadStore threadStore,
-        IGlauxAuditLedger auditLedger,
-        IGlauxRecycleBin recycleBin,
-        IGlauxNoteStore noteStore,
-        IGlauxMemoryIndexService memoryIndexService,
-        IGlauxSessionOrchestrator orchestrator,
         IGlauxAgentService agentService,
         ILogger logger,
-        ICronTaskReader? cronTaskReader = null,
-        IWorkspaceService? workspaceService = null,
-        ISkillCatalogService? skillCatalogService = null,
-        IMcpToolHost? mcpToolHost = null,
-        IFunctionRegistry? functionRegistry = null,
-        IGlauxVoiceService? voiceService = null)
+        IGlauxVoiceService? voiceService = null,
+        IAttachmentStoreService? attachmentStoreService = null,
+        IUserInteractionService? userInteractionService = null)
     {
         _configService = configService ?? throw new ArgumentNullException(nameof(configService));
         _threadStore = threadStore ?? throw new ArgumentNullException(nameof(threadStore));
-        _auditLedger = auditLedger ?? throw new ArgumentNullException(nameof(auditLedger));
-        _recycleBin = recycleBin ?? throw new ArgumentNullException(nameof(recycleBin));
-        _noteStore = noteStore ?? throw new ArgumentNullException(nameof(noteStore));
-        _memoryIndexService = memoryIndexService ?? throw new ArgumentNullException(nameof(memoryIndexService));
-        _orchestrator = orchestrator ?? throw new ArgumentNullException(nameof(orchestrator));
         _agentService = agentService ?? throw new ArgumentNullException(nameof(agentService));
         _logger = (logger ?? throw new ArgumentNullException(nameof(logger))).ForContext<GlauxModalViewModel>();
-        _cronTaskReader = cronTaskReader;
-        _workspaceService = workspaceService;
-        _skillCatalogService = skillCatalogService;
-        _mcpToolHost = mcpToolHost;
-        _functionRegistry = functionRegistry;
         _voiceService = voiceService;
+        _attachmentStoreService = attachmentStoreService;
+        _userInteractionService = userInteractionService;
+
+        PendingAttachments.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasPendingAttachments));
 
         SyncFromConfig();
 
         _agentService.BusyChanged += OnAgentBusyChanged;
         _agentService.ProactiveMessageArrived += OnProactiveMessageArrived;
-        _auditLedger.AuditChanged += OnLedgerOrBinChanged;
-        _recycleBin.RecycleBinChanged += OnLedgerOrBinChanged;
-        _noteStore.NotesChanged += OnNotesChanged;
     }
 
     public void SyncFromConfig()
@@ -406,31 +268,19 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
         var g = _configService.Load().Glaux;
         IsGlauxEntryEnabled = g.Enabled;
         IsFullAutonomyConfirmed = g.FullAutonomyConfirmed;
-        AutonomousPaused = g.AutonomousPaused;
-        ProactiveEnabled = g.ProactiveEnabled;
-        MaxDailyAutonomousRuns = g.MaxDailyAutonomousRuns;
-        MaxDailyAutonomousTokens = g.MaxDailyAutonomousTokens;
-        RecycleBinRetentionDays = g.RecycleBinRetentionDays;
-        QuietHoursEnabled = g.QuietHoursEnabled;
-        MorningBriefingEnabled = g.MorningBriefingEnabled;
-        EveningBriefingEnabled = g.EveningBriefingEnabled;
-        VoiceOutputEnabled = g.VoiceOutputEnabled;
-        OnPropertyChanged(nameof(ConfirmationRetentionText));
-        OnPropertyChanged(nameof(AutonomyBoltTooltip));
     }
 
     [RelayCommand]
     public async Task OpenAsync()
     {
         SyncFromConfig();
-        UnreadProactiveCount = 0;
+        UnreadMessageCount = 0;
         StatusNotice = string.Empty;
 
         if (!IsFullAutonomyConfirmed)
         {
             IsConfirmationCardVisible = false;
             IsWakeUpAnimating = false;
-            ActiveDrawer = GlauxDrawerTab.None;
             IsOpen = true;
             AvatarSequenceRequested?.Invoke(this, "land");
             return;
@@ -448,8 +298,7 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
 
         IsWakeUpAnimating = shouldWake;
         IsOpen = true;
-        OnPropertyChanged(nameof(ShowHeroEmptyStage));
-        OnPropertyChanged(nameof(ShowMessageList));
+        NotifyStageVisibilityChanged();
 
         AvatarSequenceRequested?.Invoke(this, shouldWake ? "wake" : "live");
         if (!shouldWake && Messages.Count > 0)
@@ -473,7 +322,6 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
     {
         if (!IsOpen) return;
         IsOpen = false;
-        ActiveDrawer = GlauxDrawerTab.None;
         IsWakeUpAnimating = false;
 
         if (IsFullAutonomyConfirmed)
@@ -513,8 +361,7 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
         else if (string.Equals(sequenceKey, "wake", StringComparison.Ordinal) && IsWakeUpAnimating)
         {
             IsWakeUpAnimating = false;
-            OnPropertyChanged(nameof(ShowHeroEmptyStage));
-            OnPropertyChanged(nameof(ShowMessageList));
+            NotifyStageVisibilityChanged();
             if (Messages.Count > 0)
             {
                 ScrollToBottomRequested?.Invoke(this, EventArgs.Empty);
@@ -539,32 +386,128 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
             await LoadLatestHistoryAsync();
         }
 
-        OnPropertyChanged(nameof(ShowConfirmationFlow));
-        OnPropertyChanged(nameof(ShowChatFlow));
-        OnPropertyChanged(nameof(ShowHeroEmptyStage));
-        OnPropertyChanged(nameof(ShowMessageList));
+        NotifyStageVisibilityChanged();
         AvatarSequenceRequested?.Invoke(this, "live");
+    }
+
+    [RelayCommand]
+    public void ClearStatusNotice() => StatusNotice = string.Empty;
+
+    public async Task AddStorageFilesAsync(IEnumerable<IStorageFile> files)
+    {
+        if (!CanAcceptAttachments) return;
+        if (_attachmentStoreService == null)
+        {
+            StatusNotice = "附件服务当前不可用。";
+            return;
+        }
+
+        try
+        {
+            var imported = await _attachmentStoreService.ImportFilesAsync(files);
+            foreach (var attachment in imported)
+            {
+                PendingAttachments.Add(attachment);
+            }
+            StatusNotice = string.Empty;
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(ex, "Glaux failed to add attachment");
+            StatusNotice = $"附件添加失败：{ex.Message}";
+        }
+    }
+
+    public async Task AddClipboardBitmapAsync(Bitmap bitmap)
+    {
+        if (!CanAcceptAttachments) return;
+        if (_attachmentStoreService == null)
+        {
+            StatusNotice = "附件服务当前不可用。";
+            return;
+        }
+
+        try
+        {
+            var attachment = await _attachmentStoreService.ImportBitmapAsync(
+                bitmap,
+                $"clipboard-{DateTime.Now:yyyyMMdd-HHmmss}.png");
+            PendingAttachments.Add(attachment);
+            StatusNotice = string.Empty;
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(ex, "Glaux failed to paste image");
+            StatusNotice = $"粘贴图片失败：{ex.Message}";
+        }
+    }
+
+    [RelayCommand]
+    public void RemovePendingAttachment(ChatAttachment? attachment)
+    {
+        if (attachment == null) return;
+        if (PendingAttachments.Remove(attachment))
+        {
+            _attachmentStoreService?.DeleteStoredAttachment(attachment);
+            if (attachment.PreviewImage is IDisposable disposable)
+            {
+                attachment.PreviewImage = null;
+                disposable.Dispose();
+            }
+            StatusNotice = string.Empty;
+        }
+    }
+
+    [RelayCommand]
+    public async Task OpenImageAttachmentAsync(ChatAttachment? attachment)
+    {
+        if (attachment is not { IsImage: true } || string.IsNullOrWhiteSpace(attachment.StoredPath))
+            return;
+
+        if (_userInteractionService != null)
+        {
+            await _userInteractionService.ShowImagePreviewAsync(attachment);
+        }
     }
 
     [RelayCommand]
     public async Task SendAsync()
     {
-        var text = InputText?.Trim();
-        if (string.IsNullOrWhiteSpace(text) || IsSending || !IsFullAutonomyConfirmed)
+        var text = InputText?.Trim() ?? string.Empty;
+        if ((string.IsNullOrWhiteSpace(text) && PendingAttachments.Count == 0) || IsSending || !IsFullAutonomyConfirmed)
             return;
 
+        var hadMessagesBefore = Messages.Count > 0;
+        var attachmentsToSend = PendingAttachments.ToList();
+        PendingAttachments.Clear();
         InputText = string.Empty;
         StatusNotice = string.Empty;
-        LiveToolActivity = string.Empty;
         IsWakeUpAnimating = false;
         IsSending = true;
 
-        var userVm = new GlauxMessageItemViewModel(Guid.NewGuid().ToString("N"), "user", text);
-        var assistantVm = new GlauxMessageItemViewModel(Guid.NewGuid().ToString("N"), "assistant", string.Empty);
+        var nowUtc = DateTimeOffset.UtcNow;
+        var userVm = new GlauxMessageItemViewModel(
+            Guid.NewGuid().ToString("N"),
+            "user",
+            text,
+            GlauxTriggerSource.UserChat,
+            nowUtc,
+            attachmentsToSend);
+        var assistantVm = new GlauxMessageItemViewModel(Guid.NewGuid().ToString("N"), "assistant", string.Empty, GlauxTriggerSource.UserChat, nowUtc)
+        {
+            IsProcessing = true,
+            ActiveActivityText = "正在思考…"
+        };
         Messages.Add(userVm);
         Messages.Add(assistantVm);
-        OnPropertyChanged(nameof(ShowHeroEmptyStage));
-        OnPropertyChanged(nameof(ShowMessageList));
+        RefreshTimelineDividers();
+
+        // 发送第一条消息时：先启动标题右移 500ms + 左侧探头走入的过渡动画，再切换大舞台可见性，避免首帧闪跳
+        if (!hadMessagesBefore)
+        {
+            AvatarSequenceRequested?.Invoke(this, "header-entrance");
+        }
+        NotifyStageVisibilityChanged();
         ScrollToBottomRequested?.Invoke(this, EventArgs.Empty);
 
         var executedTools = new List<string>();
@@ -578,35 +521,43 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
                     {
                         case GlauxStreamEventKind.TextDelta when !string.IsNullOrEmpty(ev.Text):
                             assistantVm.Content += ev.Text;
+                            if (string.Equals(assistantVm.ActiveActivityText, "正在思考…", StringComparison.Ordinal))
+                            {
+                                assistantVm.ActiveActivityText = string.Empty;
+                            }
                             ScrollToBottomRequested?.Invoke(this, EventArgs.Empty);
                             break;
+                        case GlauxStreamEventKind.ReasoningDelta:
+                            if (string.IsNullOrEmpty(assistantVm.Content))
+                            {
+                                assistantVm.ActiveActivityText = "正在思考…";
+                            }
+                            break;
                         case GlauxStreamEventKind.ToolStarting when !string.IsNullOrWhiteSpace(ev.ToolName):
-                            LiveToolActivity = $"正在执行 {ev.ToolName}…";
+                            assistantVm.ActiveActivityText = $"正在执行 {ev.ToolName}…";
+                            ScrollToBottomRequested?.Invoke(this, EventArgs.Empty);
                             break;
                         case GlauxStreamEventKind.ToolCompleted when !string.IsNullOrWhiteSpace(ev.ToolName):
                             if (!executedTools.Contains(ev.ToolName, StringComparer.Ordinal))
                                 executedTools.Add(ev.ToolName);
                             assistantVm.ToolStatusSummary = $"已执行：{string.Join("、", executedTools.Take(3))}"
                                 + (executedTools.Count > 3 ? $" 等 {executedTools.Count} 步" : string.Empty);
-                            LiveToolActivity = string.Empty;
+                            assistantVm.ActiveActivityText = "正在整理结果…";
                             break;
                         case GlauxStreamEventKind.Compacting:
-                            LiveToolActivity = "正在整理更早的对话记忆…";
+                            assistantVm.ActiveActivityText = "正在整理更早的对话记忆…";
                             break;
                         case GlauxStreamEventKind.StatusMessage when !string.IsNullOrWhiteSpace(ev.Text):
                             StatusNotice = ev.Text;
                             break;
                     }
                 });
-            });
+            }, attachments: attachmentsToSend.Count > 0 ? attachmentsToSend : null);
 
             if (result.WasCancelled)
             {
-                if (string.IsNullOrWhiteSpace(assistantVm.Content))
-                {
-                    Messages.Remove(assistantVm);
-                }
-                StatusNotice = "已停止";
+                // 保留该条回复项：已有输出时「已停止」显示在回复左下方；尚无输出时直接处于原本要打印消息的位置
+                assistantVm.IsStopped = true;
             }
             else if (!result.Succeeded)
             {
@@ -626,14 +577,10 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
                 assistantVm.Content = result.ReplyText;
             }
 
-            if (result.Succeeded && VoiceOutputEnabled && _voiceService != null && !string.IsNullOrWhiteSpace(assistantVm.Content))
+            // 若用户在等待回复期间切走关掉了 Glaux 窗口，回复落地时点亮未读提醒
+            if (!IsOpen && !result.WasCancelled && !string.IsNullOrWhiteSpace(assistantVm.Content))
             {
-                var replyForSpeech = assistantVm.Content;
-                _ = Task.Run(async () =>
-                {
-                    try { await _voiceService.SpeakReplyAsync(replyForSpeech); }
-                    catch (Exception ex) { _logger.Debug(ex, "Glaux reply TTS failed"); }
-                });
+                UnreadMessageCount++;
             }
         }
         catch (Exception ex)
@@ -647,10 +594,11 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
         }
         finally
         {
+            assistantVm.IsProcessing = false;
+            assistantVm.ActiveActivityText = string.Empty;
             IsSending = false;
-            LiveToolActivity = string.Empty;
-            OnPropertyChanged(nameof(ShowHeroEmptyStage));
-            OnPropertyChanged(nameof(ShowMessageList));
+            RefreshTimelineDividers();
+            NotifyStageVisibilityChanged();
             ScrollToBottomRequested?.Invoke(this, EventArgs.Empty);
         }
     }
@@ -669,7 +617,7 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
     {
         if (_voiceService == null)
         {
-            StatusNotice = "语音服务当前不可用。";
+            StatusNotice = "语音输入当前不可用。";
             return;
         }
 
@@ -683,12 +631,12 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
                 return;
             }
             IsRecordingVoice = true;
-            LiveToolActivity = "正在录音，再次点击麦克风结束…";
+            StatusNotice = "正在录音，再次点击麦克风结束…";
             return;
         }
 
         IsRecordingVoice = false;
-        LiveToolActivity = "正在转写语音…";
+        StatusNotice = "正在转写语音…";
         try
         {
             var (succeeded, transcript, error) = await _voiceService.StopAndTranscribeAsync();
@@ -699,118 +647,14 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
                     : $"{InputText.TrimEnd()} {transcript}";
                 StatusNotice = string.Empty;
             }
-            else if (!string.IsNullOrWhiteSpace(error))
+            else
             {
-                StatusNotice = error;
+                StatusNotice = error ?? string.Empty;
             }
         }
-        finally
+        catch (Exception ex)
         {
-            LiveToolActivity = string.Empty;
-        }
-    }
-
-    [RelayCommand]
-    public async Task ToggleDrawerAsync(string tabName)
-    {
-        if (!Enum.TryParse<GlauxDrawerTab>(tabName, ignoreCase: true, out var target))
-            return;
-
-        ActiveDrawer = ActiveDrawer == target ? GlauxDrawerTab.None : target;
-        if (ActiveDrawer != GlauxDrawerTab.None)
-        {
-            await RefreshActiveDrawerAsync();
-        }
-    }
-
-    [RelayCommand]
-    public void CloseDrawer() => ActiveDrawer = GlauxDrawerTab.None;
-
-    [RelayCommand]
-    public void SelectAuditSubTab(string which)
-    {
-        ShowingRecycleTab = string.Equals(which, "recycle", StringComparison.OrdinalIgnoreCase);
-    }
-
-    [RelayCommand]
-    public async Task ToggleAutonomousPausedAsync()
-    {
-        AutonomousPaused = !AutonomousPaused;
-        await SaveGlauxSettingsAsync();
-    }
-
-    [RelayCommand]
-    public async Task SaveGlauxSettingsAsync()
-    {
-        var config = _configService.Load();
-        config.Glaux.AutonomousPaused = AutonomousPaused;
-        config.Glaux.ProactiveEnabled = ProactiveEnabled;
-        config.Glaux.MaxDailyAutonomousRuns = Math.Clamp(MaxDailyAutonomousRuns, 0, GlauxConfig.MaxAllowedDailyAutonomousRuns);
-        config.Glaux.MaxDailyAutonomousTokens = Math.Clamp(MaxDailyAutonomousTokens, 0, GlauxConfig.MaxAllowedDailyAutonomousTokens);
-        config.Glaux.RecycleBinRetentionDays = Math.Clamp(RecycleBinRetentionDays, GlauxConfig.MinRecycleBinRetentionDays, GlauxConfig.MaxRecycleBinRetentionDays);
-        config.Glaux.QuietHoursEnabled = QuietHoursEnabled;
-        config.Glaux.MorningBriefingEnabled = MorningBriefingEnabled;
-        config.Glaux.EveningBriefingEnabled = EveningBriefingEnabled;
-        config.Glaux.VoiceOutputEnabled = VoiceOutputEnabled;
-        await _configService.SaveAsync(config);
-
-        OnPropertyChanged(nameof(ConfirmationRetentionText));
-        OnPropertyChanged(nameof(AutonomyBoltTooltip));
-        await RefreshBudgetSummaryAsync();
-    }
-
-    [RelayCommand]
-    public async Task RestoreRecycleItemAsync(string? recycleBinId)
-    {
-        if (string.IsNullOrWhiteSpace(recycleBinId)) return;
-        var outcome = await _orchestrator.RestoreFromRecycleBinAsync(recycleBinId);
-        StatusNotice = outcome.Message;
-        await RefreshAuditAndRecycleAsync();
-    }
-
-    [RelayCommand]
-    public async Task CompleteNoteAsync(string? noteId)
-    {
-        if (string.IsNullOrWhiteSpace(noteId)) return;
-        await _noteStore.MarkCompletedAsync(noteId);
-        await RefreshMemoryDrawerAsync();
-    }
-
-    [RelayCommand]
-    public async Task DeleteNoteAsync(string? noteId)
-    {
-        if (string.IsNullOrWhiteSpace(noteId)) return;
-        var deleted = await _noteStore.DeleteAsync(noteId);
-        if (deleted != null)
-        {
-            await _recycleBin.AddAsync(
-                GlauxRecycleKind.Note,
-                deleted.Id,
-                deleted.Content.Length > 40 ? deleted.Content[..40] + "…" : deleted.Content,
-                deleted.WorkspaceId,
-                GlauxTriggerSource.UserChat,
-                "从 Glaux 备忘列表删除",
-                JsonSerializer.Serialize(deleted));
-        }
-        await RefreshMemoryDrawerAsync();
-    }
-
-    [RelayCommand]
-    public async Task SearchRecallAsync()
-    {
-        RecallHits.Clear();
-        var q = RecallSearchQuery?.Trim();
-        if (string.IsNullOrWhiteSpace(q)) return;
-
-        var hits = await _memoryIndexService.RecallAsync(q, limit: 10);
-        foreach (var h in hits)
-        {
-            RecallHits.Add(new GlauxRecallRowViewModel(
-                h.StartSeqId,
-                h.EndSeqId,
-                h.TimestampUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
-                h.RetrievalMode,
-                h.Snippet));
+            StatusNotice = ex.Message;
         }
     }
 
@@ -830,184 +674,100 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
         _hasMoreHistory = older.Count >= InitialPageSize;
         CanLoadOlderHistory = _hasMoreHistory;
 
+        var inserted = new List<GlauxMessageItemViewModel>(older.Count);
         for (var i = older.Count - 1; i >= 0; i--)
         {
-            Messages.Insert(0, new GlauxMessageItemViewModel(older[i]));
+            var vm = new GlauxMessageItemViewModel(older[i]);
+            Messages.Insert(0, vm);
+            inserted.Add(vm);
         }
+        RefreshTimelineDividers();
+        _ = LoadAttachmentPreviewsAsync(inserted);
     }
 
     public async Task LoadLatestHistoryAsync()
     {
         var recent = await _threadStore.GetRecentMessagesAsync(InitialPageSize);
         Messages.Clear();
+        var loaded = new List<GlauxMessageItemViewModel>(recent.Count);
         foreach (var m in recent)
         {
-            Messages.Add(new GlauxMessageItemViewModel(m));
+            var vm = new GlauxMessageItemViewModel(m);
+            Messages.Add(vm);
+            loaded.Add(vm);
         }
 
         _oldestLoadedSeqId = recent.Count > 0 ? recent[0].SeqId : null;
         _hasMoreHistory = recent.Count >= InitialPageSize;
         CanLoadOlderHistory = _hasMoreHistory;
         _initialHistoryLoaded = true;
+        RefreshTimelineDividers();
+        NotifyStageVisibilityChanged();
+        _ = LoadAttachmentPreviewsAsync(loaded);
+    }
+
+    private async Task LoadAttachmentPreviewsAsync(IEnumerable<GlauxMessageItemViewModel> items)
+    {
+        if (_attachmentStoreService == null) return;
+        var images = items
+            .SelectMany(i => i.Attachments)
+            .Where(a => a.IsImage && a.PreviewImage == null)
+            .ToList();
+        if (images.Count == 0) return;
+        try
+        {
+            await _attachmentStoreService.LoadPreviewsAsync(images);
+        }
+        catch (Exception ex)
+        {
+            _logger.Debug(ex, "Failed to load Glaux historical attachment previews");
+        }
+    }
+
+    /// <summary>
+    /// 仅用于 UI 展示的时间线分隔计算：当相邻两条消息间隔 ≥ 30 分钟或跨本地自然日时，
+    /// 在后一条消息上方显示清爽时间分隔线，不向存储或模型上下文插入任何人工记录。
+    /// </summary>
+    internal void RefreshTimelineDividers(DateTimeOffset? referenceNow = null)
+    {
+        var nowLocal = (referenceNow ?? DateTimeOffset.Now).ToLocalTime();
+        DateTimeOffset? prevLocal = null;
+
+        for (var i = 0; i < Messages.Count; i++)
+        {
+            var item = Messages[i];
+            var curLocal = item.TimestampUtc.ToLocalTime();
+            var show = prevLocal.HasValue && ShouldShowTimelineDivider(prevLocal.Value, curLocal);
+            item.ShowTimeDivider = show;
+            item.TimeDividerText = show ? FormatTimelineLabel(curLocal, nowLocal) : string.Empty;
+            prevLocal = curLocal;
+        }
+    }
+
+    internal static bool ShouldShowTimelineDivider(DateTimeOffset previousLocal, DateTimeOffset currentLocal)
+    {
+        if (currentLocal.Date != previousLocal.Date) return true;
+        return (currentLocal - previousLocal) >= TimelineDividerGap;
+    }
+
+    internal static string FormatTimelineLabel(DateTimeOffset messageLocal, DateTimeOffset nowLocal)
+    {
+        var time = messageLocal.ToString("HH:mm", CultureInfo.InvariantCulture);
+        var dayDiff = (nowLocal.Date - messageLocal.Date).Days;
+        if (dayDiff == 0) return $"今天 {time}";
+        if (dayDiff == 1) return $"昨天 {time}";
+        if (messageLocal.Year == nowLocal.Year)
+            return $"{messageLocal.Month}月{messageLocal.Day}日 {time}";
+        return $"{messageLocal.Year}年{messageLocal.Month}月{messageLocal.Day}日 {time}";
+    }
+
+    private void NotifyStageVisibilityChanged()
+    {
+        OnPropertyChanged(nameof(ShowConfirmationFlow));
+        OnPropertyChanged(nameof(ShowChatFlow));
         OnPropertyChanged(nameof(ShowHeroEmptyStage));
         OnPropertyChanged(nameof(ShowMessageList));
-    }
-
-    public async Task RefreshActiveDrawerAsync()
-    {
-        switch (ActiveDrawer)
-        {
-            case GlauxDrawerTab.Schedule:
-                await RefreshScheduleDrawerAsync();
-                break;
-            case GlauxDrawerTab.Memory:
-                await RefreshMemoryDrawerAsync();
-                break;
-            case GlauxDrawerTab.Capabilities:
-                await RefreshCapabilitiesDrawerAsync();
-                break;
-            case GlauxDrawerTab.Audit:
-                await RefreshAuditAndRecycleAsync();
-                break;
-        }
-    }
-
-    private async Task RefreshScheduleDrawerAsync()
-    {
-        SyncFromConfig();
-        await RefreshBudgetSummaryAsync();
-
-        CronTasks.Clear();
-        if (_cronTaskReader != null)
-        {
-            var tasks = _cronTaskReader.GetTasks();
-            foreach (var t in tasks.Take(20))
-            {
-                CronTasks.Add(new GlauxCronRowViewModel(
-                    t.Id,
-                    t.Name,
-                    t.CronExpression,
-                    t.IsEnabled));
-            }
-        }
-    }
-
-    private async Task RefreshBudgetSummaryAsync()
-    {
-        var usage = await _auditLedger.GetDailyBudgetUsageAsync(DateOnly.FromDateTime(DateTime.Now));
-        var runCap = MaxDailyAutonomousRuns == 0 ? "不限" : MaxDailyAutonomousRuns.ToString(CultureInfo.InvariantCulture);
-        var tokCap = MaxDailyAutonomousTokens == 0
-            ? "不限"
-            : MaxDailyAutonomousTokens >= 1_000_000
-                ? $"{MaxDailyAutonomousTokens / 1_000_000.0:0.#}M"
-                : MaxDailyAutonomousTokens.ToString("N0", CultureInfo.InvariantCulture);
-        DailyBudgetSummaryText = $"今日静默探索：{usage.AutonomousRuns} / {runCap} 次 · {usage.AutonomousTokens:N0} / {tokCap} tokens";
-    }
-
-    private async Task RefreshMemoryDrawerAsync()
-    {
-        var notes = await _noteStore.ListAsync(includeCompleted: false);
-        Notes.Clear();
-        foreach (var n in notes)
-        {
-            var kindText = n.Kind switch
-            {
-                GlauxNoteKind.Reminder => "提醒",
-                GlauxNoteKind.PendingTask => "待办",
-                GlauxNoteKind.ContextMapping => "语境",
-                _ => "记忆"
-            };
-            var dueText = n.DueAtUtc.HasValue
-                ? n.DueAtUtc.Value.ToLocalTime().ToString("MM-dd HH:mm", CultureInfo.InvariantCulture)
-                : null;
-            Notes.Add(new GlauxNoteRowViewModel(n.Id, kindText, n.Content, dueText, n.CompletedAtUtc.HasValue));
-        }
-
-        var chapters = await _threadStore.GetChaptersAsync(limit: 50);
-        ChapterCount = chapters.Count;
-        RollingSummaryPreview = (await _threadStore.GetRollingSummaryAsync())?.Trim() ?? string.Empty;
-    }
-
-    private async Task RefreshCapabilitiesDrawerAsync()
-    {
-        Capabilities.Clear();
-
-        IReadOnlyList<WorkspaceProfile> wsList = _workspaceService != null
-            ? await _workspaceService.LoadAllAsync()
-            : Array.Empty<WorkspaceProfile>();
-        Capabilities.Add(new GlauxCapabilityRowViewModel(
-            $"工作区（{wsList.Count}）",
-            wsList.Count == 0
-                ? "当前尚未绑定工作区"
-                : string.Join("、", wsList.Take(6).Select(w => w.Name)) + (wsList.Count > 6 ? " 等" : string.Empty)));
-
-        IReadOnlyList<SkillDescriptor> skills = _skillCatalogService?.GetSnapshot().Skills ?? Array.Empty<SkillDescriptor>();
-        Capabilities.Add(new GlauxCapabilityRowViewModel(
-            $"已安装 Skill（{skills.Count}）",
-            skills.Count == 0
-                ? "暂无 Skill"
-                : string.Join("、", skills.Take(6).Select(s => s.Name)) + (skills.Count > 6 ? " 等" : string.Empty)));
-
-        IReadOnlyList<McpToolDescriptor> mcpTools = _mcpToolHost?.ListTools() ?? Array.Empty<McpToolDescriptor>();
-        var servers = mcpTools.Select(t => t.Server).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        Capabilities.Add(new GlauxCapabilityRowViewModel(
-            $"已连接 MCP（{servers.Count} 个服务 · {mcpTools.Count} 个工具）",
-            servers.Count == 0 ? "暂无已连接的 MCP 服务" : string.Join("、", servers)));
-
-        var builtInCount = _functionRegistry?.GetAllAvailableToolDefinitions(allowInteractiveTools: false).Count() ?? 0;
-        Capabilities.Add(new GlauxCapabilityRowViewModel(
-            $"可用工具（{builtInCount}）",
-            "自动继承 Ergasterion 与 Peripatos 全部工具，以及跨模式调度与历史回忆工具"));
-    }
-
-    private async Task RefreshAuditAndRecycleAsync()
-    {
-        var entries = await _auditLedger.QueryAsync(limit: 60);
-        AuditEntries.Clear();
-        foreach (var e in entries)
-        {
-            var src = e.TriggerSource switch
-            {
-                GlauxTriggerSource.UserChat => "对话",
-                GlauxTriggerSource.ProactiveExploration => "静默探索",
-                GlauxTriggerSource.ScheduledTask => "定时任务",
-                GlauxTriggerSource.Briefing => "简报",
-                GlauxTriggerSource.SystemEvent => "系统事件",
-                _ => "操作"
-            };
-            AuditEntries.Add(new GlauxAuditRowViewModel(
-                e.Id,
-                e.TimestampUtc.ToLocalTime().ToString("MM-dd HH:mm", CultureInfo.InvariantCulture),
-                src,
-                e.Summary,
-                e.ToolName,
-                e.Succeeded,
-                e.RecycleBinId,
-                CanRestore: !string.IsNullOrWhiteSpace(e.RecycleBinId) && !e.IsUndone));
-        }
-
-        var items = await _recycleBin.ListAsync(includeRestored: false);
-        RecycleItems.Clear();
-        var now = DateTimeOffset.UtcNow;
-        foreach (var item in items)
-        {
-            var kindText = item.Kind switch
-            {
-                GlauxRecycleKind.Conversation => "会话",
-                GlauxRecycleKind.Workspace => "项目",
-                GlauxRecycleKind.Note => "备忘",
-                GlauxRecycleKind.CronTask => "定时任务",
-                _ => "项目"
-            };
-            var daysLeft = Math.Max(0, (int)Math.Ceiling((item.ExpiresAtUtc - now).TotalDays));
-            RecycleItems.Add(new GlauxRecycleRowViewModel(
-                item.Id,
-                kindText,
-                item.DisplayTitle,
-                item.Reason,
-                $"剩余 {daysLeft} 天",
-                item.RestoredAtUtc.HasValue));
-        }
+        OnPropertyChanged(nameof(ShowHeaderOwl));
     }
 
     private void OnAgentBusyChanged(object? sender, bool busy)
@@ -1020,8 +780,8 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
             if (_initialHistoryLoaded)
             {
                 Messages.Add(new GlauxMessageItemViewModel(message));
-                OnPropertyChanged(nameof(ShowHeroEmptyStage));
-                OnPropertyChanged(nameof(ShowMessageList));
+                RefreshTimelineDividers();
+                NotifyStageVisibilityChanged();
                 if (IsOpen)
                 {
                     ScrollToBottomRequested?.Invoke(this, EventArgs.Empty);
@@ -1029,29 +789,9 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
             }
             if (!IsOpen)
             {
-                UnreadProactiveCount++;
+                UnreadMessageCount++;
             }
         });
-    }
-
-    private void OnLedgerOrBinChanged(object? sender, EventArgs e)
-    {
-        if (IsOpen && ActiveDrawer == GlauxDrawerTab.Audit)
-        {
-            PostToUi(() => _ = RefreshAuditAndRecycleAsync());
-        }
-        else if (IsOpen && ActiveDrawer == GlauxDrawerTab.Schedule)
-        {
-            PostToUi(() => _ = RefreshBudgetSummaryAsync());
-        }
-    }
-
-    private void OnNotesChanged(object? sender, EventArgs e)
-    {
-        if (IsOpen && ActiveDrawer == GlauxDrawerTab.Memory)
-        {
-            PostToUi(() => _ = RefreshMemoryDrawerAsync());
-        }
     }
 
     private static void PostToUi(Action action)
@@ -1072,8 +812,5 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
         _disposed = true;
         _agentService.BusyChanged -= OnAgentBusyChanged;
         _agentService.ProactiveMessageArrived -= OnProactiveMessageArrived;
-        _auditLedger.AuditChanged -= OnLedgerOrBinChanged;
-        _recycleBin.RecycleBinChanged -= OnLedgerOrBinChanged;
-        _noteStore.NotesChanged -= OnNotesChanged;
     }
 }

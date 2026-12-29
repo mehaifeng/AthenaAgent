@@ -4,7 +4,7 @@ using System.Threading.Tasks;
 
 namespace Athena.UI.Services.Interfaces;
 
-/// <summary>Glaux 语音输入（麦克风录音 + 语音转文字）与轻声语音输出服务。</summary>
+/// <summary>Glaux 语音输入服务（本机命令行录音 + OpenAI 兼容语音转文字）。</summary>
 public interface IGlauxVoiceService : IDisposable
 {
     bool IsRecording { get; }
@@ -14,7 +14,4 @@ public interface IGlauxVoiceService : IDisposable
 
     /// <summary>停止录音并将录得的音频送往 OpenAI 兼容转写端点转为文本。</summary>
     Task<(bool Succeeded, string Transcript, string? Error)> StopAndTranscribeAsync(CancellationToken cancellationToken = default);
-
-    /// <summary>复用现有 TTS 与系统音频播放管线朗读 Glaux 回复。</summary>
-    Task SpeakReplyAsync(string text, CancellationToken cancellationToken = default);
 }

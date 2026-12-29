@@ -11,15 +11,14 @@ using Serilog;
 
 internal static class GlauxProactiveTests
 {
-    public static async Task TestDailyBudgetAndOneClickPauseAsync()
+    public static async Task TestAlwaysOnProactiveUnlimitedRunsAndCooldownAsync()
     {
-        var root = CreateTempRoot("budget");
+        var root = CreateTempRoot("always-on");
         try
         {
             var paths = new TestPathService(root);
             var cfg = new AppConfig();
             cfg.Glaux.FullAutonomyConfirmed = true;
-            cfg.Glaux.QuietHoursEnabled = false;
             var configService = new StubConfigService(cfg);
 
             using var db = new GlauxDatabase(paths, Log.Logger);
@@ -29,47 +28,30 @@ internal static class GlauxProactiveTests
             var orchestrator = new StubOrchestrator();
             var now = new DateTimeOffset(2026, 12, 29, 10, 0, 0, TimeSpan.FromHours(8));
 
-            using var agent = new CountingSilentAgent(threadStore, auditLedger, tokensPerRun: 100_000, nowProvider: () => now);
-            using var observer = new GlauxSystemObserver(configService, noteStore, threadStore, orchestrator, Log.Logger, utcNow: () => now.ToUniversalTime());
+            using var agent = new CountingSilentAgent(threadStore, nowProvider: () => now);
+            using var observer = new GlauxSystemObserver(configService, noteStore, orchestrator, Log.Logger, utcNow: () => now.ToUniversalTime());
             using var engine = new GlauxProactiveEngine(
-                configService, observer, agent, threadStore, auditLedger, noteStore, Log.Logger,
+                configService, observer, agent, threadStore, auditLedger, Log.Logger,
                 utcNow: () => now.ToUniversalTime(),
                 triageOverride: (_, _) => Task.FromResult(true));
 
-            // 1. Default 12 runs / 1,000,000 tokens: after 10 runs of 100k tokens = 1,000,000 tokens, run #11 must stop on token cap!
-            for (var i = 0; i < 10; i++)
+            // 1. 不再有任何每日次数或 Token 硬预算拦截：连续 20 次不同信号均放行
+            for (var i = 0; i < 20; i++)
             {
                 var d = await engine.HandleSignalAsync(MakeSignal($"ws:{i}", GlauxSignalKind.WorkspaceBurst, now));
-                Assert(d.Executed, $"Run {i + 1} should succeed under default 1M token cap");
+                Assert(d.Executed, $"Run {i + 1} must succeed with no daily budget cap");
             }
+            Assert(agent.SilentCalls == 20, $"Expected 20 silent calls, got {agent.SilentCalls}");
 
-            var blockedByTokens = await engine.HandleSignalAsync(MakeSignal("ws:token-cap", GlauxSignalKind.WorkspaceBurst, now));
-            Assert(!blockedByTokens.Executed, "Run #11 must be denied once 1,000,000 daily token cap is reached");
-            Assert(agent.SilentCalls == 10, $"Expected 10 silent calls, got {agent.SilentCalls}");
+            // 2. 相同 DedupKey 在冷却窗口内自动去重
+            var dup = await engine.HandleSignalAsync(MakeSignal("ws:0", GlauxSignalKind.WorkspaceBurst, now));
+            Assert(!dup.Executed, "Duplicate signal within cooldown window must be skipped");
 
-            // 2. Raise token cap to 5,000,000 -> runs #11 and #12 allowed, run #13 must stop on default 12-run cap!
-            cfg.Glaux.MaxDailyAutonomousTokens = 5_000_000;
-            Assert((await engine.HandleSignalAsync(MakeSignal("ws:11", GlauxSignalKind.WorkspaceBurst, now))).Executed, "Run 11 should pass");
-            Assert((await engine.HandleSignalAsync(MakeSignal("ws:12", GlauxSignalKind.WorkspaceBurst, now))).Executed, "Run 12 should pass");
-            var blockedByRuns = await engine.HandleSignalAsync(MakeSignal("ws:13", GlauxSignalKind.WorkspaceBurst, now));
-            Assert(!blockedByRuns.Executed, "Run 13 must be denied once 12-run daily cap is reached");
-            Assert(agent.SilentCalls == 12, $"Expected 12 silent calls, got {agent.SilentCalls}");
-
-            // 3. Configure 0 = unlimited for both runs & tokens -> run #13 succeeds!
-            cfg.Glaux.MaxDailyAutonomousRuns = 0;
-            cfg.Glaux.MaxDailyAutonomousTokens = 0;
-            var unlimited = await engine.HandleSignalAsync(MakeSignal("ws:unlimited", GlauxSignalKind.WorkspaceBurst, now));
-            Assert(unlimited.Executed && agent.SilentCalls == 13, "Setting 0 must allow unlimited autonomous exploration");
-
-            // 4. One-click pause stops exploration, but user-created due reminders still deliver!
-            cfg.Glaux.AutonomousPaused = true;
-            var pausedExplore = await engine.HandleSignalAsync(MakeSignal("ws:paused", GlauxSignalKind.WorkspaceBurst, now));
-            Assert(!pausedExplore.Executed, "AutonomousPaused must halt silent exploration");
-
+            // 3. 到点一次性提醒直达
             var reminderDecision = await engine.HandleSignalAsync(new GlauxObservedSignal(
                 "reminder:r1", GlauxSignalKind.ReminderDue, "15:00 参加项目复盘", null, "r1", now.ToUniversalTime(), HighPriority: true));
             Assert(reminderDecision.Executed && reminderDecision.PostedMessage != null,
-                "Due user reminders must still deliver even when AutonomousPaused is on");
+                "Due user reminders must deliver immediately");
         }
         finally
         {
@@ -77,18 +59,14 @@ internal static class GlauxProactiveTests
         }
     }
 
-    public static async Task TestQuietHoursFocusAndPatternDetectionAsync()
+    public static async Task TestBackgroundNotificationsAndPatternDetectionAsync()
     {
-        var root = CreateTempRoot("quiet-focus");
+        var root = CreateTempRoot("notify-pattern");
         try
         {
             var paths = new TestPathService(root);
             var cfg = new AppConfig();
             cfg.Glaux.FullAutonomyConfirmed = true;
-            cfg.Glaux.QuietHoursEnabled = true;
-            cfg.Glaux.QuietHoursStart = "23:30";
-            cfg.Glaux.QuietHoursEnd = "07:30";
-            cfg.Glaux.RespectFocusMode = true;
             var configService = new StubConfigService(cfg);
 
             using var db = new GlauxDatabase(paths, Log.Logger);
@@ -97,43 +75,30 @@ internal static class GlauxProactiveTests
             var noteStore = new GlauxNoteStore(db);
             var orchestrator = new StubOrchestrator();
             var notifications = new RecordingNotificationService();
-            var foreground = new StubForegroundProbe { IsForeground = false };
+            var foreground = new StubForegroundProbe { IsForeground = true };
 
             var currentLocal = new DateTimeOffset(2026, 12, 29, 23, 45, 0, TimeSpan.FromHours(8));
-            using var agent = new CountingSilentAgent(threadStore, auditLedger, 1000, () => currentLocal);
-            using var observer = new GlauxSystemObserver(configService, noteStore, threadStore, orchestrator, Log.Logger, utcNow: () => currentLocal.ToUniversalTime());
+            using var agent = new CountingSilentAgent(threadStore, () => currentLocal);
+            using var observer = new GlauxSystemObserver(configService, noteStore, orchestrator, Log.Logger, utcNow: () => currentLocal.ToUniversalTime());
             using var engine = new GlauxProactiveEngine(
-                configService, observer, agent, threadStore, auditLedger, noteStore, Log.Logger,
+                configService, observer, agent, threadStore, auditLedger, Log.Logger,
                 notifications: notifications,
                 foregroundProbe: foreground,
                 utcNow: () => currentLocal.ToUniversalTime(),
                 triageOverride: (_, _) => Task.FromResult(true));
 
-            // 1. Overnight quiet hours (23:45 inside 23:30..07:30): executes silently, NO OS notification!
-            Assert(engine.IsWithinQuietHours(currentLocal, cfg.Glaux), "23:45 must be within overnight quiet hours");
-            Assert(engine.IsWithinQuietHours(new DateTimeOffset(2026, 12, 30, 6, 30, 0, TimeSpan.FromHours(8)), cfg.Glaux),
-                "06:30 must be within overnight quiet hours");
-            Assert(!engine.IsWithinQuietHours(new DateTimeOffset(2026, 12, 30, 9, 0, 0, TimeSpan.FromHours(8)), cfg.Glaux),
-                "09:00 must be outside overnight quiet hours");
+            // 1. 前台时不弹 OS 通知（交由左下角未读变色律动条提醒）
+            var fgRes = await engine.HandleSignalAsync(MakeSignal("fg:1", GlauxSignalKind.CronFailed, currentLocal, highPriority: true));
+            Assert(fgRes.Executed && !fgRes.NotifiedUser && notifications.Shown.Count == 0,
+                "When app is foreground, OS notification must be skipped in favor of corner ribbon");
 
-            var quietRes = await engine.HandleSignalAsync(MakeSignal("quiet:1", GlauxSignalKind.CronFailed, currentLocal, highPriority: true));
-            Assert(quietRes.Executed && !quietRes.NotifiedUser && notifications.Shown.Count == 0,
-                "During quiet hours, silent exploration records message but suppresses OS notification");
-
-            // 2. Daytime outside quiet hours, user actively focused -> OS notification suppressed!
-            currentLocal = new DateTimeOffset(2026, 12, 30, 10, 0, 0, TimeSpan.FromHours(8));
-            observer.NotifyUserActivity();
-            var focusRes = await engine.HandleSignalAsync(MakeSignal("focus:1", GlauxSignalKind.CronFailed, currentLocal, highPriority: true));
-            Assert(focusRes.Executed && !focusRes.NotifiedUser && notifications.Shown.Count == 0,
-                "While user is actively focused, OS notification must be suppressed");
-
-            // 3. 2 minutes later (not focused) & app in background -> OS notification fires!
-            currentLocal = currentLocal.AddMinutes(2);
+            // 2. 切到后台时直接触发 OS 通知（不再有硬编码勿扰时段拦截，深夜作息由 Glaux 自主决断）
+            foreground.IsForeground = false;
             var bgRes = await engine.HandleSignalAsync(MakeSignal("bg:1", GlauxSignalKind.CronFailed, currentLocal, highPriority: true));
             Assert(bgRes.Executed && bgRes.NotifiedUser && notifications.Shown.Count == 1,
-                "When backgrounded and outside quiet/focus windows, OS notification must fire");
+                "When backgrounded, OS notification must fire whenever Glaux chooses to report");
 
-            // 4. Repeated manual pattern detector finds tool invoked across 3 distinct dates
+            // 3. 识别跨 3 个不同日期的重复手工动作，供主动巡检建议转定时任务
             for (var d = 0; d < 3; d++)
             {
                 await auditLedger.RecordAsync(new GlauxAuditEntry(
@@ -144,7 +109,7 @@ internal static class GlauxProactiveTests
                     ToolName: "glaux_dispatch_sessions",
                     TargetType: "tool", TargetId: "glaux_dispatch_sessions",
                     Summary: "巡检构建", ArgumentsPreview: null, ResultSummary: "ok",
-                    Succeeded: true, DurationMs: 50, RecycleBinId: null, IsUndone: false));
+                    Succeeded: true, DurationMs: 50));
             }
             var patterns = await engine.DetectRepeatedManualPatternsAsync();
             Assert(patterns.Any(p => p.Contains("glaux_dispatch_sessions", StringComparison.Ordinal)),
@@ -156,7 +121,7 @@ internal static class GlauxProactiveTests
         }
     }
 
-    public static async Task TestObserverRemindersBriefingsDiskAndCronFailureAsync()
+    public static async Task TestObserverRemindersAndDiskSpaceAsync()
     {
         var root = CreateTempRoot("observer");
         try
@@ -164,15 +129,11 @@ internal static class GlauxProactiveTests
             var paths = new TestPathService(root);
             var cfg = new AppConfig();
             cfg.Glaux.FullAutonomyConfirmed = true;
-            cfg.Glaux.MorningBriefingEnabled = true;
-            cfg.Glaux.MorningBriefingTime = "08:30";
-            cfg.Glaux.EveningBriefingEnabled = false;
             cfg.Glaux.ObserveDiskSpace = true;
             cfg.Glaux.DiskLowWarningGb = 15;
             var configService = new StubConfigService(cfg);
 
             using var db = new GlauxDatabase(paths, Log.Logger);
-            var threadStore = new GlauxThreadStore(db);
             var noteStore = new GlauxNoteStore(db);
             var orchestrator = new StubOrchestrator();
 
@@ -191,25 +152,20 @@ internal static class GlauxProactiveTests
 
             var observed = new List<GlauxObservedSignal>();
             using var observer = new GlauxSystemObserver(
-                configService, noteStore, threadStore, orchestrator, Log.Logger,
+                configService, noteStore, orchestrator, Log.Logger,
                 utcNow: () => localMorning.ToUniversalTime(),
                 diskProbe: () => [("C:\\", 6.5)]);
             observer.SignalObserved += (_, s) => observed.Add(s);
 
-            // First poll: emits due reminder, morning briefing, and low disk warning
             await observer.PollNowAsync();
             Assert(observed.Any(s => s.Kind == GlauxSignalKind.ReminderDue && s.RelatedId == "rem-due"),
                 "Observer must fire due reminder");
-            Assert(observed.Any(s => s.Kind == GlauxSignalKind.MorningBriefing),
-                "Observer must emit morning briefing within trigger window");
             Assert(observed.Any(s => s.Kind == GlauxSignalKind.DiskSpaceLow),
                 "Observer must emit low disk space signal");
 
-            // Second poll on same morning: neither reminder nor morning briefing may double-fire!
             observed.Clear();
             await observer.PollNowAsync();
             Assert(!observed.Any(s => s.Kind == GlauxSignalKind.ReminderDue), "Reminder must not fire twice");
-            Assert(!observed.Any(s => s.Kind == GlauxSignalKind.MorningBriefing), "Morning briefing must not duplicate on same calendar day");
         }
         finally
         {
@@ -266,8 +222,6 @@ internal static class GlauxProactiveTests
 
     private sealed class CountingSilentAgent(
         IGlauxThreadStore threadStore,
-        IGlauxAuditLedger auditLedger,
-        long tokensPerRun,
         Func<DateTimeOffset> nowProvider) : IGlauxAgentService
     {
         public int SilentCalls { get; private set; }
@@ -275,7 +229,11 @@ internal static class GlauxProactiveTests
         public event EventHandler<bool>? BusyChanged { add { } remove { } }
         public event EventHandler<GlauxMessageRecord>? ProactiveMessageArrived;
 
-        public Task<GlauxAgentTurnResult> SendUserMessageAsync(string userText, Action<GlauxAgentStreamEvent>? onEvent = null, CancellationToken cancellationToken = default)
+        public Task<GlauxAgentTurnResult> SendUserMessageAsync(
+            string userText,
+            Action<GlauxAgentStreamEvent>? onEvent = null,
+            IReadOnlyList<ChatAttachment>? attachments = null,
+            CancellationToken cancellationToken = default)
             => Task.FromResult(new GlauxAgentTurnResult(true, "ok", null, 0, 0, 0, false, null));
 
         public void CancelCurrentUserTurn() { }
@@ -289,22 +247,13 @@ internal static class GlauxProactiveTests
         {
             SilentCalls++;
             var now = nowProvider();
-            if (triggerSource is GlauxTriggerSource.ProactiveExploration or GlauxTriggerSource.SystemEvent)
-            {
-                await auditLedger.IncrementDailyBudgetUsageAsync(
-                    DateOnly.FromDateTime(now.LocalDateTime),
-                    runsDelta: 1,
-                    tokensDelta: tokensPerRun,
-                    cancellationToken: cancellationToken);
-            }
-
             var msg = await threadStore.AppendMessageAsync(new GlauxMessageRecord(
                 SeqId: 0, Id: "", Role: "assistant", Kind: cardKind, TriggerSource: triggerSource,
                 Content: $"已巡检并处理：{triggerPrompt[..Math.Min(40, triggerPrompt.Length)]}",
                 ToolCallId: null, ToolCallsJson: null, ReasoningContent: null, MetadataJson: metadataJson,
                 TimestampUtc: now.ToUniversalTime(), ChapterId: null, IsClearedToolResult: false), cancellationToken);
             ProactiveMessageArrived?.Invoke(this, msg);
-            return new GlauxAgentTurnResult(true, msg.Content, msg, tokensPerRun, 0, 1, false, null);
+            return new GlauxAgentTurnResult(true, msg.Content, msg, 1000, 0, 1, false, null);
         }
 
         public void Dispose() { }
@@ -322,10 +271,9 @@ internal static class GlauxProactiveTests
         public Task<GlauxSessionRunOutcome> ContinueSessionAsync(string historyId, string instruction, bool waitForCompletion = true, CancellationToken cancellationToken = default)
             => Task.FromResult(new GlauxSessionRunOutcome(true, historyId, "", AppMode.Peripatos, null, "", "", Array.Empty<string>(), null));
         public Task<bool> AdoptSessionAsync(string historyId, string? note = null, CancellationToken cancellationToken = default) => Task.FromResult(true);
-        public Task<(bool Succeeded, string? RecycleBinId, string Message)> DeleteSessionAsync(string historyId, string reason, CancellationToken cancellationToken = default) => Task.FromResult((true, (string?)null, ""));
+        public Task<(bool Succeeded, string Message)> DeleteSessionAsync(string historyId, string reason, CancellationToken cancellationToken = default) => Task.FromResult((true, ""));
         public Task<(bool Succeeded, WorkspaceProfile? Workspace, string Message)> CreateWorkspaceAsync(string name, string directoryPath, CancellationToken cancellationToken = default) => Task.FromResult((true, (WorkspaceProfile?)null, ""));
-        public Task<(bool Succeeded, string? RecycleBinId, string Message)> DeleteWorkspaceAsync(string workspaceId, string reason, CancellationToken cancellationToken = default) => Task.FromResult((true, (string?)null, ""));
-        public Task<GlauxRestoreOutcome> RestoreFromRecycleBinAsync(string recycleBinId, CancellationToken cancellationToken = default) => Task.FromResult(new GlauxRestoreOutcome(true, null, null, ""));
+        public Task<(bool Succeeded, string Message)> DeleteWorkspaceAsync(string workspaceId, string reason, CancellationToken cancellationToken = default) => Task.FromResult((true, ""));
         public Task<IReadOnlyList<GlauxLiveSessionSummary>> GetLiveSessionsSnapshotAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<GlauxLiveSessionSummary>>(Array.Empty<GlauxLiveSessionSummary>());
         public Task NavigateToSessionAsync(string historyId, CancellationToken cancellationToken = default) => Task.CompletedTask;
     }

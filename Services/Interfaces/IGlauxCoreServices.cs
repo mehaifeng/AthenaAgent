@@ -27,7 +27,7 @@ public interface IGlauxThreadStore
     Task<long> GetLatestSeqIdAsync(CancellationToken cancellationToken = default);
 }
 
-/// <summary>Glaux 全量操作账本与每日自主静默探索预算账本。</summary>
+/// <summary>Glaux 内部操作记录服务（用于排查与习惯识别）。</summary>
 public interface IGlauxAuditLedger
 {
     event EventHandler? AuditChanged;
@@ -38,41 +38,6 @@ public interface IGlauxAuditLedger
         int limit = 100,
         long? beforeSeqId = null,
         CancellationToken cancellationToken = default);
-    Task<bool> MarkUndoneAsync(string auditId, CancellationToken cancellationToken = default);
-    Task<bool> MarkUndoneByRecycleIdAsync(string recycleBinId, CancellationToken cancellationToken = default);
-    Task<GlauxDailyBudgetUsage> GetDailyBudgetUsageAsync(DateOnly date, CancellationToken cancellationToken = default);
-    Task<GlauxDailyBudgetUsage> IncrementDailyBudgetUsageAsync(
-        DateOnly date,
-        int runsDelta,
-        long tokensDelta,
-        CancellationToken cancellationToken = default);
-}
-
-/// <summary>Glaux 可逆回收站（默认 30 天，可配置）。</summary>
-public interface IGlauxRecycleBin
-{
-    event EventHandler? RecycleBinChanged;
-
-    Task<GlauxRecycleItem> AddAsync(
-        GlauxRecycleKind kind,
-        string originalId,
-        string displayTitle,
-        string? workspaceId,
-        GlauxTriggerSource deletedBySource,
-        string reason,
-        string payloadJson,
-        string? sourceAuxiliaryDirectory = null,
-        CancellationToken cancellationToken = default);
-
-    Task<IReadOnlyList<GlauxRecycleItem>> ListAsync(
-        GlauxRecycleKind? kind = null,
-        bool includeRestored = false,
-        CancellationToken cancellationToken = default);
-
-    Task<GlauxRecycleItem?> GetByIdAsync(string id, CancellationToken cancellationToken = default);
-    Task<bool> MarkRestoredAsync(string id, CancellationToken cancellationToken = default);
-    Task<int> PurgeExpiredAsync(DateTimeOffset? nowUtc = null, CancellationToken cancellationToken = default);
-    Task<bool> PermanentlyDeleteAsync(string id, CancellationToken cancellationToken = default);
 }
 
 /// <summary>Glaux 轻备忘、一次性提醒、语境映射与个人记忆存储。</summary>

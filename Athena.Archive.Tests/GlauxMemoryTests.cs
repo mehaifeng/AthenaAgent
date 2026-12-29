@@ -13,7 +13,6 @@ internal static class GlauxMemoryTests
     {
         using var env = new GlauxCoreTests.TempGlauxEnv();
         var store = new GlauxThreadStore(env.Db);
-        // 未配 Embedding 服务：自动优雅降级为 CJK-BM25 + 精确关键词
         using var index = new GlauxMemoryIndexService(env.Db, store, env.Logger, embeddingService: null);
 
         var t0 = DateTimeOffset.UtcNow.AddDays(-20);
@@ -27,16 +26,13 @@ internal static class GlauxMemoryTests
         var indexed = await index.IndexPendingAsync();
         Assert(indexed >= 2, $"Expected at least 2 indexed chunks, got {indexed}");
 
-        // 1) 中文子词 BM25 命中（验证 CJK bigram 分词有效，不是整句匹配）
         var cjkHits = await index.RecallAsync("页脚备案");
         Assert(cjkHits.Count >= 1 && cjkHits[0].Snippet.Contains("苏ICP备16000727号"), "CJK bigram BM25 recall failed on '页脚备案'.");
         Assert(cjkHits[0].RetrievalMode == "bm25+keyword", "Without embedding service, mode must degrade to bm25+keyword.");
 
-        // 2) 带特殊符号的精确关键词命中
         var exactHits = await index.RecallAsync("fix/project-83-paging", mode: "keyword");
         Assert(exactHits.Count == 1 && exactHits[0].WorkspaceId == "ws-bid", "Exact keyword recall failed for branch name.");
 
-        // 3) 按工作区与时间窗口过滤
         var recentOnly = await index.RecallAsync("标讯配额", sinceUtc: DateTimeOffset.UtcNow.AddDays(-5), workspaceId: "ws-tender");
         Assert(recentOnly.Count == 1 && recentOnly[0].TriggerSource == GlauxTriggerSource.ProactiveExploration, "Workspace + time filter mismatch.");
 
@@ -58,7 +54,6 @@ internal static class GlauxMemoryTests
 
         await index.IndexPendingAsync();
 
-        // 查询词完全不含“火锅/番茄”，仅靠语义向量命中
         var hits = await index.RecallAsync("dinner soup preference");
         Assert(hits.Count >= 1, "Semantic vector recall returned no hits.");
         Assert(hits[0].Snippet.Contains("番茄"), $"Expected semantic food chunk first, got: {hits[0].Snippet}");
@@ -72,11 +67,9 @@ internal static class GlauxMemoryTests
         using var index = new GlauxMemoryIndexService(env.Db, store, env.Logger, embeddingService: null);
         var compactor = new GlauxCompactionCoordinator(store, index, env.ConfigService, env.Logger);
         var notes = new GlauxNoteStore(env.Db);
-        var bin = new GlauxRecycleBin(env.Db, env.Paths, env.ConfigService, env.Logger);
         var audit = new GlauxAuditLedger(env.Db);
-        var funcs = new GlauxMemoryFunctions(index, store, notes, bin, audit, env.Logger);
+        var funcs = new GlauxMemoryFunctions(index, store, notes, audit, env.Logger);
 
-        // 写入 10 轮对话（含一条大体积旧工具输出在早期轮次中）
         for (var round = 1; round <= 10; round++)
         {
             var ts = DateTimeOffset.UtcNow.AddHours(-12 + round);
@@ -91,7 +84,6 @@ internal static class GlauxMemoryTests
             await Append(store, "assistant", $"第 {round} 轮 Glaux 结论记录", ts.AddSeconds(10));
         }
 
-        // 执行滑动热尾压缩：保留最近 4 轮（第 7~10 轮），封存第 1~6 轮进入冷章节
         var outcome = await compactor.CompactIfNeededAsync(
             preCompressionTokens: 150_000,
             summarizeAsync: (_, sealedMsgs, _) => Task.FromResult($"摘要覆盖 {sealedMsgs.Count} 条旧消息。"),
@@ -104,7 +96,6 @@ internal static class GlauxMemoryTests
         var active = await store.GetActiveContextMessagesAsync();
         Assert(active.Count == 8 && active[0].Content.Contains("第 7 轮"), "Hot tail should start cleanly at round 7.");
 
-        // 即使第 2 轮已封存进冷章节，通过 glaux_recall_history + glaux_read_history_slice 仍可 100% 捞回原话
         using (ToolApprovalContext.EnterGlauxAutonomous(GlauxTriggerSource.UserChat))
         {
             var recallRes = await funcs.RecallHistoryAsync("ATHENA-ORBIT-42");
@@ -116,14 +107,15 @@ internal static class GlauxMemoryTests
             var sliceRes = await funcs.ReadHistorySliceAsync(hits[0].StartSeqId, before: 1, after: 2);
             Assert(sliceRes.Success && sliceRes.SerializeRaw().Contains("ATHENA-ORBIT-42"), "Verbatim slice read failed on sealed chapter.");
 
-            // 顺带验证轻备忘保存与软删回收站闭环
+            // 验证轻备忘保存与直接删除（无回收站）
             var saveNote = await funcs.SaveNoteAsync("reminder", "明天下午三点复查标讯", "ws-tender", DateTimeOffset.UtcNow.AddHours(6).ToString("O"));
             Assert(saveNote.Success, "SaveNoteAsync failed.");
             var listed = await notes.ListAsync(GlauxNoteKind.Reminder);
             Assert(listed.Count == 1, "Saved reminder missing.");
             var delNote = await funcs.ManageNoteAsync(listed[0].Id, "delete", "测试删除");
-            Assert(delNote.Success, "Soft-delete note failed.");
-            Assert((await bin.ListAsync(GlauxRecycleKind.Note)).Count == 1, "Deleted note must land in GlauxRecycleBin.");
+            Assert(delNote.Success, "Direct delete note failed.");
+            Assert((await notes.ListAsync(GlauxNoteKind.Reminder, includeCompleted: true)).Count == 0,
+                "Deleted note must be removed directly.");
         }
     }
 

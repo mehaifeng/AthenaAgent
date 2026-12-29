@@ -440,15 +440,12 @@ public partial class MainWindow : Window
             return;
         }
 
-        // Glaux 弹窗开启时按 Esc 优先关闭抽屉或弹窗本身
+        // Glaux 弹窗开启时按 Esc 直接关闭弹窗
         if (_viewModel.IsGlauxOpen)
         {
             if (e.Key == Key.Escape && e.KeyModifiers == KeyModifiers.None)
             {
-                if (_viewModel.Glaux?.IsDrawerOpen == true)
-                    _viewModel.Glaux.CloseDrawer();
-                else
-                    _viewModel.Glaux?.Close();
+                _viewModel.Glaux?.Close();
                 e.Handled = true;
             }
             return;

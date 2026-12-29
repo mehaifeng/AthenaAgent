@@ -323,6 +323,14 @@ public sealed class GlauxMemoryIndexService : IGlauxMemoryIndexService, IDisposa
             if (msg.Kind == GlauxMessageKind.Tool || string.Equals(msg.Role, "tool", StringComparison.OrdinalIgnoreCase))
                 continue;
             var content = (msg.Content ?? string.Empty).Trim();
+            var attachments = GlauxMessageMetadata.ParseAttachments(msg.MetadataJson);
+            if (attachments.Count > 0)
+            {
+                var names = string.Join("、", attachments.Select(a => a.DisplayName));
+                content = string.IsNullOrEmpty(content)
+                    ? $"[附件：{names}]"
+                    : $"{content} [附件：{names}]";
+            }
             if (string.IsNullOrEmpty(content)) continue;
 
             var line = $"[{msg.Role}] {content}";

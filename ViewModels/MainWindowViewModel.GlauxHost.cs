@@ -168,30 +168,6 @@ public partial class MainWindowViewModel
         return false;
     }
 
-    public async Task<bool> RestoreSessionToTreeAsync(ConversationHistoryItem item, CancellationToken cancellationToken = default)
-    {
-        if (!Dispatcher.UIThread.CheckAccess())
-        {
-            return await Dispatcher.UIThread.InvokeAsync(() => RestoreSessionToTreeAsync(item, cancellationToken));
-        }
-
-        if (FindSessionByHistoryOrConversationId(item.Id) != null) return true;
-
-        var archived = ArchivedConversation.FromHistory(item);
-        var group = archived.SessionMode == AppMode.Ergasterion && !string.IsNullOrWhiteSpace(archived.WorkspaceId)
-            ? ConversationGroups.FirstOrDefault(g => string.Equals(g.Workspace?.Id, archived.WorkspaceId, StringComparison.OrdinalIgnoreCase))
-            : GlobalConversationGroup;
-        group ??= GlobalConversationGroup ?? ConversationGroups.FirstOrDefault();
-        if (group == null) return false;
-
-        var session = RestoreConversationSession(archived, group.Workspace, forkDepth: 0);
-        WireSession(session);
-        group.Conversations.Insert(0, session);
-        RefreshPinnedConversations();
-        OnConversationSearchTextChanged(ConversationSearchText);
-        return true;
-    }
-
     public async Task RefreshWorkspacesAsync(CancellationToken cancellationToken = default)
     {
         if (_workspaceService == null) return;

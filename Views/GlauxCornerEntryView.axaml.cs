@@ -9,14 +9,15 @@ namespace Athena.UI.Views;
 
 /// <summary>
 /// 主窗体左下角 Glaux「C·角」入口容器：
-/// - 承载纯展示的 <see cref="GlauxCornerEdgeControl"/> 与滑出按钮；
-/// - 除滑出的 44×44 圆形按钮外全程点击穿透，绝不遮挡侧栏底部按钮。
+/// - 承载纯展示的 <see cref="GlauxCornerEdgeControl"/> 与滑出 56×56 不透明圆形按钮；
+/// - 按钮滑出时律动条平滑淡出，除按钮热区外全程点击穿透，绝不遮挡侧栏底部按钮。
 /// </summary>
 public partial class GlauxCornerEntryView : UserControl
 {
     private readonly GlauxCornerEdgeControl? _edge;
     private readonly Button? _peekButton;
     private readonly GlauxAvatarControl? _peekOwl;
+    private readonly Border? _unreadDot;
     private DispatcherTimer? _hideTimer;
     private bool _isNearCorner;
 
@@ -26,6 +27,7 @@ public partial class GlauxCornerEntryView : UserControl
         _edge = this.FindControl<GlauxCornerEdgeControl>("CornerEdge");
         _peekButton = this.FindControl<Button>("PeekButton");
         _peekOwl = this.FindControl<GlauxAvatarControl>("PeekOwl");
+        _unreadDot = this.FindControl<Border>("UnreadDot");
     }
 
     public void SyncThemeColors(bool isLight, Color surface, Color raised, Color text, Color accent)
@@ -37,6 +39,11 @@ public partial class GlauxCornerEntryView : UserControl
             _edge.ThemeTextColor = text;
         }
         _peekOwl?.SyncThemeColors(isLight, surface, raised, text, accent);
+        if (_unreadDot != null)
+        {
+            var (_, _, alertAccent, _, _) = GlauxCornerEdgeControl.ResolveRibbonColors(accent, text, isLight);
+            _unreadDot.Background = new SolidColorBrush(alertAccent);
+        }
     }
 
     /// <summary>由主窗口在全局指针移动时驱动悬停接近判定与猫头鹰目光跟随。</summary>

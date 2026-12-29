@@ -12,10 +12,11 @@
              ClipToBounds="True">
 
     <UserControl.Styles>
+        <!-- 使用独立单层 Border 模板，彻底隔绝 Semi 默认悬停半透明覆盖层，确保移入时 100% 不透明 -->
         <Style Selector="Button.glaux-peek-btn">
-            <Setter Property="Width" Value="44"/>
-            <Setter Property="Height" Value="44"/>
-            <Setter Property="CornerRadius" Value="22"/>
+            <Setter Property="Width" Value="56"/>
+            <Setter Property="Height" Value="56"/>
+            <Setter Property="CornerRadius" Value="28"/>
             <Setter Property="Padding" Value="0"/>
             <Setter Property="Background" Value="{DynamicResource App.RaisedBackground}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource App.SurfaceBorder}"/>
@@ -28,11 +29,28 @@
             <Setter Property="Opacity" Value="0"/>
             <Setter Property="IsHitTestVisible" Value="False"/>
             <Setter Property="RenderTransformOrigin" Value="0.5,0.5"/>
-            <Setter Property="RenderTransform" Value="translate(-38px, 38px) scale(0.35) rotate(-20deg)"/>
+            <Setter Property="RenderTransform" Value="translate(-48px, 48px) scale(0.35) rotate(-20deg)"/>
+            <Setter Property="Template">
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="PART_PeekBorder"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="{TemplateBinding CornerRadius}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}"
+                                          HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
             <Setter Property="Transitions">
                 <Transitions>
-                    <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.46" Easing="CubicEaseOut"/>
-                    <DoubleTransition Property="Opacity" Duration="0:0:0.24" Easing="CubicEaseOut"/>
+                    <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.42" Easing="CubicEaseOut"/>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.22" Easing="CubicEaseOut"/>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" Easing="CubicEaseOut"/>
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.14" Easing="CubicEaseOut"/>
                 </Transitions>
             </Setter>
         </Style>
@@ -42,40 +60,45 @@
             <Setter Property="RenderTransform" Value="translate(16px, -16px) scale(1) rotate(0deg)"/>
         </Style>
         <Style Selector="Button.glaux-peek-btn:pointerover">
-            <Setter Property="Background" Value="{DynamicResource App.CardHoverBackground}"/>
+            <Setter Property="Background" Value="{DynamicResource App.ButtonSecondaryPointeroverBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.IconAccentForeground}"/>
+        </Style>
+        <Style Selector="Button.glaux-peek-btn:pressed">
+            <Setter Property="Background" Value="{DynamicResource App.ButtonSecondaryPressedBackground}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource App.IconAccentForeground}"/>
         </Style>
     </UserControl.Styles>
 
     <Panel Background="{x:Null}">
-        <!-- L 形主题色呼吸光带（零命中遮挡） -->
+        <!-- L 形主题色呼吸光带（零命中遮挡；按钮滑出时自动淡出） -->
         <controls:GlauxCornerEdgeControl x:Name="CornerEdge"
                                          IsBusy="{Binding ShowCornerBusy}"
-                                         HasProactiveAlert="{Binding HasUnreadProactive}"/>
+                                         HasUnreadMessage="{Binding HasUnreadMessages}"/>
 
-        <!-- 悬停时从左下角向右上角滑出的 Glaux 猫头鹰图标入口 -->
+        <!-- 悬停时从左下角向右上角滑出的 56×56 不透明圆形 Glaux 入口 -->
         <Button x:Name="PeekButton"
                 Classes="glaux-peek-btn"
                 Command="{Binding OpenCommand}"
                 ToolTip.Tip="Glaux"
                 AutomationProperties.Name="Glaux">
-            <Panel Width="34" Height="34">
+            <Panel Width="44" Height="44">
                 <controls:GlauxAvatarControl x:Name="PeekOwl"
-                                             Width="30"
-                                             Height="30"
+                                             Width="40"
+                                             Height="40"
                                              DrawFill="False"
                                              EnableAutoIdle="False"
                                              EnablePointerInteractions="False"
                                              HorizontalAlignment="Center"
                                              VerticalAlignment="Center"/>
-                <Border Width="7"
-                        Height="7"
-                        CornerRadius="3.5"
+                <Border x:Name="UnreadDot"
+                        Width="8"
+                        Height="8"
+                        CornerRadius="4"
                         HorizontalAlignment="Right"
                         VerticalAlignment="Top"
                         Margin="0,1,1,0"
                         Background="{DynamicResource App.IconAccentForeground}"
-                        IsVisible="{Binding HasUnreadProactive}"
+                        IsVisible="{Binding HasUnreadMessages}"
                         IsHitTestVisible="False"/>
             </Panel>
         </Button>

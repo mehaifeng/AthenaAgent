@@ -113,38 +113,17 @@ public static class AppConfigNormalizer
             config.ActiveAppMode = AppMode.Ergasterion;
     }
 
-    /// <summary>Glaux 配置归一化：约束回收站保留天数、静默探索次数/Token 预算、热尾轮数与时间格式。</summary>
+    /// <summary>Glaux 配置归一化：约束唤醒间隔、磁盘低空间阈值、热尾轮数与巡检频率。</summary>
     public static void NormalizeGlaux(AppConfig config)
     {
         config.Glaux ??= new GlauxConfig();
         var g = config.Glaux;
-        g.RecycleBinRetentionDays = Math.Clamp(
-            g.RecycleBinRetentionDays,
-            GlauxConfig.MinRecycleBinRetentionDays,
-            GlauxConfig.MaxRecycleBinRetentionDays);
-        g.MaxDailyAutonomousRuns = Math.Clamp(
-            g.MaxDailyAutonomousRuns,
-            0,
-            GlauxConfig.MaxAllowedDailyAutonomousRuns);
-        g.MaxDailyAutonomousTokens = Math.Clamp(
-            g.MaxDailyAutonomousTokens,
-            0L,
-            GlauxConfig.MaxAllowedDailyAutonomousTokens);
         g.WakeUpGapMinutes = Math.Clamp(g.WakeUpGapMinutes, 5, 1440);
         g.DiskLowWarningGb = Math.Clamp(g.DiskLowWarningGb, 1, 1000);
         g.SlidingTailRounds = Math.Clamp(g.SlidingTailRounds, 2, 30);
         if (g.ProactiveFrequency is not (GlauxProactiveFrequency.Low or GlauxProactiveFrequency.Balanced or GlauxProactiveFrequency.Active))
             g.ProactiveFrequency = GlauxProactiveFrequency.Balanced;
-        if (!IsValidHm(g.QuietHoursStart)) g.QuietHoursStart = "23:30";
-        if (!IsValidHm(g.QuietHoursEnd)) g.QuietHoursEnd = "07:30";
-        if (!IsValidHm(g.MorningBriefingTime)) g.MorningBriefingTime = "08:30";
-        if (!IsValidHm(g.EveningBriefingTime)) g.EveningBriefingTime = "18:00";
         if (string.IsNullOrWhiteSpace(g.ShortcutGesture)) g.ShortcutGesture = "Primary+Shift+G";
         g.WatchedDirectories ??= new();
     }
-
-    private static bool IsValidHm(string? value)
-        => !string.IsNullOrWhiteSpace(value)
-           && TimeOnly.TryParseExact(value.Trim(), "HH:mm", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out _);
-
 }

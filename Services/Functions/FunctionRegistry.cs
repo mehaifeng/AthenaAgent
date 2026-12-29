@@ -1136,7 +1136,7 @@ public class FunctionRegistry : IFunctionRegistry
                 });
 
             RegisterFunction("glaux_manage_note", glauxMemoryFunctions.ManageNoteAsync,
-                "Marks a Glaux note completed or soft-deletes it into the Glaux recycle bin.",
+                "Marks a Glaux note completed or deletes it directly.",
                 new
                 {
                     type = "object",
@@ -1144,7 +1144,7 @@ public class FunctionRegistry : IFunctionRegistry
                     {
                         noteId = new { type = "string", minLength = 1, maxLength = 128, description = "Target noteId." },
                         action = new { type = "string", @enum = new[] { "complete", "delete" }, description = "Operation to perform." },
-                        reason = new { type = "string", maxLength = 300, description = "Optional reason recorded in audit log." }
+                        reason = new { type = "string", maxLength = 300, description = "Optional reason recorded in internal log." }
                     },
                     required = new[] { "noteId", "action" }
                 });
@@ -1205,7 +1205,7 @@ public class FunctionRegistry : IFunctionRegistry
                 });
 
             RegisterFunction("glaux_delete_session", glauxOrchestrationFunctions.DeleteSessionAsync,
-                "Soft-deletes a conversation from Ergasterion or Peripatos into Glaux's reversible recycle bin (default 30 days) and logs an undoable audit entry.",
+                "Deletes a conversation from Ergasterion or Peripatos directly. Decide autonomously whether to back up important content first.",
                 new
                 {
                     type = "object",
@@ -1231,7 +1231,7 @@ public class FunctionRegistry : IFunctionRegistry
                 });
 
             RegisterFunction("glaux_delete_workspace", glauxOrchestrationFunctions.DeleteWorkspaceAsync,
-                "Unregisters a workspace from Athena and moves its metadata + knowledge folder into Glaux's reversible recycle bin. Never deletes user source code on disk.",
+                "Unregisters a workspace from Athena directly (never deletes user source code folders on disk).",
                 new
                 {
                     type = "object",
@@ -1241,18 +1241,6 @@ public class FunctionRegistry : IFunctionRegistry
                         reason = new { type = "string", maxLength = 300, @default = "由 Glaux 移除项目", description = "Reason for removing the workspace." }
                     },
                     required = new[] { "workspaceId" }
-                });
-
-            RegisterFunction("glaux_restore_recycled", glauxOrchestrationFunctions.RestoreRecycledAsync,
-                "Restores a previously soft-deleted conversation, workspace, note, or cron task from Glaux's recycle bin.",
-                new
-                {
-                    type = "object",
-                    properties = new
-                    {
-                        recycleBinId = new { type = "string", minLength = 1, maxLength = 128, description = "Recycle bin entry ID." }
-                    },
-                    required = new[] { "recycleBinId" }
                 });
         }
 
@@ -1601,7 +1589,7 @@ public class FunctionRegistry : IFunctionRegistry
             return;
         }
 
-        // Glaux 专属编排/删除工具会自行写入带 RecycleBinId 的富账本条目，此处仍记录底层普通与 MCP 工具调用。
+        // Glaux 专属编排/删除工具会自行写入内部操作记录，此处仍记录底层普通与 MCP 工具调用。
         if (toolName.StartsWith("glaux_", StringComparison.OrdinalIgnoreCase))
             return;
 
@@ -1620,9 +1608,7 @@ public class FunctionRegistry : IFunctionRegistry
                 ArgumentsPreview: argumentsJson,
                 ResultSummary: result.Message,
                 Succeeded: result.Success,
-                DurationMs: durationMs,
-                RecycleBinId: null,
-                IsUndone: false)).ConfigureAwait(false);
+                DurationMs: durationMs)).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

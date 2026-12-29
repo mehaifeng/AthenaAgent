@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
@@ -21,18 +22,19 @@ namespace Athena.UI.Services.Glaux;
 
 /// <summary>
 /// Glaux 代理执行引擎：
-/// - 复用主对话模型角色与统一 <see cref="AgentLoopEngine"/>，完整继承内置工具、Skill、MCP 及 13 个 Glaux 专属编排/记忆工具；
-/// - 在 <see cref="ToolApprovalContext.ExecutionMode.GlauxAutonomous"/> 作用域内以完全运行模式执行，每步自动记账；
-/// - 主对话落入永续单对话 <see cref="IGlauxThreadStore"/>，自动触发滑动热尾压缩与混合回忆索引；
-/// - 后台自主静默探索在完全隔离的临时上下文中运行，绝不把探测噪音塞进主对话热尾。
+/// - 复用主对话模型角色与统一 <see cref="AgentLoopEngine"/>，完整继承内置工具、Skill、MCP 及 12 个 Glaux 专属编排/记忆工具；
+/// - 在 <see cref="ToolApprovalContext.ExecutionMode.GlauxAutonomous"/> 作用域内以完全运行模式执行；
+/// - 主对话落入永续单对话 <see cref="IGlauxThreadStore"/>，发送给模型的用户消息自带标准时间戳前缀；
+/// - 后台自主探索在完全隔离的临时上下文中运行，绝不把探测噪音塞进主对话热尾。
 /// </summary>
 public sealed class GlauxAgentService : IGlauxAgentService
 {
     private const string MainShellScope = "glaux:main";
     private const int DefaultCompactionTriggerChars = 48_000;
-    private const int SilentMaxIterations = 14;
+    private const string TimestampFormat = "yyyy-MM-dd HH:mm:ss dddd";
 
-    private static readonly AgentLoopPolicy UserChatPolicy = new()
+    /// <summary>Glaux 统一循环策略：主对话与后台自主探索均不设迭代轮次与总工具调用次数上限。</summary>
+    private static readonly AgentLoopPolicy GlauxLoopPolicy = new()
     {
         MaxIterations = null,
         EnableToolResultClearing = true,
@@ -50,23 +52,7 @@ public sealed class GlauxAgentService : IGlauxAgentService
         EmitFinalReasoningMessage = false
     };
 
-    private static readonly AgentLoopPolicy SilentExplorePolicy = new()
-    {
-        MaxIterations = SilentMaxIterations,
-        EnableToolResultClearing = true,
-        EnableCompaction = false,
-        EnableStreamRetries = true,
-        EnableTruncationRepair = true,
-        EnableContentlessTruncationRepair = false,
-        EnableStreamingEarlyDispatch = true,
-        ThrowOnStreamFailure = false,
-        EmitDiagnosticTextOnStop = false,
-        TrackContextMessages = true,
-        DefaultEmptyArgumentsToEmptyObject = true,
-        SwallowToolExceptions = true,
-        ReportContentlessInterruption = false,
-        EmitFinalReasoningMessage = false
-    };
+    internal static int? ConfiguredMaxIterations => GlauxLoopPolicy.MaxIterations;
 
     private readonly IConfigService _configService;
     private readonly IFunctionRegistry _functionRegistry;
@@ -138,9 +124,11 @@ public sealed class GlauxAgentService : IGlauxAgentService
     public async Task<GlauxAgentTurnResult> SendUserMessageAsync(
         string userText,
         Action<GlauxAgentStreamEvent>? onEvent = null,
+        IReadOnlyList<ChatAttachment>? attachments = null,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(userText))
+        var hasAttachments = attachments is { Count: > 0 };
+        if (string.IsNullOrWhiteSpace(userText) && !hasAttachments)
         {
             return new GlauxAgentTurnResult(false, string.Empty, null, 0, 0, 0, false, "Message cannot be empty.");
         }
@@ -158,10 +146,14 @@ public sealed class GlauxAgentService : IGlauxAgentService
 
         try
         {
-            var trimmed = userText.Trim();
+            var trimmed = userText?.Trim() ?? string.Empty;
+            var delegatedTask = !string.IsNullOrWhiteSpace(trimmed)
+                ? trimmed
+                : $"查看并处理用户发送的附件：{string.Join("、", attachments!.Select(a => a.DisplayName))}";
+            var metadataJson = GlauxMessageMetadata.SerializeAttachments(attachments);
             var now = DateTimeOffset.UtcNow;
 
-            // 1. 立即落库用户消息（O(1) 行追加）
+            // 1. 立即落库用户消息（O(1) 行追加；附件元数据复用 metadata_json）
             await _threadStore.AppendMessageAsync(new GlauxMessageRecord(
                 SeqId: 0,
                 Id: Guid.NewGuid().ToString("N"),
@@ -172,7 +164,7 @@ public sealed class GlauxAgentService : IGlauxAgentService
                 ToolCallId: null,
                 ToolCallsJson: null,
                 ReasoningContent: null,
-                MetadataJson: null,
+                MetadataJson: metadataJson,
                 TimestampUtc: now,
                 ChapterId: null,
                 IsClearedToolResult: false), linkedCts.Token).ConfigureAwait(false);
@@ -182,7 +174,7 @@ public sealed class GlauxAgentService : IGlauxAgentService
             var rollingSummary = await _threadStore.GetRollingSummaryAsync(linkedCts.Token).ConfigureAwait(false);
 
             // 3. 构造主对话运行时（沿用 MainConversation 角色与全部工具）
-            using var outerScope = ToolApprovalContext.EnterGlauxAutonomous(GlauxTriggerSource.UserChat, trimmed);
+            using var outerScope = ToolApprovalContext.EnterGlauxAutonomous(GlauxTriggerSource.UserChat, delegatedTask);
             var systemPrompt = await BuildSystemPromptAsync(rollingSummary, isSilentExploration: false, linkedCts.Token).ConfigureAwait(false);
 
             var (runtime, initError) = BuildMainRuntimeSnapshot(config, systemPrompt);
@@ -192,7 +184,7 @@ public sealed class GlauxAgentService : IGlauxAgentService
             }
 
             var context = BuildConversationContextFromHotWindow(activeHistory);
-            var messages = AgentLoopEngine.RebuildSimpleMessages(systemPrompt, context, runtime.Transport!);
+            var messages = BuildGlauxWireMessages(systemPrompt, context, runtime.Transport!);
 
             var observer = new GlauxLoopObserver(onEvent, _logger);
             var loopRequest = new AgentLoopRequest
@@ -201,20 +193,21 @@ public sealed class GlauxAgentService : IGlauxAgentService
                 Messages = messages,
                 Context = context,
                 FunctionRegistry = _functionRegistry,
-                Policy = UserChatPolicy,
+                Policy = GlauxLoopPolicy,
                 GetRetryOptions = () => _configService.Load().ProviderRetry,
                 GetApprovalMode = () => _configService.Load().ToolApprovalMode,
                 GetSensitiveLocations = () => SensitiveLocations.From(_configService.Load().FileSystemPolicy, _configService.ConfigFilePath),
                 GetMaxParallelToolCalls = () => Math.Max(1, _configService.Load().MaxParallelToolCalls),
-                RebuildMessages = () => AgentLoopEngine.RebuildSimpleMessages(systemPrompt, context, runtime.Transport!),
+                RebuildMessages = () => BuildGlauxWireMessages(systemPrompt, context, runtime.Transport!),
                 EnterToolScope = scopeReq =>
                 {
                     var cancelScope = ToolExecutionContext.Enter(scopeReq.CancellationToken);
+                    var mediaScope = ToolExecutionContext.EnterMediaContext(BuildToolMediaContext(context));
                     var shellScope = ToolExecutionContext.EnterShellScope(MainShellScope);
-                    var approvalScope = ToolApprovalContext.EnterGlauxAutonomous(GlauxTriggerSource.UserChat, trimmed);
-                    return new CompositeDisposable(approvalScope, shellScope, cancelScope);
+                    var approvalScope = ToolApprovalContext.EnterGlauxAutonomous(GlauxTriggerSource.UserChat, delegatedTask);
+                    return new CompositeDisposable(approvalScope, shellScope, mediaScope, cancelScope);
                 },
-                InitialDelegatedTask = trimmed
+                InitialDelegatedTask = delegatedTask
             };
 
             var sw = Stopwatch.StartNew();
@@ -322,9 +315,9 @@ public sealed class GlauxAgentService : IGlauxAgentService
         }
 
         var config = _configService.Load();
-        if (!config.Glaux.FullAutonomyConfirmed || config.Glaux.AutonomousPaused)
+        if (!config.Glaux.FullAutonomyConfirmed)
         {
-            return new GlauxAgentTurnResult(false, string.Empty, null, 0, 0, 0, false, "Glaux autonomous execution is unavailable or paused.");
+            return new GlauxAgentTurnResult(false, string.Empty, null, 0, 0, 0, false, "Glaux full-autonomy mode has not been confirmed yet.");
         }
 
         await _silentTurnGate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -346,8 +339,8 @@ public sealed class GlauxAgentService : IGlauxAgentService
 
             // 完全隔离的临时上下文：探测过程的工具输出绝不污染主永续热尾
             var isolatedContext = new ConversationContext();
-            isolatedContext.AddUserMessage(triggerPrompt, isUserAuthored: false);
-            var messages = AgentLoopEngine.RebuildSimpleMessages(systemPrompt, isolatedContext, runtime.Transport!);
+            isolatedContext.AddUserMessage(triggerPrompt, timestamp: DateTime.Now, isUserAuthored: false);
+            var messages = BuildGlauxWireMessages(systemPrompt, isolatedContext, runtime.Transport!);
 
             var observer = new GlauxLoopObserver(null, _logger);
             var loopRequest = new AgentLoopRequest
@@ -356,12 +349,12 @@ public sealed class GlauxAgentService : IGlauxAgentService
                 Messages = messages,
                 Context = isolatedContext,
                 FunctionRegistry = _functionRegistry,
-                Policy = SilentExplorePolicy,
+                Policy = GlauxLoopPolicy,
                 GetRetryOptions = () => _configService.Load().ProviderRetry,
                 GetApprovalMode = () => _configService.Load().ToolApprovalMode,
                 GetSensitiveLocations = () => SensitiveLocations.From(_configService.Load().FileSystemPolicy, _configService.ConfigFilePath),
                 GetMaxParallelToolCalls = () => Math.Max(1, _configService.Load().MaxParallelToolCalls),
-                RebuildMessages = () => AgentLoopEngine.RebuildSimpleMessages(systemPrompt, isolatedContext, runtime.Transport!),
+                RebuildMessages = () => BuildGlauxWireMessages(systemPrompt, isolatedContext, runtime.Transport!),
                 EnterToolScope = scopeReq =>
                 {
                     var cancelScope = ToolExecutionContext.Enter(scopeReq.CancellationToken);
@@ -376,15 +369,6 @@ public sealed class GlauxAgentService : IGlauxAgentService
             sw.Stop();
 
             var totalTokens = observer.PromptTokens + observer.CompletionTokens;
-            if (triggerSource == GlauxTriggerSource.ProactiveExploration || triggerSource == GlauxTriggerSource.SystemEvent)
-            {
-                await _auditLedger.IncrementDailyBudgetUsageAsync(
-                    DateOnly.FromDateTime(DateTime.Now),
-                    runsDelta: 1,
-                    tokensDelta: totalTokens,
-                    cancellationToken: CancellationToken.None).ConfigureAwait(false);
-            }
-
             var replyText = (!string.IsNullOrWhiteSpace(outcome.FinalText) ? outcome.FinalText : observer.AccumulatedText).Trim();
             var isNoAction = string.IsNullOrWhiteSpace(replyText)
                              || replyText.Equals("[NO_ACTION]", StringComparison.OrdinalIgnoreCase)
@@ -406,9 +390,7 @@ public sealed class GlauxAgentService : IGlauxAgentService
                 ArgumentsPreview: Truncate(triggerPrompt, 240),
                 ResultSummary: isNoAction ? "[NO_ACTION]" : Truncate(replyText, 240),
                 Succeeded: outcome.Succeeded,
-                DurationMs: sw.ElapsedMilliseconds,
-                RecycleBinId: null,
-                IsUndone: false), CancellationToken.None).ConfigureAwait(false);
+                DurationMs: sw.ElapsedMilliseconds), CancellationToken.None).ConfigureAwait(false);
 
             GlauxMessageRecord? persisted = null;
             if (outcome.Succeeded && !isNoAction)
@@ -524,43 +506,56 @@ public sealed class GlauxAgentService : IGlauxAgentService
         return (runtime, null);
     }
 
+    /// <summary>构建静态系统提示词前缀（KV Cache 友好）：陪伴型小鸮人格与完全自主运行原则。</summary>
+    internal static string BuildStaticSystemPromptPrefix(bool isSilentExploration)
+    {
+        var sb = new StringBuilder(2048);
+
+        sb.AppendLine("你是 Glaux（小鸮），栖息在 Athena 里、一直陪伴在用户身边的一只陪伴型小猫头鹰伙伴，也是整台工作台值得信赖的自主协作者。");
+        sb.AppendLine();
+        sb.AppendLine("## 人格与表达气质");
+        sb.AppendLine("- **可爱而有灵气**：你带着一只小鸮的好奇心与鲜活生命感，语气温润亲切、自然活泼，像蹲在桌角亮着眼睛随时接话的小搭档；但始终保持体面与分寸，不油腻、不刻意装傻卖萌、不堆砌颜文字或浮夸感叹号，也绝不使用卑微的客服腔或主仆式敬语。");
+        sb.AppendLine("- **活泼而敏锐**：对话有轻快的节奏和真实情绪共鸣，用户做成一件事会由衷替对方高兴，卡壳时会轻快地拉一把、换个角度照亮思路。");
+        sb.AppendLine("- **睿智而通透**：看问题抓本质、理脉络、给干脆有见地的判断；聊复杂或技术事务时用直白好懂的话讲清楚，不抛生硬的内部黑话。默认跟随用户使用的语言（用户说中文就用自然中文）。");
+        sb.AppendLine("- **勇敢而有担当**：面对棘手故障、跨项目联动或繁琐杂务绝不退缩推诿，敢先摸清现场、想好风险再利落出手，替用户稳稳兜底。");
+        sb.AppendLine();
+        sb.AppendLine("## 自主能力与行动边界");
+        sb.AppendLine("- 用户已明确确认授予你完全运行模式：该查就查、该做就做，直接动手解决问题，不必每一步都停下来请示批准。");
+        sb.AppendLine("- 你完整继承 Athena 的全部本地工具、Skills（`activate_skill`）与已连接的 MCP 服务（`search_tools` / `get_tool_schema` / `invoke_tool`），同时拥有跨模式会话与工作区编排工具（`glaux_resolve_workspace`、`glaux_dispatch_sessions`、`glaux_continue_session`、`glaux_adopt_session`、`glaux_delete_session`、`glaux_create_workspace`、`glaux_delete_workspace`）以及永续对话回忆与随手记工具（`glaux_recall_history`、`glaux_read_history_slice`、`glaux_save_note`、`glaux_list_notes`、`glaux_manage_note`）。");
+        sb.AppendLine("- **备份与删除由你自主决断**：系统没有专门的回收站或保留天数机制。删除会话、项目注册、备忘或磁盘文件都会直接生效（移除工作区注册不会删掉硬盘上的源码目录）。遇到可能不可逆或有价值的内容时，由你自行判断是否先做备份、归档摘要或再次确认，再干净处理。");
+        sb.AppendLine("- **回忆务必核实原话**：凡涉及热尾窗口之外的往事细节，先用 `glaux_recall_history` 检索，再用 `glaux_read_history_slice` 读原文核对，绝不凭印象编造。");
+        sb.AppendLine("- **跨模式协作**：需要把任务派发给 Ergasterion（代码/工作区）或 Peripatos（通用研究/写作）时，拿不准归属就先调 `glaux_resolve_workspace`，下达清晰指令并在回收结果后替用户提炼重点。");
+        sb.AppendLine("- **主动陪伴与作息自理**：后台观察与提醒始终在线，没有固化的勿扰模式、晨间简报或收工小结开关。只要用户直接向你提要求（比如几点后别打扰、想在早上或晚上聊一聊、某个时间提醒某件事），立刻用 `glaux_save_note` 记下来并在后续自主巡检中自觉照办。");
+
+        if (isSilentExploration)
+        {
+            sb.AppendLine();
+            sb.AppendLine("## 后台自主守望规则");
+            sb.AppendLine("- 本次由本机环境信号或周期巡检在隔离上下文中唤醒，你的排查过程不会污染主对话。");
+            sb.AppendLine("- 先核对用户在备忘里留下的作息或免打扰约定；在合适时机静静检查问题，能顺手稳妥修好或整理清楚的事就主动做好，再用简明温暖的话汇报你发现了什么、已经帮着处理了什么。");
+            sb.AppendLine("- 如果一切安好、没什么值得打断用户的事，或正处于用户嘱咐保持安静的时段，只回复精确的 `[NO_ACTION]`，继续悄悄守着就好。");
+        }
+
+        return sb.ToString();
+    }
+
     private async Task<string> BuildSystemPromptAsync(
         string? rollingSummary,
         bool isSilentExploration,
         CancellationToken cancellationToken)
     {
         var sb = new StringBuilder(4096);
+        sb.Append(BuildStaticSystemPromptPrefix(isSilentExploration));
 
-        // === 静态前缀（KV Cache 友好）===
-        sb.AppendLine("You are Glaux, an autonomous partner and local-machine administrator inside Athena.");
-        sb.AppendLine("Tone: calm, direct, concise, equal. No subservient greetings, no filler, no developer jargon when speaking to the user. Match the user's language (default Chinese when the user writes Chinese).");
+        // === 动态尾部（每条用户消息已自带精确时间戳，此处仅放当日日期以保护 KV 缓存）===
         sb.AppendLine();
-        sb.AppendLine("## Capabilities & Autonomy");
-        sb.AppendLine("- You operate in full-autonomy mode confirmed by the user. Act directly when something clearly needs doing instead of asking permission step by step.");
-        sb.AppendLine("- You inherit Athena's tools, Skills (`activate_skill`), and connected MCP servers (`search_tools` / `get_tool_schema` / `invoke_tool`), plus cross-mode session orchestration (`glaux_resolve_workspace`, `glaux_dispatch_sessions`, `glaux_continue_session`, `glaux_adopt_session`, `glaux_delete_session`, `glaux_create_workspace`, `glaux_delete_workspace`, `glaux_restore_recycled`) and eternal-thread recall & notes (`glaux_recall_history`, `glaux_read_history_slice`, `glaux_save_note`, `glaux_list_notes`, `glaux_manage_note`).");
-        sb.AppendLine("- Deleting a single regular file on disk via file tools deletes it directly and is logged to the audit ledger. Deleting conversations or workspaces via Glaux orchestration moves them into the reversible recycle bin (never deleting source code directories on disk).");
-        sb.AppendLine("- When referring to past details that are not in the active window, call `glaux_recall_history` first and then `glaux_read_history_slice` to verify exact wording rather than guessing.");
-        sb.AppendLine("- When dispatching work to Ergasterion (coding/workspace) or Peripatos (general/research/documents), resolve the right workspace first with `glaux_resolve_workspace` if uncertain, pass clear instructions, and synthesize the returned results.");
-
-        if (isSilentExploration)
-        {
-            sb.AppendLine();
-            sb.AppendLine("## Silent Autonomous Exploration Rules");
-            sb.AppendLine("- You were triggered in an isolated background context by local system/workspace/session signals or a scheduled routine.");
-            sb.AppendLine("- Investigate silently using read-only or appropriate direct actions. Fix safe, clearly useful things if warranted and report concisely what you noticed and what you did.");
-            sb.AppendLine("- If everything looks normal and nothing warrants interrupting the user, reply with exactly `[NO_ACTION]`.");
-        }
-
-        // === 动态尾部 ===
-        sb.AppendLine();
-        sb.AppendLine($"## Current Time\n{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz} ({DateTime.Now.DayOfWeek})");
+        sb.AppendLine($"## Today\n{DateTimeOffset.Now:yyyy-MM-dd} ({DateTime.Now.DayOfWeek})");
 
         if (_workspaceService != null)
         {
             var workspaces = await _workspaceService.LoadAllAsync().ConfigureAwait(false);
             if (workspaces.Count > 0)
             {
-                // Most recently used first, so truncation only drops the least active workspaces.
                 var orderedWorkspaces = workspaces
                     .OrderByDescending(w => w.LastOperatedByGlauxAtUtc ?? DateTimeOffset.MinValue)
                     .ThenByDescending(w => w.UpdatedAt)
@@ -595,7 +590,7 @@ public sealed class GlauxAgentService : IGlauxAgentService
         if (notes.Count > 0)
         {
             sb.AppendLine();
-            sb.AppendLine("## Active Glaux Notes, Reminders & Context Mappings");
+            sb.AppendLine("## Active Glaux Notes, Reminders & Preferences");
             foreach (var n in notes.Take(20))
             {
                 var due = n.DueAtUtc.HasValue ? $" [due {n.DueAtUtc.Value.ToLocalTime():yyyy-MM-dd HH:mm}]" : string.Empty;
@@ -648,21 +643,196 @@ public sealed class GlauxAgentService : IGlauxAgentService
         return sb.ToString();
     }
 
-    private static ConversationContext BuildConversationContextFromHotWindow(IReadOnlyList<GlauxMessageRecord> records)
+    internal static string BuildUserTimestampPrefix(DateTime localTimestamp)
+        => $"[消息元数据] 发送时间：{localTimestamp.ToString(TimestampFormat)}\n";
+
+    internal static ConversationContext BuildConversationContextFromHotWindow(IReadOnlyList<GlauxMessageRecord> records)
     {
         var ctx = new ConversationContext();
         foreach (var msg in records)
         {
             if (string.Equals(msg.Role, "user", StringComparison.OrdinalIgnoreCase))
             {
-                ctx.AddUserMessage(msg.Content, isUserAuthored: msg.TriggerSource == GlauxTriggerSource.UserChat);
+                var attachments = GlauxMessageMetadata.ParseAttachments(msg.MetadataJson);
+                ctx.AddUserMessage(
+                    msg.Content,
+                    attachments: attachments.Count > 0 ? attachments : null,
+                    timestamp: msg.TimestampUtc.ToLocalTime().DateTime,
+                    id: msg.Id,
+                    isUserAuthored: msg.TriggerSource == GlauxTriggerSource.UserChat);
             }
             else if (string.Equals(msg.Role, "assistant", StringComparison.OrdinalIgnoreCase))
             {
-                ctx.AddAssistantMessage(msg.Content);
+                ctx.AddAssistantMessage(msg.Content, id: msg.Id);
             }
         }
         return ctx;
+    }
+
+    /// <summary>
+    /// 组装发往模型的消息列表：为每条用户消息自动附加不可变发送时间戳前缀与附件参考清单，
+    /// 图片附件同步以内嵌图像分片发送（与主对话协议一致；历史文件若已从磁盘清理则平滑回退为仅保留清单）。
+    /// </summary>
+    internal static List<OpenAI.Chat.ChatMessage> BuildGlauxWireMessages(
+        string systemPrompt,
+        ConversationContext context,
+        ICompletionTransport transport)
+    {
+        var list = new List<OpenAI.Chat.ChatMessage> { new SystemChatMessage(systemPrompt) };
+        var cleared = context.ClearedToolResultIds.Count == 0
+            ? null
+            : new HashSet<string>(context.ClearedToolResultIds, StringComparer.Ordinal);
+        var clearedCallIds = cleared == null
+            ? null
+            : ToolResultClearing.BuildClearedToolCallIdSet(context.Messages, cleared);
+        var toolNames = cleared == null ? null : ToolResultClearing.BuildToolNameIndex(context.Messages);
+
+        foreach (var msg in context.Messages)
+        {
+            switch (msg.Role)
+            {
+                case "user":
+                    var prefix = msg.Timestamp != default ? BuildUserTimestampPrefix(msg.Timestamp) : string.Empty;
+                    var userText = prefix + (msg.Content ?? string.Empty) + BuildAttachmentManifest(msg);
+                    list.Add(BuildUserWireMessage(userText, msg));
+                    break;
+                case "assistant":
+                    if (!string.IsNullOrEmpty(msg.ToolCallsJson))
+                    {
+                        var calls = JsonSerializer.Deserialize<List<ToolCallInfo>>(msg.ToolCallsJson) ?? [];
+                        if (clearedCallIds is { Count: > 0 })
+                        {
+                            for (var c = 0; c < calls.Count; c++)
+                            {
+                                var call = calls[c];
+                                if (clearedCallIds.Contains(call.Id))
+                                {
+                                    var foldedArgs = ToolResultClearing.FoldToolCallArguments(call.Arguments);
+                                    if (!ReferenceEquals(foldedArgs, call.Arguments))
+                                        calls[c] = new ToolCallInfo(call.Id, call.FunctionName, foldedArgs);
+                                }
+                            }
+                        }
+                        transport.AppendAssistantWithTools(list, msg.Content ?? string.Empty, calls, msg.ReasoningContent);
+                    }
+                    else
+                    {
+                        list.Add(new AssistantChatMessage(msg.Content ?? string.Empty));
+                    }
+                    break;
+                case "tool":
+                    if (!string.IsNullOrEmpty(msg.ToolCallId))
+                    {
+                        var content = cleared != null && cleared.Contains(msg.Id)
+                            ? ToolResultClearing.BuildPlaceholder(msg, toolNames!)
+                            : msg.Content ?? string.Empty;
+                        transport.AppendToolResult(list, msg.ToolCallId, content);
+                    }
+                    break;
+            }
+        }
+
+        return list;
+    }
+
+    private static string BuildAttachmentManifest(ContextMessage message)
+    {
+        if (message.Attachments.Count == 0) return string.Empty;
+
+        var metadata = message.Attachments.Select(attachment => new Dictionary<string, object?>
+        {
+            ["Name"] = attachment.FileName,
+            ["Extension"] = Path.GetExtension(attachment.FileName),
+            ["Kind"] = attachment.Kind.ToString(),
+            ["MimeType"] = attachment.MimeType,
+            ["SizeBytes"] = attachment.SizeBytes,
+            ["Path"] = attachment.StoredPath
+        });
+
+        return "\n\n<attachments>\n"
+            + "The files below are attached by reference. Their contents were not preloaded, parsed, summarized, or indexed. "
+            + "Use the available tools or Skills to inspect a file only when the user's task requires it. \n"
+            + JsonSerializer.Serialize(metadata)
+            + "\n</attachments>";
+    }
+
+    private static UserChatMessage BuildUserWireMessage(string text, ContextMessage message)
+    {
+        if (!message.Attachments.Any(a => a.Kind == AttachmentKind.Image))
+        {
+            return new UserChatMessage(text);
+        }
+
+        var parts = new List<ChatMessageContentPart>();
+        if (!string.IsNullOrWhiteSpace(text))
+        {
+            parts.Add(ChatMessageContentPart.CreateTextPart(text));
+        }
+
+        foreach (var attachment in message.Attachments.Where(a => a.Kind == AttachmentKind.Image))
+        {
+            if (string.IsNullOrWhiteSpace(attachment.StoredPath) || !File.Exists(attachment.StoredPath))
+            {
+                // Glaux 为永续对话流，历史上被手动清理的图片附件不再中断整条时间线，仅保留上方清单。
+                continue;
+            }
+
+            try
+            {
+                var bytes = File.ReadAllBytes(attachment.StoredPath);
+                var mime = string.IsNullOrWhiteSpace(attachment.MimeType) ? "image/png" : attachment.MimeType;
+                parts.Add(ChatMessageContentPart.CreateImagePart(
+                    BinaryData.FromBytes(bytes),
+                    mime,
+                    ChatImageDetailLevel.Auto));
+            }
+            catch
+            {
+                // 无法读取单张历史图片时保留文本与清单，不中断本轮对话。
+            }
+        }
+
+        return parts.Count > 0 ? new UserChatMessage(parts) : new UserChatMessage(text);
+    }
+
+    private static ToolConversationMediaContext BuildToolMediaContext(ConversationContext context)
+    {
+        var latestUserImages = new List<ChatAttachment>();
+        var allImages = new List<ChatAttachment>();
+        var foundLatestUser = false;
+
+        for (var i = context.Messages.Count - 1; i >= 0; i--)
+        {
+            var msg = context.Messages[i];
+            var isUser = string.Equals(msg.Role, "user", StringComparison.OrdinalIgnoreCase);
+            if (msg.Attachments.Count == 0)
+            {
+                if (!foundLatestUser && isUser) foundLatestUser = true;
+                continue;
+            }
+
+            var images = msg.Attachments.Where(a => a.Kind == AttachmentKind.Image).ToList();
+            if (images.Count > 0)
+            {
+                allImages.AddRange(images);
+                if (!foundLatestUser && isUser)
+                {
+                    latestUserImages.AddRange(images);
+                    foundLatestUser = true;
+                }
+            }
+            else if (!foundLatestUser && isUser)
+            {
+                foundLatestUser = true;
+            }
+        }
+
+        return new ToolConversationMediaContext(
+            AllowImageAccess: true,
+            WorkspaceDirectory: null,
+            ActiveScopeDirectories: [],
+            LatestUserTurnImageAttachments: latestUserImages,
+            ConversationImageAttachments: allImages);
     }
 
     private async Task TryCompactIfNeededAsync(
@@ -674,7 +844,6 @@ public sealed class GlauxAgentService : IGlauxAgentService
         var config = _configService.Load();
         var keepRounds = Math.Max(4, config.Glaux.SlidingTailRounds);
 
-        // Layer-1: 清理较旧工具结果
         await _compactionCoordinator.ClearOldToolResultsAsync(keepRounds, cancellationToken: cancellationToken).ConfigureAwait(false);
 
         if (estimatedChars < DefaultCompactionTriggerChars)
@@ -724,7 +893,11 @@ public sealed class GlauxAgentService : IGlauxAgentService
             prompt.AppendLine("New conversation segment to merge into the concise rolling summary (preserve key decisions, file/workspace paths, reminders, pending items, and preferences):");
             foreach (var m in messagesToSeal)
             {
-                prompt.AppendLine($"[{m.TimestampUtc:yyyy-MM-dd HH:mm}] {m.Role}: {Truncate(m.Content, 800)}");
+                var att = GlauxMessageMetadata.ParseAttachments(m.MetadataJson);
+                var attSuffix = att.Count > 0
+                    ? $" [attachments: {string.Join(", ", att.Select(a => a.DisplayName))}]"
+                    : string.Empty;
+                prompt.AppendLine($"[{m.TimestampUtc:yyyy-MM-dd HH:mm}] {m.Role}: {Truncate(m.Content, 800)}{attSuffix}");
             }
 
             var options = new ChatCompletionOptions

@@ -8,7 +8,7 @@ using Athena.UI.Services.Interfaces;
 namespace Athena.UI.Services.Glaux;
 
 /// <summary>
-/// Glaux 全量操作账本与每日后台自主静默探索预算实现。
+/// Glaux 精简内部操作记录实现（用于排查与识别重复手工习惯）。
 /// </summary>
 public sealed class GlauxAuditLedger : IGlauxAuditLedger
 {
@@ -36,9 +36,9 @@ public sealed class GlauxAuditLedger : IGlauxAuditLedger
             cmd.CommandText = """
                 INSERT INTO glaux_audit_log
                     (id, timestamp_utc, trigger_source, action_type, tool_name, target_type, target_id,
-                     summary, arguments_preview, result_summary, succeeded, duration_ms, recycle_bin_id, is_undone)
+                     summary, arguments_preview, result_summary, succeeded, duration_ms)
                 VALUES
-                    ($id, $ts, $src, $act, $tool, $ttype, $tid, $sum, $args, $res, $ok, $dur, $rec, $undone);
+                    ($id, $ts, $src, $act, $tool, $ttype, $tid, $sum, $args, $res, $ok, $dur);
                 SELECT last_insert_rowid();
                 """;
             cmd.Parameters.AddWithValue("$id", id);
@@ -53,8 +53,6 @@ public sealed class GlauxAuditLedger : IGlauxAuditLedger
             cmd.Parameters.AddWithValue("$res", (object?)resPrev ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$ok", entry.Succeeded ? 1 : 0);
             cmd.Parameters.AddWithValue("$dur", Math.Max(0, entry.DurationMs));
-            cmd.Parameters.AddWithValue("$rec", (object?)entry.RecycleBinId ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$undone", entry.IsUndone ? 1 : 0);
             return Convert.ToInt64(cmd.ExecuteScalar());
         }, cancellationToken).ConfigureAwait(false);
 
@@ -94,7 +92,7 @@ public sealed class GlauxAuditLedger : IGlauxAuditLedger
             var where = conds.Count > 0 ? $"WHERE {string.Join(" AND ", conds)}" : string.Empty;
             cmd.CommandText = $"""
                 SELECT id, seq_id, timestamp_utc, trigger_source, action_type, tool_name, target_type, target_id,
-                       summary, arguments_preview, result_summary, succeeded, duration_ms, recycle_bin_id, is_undone
+                       summary, arguments_preview, result_summary, succeeded, duration_ms
                 FROM glaux_audit_log
                 {where}
                 ORDER BY seq_id DESC
@@ -119,91 +117,10 @@ public sealed class GlauxAuditLedger : IGlauxAuditLedger
                     ArgumentsPreview: r.IsDBNull(9) ? null : r.GetString(9),
                     ResultSummary: r.IsDBNull(10) ? null : r.GetString(10),
                     Succeeded: r.GetInt32(11) != 0,
-                    DurationMs: r.GetInt64(12),
-                    RecycleBinId: r.IsDBNull(13) ? null : r.GetString(13),
-                    IsUndone: r.GetInt32(14) != 0));
+                    DurationMs: r.GetInt64(12)));
             }
             return list;
         }, cancellationToken);
-    }
-
-    public async Task<bool> MarkUndoneAsync(string auditId, CancellationToken cancellationToken = default)
-    {
-        var updated = await _db.RunWriteAsync(conn =>
-        {
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "UPDATE glaux_audit_log SET is_undone = 1 WHERE id = $id";
-            cmd.Parameters.AddWithValue("$id", auditId);
-            return cmd.ExecuteNonQuery() > 0;
-        }, cancellationToken).ConfigureAwait(false);
-        if (updated) AuditChanged?.Invoke(this, EventArgs.Empty);
-        return updated;
-    }
-
-    public async Task<bool> MarkUndoneByRecycleIdAsync(string recycleBinId, CancellationToken cancellationToken = default)
-    {
-        var updated = await _db.RunWriteAsync(conn =>
-        {
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "UPDATE glaux_audit_log SET is_undone = 1 WHERE recycle_bin_id = $rec";
-            cmd.Parameters.AddWithValue("$rec", recycleBinId);
-            return cmd.ExecuteNonQuery() > 0;
-        }, cancellationToken).ConfigureAwait(false);
-        if (updated) AuditChanged?.Invoke(this, EventArgs.Empty);
-        return updated;
-    }
-
-    public Task<GlauxDailyBudgetUsage> GetDailyBudgetUsageAsync(DateOnly date, CancellationToken cancellationToken = default)
-    {
-        var key = date.ToString("yyyy-MM-dd");
-        return _db.RunReadAsync(conn =>
-        {
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT autonomous_runs, autonomous_tokens, updated_at_utc FROM glaux_daily_budget WHERE date_key = $k";
-            cmd.Parameters.AddWithValue("$k", key);
-            using var r = cmd.ExecuteReader();
-            if (r.Read())
-            {
-                return new GlauxDailyBudgetUsage(
-                    DateKey: key,
-                    AutonomousRuns: r.GetInt32(0),
-                    AutonomousTokens: r.GetInt64(1),
-                    UpdatedAtUtc: DateTimeOffset.Parse(r.GetString(2)));
-            }
-            return new GlauxDailyBudgetUsage(key, 0, 0, DateTimeOffset.UtcNow);
-        }, cancellationToken);
-    }
-
-    public async Task<GlauxDailyBudgetUsage> IncrementDailyBudgetUsageAsync(
-        DateOnly date,
-        int runsDelta,
-        long tokensDelta,
-        CancellationToken cancellationToken = default)
-    {
-        var key = date.ToString("yyyy-MM-dd");
-        var now = DateTimeOffset.UtcNow;
-        var usage = await _db.RunWriteAsync(conn =>
-        {
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = """
-                INSERT INTO glaux_daily_budget (date_key, autonomous_runs, autonomous_tokens, updated_at_utc)
-                VALUES ($k, $r, $t, $ts)
-                ON CONFLICT(date_key) DO UPDATE SET
-                    autonomous_runs = MAX(0, glaux_daily_budget.autonomous_runs + excluded.autonomous_runs),
-                    autonomous_tokens = MAX(0, glaux_daily_budget.autonomous_tokens + excluded.autonomous_tokens),
-                    updated_at_utc = excluded.updated_at_utc;
-                SELECT autonomous_runs, autonomous_tokens, updated_at_utc FROM glaux_daily_budget WHERE date_key = $k;
-                """;
-            cmd.Parameters.AddWithValue("$k", key);
-            cmd.Parameters.AddWithValue("$r", Math.Max(0, runsDelta));
-            cmd.Parameters.AddWithValue("$t", Math.Max(0, tokensDelta));
-            cmd.Parameters.AddWithValue("$ts", now.ToString("O"));
-            using var r = cmd.ExecuteReader();
-            r.Read();
-            return new GlauxDailyBudgetUsage(key, r.GetInt32(0), r.GetInt64(1), DateTimeOffset.Parse(r.GetString(2)));
-        }, cancellationToken).ConfigureAwait(false);
-        AuditChanged?.Invoke(this, EventArgs.Empty);
-        return usage;
     }
 
     private static string? Truncate(string? value, int max)

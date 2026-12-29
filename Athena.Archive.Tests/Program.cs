@@ -307,16 +307,16 @@ var tests = new (string Name, Func<Task> Run)[]
     ("skill-marketplace: activate_skill injects live readiness prompt only when credentials/dependencies are missing or unconfirmed", SkillMarketplaceTests.TestMainConversationActivationReadinessPayloadAsync),
     ("skill-marketplace: zh-CN and en-US Skills.* locale dictionaries maintain exact key parity", SkillMarketplaceTests.TestSkillMarketplaceLocaleKeyParityAsync),
     ("glaux-core: thread store O(1) append, reverse pagination, chapter sealing, and verbatim slice recall", GlauxCoreTests.TestThreadStorePaginationAndChapterSealingAsync),
-    ("glaux-core: recycle bin 30d default/custom retention, aux snapshot purge, audit ledger, and daily budget", GlauxCoreTests.TestRecycleBinRetentionAndAuditBudgetAsync),
-    ("glaux-core: GlauxAutonomous approval gate confirmation, pause switch, interactive-UI deny, and config self-preservation", GlauxCoreTests.TestGlauxAutonomousApprovalGateAsync),
+    ("glaux-core: slim audit ledger, companion owl system prompt, and wire user message timestamps", GlauxCoreTests.TestAuditLedgerCompanionPromptAndWireTimestampsAsync),
+    ("glaux-core: GlauxAutonomous approval gate confirmation, always-on proactivity, interactive-UI deny, and config self-preservation", GlauxCoreTests.TestGlauxAutonomousApprovalGateAsync),
     ("glaux-memory: CJK bigram BM25 + keyword recall, graceful degradation without embeddings, and metadata filtering", GlauxMemoryTests.TestCjkBm25AndKeywordRecallWithMetadataFiltersAsync),
     ("glaux-memory: hybrid dense vector + BM25 RRF semantic recall", GlauxMemoryTests.TestHybridVectorSemanticRecallAsync),
-    ("glaux-memory: sliding hot-tail compaction, Layer-1 tool clearing, cold-chapter verbatim recall, and note recycle bin", GlauxMemoryTests.TestSlidingTailCompactionAndVerbatimToolRecallAsync),
+    ("glaux-memory: sliding hot-tail compaction, Layer-1 tool clearing, cold-chapter verbatim recall, and direct note delete", GlauxMemoryTests.TestSlidingTailCompactionAndVerbatimToolRecallAsync),
     ("glaux-orch: intent workspace resolution via knowledge, context mappings, and Peripatos routing", GlauxOrchestrationTests.TestIntentWorkspaceResolutionAsync),
-    ("glaux-orch: parallel cross-mode dispatch, archive Glaux badge index, soft-delete recycle bin, and lossless restore", GlauxOrchestrationTests.TestParallelDispatchChainingAndSoftDeleteRestoreAsync),
-    ("glaux-proactive: daily run/token budget limits (12/1M default, custom, 0 unlimited) and one-click pause", GlauxProactiveTests.TestDailyBudgetAndOneClickPauseAsync),
-    ("glaux-proactive: quiet hours, focus protection, background OS notification, and repeated pattern detection", GlauxProactiveTests.TestQuietHoursFocusAndPatternDetectionAsync),
-    ("glaux-proactive: observer due reminders, daily briefings dedup, low disk, and cron failure trigger", GlauxProactiveTests.TestObserverRemindersBriefingsDiskAndCronFailureAsync)
+    ("glaux-orch: parallel cross-mode dispatch, archive Glaux badge index, and direct delete without touching source files", GlauxOrchestrationTests.TestParallelDispatchChainingAndDirectDeleteAsync),
+    ("glaux-proactive: always-on proactive exploration with no hard daily budget, cooldown dedup, and due reminders", GlauxProactiveTests.TestAlwaysOnProactiveUnlimitedRunsAndCooldownAsync),
+    ("glaux-proactive: foreground ribbon vs background OS notification and repeated pattern detection", GlauxProactiveTests.TestBackgroundNotificationsAndPatternDetectionAsync),
+    ("glaux-proactive: observer due reminders dedup and low disk space signal", GlauxProactiveTests.TestObserverRemindersAndDiskSpaceAsync)
 };
 
 var failures = new List<string>();

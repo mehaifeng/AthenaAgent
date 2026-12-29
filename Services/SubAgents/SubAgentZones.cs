@@ -68,7 +68,6 @@ public static class SubAgentZones
         ["glaux_delete_session"] = SubAgentZone.Workshop,
         ["glaux_create_workspace"] = SubAgentZone.Workshop,
         ["glaux_delete_workspace"] = SubAgentZone.Workshop,
-        ["glaux_restore_recycled"] = SubAgentZone.Workshop,
         ["dispatch_subagents"] = SubAgentZone.Workshop,
         ["run_computer_task"] = SubAgentZone.Workshop,
         ["ask_user"] = SubAgentZone.Workshop,
