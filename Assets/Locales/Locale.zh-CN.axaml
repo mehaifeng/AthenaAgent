@@ -2190,4 +2190,23 @@
     <system:String x:Key="Skills.Usability.EnvVars">环境变量：{0}</system:String>
     <system:String x:Key="Skills.Usability.CliLogin">命令行登录：{0}</system:String>
     <system:String x:Key="Skills.Usability.ChatPromptHint">在对话中使用该 Skill 时，如缺少凭证或登录验证，Athena 会主动向你确认。</system:String>
+
+    <!-- Glaux -->
+    <system:String x:Key="Glaux.Name">Glaux</system:String>
+    <system:String x:Key="Glaux.Menu.HandOff">交给 Glaux 跟进</system:String>
+    <system:String x:Key="Glaux.Confirm.Title">完全运行模式</system:String>
+    <system:String x:Key="Glaux.Confirm.Body">Glaux 会直接调用工具、Skill 和 MCP，调度 Ergasterion 与 Peripatos 的会话，新建或删除会话和项目，不再逐项请你批准。</system:String>
+    <system:String x:Key="Glaux.Confirm.Retention">每一步都有记录，删除的会话和项目 {0} 天内可以恢复；删除硬盘上的单个普通文件会直接删除并记入账本。</system:String>
+    <system:String x:Key="Glaux.Confirm.Decline">暂不</system:String>
+    <system:String x:Key="Glaux.Confirm.Accept">确认</system:String>
+    <system:String x:Key="Glaux.Composer.Placeholder">要做什么</system:String>
+    <system:String x:Key="Glaux.Drawer.Schedule">定时与主动</system:String>
+    <system:String x:Key="Glaux.Drawer.Memory">记忆与备忘</system:String>
+    <system:String x:Key="Glaux.Drawer.Capabilities">能力</system:String>
+    <system:String x:Key="Glaux.Drawer.Audit">记录与回收站</system:String>
+    <system:String x:Key="Glaux.Audit.Tab">操作记录</system:String>
+    <system:String x:Key="Glaux.Recycle.Tab">回收站</system:String>
+    <system:String x:Key="Glaux.Recycle.Restore">恢复</system:String>
+    <system:String x:Key="Glaux.Voice.ToggleTip">语音输入</system:String>
+    <system:String x:Key="Glaux.Voice.OutputToggle">轻声语音播报回复</system:String>
 </ResourceDictionary>

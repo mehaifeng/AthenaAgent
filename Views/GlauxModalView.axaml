@@ -370,6 +370,17 @@
                                                     Orientation="Horizontal"
                                                     Spacing="4"
                                                     VerticalAlignment="Bottom">
+                                            <Button x:Name="VoiceInputGlauxButton"
+                                                    Classes="glaux-icon-btn"
+                                                    Classes.active="{Binding IsRecordingVoice}"
+                                                    Command="{Binding ToggleVoiceInputCommand}"
+                                                    ToolTip.Tip="{loc:Loc Glaux.Voice.ToggleTip}"
+                                                    AutomationProperties.Name="{loc:Loc Glaux.Voice.ToggleTip}">
+                                                <PathIcon Data="{StaticResource AthenaIconMicrophone}"
+                                                          Width="14"
+                                                          Height="14"
+                                                          Foreground="{DynamicResource App.IconForeground}"/>
+                                            </Button>
                                             <Button x:Name="SendGlauxButton"
                                                     Width="30"
                                                     Height="30"
@@ -466,6 +477,8 @@
                                                               IsChecked="{Binding MorningBriefingEnabled, Mode=TwoWay}"/>
                                                     <CheckBox Content="收工小结"
                                                               IsChecked="{Binding EveningBriefingEnabled, Mode=TwoWay}"/>
+                                                    <CheckBox Content="轻声语音播报回复"
+                                                              IsChecked="{Binding VoiceOutputEnabled, Mode=TwoWay}"/>
                                                     <TextBlock Text="{Binding DailyBudgetSummaryText}"
                                                                FontSize="12"
                                                                Foreground="{DynamicResource App.TextMuted}"

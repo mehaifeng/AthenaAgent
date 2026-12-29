@@ -173,6 +173,7 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
     private readonly ISkillCatalogService? _skillCatalogService;
     private readonly IMcpToolHost? _mcpToolHost;
     private readonly IFunctionRegistry? _functionRegistry;
+    private readonly IGlauxVoiceService? _voiceService;
     private readonly ILogger _logger;
 
     private bool _disposed;
@@ -274,6 +275,9 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
     private bool _voiceOutputEnabled;
 
     [ObservableProperty]
+    private bool _isRecordingVoice;
+
+    [ObservableProperty]
     private string _dailyBudgetSummaryText = string.Empty;
 
     [ObservableProperty]
@@ -369,7 +373,8 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
         IWorkspaceService? workspaceService = null,
         ISkillCatalogService? skillCatalogService = null,
         IMcpToolHost? mcpToolHost = null,
-        IFunctionRegistry? functionRegistry = null)
+        IFunctionRegistry? functionRegistry = null,
+        IGlauxVoiceService? voiceService = null)
     {
         _configService = configService ?? throw new ArgumentNullException(nameof(configService));
         _threadStore = threadStore ?? throw new ArgumentNullException(nameof(threadStore));
@@ -385,6 +390,7 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
         _skillCatalogService = skillCatalogService;
         _mcpToolHost = mcpToolHost;
         _functionRegistry = functionRegistry;
+        _voiceService = voiceService;
 
         SyncFromConfig();
 
@@ -619,6 +625,16 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
             {
                 assistantVm.Content = result.ReplyText;
             }
+
+            if (result.Succeeded && VoiceOutputEnabled && _voiceService != null && !string.IsNullOrWhiteSpace(assistantVm.Content))
+            {
+                var replyForSpeech = assistantVm.Content;
+                _ = Task.Run(async () =>
+                {
+                    try { await _voiceService.SpeakReplyAsync(replyForSpeech); }
+                    catch (Exception ex) { _logger.Debug(ex, "Glaux reply TTS failed"); }
+                });
+            }
         }
         catch (Exception ex)
         {
@@ -645,6 +661,52 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
         if (IsSending)
         {
             _agentService.CancelCurrentUserTurn();
+        }
+    }
+
+    [RelayCommand]
+    public async Task ToggleVoiceInputAsync()
+    {
+        if (_voiceService == null)
+        {
+            StatusNotice = "语音服务当前不可用。";
+            return;
+        }
+
+        if (!IsRecordingVoice)
+        {
+            StatusNotice = string.Empty;
+            var (started, error) = await _voiceService.StartRecordingAsync();
+            if (!started)
+            {
+                StatusNotice = error ?? "无法启动录音。";
+                return;
+            }
+            IsRecordingVoice = true;
+            LiveToolActivity = "正在录音，再次点击麦克风结束…";
+            return;
+        }
+
+        IsRecordingVoice = false;
+        LiveToolActivity = "正在转写语音…";
+        try
+        {
+            var (succeeded, transcript, error) = await _voiceService.StopAndTranscribeAsync();
+            if (succeeded && !string.IsNullOrWhiteSpace(transcript))
+            {
+                InputText = string.IsNullOrWhiteSpace(InputText)
+                    ? transcript
+                    : $"{InputText.TrimEnd()} {transcript}";
+                StatusNotice = string.Empty;
+            }
+            else if (!string.IsNullOrWhiteSpace(error))
+            {
+                StatusNotice = error;
+            }
+        }
+        finally
+        {
+            LiveToolActivity = string.Empty;
         }
     }
 

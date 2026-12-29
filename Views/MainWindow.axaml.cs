@@ -426,11 +426,11 @@ public partial class MainWindow : Window
         if (_viewModel is null) return;
         _viewModel.NotifyGlauxUserActivity();
 
-        // Glaux 快捷键：默认 Primary+Shift+G（macOS 为 Cmd+Shift+G，Win/Linux 为 Ctrl+Shift+G）
-        var primaryShift = OperatingSystem.IsMacOS()
-            ? e.KeyModifiers == (KeyModifiers.Meta | KeyModifiers.Shift)
-            : e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift);
-        if (primaryShift && e.Key == Key.G && _viewModel.Glaux is { IsGlauxEntryEnabled: true } glauxShortcut)
+        // Glaux 快捷键：解析 GlauxConfig.ShortcutGesture（默认 Primary+Shift+G）
+        var gesture = _viewModel.Config?.Glaux.ShortcutGesture ?? "Primary+Shift+G";
+        if (Athena.UI.Services.Platform.GlauxShortcutSpec.TryParse(gesture, out var shortcutSpec)
+            && shortcutSpec.MatchesAvalonia(e.Key, e.KeyModifiers, OperatingSystem.IsMacOS())
+            && _viewModel.Glaux is { IsGlauxEntryEnabled: true } glauxShortcut)
         {
             if (glauxShortcut.IsOpen)
                 glauxShortcut.Close();

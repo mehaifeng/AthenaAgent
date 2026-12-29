@@ -116,6 +116,20 @@ public sealed class ToolCatalogFunctions
             ["list_conversations"] = ("history", ["conversation", "history", "archive", "sessions", "workspace", "peripatos", "历史", "会话", "归档", "列表"]),
             ["search_conversations"] = ("history", ["conversation", "history", "search", "find", "archive", "历史", "会话", "搜索", "查找"]),
             ["read_conversation"] = ("history", ["conversation", "history", "read", "messages", "summary", "历史", "会话", "读取", "摘要"]),
+            // Glaux eternal memory, notes & cross-mode orchestration tools (13, GlauxAutonomous only)
+            ["glaux_recall_history"] = ("glaux", ["glaux", "recall", "memory", "history", "search", "回忆", "历史", "检索"]),
+            ["glaux_read_history_slice"] = ("glaux", ["glaux", "recall", "history", "slice", "verbatim", "回忆", "原文", "切片"]),
+            ["glaux_save_note"] = ("glaux", ["glaux", "note", "reminder", "todo", "mapping", "备忘", "提醒", "待办"]),
+            ["glaux_list_notes"] = ("glaux", ["glaux", "note", "reminder", "list", "备忘", "提醒", "列表"]),
+            ["glaux_manage_note"] = ("glaux", ["glaux", "note", "complete", "delete", "备忘", "完成", "删除"]),
+            ["glaux_resolve_workspace"] = ("glaux", ["glaux", "workspace", "intent", "route", "工作区", "项目", "识别"]),
+            ["glaux_dispatch_sessions"] = ("glaux", ["glaux", "session", "dispatch", "ergasterion", "peripatos", "调度", "新建会话"]),
+            ["glaux_continue_session"] = ("glaux", ["glaux", "session", "continue", "follow-up", "续跑", "跟进会话"]),
+            ["glaux_adopt_session"] = ("glaux", ["glaux", "session", "adopt", "mark", "接管", "标记会话"]),
+            ["glaux_delete_session"] = ("glaux", ["glaux", "session", "delete", "recycle", "删除会话", "回收站"]),
+            ["glaux_create_workspace"] = ("glaux", ["glaux", "workspace", "create", "project", "新建工作区", "新建项目"]),
+            ["glaux_delete_workspace"] = ("glaux", ["glaux", "workspace", "delete", "recycle", "删除工作区", "回收站"]),
+            ["glaux_restore_recycled"] = ("glaux", ["glaux", "restore", "undo", "recycle", "恢复", "还原", "回收站"]),
         }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
     private readonly Func<bool, IReadOnlyList<ToolCatalogEntry>> _builtInProvider;

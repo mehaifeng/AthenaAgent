@@ -650,6 +650,16 @@ public partial class App : Application, IAsyncDisposable
     {
         try
         {
+            if (Services?.GetService(typeof(Athena.UI.Services.Platform.IGlauxGlobalHotkeyService)) is Athena.UI.Services.Platform.IGlauxGlobalHotkeyService glauxHotkey)
+                glauxHotkey.Dispose();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Failed to unregister Glaux global hotkey");
+        }
+
+        try
+        {
             if (Services?.GetService(typeof(IGlauxProactiveEngine)) is IGlauxProactiveEngine glauxEngine)
                 glauxEngine.Stop();
         }
@@ -1779,8 +1789,29 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetService<ISystemNotificationService>(),
                 sp.GetService<IAppForegroundProbe>()));
 
+        services.AddSingleton<IGlauxVoiceService>(sp =>
+            new Athena.UI.Services.Audio.GlauxVoiceService(
+                sp.GetRequiredService<IConfigService>(),
+                sp.GetRequiredService<IPlatformPathService>(),
+                Log.ForContext<Athena.UI.Services.Audio.GlauxVoiceService>(),
+                sp.GetService<IChatService>(),
+                sp.GetService<ISystemAudioService>()));
+
+        services.AddSingleton<Athena.UI.Services.Platform.IGlauxGlobalHotkeyService>(sp =>
+        {
+            var svc = new Athena.UI.Services.Platform.GlauxGlobalHotkeyService(
+                Log.ForContext<Athena.UI.Services.Platform.GlauxGlobalHotkeyService>());
+            var g = sp.GetRequiredService<IConfigService>().Load().Glaux;
+            if (g.Enabled && g.GlobalHotkeyEnabled && !string.IsNullOrWhiteSpace(g.ShortcutGesture))
+            {
+                svc.TryRegister(g.ShortcutGesture);
+            }
+            return svc;
+        });
+
         services.AddSingleton<GlauxModalViewModel>(sp =>
-            new GlauxModalViewModel(
+        {
+            var vm = new GlauxModalViewModel(
                 sp.GetRequiredService<IConfigService>(),
                 sp.GetRequiredService<IGlauxThreadStore>(),
                 sp.GetRequiredService<IGlauxAuditLedger>(),
@@ -1794,7 +1825,19 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetService<IWorkspaceService>(),
                 sp.GetService<ISkillCatalogService>(),
                 sp.GetService<Athena.UI.Services.Mcp.IMcpToolHost>(),
-                sp.GetService<IFunctionRegistry>()));
+                sp.GetService<IFunctionRegistry>(),
+                sp.GetService<IGlauxVoiceService>());
+
+            if (sp.GetService<Athena.UI.Services.Platform.IGlauxGlobalHotkeyService>() is { } hotkey)
+            {
+                hotkey.HotkeyPressed += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                {
+                    if (vm.IsOpen) vm.Close();
+                    else _ = vm.OpenAsync();
+                });
+            }
+            return vm;
+        });
 
         // ViewModels
         services.AddSingleton<MainWindowViewModel>(sp =>

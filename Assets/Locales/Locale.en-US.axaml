@@ -2190,4 +2190,23 @@
     <system:String x:Key="Skills.Usability.EnvVars">Env vars: {0}</system:String>
     <system:String x:Key="Skills.Usability.CliLogin">CLI login: {0}</system:String>
     <system:String x:Key="Skills.Usability.ChatPromptHint">When used in chat, Athena will proactively ask you if required credentials or login verification are missing.</system:String>
+
+    <!-- Glaux -->
+    <system:String x:Key="Glaux.Name">Glaux</system:String>
+    <system:String x:Key="Glaux.Menu.HandOff">Hand off to Glaux</system:String>
+    <system:String x:Key="Glaux.Confirm.Title">Full Autonomy Mode</system:String>
+    <system:String x:Key="Glaux.Confirm.Body">Glaux calls tools, Skills, and MCP directly, dispatches Ergasterion and Peripatos sessions, and creates or deletes conversations and workspaces without asking step by step.</system:String>
+    <system:String x:Key="Glaux.Confirm.Retention">Every action is logged. Deleted conversations and workspaces can be restored within {0} days; deleting a single regular file on disk deletes it directly and records it in the ledger.</system:String>
+    <system:String x:Key="Glaux.Confirm.Decline">Not now</system:String>
+    <system:String x:Key="Glaux.Confirm.Accept">Confirm</system:String>
+    <system:String x:Key="Glaux.Composer.Placeholder">What needs doing</system:String>
+    <system:String x:Key="Glaux.Drawer.Schedule">Schedule &amp; Autonomy</system:String>
+    <system:String x:Key="Glaux.Drawer.Memory">Memory &amp; Notes</system:String>
+    <system:String x:Key="Glaux.Drawer.Capabilities">Capabilities</system:String>
+    <system:String x:Key="Glaux.Drawer.Audit">Ledger &amp; Recycle Bin</system:String>
+    <system:String x:Key="Glaux.Audit.Tab">Activity Ledger</system:String>
+    <system:String x:Key="Glaux.Recycle.Tab">Recycle Bin</system:String>
+    <system:String x:Key="Glaux.Recycle.Restore">Restore</system:String>
+    <system:String x:Key="Glaux.Voice.ToggleTip">Voice input</system:String>
+    <system:String x:Key="Glaux.Voice.OutputToggle">Speak replies softly</system:String>
 </ResourceDictionary>

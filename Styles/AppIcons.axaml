@@ -176,6 +176,7 @@
     </StreamGeometry>
 
     <StreamGeometry x:Key="AthenaIconGlaux">M 18 21 L 13 8 L 25 14.5 Q 32 12 39 14.5 L 51 8 L 46 21 C 51.5 29 52 43 45 51 Q 32 60 19 51 C 12 43 12.5 29 18 21 Z M 25 22 A 6 6 0 1 0 25.01 22 Z M 39 22 A 6 6 0 1 0 39.01 22 Z M 29.5 35 L 32 39.5 L 34.5 35 Z</StreamGeometry>
+    <StreamGeometry x:Key="AthenaIconMicrophone">M 12 2 A 3 3 0 0 0 9 5 V 11 A 3 3 0 0 0 15 11 V 5 A 3 3 0 0 0 12 2 Z M 5.5 11 A 6.5 6.5 0 0 0 18.5 11 H 17 A 5 5 0 0 1 7 11 Z M 11.2 17.5 V 21 H 8.5 V 22.5 H 15.5 V 21 H 12.8 V 17.5 Z</StreamGeometry>
 
     <!-- App.Icon* colours are supplied by ThemeResources for every palette. -->
 </ResourceDictionary>
