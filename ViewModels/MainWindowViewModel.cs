@@ -751,7 +751,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
                 session.MarkSilentTitleGenerated();
                 if (string.Equals(title, session.Title, StringComparison.Ordinal)) return;
                 session.Title = title;
-                // 提升 revision 并触发直接持久化，让 AI 标题落库（旧 revision 会被存储层拒绝）。
+                // 提升 revision 并触发直接持久化，让 AI 标题落库（旧 revision 会被存储层拒绝），
+                // 且不刷新会话更新时间（仅对话内容发生变化时才更新）。
                 session.Chat.MarkPersistenceMetadataChanged();
             });
             _logger.Information("Silent background title generated for conversation {ConversationId}: {Title}",

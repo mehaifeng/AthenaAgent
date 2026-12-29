@@ -516,6 +516,7 @@
     <system:String x:Key="ProviderModels.Role.TitleGeneration">Title generation</system:String>
     <system:String x:Key="ProviderModels.Role.ContextCompression">Context compression</system:String>
     <system:String x:Key="ProviderModels.Role.Approval">Automatic approval</system:String>
+    <system:String x:Key="ProviderModels.Role.Embedding">Embedding</system:String>
     <system:String x:Key="ProviderModels.Role.SubAgent">Sub-agent</system:String>
     <system:String x:Key="ProviderModels.Role.KnowledgeMaintenance">Knowledge maintenance</system:String>
     <system:String x:Key="ProviderModels.Role.ImageRecognition">Image recognition</system:String>
@@ -581,6 +582,7 @@
     <system:String x:Key="ProviderModels.Metadata.Score">score</system:String>
     <system:String x:Key="ProviderModels.Filter.AllCapabilities">All capabilities</system:String>
     <system:String x:Key="ProviderModels.Filter.Text">Text</system:String>
+    <system:String x:Key="ProviderModels.Filter.Embedding">Embedding</system:String>
     <system:String x:Key="ProviderModels.Filter.Image">Image</system:String>
     <system:String x:Key="ProviderModels.Filter.Speech">Speech</system:String>
     <system:String x:Key="ProviderModels.Filter.Unknown">Unknown</system:String>
@@ -619,7 +621,7 @@
     <system:String x:Key="ContextInspector.Tab.Overview">Overview</system:String>
     <system:String x:Key="ContextInspector.Tab.Summary">Current summary</system:String>
     <system:String x:Key="ContextInspector.Tab.Preview">Compression preview</system:String>
-    <system:String x:Key="ContextInspector.Tab.Raw">RAW context</system:String>
+    <system:String x:Key="ContextInspector.Tab.Raw">Raw context</system:String>
     <system:String x:Key="ContextInspector.Overview.Model">Current request model</system:String>
     <system:String x:Key="ContextInspector.Overview.Policy">Effective W / R / O / S / B / T</system:String>
     <system:String x:Key="ContextInspector.Overview.PolicyHint">W window · R output reserve · O per-request output ceiling (from model metadata; each request uses the smaller of it and the remaining window, never below R, and it is hidden when the metadata does not state one) · S safety margin · B input budget · T compression threshold</system:String>
@@ -632,8 +634,17 @@
     <system:String x:Key="ContextInspector.Summary.Orphaned">Orphaned legacy summary (not sent)</system:String>
     <system:String x:Key="ContextInspector.Summary.OrphanedHint">This text could not be verified against compression flags. It is preserved only for diagnostics and copying.</system:String>
     <system:String x:Key="ContextInspector.Preview.Explanation">Below is a local impact note: zero cost, no model call. Compact now calls the compression model; if you do not like the result, undo it from the Summary tab or the compression divider in the chat.</system:String>
-    <system:String x:Key="ContextInspector.Raw.Warning">RAW context may contain the system prompt, Workspace knowledge, local paths, attachment metadata, and tool results. Review before copying.</system:String>
+    <system:String x:Key="ContextInspector.Raw.Warning">Raw context may contain the system prompt, workspace knowledge, local paths, attachment metadata, and tool results. Review before copying.</system:String>
     <system:String x:Key="ContextInspector.Raw.Refresh">Build / refresh snapshot</system:String>
+    <system:String x:Key="ContextInspector.Raw.TokenOutput">Output {0:N0} tokens</system:String>
+    <system:String x:Key="ContextInspector.Raw.TokenOutputTooltip">API-reported output for this assistant message: {0:N0} tokens</system:String>
+    <system:String x:Key="ContextInspector.Raw.TokenInputCumulative">Input {0:N0} tokens</system:String>
+    <system:String x:Key="ContextInspector.Raw.TokenInputCumulativeTooltip">API-reported total request input through this message: {0:N0} tokens (includes system prompt and tool declarations)</system:String>
+    <system:String x:Key="ContextInspector.Raw.TokenInputDeltaSingle">+{0:N0} tokens (total {1:N0})</system:String>
+    <system:String x:Key="ContextInspector.Raw.TokenInputDeltaSingleTooltip">API-reported input for this message: +{0:N0} tokens; cumulative request input: {1:N0} tokens</system:String>
+    <system:String x:Key="ContextInspector.Raw.TokenInputDeltaGroup">+{0:N0} this round · {1:N0} total tokens</system:String>
+    <system:String x:Key="ContextInspector.Raw.TokenInputDeltaGroupTooltip">API-reported input growth since the previous request: +{0:N0} tokens (includes prior reply and new messages); cumulative request input: {1:N0} tokens</system:String>
+    <system:String x:Key="ContextInspector.Raw.TokenCachedSuffix">; cached {0:N0} tokens</system:String>
     <system:String x:Key="ContextInspector.Usage.ReportedDetails">Cached input {0:N0} · Last Usage {1}</system:String>
     <system:String x:Key="ContextInspector.Workspace.App">App defaults (no Workspace override)</system:String>
     <system:String x:Key="ContextInspector.Workspace.Chain">{0} · Workspace → App → model metadata</system:String>
@@ -676,9 +687,9 @@
     <system:String x:Key="ContextInspector.Preview.Rejected">The candidate failed validation: {0}</system:String>
     <system:String x:Key="ContextInspector.Preview.ApplyFailed">Apply failed and the conversation is unchanged: {0}</system:String>
     <system:String x:Key="ContextInspector.Preview.UndoFailed">Undo failed and the conversation is unchanged: {0}</system:String>
-    <system:String x:Key="ContextInspector.Raw.Stale">RAW snapshot became stale; refresh it.</system:String>
-    <system:String x:Key="ContextInspector.Raw.Cancelled">RAW context build cancelled.</system:String>
-    <system:String x:Key="ContextInspector.Raw.Failed">Failed to build RAW context: {0}</system:String>
+    <system:String x:Key="ContextInspector.Raw.Stale">Raw context snapshot became stale; refresh it.</system:String>
+    <system:String x:Key="ContextInspector.Raw.Cancelled">Raw context build cancelled.</system:String>
+    <system:String x:Key="ContextInspector.Raw.Failed">Failed to build raw context: {0}</system:String>
     <system:String x:Key="Settings.Approval.Title">Tool approval</system:String>
     <system:String x:Key="Settings.Approval.Description">Choose when tool calls need confirmation and manage permanently allowed entries.</system:String>
     <system:String x:Key="Settings.Approval.Balanced.Title">Balanced</system:String>

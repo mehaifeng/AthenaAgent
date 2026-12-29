@@ -1288,7 +1288,8 @@ public class OpenAIChatService : IChatService
     private List<OpenAI.Chat.ChatMessage> BuildMessages(
         ConversationContext context,
         ImageRequestProjection? imageProjection = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        List<int?>? contextIndices = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         imageProjection ??= ImageRequestProjection.Full;
@@ -1308,7 +1309,7 @@ public class OpenAIChatService : IChatService
             config.EnableMcp,
             config.EnableSkills,
             config.WorkspaceKnowledgeCharBudget);
-        return BuildMessagesCore(context, baseSystemPrompt, imageProjection, cancellationToken);
+        return BuildMessagesCore(context, baseSystemPrompt, imageProjection, cancellationToken, contextIndices);
     }
 
     private List<OpenAI.Chat.ChatMessage> BuildMessages(
@@ -1435,9 +1436,11 @@ public class OpenAIChatService : IChatService
         ConversationContext context,
         string baseSystemPrompt,
         ImageRequestProjection imageProjection,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        List<int?>? contextIndices = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        contextIndices?.Clear();
 
         var systemParts = new List<string> { baseSystemPrompt };
         if (!string.IsNullOrEmpty(context.Summary))
@@ -1460,6 +1463,7 @@ public class OpenAIChatService : IChatService
         {
             new SystemChatMessage(string.Join("\n\n---\n\n", systemParts.Where(s => !string.IsNullOrEmpty(s))))
         };
+        contextIndices?.Add(null);
 
         // 投影规则（不是一次性补丁）：有摘要、而第一条真正进入请求的消息不是 user 时，在最前面补一条不落盘的
         // 续写 user 消息。全量压缩会把含进行中这一轮在内的全部历史吃掉，剩下的第一条可能是 assistant（刚写完的回复）
@@ -1469,7 +1473,10 @@ public class OpenAIChatService : IChatService
         {
             var first = context.Messages.FirstOrDefault(m => m.Role is "user" or "assistant" or "tool");
             if (first == null || first.Role != "user")
+            {
                 messages.Add(new UserChatMessage(ContinuationNotice));
+                contextIndices?.Add(null);
+            }
         }
 
         // 工具结果清理投影：已清理集合里的工具结果换成一行占位说明，对应的历史超大写入参数折叠为紧凑摘要。存档原文不动，只在请求里换。
@@ -1508,6 +1515,7 @@ public class OpenAIChatService : IChatService
                     {
                         messages.Add(new UserChatMessage(userText));
                     }
+                    contextIndices?.Add(messageIndex);
                     break;
                 case "assistant":
                     var assistantMsg = new AssistantChatMessage(msg.Content);
@@ -1545,6 +1553,7 @@ public class OpenAIChatService : IChatService
                         }
                     }
                     messages.Add(assistantMsg);
+                    contextIndices?.Add(messageIndex);
                     break;
                 case "tool":
                     messages.Add(new ToolChatMessage(
@@ -1552,6 +1561,7 @@ public class OpenAIChatService : IChatService
                         clearedToolResults != null && clearedToolResults.Contains(msg.Id)
                             ? ToolResultClearing.BuildPlaceholder(msg, clearedToolNames!)
                             : msg.Content));
+                    contextIndices?.Add(messageIndex);
                     break;
                     // "system" 角色已在上面合并到主 system prompt，无需单独处理
             }
@@ -1560,7 +1570,7 @@ public class OpenAIChatService : IChatService
         // 防御性清理：移除因中途停止、异常或旧存档遗留而失配的 tool_calls / tool 消息，
         // 保证 assistant 的每个 tool_call 都有对应的 tool 结果紧随其后，避免 OpenAI 兼容
         // 接口以 "insufficient tool messages following tool_calls" 拒绝请求。
-        SanitizeToolCallPairing(messages);
+        SanitizeToolCallPairing(messages, contextIndices);
 
         return messages;
     }
@@ -1607,7 +1617,9 @@ public class OpenAIChatService : IChatService
         return TaskPlanContextFormatter.FormatMidTurnReminder(snapshot, hadToolFailure, roundsSinceLastPlanUpdate);
     }
 
-    private static void SanitizeToolCallPairing(List<OpenAI.Chat.ChatMessage> messages)
+    private static void SanitizeToolCallPairing(
+        List<OpenAI.Chat.ChatMessage> messages,
+        List<int?>? contextIndices = null)
     {
         for (int i = 0; i < messages.Count; i++)
         {
@@ -1636,6 +1648,7 @@ public class OpenAIChatService : IChatService
                 {
                     // 孤立的 tool 消息：没有对应的 assistant tool_call，丢弃。
                     messages.RemoveAt(j);
+                    contextIndices?.RemoveAt(j);
                     continue;
                 }
                 j++;
@@ -1788,12 +1801,14 @@ public class OpenAIChatService : IChatService
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var messages = BuildMessages(context, cancellationToken: cancellationToken);
+            var contextIndices = new List<int?>();
+            var messages = BuildMessages(context, cancellationToken: cancellationToken, contextIndices: contextIndices);
+            var tokenBadges = RawContextTokenAttribution.Resolve(context.Messages, context.Anchors, GetLocalized);
             var entries = new List<RawContextEntry>(messages.Count);
 
-            int index = 0;
-            foreach (var message in messages)
+            for (int messageIdx = 0; messageIdx < messages.Count; messageIdx++)
             {
+                var message = messages[messageIdx];
                 cancellationToken.ThrowIfCancellationRequested();
                 var role = message switch
                 {
@@ -1804,7 +1819,7 @@ public class OpenAIChatService : IChatService
                     _ => message.GetType().Name
                 };
 
-                var header = $"[{index++}] {role}";
+                var header = $"[{messageIdx}] {role}";
                 if (message is ToolChatMessage tool)
                 {
                     header += $"  (tool_call_id={tool.ToolCallId})";
@@ -1844,10 +1859,21 @@ public class OpenAIChatService : IChatService
                     }
                 }
 
+                RawContextTokenBadge? badge = null;
+                if (messageIdx < contextIndices.Count
+                    && contextIndices[messageIdx] is int ctxIndex
+                    && tokenBadges.TryGetValue(ctxIndex, out var resolvedBadge))
+                {
+                    badge = resolvedBadge;
+                }
+
                 var entry = new RawContextEntry
                 {
                     Role = role,
                     Header = header,
+                    ReportedTokens = badge?.ReportedTokens,
+                    TokenUsageText = badge?.DisplayText ?? string.Empty,
+                    TokenUsageTooltip = badge?.Tooltip,
                     FullText = body.ToString().TrimEnd('\n')
                 };
                 entry.InitializePreview();

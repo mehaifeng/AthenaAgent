@@ -602,7 +602,10 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
 
     private void OnPersistenceStateChanged(object? sender, EventArgs e)
     {
-        UpdatedAt = DateTime.Now;
+        if (e is not PersistenceStateChangedEventArgs args || args.TouchUpdatedAt)
+        {
+            UpdatedAt = DateTime.Now;
+        }
         _ = PersistObservedAsync();
     }
 

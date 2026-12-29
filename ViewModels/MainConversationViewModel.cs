@@ -36,6 +36,12 @@ using System.Text;
 
 namespace Athena.UI.ViewModels;
 
+/// <summary>会话持久化状态变更通知参数：区分对话内容变更（需刷新 UpdatedAt）与纯元数据变更（标题/置顶等不改动 UpdatedAt）。</summary>
+public sealed class PersistenceStateChangedEventArgs(bool touchUpdatedAt) : EventArgs
+{
+    public bool TouchUpdatedAt { get; } = touchUpdatedAt;
+}
+
 public partial class MainConversationViewModel : ViewModelBase, IDisposable
 {
     /// <summary>
@@ -1466,6 +1472,10 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         RefreshCompressionBoundary();
         RebuildActiveSummarySections();
         RefreshContextInspectorProperties();
+        if (IsContextInspectorOpen && SelectedContextInspectorTab == 3 && !IsRawContextLoading)
+        {
+            _ = RefreshRawContextAsync();
+        }
     }
 
     private void OnTokenServicePropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -4364,10 +4374,18 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     private void MarkPersistenceStateChanged()
     {
         _revision++;
-        PersistenceStateChanged?.Invoke(this, EventArgs.Empty);
+        PersistenceStateChanged?.Invoke(this, new PersistenceStateChangedEventArgs(touchUpdatedAt: true));
     }
 
-    public void MarkPersistenceMetadataChanged() => MarkPersistenceStateChanged();
+    /// <summary>
+    /// 标记仅元数据变更（如后台静默生成标题、手动重命名、置顶、Glaux/定时标记等）：
+    /// 递增修订号并触发落库，但不刷新会话列表右侧的更新时间。
+    /// </summary>
+    public void MarkPersistenceMetadataChanged()
+    {
+        _revision++;
+        PersistenceStateChanged?.Invoke(this, new PersistenceStateChangedEventArgs(touchUpdatedAt: false));
+    }
 
     /// <summary>
     /// 把内存 revision 对齐到存储层实际写入的那个值。

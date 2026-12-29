@@ -1793,7 +1793,7 @@
                                                         <ToggleButton IsChecked="{Binding IsExpanded}"
                                                                       Classes="raw-context-toggle"
                                                                       Click="OnRawContextEntryToggled">
-                                                            <Grid ColumnDefinitions="Auto,*">
+                                                            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
                                                                 <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="▸"
                                                                            IsVisible="{Binding !IsExpanded}"
                                                                            FontFamily="Menlo,Consolas,monospace"
@@ -1806,7 +1806,19 @@
                                                                            Text="{Binding Header}"
                                                                            Margin="4,0,0,0"
                                                                            FontWeight="Bold"
-                                                                           FontFamily="Menlo,Consolas,monospace"/>
+                                                                           FontFamily="Menlo,Consolas,monospace"
+                                                                           TextTrimming="CharacterEllipsis"
+                                                                           VerticalAlignment="Center"/>
+                                                                <TextBlock Grid.Column="2"
+                                                                           Classes="raw-token-usage"
+                                                                           Text="{Binding TokenUsageText}"
+                                                                           IsVisible="{Binding HasTokenUsage}"
+                                                                           ToolTip.Tip="{Binding TokenUsageTooltip}"
+                                                                           Foreground="{DynamicResource App.TextMuted}"
+                                                                           FontSize="{DynamicResource App.FontSize.Caption}"
+                                                                           FontFamily="Menlo,Consolas,monospace"
+                                                                           HorizontalAlignment="Right"
+                                                                           VerticalAlignment="Center"/>
                                                             </Grid>
                                                         </ToggleButton>
                                                         <!-- 折叠时 ExpandedContent 为 null，不提前构建重型 SelectableTextBlock；

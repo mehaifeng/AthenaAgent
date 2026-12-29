@@ -526,7 +526,7 @@ public partial class ProviderModelsViewModel : ViewModelBase, IDisposable
         CapabilityFilters.Clear();
         CapabilityFilters.Add(new(ProviderMetadataCapabilityFilter.All, GetString("ProviderModels.Filter.AllCapabilities", "All capabilities")));
         CapabilityFilters.Add(new(ProviderMetadataCapabilityFilter.Text, GetString("ProviderModels.Filter.Text", "Text")));
-        CapabilityFilters.Add(new(ProviderMetadataCapabilityFilter.Embedding, "Embedding"));
+        CapabilityFilters.Add(new(ProviderMetadataCapabilityFilter.Embedding, GetString("ProviderModels.Filter.Embedding", "Embedding")));
         CapabilityFilters.Add(new(ProviderMetadataCapabilityFilter.Image, GetString("ProviderModels.Filter.Image", "Image")));
         CapabilityFilters.Add(new(ProviderMetadataCapabilityFilter.Speech, GetString("ProviderModels.Filter.Speech", "Speech")));
         CapabilityFilters.Add(new(ProviderMetadataCapabilityFilter.Unknown, GetString("ProviderModels.Filter.Unknown", "Unknown")));

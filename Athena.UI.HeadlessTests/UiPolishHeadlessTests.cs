@@ -26,6 +26,7 @@ internal static class UiPolishHeadlessTests
             VerifyRightTabHoverCloseWithoutSwitching();
             VerifyGitChangesLongFileNameNoOverlap(artifactDirectory);
             VerifyProviderListHoverAndSelection(artifactDirectory);
+            VerifyProviderRoleBilingualLabels();
             CaptureVisualCheckpoints(artifactDirectory);
         }
         finally
@@ -273,6 +274,38 @@ internal static class UiPolishHeadlessTests
             SaveFrame(window, Path.Combine(artifactDirectory, "ui-providers-light.png"));
         }
         finally { window.Close(); }
+    }
+
+    private static void VerifyProviderRoleBilingualLabels()
+    {
+        var localization = new LocalizationService();
+        localization.SwitchLanguage("zh-CN");
+        try
+        {
+            var config = new AppConfig();
+            using var session = new AppConfigurationSession(new HeadlessConfigService(config));
+            using var vm = new ProviderModelsViewModel(session, new HeadlessModelCatalogService(), localizationService: localization);
+
+            string RoleName(ModelRoleSettings target) => vm.Roles.Single(r => ReferenceEquals(r.Settings, target)).Name;
+
+            Check(RoleName(config.AiModels.Embedding) == "向量嵌入",
+                $"zh-CN Embedding 角色应显示「向量嵌入」，实际为 '{RoleName(config.AiModels.Embedding)}'");
+            Check(RoleName(config.AiModels.ComputerUse) == "电脑操作",
+                $"zh-CN ComputerUse 角色应显示「电脑操作」，实际为 '{RoleName(config.AiModels.ComputerUse)}'");
+
+            localization.SwitchLanguage("en-US");
+            Settle();
+
+            Check(RoleName(config.AiModels.Embedding) == "Embedding",
+                $"en-US Embedding 角色应显示 'Embedding'，实际为 '{RoleName(config.AiModels.Embedding)}'");
+            Check(RoleName(config.AiModels.ComputerUse) == "Computer Use",
+                $"en-US ComputerUse 角色应显示 'Computer Use'，实际为 '{RoleName(config.AiModels.ComputerUse)}'");
+        }
+        finally
+        {
+            localization.SwitchLanguage("zh-CN");
+            Settle();
+        }
     }
 
     private static void CaptureVisualCheckpoints(string artifactDirectory)

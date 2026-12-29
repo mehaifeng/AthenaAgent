@@ -19,6 +19,7 @@ internal static class ContextCompactionUiImprovementTests
     public static void Run()
     {
         VerifyRawContextExpandPreservesViewportAndShowsBodyBelowHeader();
+        VerifyRawContextDisplaysApiTokenCountsAndLocalizedTitle();
         VerifyBoundaryFullWidthAndBorderlessTextButtonsMatchLeftFontSize();
         VerifyManualCompactNeutralProgressSleekCancelAndNoDuplication();
         VerifyInspectorOverviewSummaryFormattingAndUsageThresholds();
@@ -97,6 +98,88 @@ internal static class ContextCompactionUiImprovementTests
                      ?? throw new InvalidOperationException("Could not measure expanded SelectableTextBlock position.");
         if (bodyPt.Y < afterPt.Y || bodyPt.Y >= scrollViewer.Viewport.Height)
             throw new InvalidOperationException($"Expanded RAW entry body is not visible directly below header: headerY={afterPt.Y:F1}, bodyY={bodyPt.Y:F1}, viewportH={scrollViewer.Viewport.Height:F1}.");
+    }
+
+    private static void VerifyRawContextDisplaysApiTokenCountsAndLocalizedTitle()
+    {
+        var localization = (Athena.UI.App.Services?.GetService(typeof(ILocalizationService)) as ILocalizationService)
+                           ?? new LocalizationService();
+        var previousLanguage = localization.CurrentLanguage;
+        localization.SwitchLanguage("zh-CN");
+        try
+        {
+            var cfg = CreateTestConfig();
+            using var chat = new MainConversationViewModel(
+                new HeadlessChatService(),
+                new HeadlessConfigService(cfg),
+                null,
+                null,
+                new TokenService { MaxTokens = 1_000_000, CompressionThresholdTokens = 256_000 },
+                localization,
+                contextPolicyProvider: new CompactionUiPolicyProvider(cfg));
+
+            chat.SelectedContextInspectorTab = 3;
+            chat.IsContextInspectorOpen = true;
+
+            var sysEntry = new RawContextEntry { Role = "system", Header = "[0] system", FullText = "sys" };
+            sysEntry.InitializePreview();
+            var userEntry = new RawContextEntry
+            {
+                Role = "user",
+                Header = "[1] user",
+                ReportedTokens = 12_500,
+                TokenUsageText = "输入累计 12,500 tokens",
+                TokenUsageTooltip = "API 返回截至本条消息的请求总输入 12,500 tokens",
+                FullText = "hello"
+            };
+            userEntry.InitializePreview();
+            var assistantEntry = new RawContextEntry
+            {
+                Role = "assistant",
+                Header = "[2] assistant",
+                ReportedTokens = 320,
+                TokenUsageText = "输出 320 tokens",
+                TokenUsageTooltip = "API 返回本条助手回复输出 320 tokens",
+                FullText = "world"
+            };
+            assistantEntry.InitializePreview();
+            var unmeasuredEntry = new RawContextEntry { Role = "user", Header = "[3] user", FullText = "pending" };
+            unmeasuredEntry.InitializePreview();
+
+            chat.RawContextEntries.Add(sysEntry);
+            chat.RawContextEntries.Add(userEntry);
+            chat.RawContextEntries.Add(assistantEntry);
+            chat.RawContextEntries.Add(unmeasuredEntry);
+
+            using var host = ShowWindow(chat, 1120, 820);
+            PumpLayout(host.Window);
+
+            var rawTab = host.Window.GetVisualDescendants().OfType<TabItem>()
+                .FirstOrDefault(tab => string.Equals(tab.Header?.ToString(), "原始上下文", StringComparison.Ordinal))
+                ?? throw new InvalidOperationException("Context inspector raw tab must be localized to '原始上下文' in zh-CN.");
+
+            var visibleTokenBadges = host.Window.GetVisualDescendants().OfType<TextBlock>()
+                .Where(tb => tb.Classes.Contains("raw-token-usage") && tb.IsEffectivelyVisible)
+                .Select(tb => tb.Text)
+                .ToList();
+            if (visibleTokenBadges.Count != 2
+                || !visibleTokenBadges.Contains("输入累计 12,500 tokens")
+                || !visibleTokenBadges.Contains("输出 320 tokens"))
+            {
+                throw new InvalidOperationException(
+                    $"Raw context must display API token counts only on entries with reported tokens (found: [{string.Join(", ", visibleTokenBadges)}]).");
+            }
+
+            localization.SwitchLanguage("en-US");
+            PumpLayout(host.Window);
+            if (!string.Equals(rawTab.Header?.ToString(), "Raw context", StringComparison.Ordinal))
+                throw new InvalidOperationException($"Context inspector raw tab must switch to 'Raw context' in en-US (got '{rawTab.Header}').");
+        }
+        finally
+        {
+            localization.SwitchLanguage(previousLanguage);
+            Dispatcher.UIThread.RunJobs();
+        }
     }
 
     private static void VerifyBoundaryFullWidthAndBorderlessTextButtonsMatchLeftFontSize()

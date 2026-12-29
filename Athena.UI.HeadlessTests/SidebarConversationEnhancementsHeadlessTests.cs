@@ -25,7 +25,8 @@ internal static class SidebarConversationEnhancementsHeadlessTests
         try
         {
             VerifySidebarRelativeTimeTooltipAndGroupOverflow(localization, screenshotOutputPath);
-            Console.WriteLine("[PASS] sidebar-sessions: relative time badges, hover tooltip card (title/workspace-or-NULL/timestamp + folder & clock icons), and >6 collapsible group overflow toggle (zh-CN/en-US + search + live refresh)");
+            VerifySilentTitleGenerationPreservesUpdatedAt(localization);
+            Console.WriteLine("[PASS] sidebar-sessions: relative time badges, silent title generation/rename/pin preserve UpdatedAt while dialogue edits refresh it, hover tooltip card (title/workspace-or-NULL/timestamp + folder & clock icons), and >6 collapsible group overflow toggle (zh-CN/en-US + search + live refresh)");
         }
         finally
         {
@@ -338,6 +339,154 @@ internal static class SidebarConversationEnhancementsHeadlessTests
             if (Directory.Exists(root))
                 Directory.Delete(root, recursive: true);
         }
+    }
+
+    private static void VerifySilentTitleGenerationPreservesUpdatedAt(ILocalizationService localization)
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"athena-title-updatedat-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var paths = new TempTestPaths(tempRoot);
+            using var store = new ConversationArchiveStore(paths, Serilog.Log.Logger);
+            var originalUpdatedAt = DateTime.Now.AddHours(-3);
+            var historyId = Guid.NewGuid().ToString();
+
+            var seeded = new ConversationHistoryItem
+            {
+                Id = historyId,
+                ConversationId = "conv-silent-title-time",
+                Summary = "旧占位标题",
+                SessionMode = AppMode.Peripatos,
+                Revision = 1,
+                CreatedAt = originalUpdatedAt.AddMinutes(-10),
+                UpdatedAt = originalUpdatedAt,
+                Messages =
+                [
+                    new ChatMessage { Role = "user", Content = "帮我分析线上慢查询日志", Timestamp = originalUpdatedAt.AddMinutes(-2) },
+                    new ChatMessage { Role = "assistant", Content = "已定位到缺少复合索引导致的全表扫描。", Timestamp = originalUpdatedAt }
+                ]
+            };
+            store.SaveAsync(seeded).GetAwaiter().GetResult();
+
+            var config = new AppConfig { ActiveAppMode = AppMode.Peripatos };
+            var fakeTitleGenerator = new FixedTitleGenerator("线上慢查询索引分析");
+            using var mainVm = new MainWindowViewModel(
+                chatService: null,
+                configService: new HeadlessConfigService(config),
+                promptService: new HeadlessPromptService(),
+                logService: null,
+                knowledgeBaseService: null,
+                localizationService: localization,
+                fileSystemService: null,
+                platformPathService: paths,
+                functionRegistry: null,
+                tokenService: null,
+                attachmentStoreService: null,
+                systemAudioService: null,
+                archiveService: null,
+                imageGenerationSessionService: null,
+                conversationStore: store,
+                titleGenerator: fakeTitleGenerator);
+
+            WaitUntil(() => !mainVm.IsConversationTreeLoading && mainVm.PeripatosConversations.Any(s => s.HistoryId == historyId));
+
+            var targetSession = mainVm.PeripatosConversations.Single(s => s.HistoryId == historyId);
+            Check(Math.Abs((targetSession.UpdatedAt - originalUpdatedAt).TotalSeconds) < 2.0,
+                $"初始加载的 UpdatedAt 应为 3 小时前（actual={targetSession.UpdatedAt:O}）");
+            var initialRelative = targetSession.RelativeTimeText;
+            Check(initialRelative == "3h", $"初始右侧相对时间应为 3h（actual='{initialRelative}'）");
+
+            // 选中旧会话并切换到新会话 -> 触发后台静默标题生成
+            mainVm.SelectedConversation = targetSession;
+            Dispatcher.UIThread.RunJobs();
+            _ = targetSession.Chat; // 确保会话加载，允许离开时触发静默标题生成
+            var otherChat = CreateChat(localization, AppMode.Peripatos, null);
+            var otherSession = new ConversationSessionItemViewModel(otherChat, null, store, null, localization, AppMode.Peripatos)
+            {
+                Title = "另一段会话"
+            };
+            mainVm.PeripatosConversations.Insert(0, otherSession);
+            mainVm.SelectedConversation = otherSession;
+
+            WaitUntil(() => targetSession.Title == "线上慢查询索引分析");
+            Dispatcher.UIThread.RunJobs();
+
+            Check(Math.Abs((targetSession.UpdatedAt - originalUpdatedAt).TotalSeconds) < 2.0,
+                $"后台生成标题不得修改 UpdatedAt（expected={originalUpdatedAt:O}, actual={targetSession.UpdatedAt:O}）");
+            Check(targetSession.RelativeTimeText == initialRelative,
+                $"后台生成标题不得改变右侧相对时间显示（expected='{initialRelative}', actual='{targetSession.RelativeTimeText}'）");
+
+            // 等待静默标题落盘并从 SQLite 回读确认：新标题落库，UpdatedAt 保持原值
+            WaitUntil(() =>
+            {
+                var reloaded = store.LoadConversationAsync(historyId).GetAwaiter().GetResult();
+                return reloaded?.Summary == "线上慢查询索引分析";
+            });
+            var persistedAfterTitle = store.LoadConversationAsync(historyId).GetAwaiter().GetResult()!;
+            Check(Math.Abs((persistedAfterTitle.UpdatedAt - originalUpdatedAt).TotalSeconds) < 2.0,
+                $"标题落库后持久化 UpdatedAt 仍应保持原值（expected={originalUpdatedAt:O}, actual={persistedAfterTitle.UpdatedAt:O}）");
+
+            // 手动重命名与置顶同样不改变 UpdatedAt
+            targetSession.RenameCommand.Execute("手动重命名标题");
+            targetSession.TogglePinnedCommand.Execute(null);
+            Dispatcher.UIThread.RunJobs();
+            Check(Math.Abs((targetSession.UpdatedAt - originalUpdatedAt).TotalSeconds) < 2.0,
+                $"手动重命名/置顶不应改动 UpdatedAt（expected={originalUpdatedAt:O}, actual={targetSession.UpdatedAt:O}）");
+
+            // 真正发生对话变化（新增消息）时，UpdatedAt 必须更新为最新时间
+            var beforeDialogueChange = DateTime.Now.AddSeconds(-1);
+            targetSession.Chat.Messages.Add(new ChatMessage
+            {
+                Role = "user",
+                Content = "继续补充一条新问题",
+                Timestamp = DateTime.Now
+            });
+            Dispatcher.UIThread.RunJobs();
+            Check(targetSession.UpdatedAt >= beforeDialogueChange && targetSession.RelativeTimeText == "now",
+                $"对话内容发生改变时必须刷新 UpdatedAt 与右侧时间（UpdatedAt={targetSession.UpdatedAt:O}, Relative='{targetSession.RelativeTimeText}'）");
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    private static void WaitUntil(Func<bool> predicate, int timeoutMs = 10_000)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (!predicate())
+        {
+            if (sw.ElapsedMilliseconds > timeoutMs)
+                throw new TimeoutException($"SidebarConversationEnhancementsHeadlessTests timed out after {timeoutMs}ms");
+            using var slice = new CancellationTokenSource(TimeSpan.FromMilliseconds(30));
+            Dispatcher.UIThread.MainLoop(slice.Token);
+            Dispatcher.UIThread.RunJobs();
+        }
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    private sealed class FixedTitleGenerator(string title) : IConversationTitleGenerator
+    {
+        public Task<string> GenerateAsync(IReadOnlyList<ChatMessage> messages, bool useAi, CancellationToken cancellationToken = default)
+            => Task.FromResult(title);
+    }
+
+    private sealed class TempTestPaths(string root) : IPlatformPathService
+    {
+        public string GetAppDataDirectory() => root;
+        public string GetConfigFilePath() => Path.Combine(root, "config.json");
+        public string GetLogDirectory() => Path.Combine(root, "Logs");
+        public string GetKnowledgeBaseDirectory() => Path.Combine(root, "KnowledgeBase");
+        public string GetHistoryDirectory() => Path.Combine(root, "History");
+        public string GetPendingArchiveDirectory() => Path.Combine(root, "PendingArchive");
+        public string GetAttachmentDirectory() => Path.Combine(root, "Attachments");
+        public string GetImageGenerationSessionDirectory() => Path.Combine(root, "ImageSessions");
+        public string GetCronTasksFilePath() => Path.Combine(root, "cron_tasks.json");
+        public string GetLegacyScheduledTasksFilePath() => Path.Combine(root, "scheduled_tasks.json");
+        public string GetVectorStoreFilePath() => Path.Combine(root, "vectors.db");
+        public string GetWorkspacesDirectory() => Path.Combine(root, "Workspaces");
+        public string GetWorkspaceKnowledgeDirectory(string workspaceId) => Path.Combine(root, "Workspaces", workspaceId);
     }
 
     private static void VerifyRowTooltip(Grid row, string expectedTitle, string expectedDirectory, string expectedUpdatedAt)

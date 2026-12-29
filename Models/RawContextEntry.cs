@@ -16,6 +16,17 @@ public sealed partial class RawContextEntry : ObservableObject
     /// <summary>形如 "[0] system" / "[2] tool (tool_call_id=…)" 的标题行。</summary>
     public string Header { get; init; } = string.Empty;
 
+    /// <summary>由 API 返回的该消息对应 Token 数目（无有效 API 测量时为 null）。</summary>
+    public long? ReportedTokens { get; init; }
+
+    /// <summary>该消息条目右侧显示的 API 实测 Token 摘要（无有效 API 测量时为空）。</summary>
+    public string TokenUsageText { get; init; } = string.Empty;
+
+    /// <summary>Token 摘要的悬停详情说明。</summary>
+    public string? TokenUsageTooltip { get; init; }
+
+    public bool HasTokenUsage => !string.IsNullOrEmpty(TokenUsageText);
+
     /// <summary>当前显示正文。折叠时只发布短预览，展开时才发布完整内容。</summary>
     [ObservableProperty]
     private string _text = string.Empty;

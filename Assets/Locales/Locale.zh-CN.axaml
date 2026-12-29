@@ -516,6 +516,7 @@
     <system:String x:Key="ProviderModels.Role.TitleGeneration">标题生成</system:String>
     <system:String x:Key="ProviderModels.Role.ContextCompression">上下文压缩</system:String>
     <system:String x:Key="ProviderModels.Role.Approval">自动审批</system:String>
+    <system:String x:Key="ProviderModels.Role.Embedding">向量嵌入</system:String>
     <system:String x:Key="ProviderModels.Role.SubAgent">子代理</system:String>
     <system:String x:Key="ProviderModels.Role.KnowledgeMaintenance">知识整理</system:String>
     <system:String x:Key="ProviderModels.Role.ImageRecognition">图像识别</system:String>
@@ -581,6 +582,7 @@
     <system:String x:Key="ProviderModels.Metadata.Score">分数</system:String>
     <system:String x:Key="ProviderModels.Filter.AllCapabilities">全部能力</system:String>
     <system:String x:Key="ProviderModels.Filter.Text">文本</system:String>
+    <system:String x:Key="ProviderModels.Filter.Embedding">向量嵌入</system:String>
     <system:String x:Key="ProviderModels.Filter.Image">图像</system:String>
     <system:String x:Key="ProviderModels.Filter.Speech">语音</system:String>
     <system:String x:Key="ProviderModels.Filter.Unknown">未知</system:String>
@@ -619,7 +621,7 @@
     <system:String x:Key="ContextInspector.Tab.Overview">概览</system:String>
     <system:String x:Key="ContextInspector.Tab.Summary">当前摘要</system:String>
     <system:String x:Key="ContextInspector.Tab.Preview">压缩预览</system:String>
-    <system:String x:Key="ContextInspector.Tab.Raw">RAW Context</system:String>
+    <system:String x:Key="ContextInspector.Tab.Raw">原始上下文</system:String>
     <system:String x:Key="ContextInspector.Overview.Model">当前请求模型</system:String>
     <system:String x:Key="ContextInspector.Overview.Policy">有效 W / R / O / S / B / T</system:String>
     <system:String x:Key="ContextInspector.Overview.PolicyHint">W 窗口 · R 输出预留 · O 单次输出上限（来自模型元数据；每次请求实际取它与窗口余量中的较小者，下限为 R，元数据未给出时不显示）· S 安全余量 · B 输入预算 · T 压缩阈值</system:String>
@@ -632,8 +634,17 @@
     <system:String x:Key="ContextInspector.Summary.Orphaned">旧版孤立摘要（不会发送）</system:String>
     <system:String x:Key="ContextInspector.Summary.OrphanedHint">该文本无法与压缩标记相互验证，只保留用于诊断与复制。</system:String>
     <system:String x:Key="ContextInspector.Preview.Explanation">下面是本地影响说明：零费用，不调用模型。“立即压缩”会调用压缩模型；压完不满意，可以在「摘要」页或对话里的压缩分隔线上撤销。</system:String>
-    <system:String x:Key="ContextInspector.Raw.Warning">RAW Context 可能包含 system prompt、Workspace 知识、本地路径、附件元数据和工具结果；复制前请检查。</system:String>
+    <system:String x:Key="ContextInspector.Raw.Warning">原始上下文可能包含系统提示词、工作区知识、本地路径、附件元数据和工具结果；复制前请检查。</system:String>
     <system:String x:Key="ContextInspector.Raw.Refresh">构建 / 刷新快照</system:String>
+    <system:String x:Key="ContextInspector.Raw.TokenOutput">输出 {0:N0} tokens</system:String>
+    <system:String x:Key="ContextInspector.Raw.TokenOutputTooltip">API 返回本条助手回复输出 {0:N0} tokens</system:String>
+    <system:String x:Key="ContextInspector.Raw.TokenInputCumulative">输入累计 {0:N0} tokens</system:String>
+    <system:String x:Key="ContextInspector.Raw.TokenInputCumulativeTooltip">API 返回截至本条消息的请求总输入 {0:N0} tokens（含系统提示与工具声明）</system:String>
+    <system:String x:Key="ContextInspector.Raw.TokenInputDeltaSingle">+{0:N0} tokens（累计 {1:N0}）</system:String>
+    <system:String x:Key="ContextInspector.Raw.TokenInputDeltaSingleTooltip">API 返回本条消息新增输入 {0:N0} tokens；截至本条请求累计输入 {1:N0} tokens</system:String>
+    <system:String x:Key="ContextInspector.Raw.TokenInputDeltaGroup">本轮 +{0:N0} · 累计 {1:N0} tokens</system:String>
+    <system:String x:Key="ContextInspector.Raw.TokenInputDeltaGroupTooltip">API 返回自上次请求起新增输入 {0:N0} tokens（含上条回复与本轮新增消息）；截至本条请求累计输入 {1:N0} tokens</system:String>
+    <system:String x:Key="ContextInspector.Raw.TokenCachedSuffix">；缓存命中 {0:N0} tokens</system:String>
     <system:String x:Key="ContextInspector.Usage.ReportedDetails">Cached Input {0:N0} · 最近 Usage {1}</system:String>
     <system:String x:Key="ContextInspector.Workspace.App">App 默认值（无 Workspace 覆盖）</system:String>
     <system:String x:Key="ContextInspector.Workspace.Chain">{0} · Workspace → App → 模型元数据</system:String>
@@ -676,9 +687,9 @@
     <system:String x:Key="ContextInspector.Preview.Rejected">候选未通过验收：{0}</system:String>
     <system:String x:Key="ContextInspector.Preview.ApplyFailed">应用失败，会话未发生变化：{0}</system:String>
     <system:String x:Key="ContextInspector.Preview.UndoFailed">撤销失败，会话未发生变化：{0}</system:String>
-    <system:String x:Key="ContextInspector.Raw.Stale">RAW 快照已过期，请重新构建。</system:String>
-    <system:String x:Key="ContextInspector.Raw.Cancelled">RAW Context 构建已取消。</system:String>
-    <system:String x:Key="ContextInspector.Raw.Failed">RAW Context 构建失败：{0}</system:String>
+    <system:String x:Key="ContextInspector.Raw.Stale">原始上下文快照已过期，请重新构建。</system:String>
+    <system:String x:Key="ContextInspector.Raw.Cancelled">原始上下文构建已取消。</system:String>
+    <system:String x:Key="ContextInspector.Raw.Failed">原始上下文构建失败：{0}</system:String>
     <system:String x:Key="Settings.Approval.Title">工具审批</system:String>
     <system:String x:Key="Settings.Approval.Description">决定工具调用何时需要你的确认，并管理永久放行项。</system:String>
     <system:String x:Key="Settings.Approval.Balanced.Title">均衡</system:String>
@@ -1299,7 +1310,7 @@
     <system:String x:Key="Settings.General.VirtualPetInteractionHint">单击摸摸头、右键打开互动菜单、把文件拖到它身上直接变成附件。宠物会成长，也会主动提出自己的需求。</system:String>
     <system:String x:Key="Settings.General.VirtualPetChatter">用模型生成宠物台词</system:String>
     <system:String x:Key="Settings.General.VirtualPetChatterHint">使用"虚拟宠物"模型角色（未配置时借用标题生成角色）。只发送宠物自身状态和一小段当前话题。关闭则只用内置台词。</system:String>
-    <system:String x:Key="ProviderModels.Role.ComputerUse">Computer Use</system:String>
+    <system:String x:Key="ProviderModels.Role.ComputerUse">电脑操作</system:String>
     <system:String x:Key="ProviderModels.RoleTest.Run">测试模型</system:String>
     <system:String x:Key="ProviderModels.RoleTest.Select">请先选择模型。</system:String>
     <system:String x:Key="ProviderModels.RoleTest.Running">正在测试所选模型…</system:String>
