@@ -42,6 +42,13 @@
                     <PathIcon Data="{StaticResource AthenaIconExport}" Width="16" Height="16" Foreground="{DynamicResource App.IconForeground}"/>
                 </MenuItem.Icon>
             </MenuItem>
+            <MenuItem Header="交给 Glaux 跟进"
+                      Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).HandOffConversationToGlauxCommand}"
+                      CommandParameter="{Binding}">
+                <MenuItem.Icon>
+                    <PathIcon Data="{StaticResource AthenaIconGlaux}" Width="15" Height="15" Foreground="{DynamicResource App.IconAccentForeground}"/>
+                </MenuItem.Icon>
+            </MenuItem>
             <MenuItem Header="{loc:Loc MainWindow.Menu.Delete}" Command="{Binding RequestDeleteCommand}">
                 <MenuItem.Icon><PathIcon Data="{StaticResource AthenaIconDelete}" Foreground="{DynamicResource App.IconDangerForeground}"/></MenuItem.Icon>
             </MenuItem>
@@ -1085,6 +1092,7 @@
                                 <Binding Path="$parent[Window].((vm:MainWindowViewModel)DataContext).IsGameModeActive"/>
                                 <Binding Path="!$parent[Window].((vm:MainWindowViewModel)DataContext).IsConversationPageActive"/>
                                 <Binding Path="$parent[Window].((vm:MainWindowViewModel)DataContext).IsModePortalVisible"/>
+                                <Binding Path="$parent[Window].((vm:MainWindowViewModel)DataContext).IsGlauxOpen"/>
                                 <Binding Path="$parent[Window].((vm:MainWindowViewModel)DataContext).IsPetSuppressedByExpandedRight"/>
                             </MultiBinding>
                         </views:VirtualPetView.IsSuppressed>
@@ -1310,7 +1318,7 @@
             <Border x:Name="ModalTitleBarShield"
                     Grid.Row="0"
                     ZIndex="205"
-                    IsVisible="{Binding !IsConversationPageActive}"
+                    IsVisible="{Binding IsAnyModalOverlayOpen, FallbackValue=False}"
                     Background="{DynamicResource App.TitleBarBackground}"
                     BorderBrush="{DynamicResource App.TitleBarBorderBrush}"
                     BorderThickness="0,0,0,1">
@@ -1323,6 +1331,20 @@
                            Foreground="{DynamicResource App.TitleBarForeground}"
                            IsHitTestVisible="False"/>
             </Border>
+
+            <!-- Glaux 左下角「C·角」呼吸边框光带与滑出入口（默认零点击遮挡） -->
+            <views:GlauxCornerEntryView x:Name="GlauxCornerEntry"
+                                        Grid.Row="1"
+                                        ZIndex="192"
+                                        DataContext="{Binding Glaux}"
+                                        IsVisible="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).ShowGlauxCornerEntry, FallbackValue=False}"/>
+
+            <!-- Glaux「A·静」主弹窗模态覆盖层（严格位于顶部标题栏下方，不遮挡窗控） -->
+            <views:GlauxModalView x:Name="GlauxModal"
+                                  Grid.Row="1"
+                                  ZIndex="202"
+                                  DataContext="{Binding Glaux}"
+                                  IsVisible="{Binding IsOpen, FallbackValue=False}"/>
 
             <!-- 双模式初次启动选择门廊（Peripatos × Ergasterion，覆盖主界面且低于右上系统窗控） -->
             <Panel x:Name="ModePortalHost"

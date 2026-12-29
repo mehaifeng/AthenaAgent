@@ -1,0 +1,83 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:Athena.UI.Controls"
+             xmlns:vm="using:Athena.UI.ViewModels"
+             x:Class="Athena.UI.Views.GlauxCornerEntryView"
+             x:DataType="vm:GlauxModalViewModel"
+             Width="290"
+             Height="290"
+             HorizontalAlignment="Left"
+             VerticalAlignment="Bottom"
+             Background="{x:Null}"
+             ClipToBounds="True">
+
+    <UserControl.Styles>
+        <Style Selector="Button.glaux-peek-btn">
+            <Setter Property="Width" Value="44"/>
+            <Setter Property="Height" Value="44"/>
+            <Setter Property="CornerRadius" Value="22"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Background" Value="{DynamicResource App.RaisedBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.SurfaceBorder}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="HorizontalAlignment" Value="Left"/>
+            <Setter Property="VerticalAlignment" Value="Bottom"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Opacity" Value="0"/>
+            <Setter Property="IsHitTestVisible" Value="False"/>
+            <Setter Property="RenderTransformOrigin" Value="0.5,0.5"/>
+            <Setter Property="RenderTransform" Value="translate(-38px, 38px) scale(0.35) rotate(-20deg)"/>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.46" Easing="CubicEaseOut"/>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.24" Easing="CubicEaseOut"/>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.glaux-peek-btn.shown">
+            <Setter Property="Opacity" Value="1"/>
+            <Setter Property="IsHitTestVisible" Value="True"/>
+            <Setter Property="RenderTransform" Value="translate(16px, -16px) scale(1) rotate(0deg)"/>
+        </Style>
+        <Style Selector="Button.glaux-peek-btn:pointerover">
+            <Setter Property="Background" Value="{DynamicResource App.CardHoverBackground}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource App.IconAccentForeground}"/>
+        </Style>
+    </UserControl.Styles>
+
+    <Panel Background="{x:Null}">
+        <!-- L 形主题色呼吸光带（零命中遮挡） -->
+        <controls:GlauxCornerEdgeControl x:Name="CornerEdge"
+                                         IsBusy="{Binding ShowCornerBusy}"
+                                         HasProactiveAlert="{Binding HasUnreadProactive}"/>
+
+        <!-- 悬停时从左下角向右上角滑出的 Glaux 猫头鹰图标入口 -->
+        <Button x:Name="PeekButton"
+                Classes="glaux-peek-btn"
+                Command="{Binding OpenCommand}"
+                ToolTip.Tip="Glaux"
+                AutomationProperties.Name="Glaux">
+            <Panel Width="34" Height="34">
+                <controls:GlauxAvatarControl x:Name="PeekOwl"
+                                             Width="30"
+                                             Height="30"
+                                             DrawFill="False"
+                                             EnableAutoIdle="False"
+                                             EnablePointerInteractions="False"
+                                             HorizontalAlignment="Center"
+                                             VerticalAlignment="Center"/>
+                <Border Width="7"
+                        Height="7"
+                        CornerRadius="3.5"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Top"
+                        Margin="0,1,1,0"
+                        Background="{DynamicResource App.IconAccentForeground}"
+                        IsVisible="{Binding HasUnreadProactive}"
+                        IsHitTestVisible="False"/>
+            </Panel>
+        </Button>
+    </Panel>
+</UserControl>

@@ -44,6 +44,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     private readonly IPlatformPathService? _platformPathService;
     private readonly ICronSessionLauncher? _cronSessionLauncher;
     private readonly IConversationNavigator? _conversationNavigator;
+    private readonly IGlauxSessionOrchestrator? _glauxOrchestrator;
+    private readonly GlauxModalViewModel? _glaux;
     private readonly CronExecutionWorker? _cronExecutionWorker;
     private readonly ApprovalQueueViewModel? _approvalQueue;
     private readonly ClarificationQueueViewModel? _clarificationQueue;
@@ -85,6 +87,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     /// <summary>启动模式选择门廊是否可见（默认关闭，仅在桌面启动门禁命中时开启，避免干扰无头测试）。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowTopRightChatControls))]
+    [NotifyPropertyChangedFor(nameof(ShowGlauxCornerEntry))]
     [NotifyPropertyChangedFor(nameof(ShowUpdatePromptCard))]
     [NotifyPropertyChangedFor(nameof(IsBrowserPreviewActive))]
     [NotifyPropertyChangedFor(nameof(IsNativeOfficePreviewSuppressed))]
@@ -95,7 +98,16 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         SyncPolisHostSuppression();
     }
 
-    public bool ShowTopRightChatControls => IsConversationPageActive && !IsModePortalVisible && !IsPolisMode;
+    public GlauxModalViewModel? Glaux => _glaux;
+    public bool IsGlauxOpen => _glaux?.IsOpen == true;
+    public bool IsAnyModalOverlayOpen => !IsConversationPageActive || IsGlauxOpen;
+    public bool ShowGlauxCornerEntry =>
+        _glaux?.IsGlauxEntryEnabled == true
+        && IsConversationPageActive
+        && !IsModePortalVisible
+        && !IsGlauxOpen;
+
+    public bool ShowTopRightChatControls => IsConversationPageActive && !IsModePortalVisible && !IsPolisMode && !IsGlauxOpen;
 
     private ConversationSessionItemViewModel? _lastSelectedPeripatosConversation;
     private ConversationSessionItemViewModel? _lastSelectedErgasterionConversation;
@@ -158,10 +170,12 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         !IsRightPanelCollapsed
         && IsConversationPageActive
         && !IsModePortalVisible
+        && !IsGlauxOpen
         && RightPane.ShowBrowserContent;
     public bool IsNativeOfficePreviewSuppressed =>
         !IsConversationPageActive
         || IsModePortalVisible
+        || IsGlauxOpen
         || IsRightPanelCollapsed
         || (Workbench?.SelectedEditorTab?.Mode == WorkspaceEditorMode.Office && !RightPane.ShowEditorContent);
 
@@ -171,6 +185,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         && !IsRightPanelExpanded
         && IsConversationPageActive
         && !IsModePortalVisible
+        && !IsGlauxOpen
         && (RightPane.ShowBrowserContent || RightPane.IsOfficePreviewActive);
 
     public bool HasUnreadUpdateBadge => _autoUpdateCheckService?.HasUnreadUpdateBadge == true;
@@ -181,7 +196,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         IsUpdatePromptVisible
         && IsConversationPageActive
         && !IsModePortalVisible
-        && !IsPolisMode;
+        && !IsPolisMode
+        && !IsGlauxOpen;
 
     public string UpdatePromptTitle => L("Update.Prompt.Title", "New version available");
 
@@ -276,7 +292,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
 
     private void SyncPolisHostSuppression()
     {
-        GameMode?.SetHostOverlaySuppressed(IsModePortalVisible || !IsConversationPageActive);
+        GameMode?.SetHostOverlaySuppressed(IsModePortalVisible || !IsConversationPageActive || IsGlauxOpen);
     }
 
     public AppConfig? Config => _configurationSession?.Current;
@@ -851,8 +867,14 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         ClarificationQueueViewModel? clarificationQueue = null,
         IAutoUpdateCheckService? autoUpdateCheckService = null,
         IUpdateService? updateService = null,
-        Func<UpdateCheckResult, Task>? openUpdateDialogAsync = null)
+        Func<UpdateCheckResult, Task>? openUpdateDialogAsync = null,
+        GlauxModalViewModel? glaux = null,
+        IGlauxSessionOrchestrator? glauxOrchestrator = null)
     {
+        _glaux = glaux;
+        _glauxOrchestrator = glauxOrchestrator;
+        if (_glaux != null)
+            _glaux.PropertyChanged += OnGlauxPropertyChanged;
         _autoUpdateCheckService = autoUpdateCheckService;
         _updateService = updateService;
         _openUpdateDialogAsync = openUpdateDialogAsync;
@@ -957,6 +979,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         // cron 侧的挂载：worker → launcher → 本窗口。依赖方向单向，不成环。
         _cronSessionLauncher?.AttachHost(this);
         _conversationNavigator?.AttachTarget(this);
+        _glauxOrchestrator?.AttachHost(this);
 
         _logger.Information("MainWindowViewModel initialized");
 
@@ -2024,6 +2047,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         OnPropertyChanged(nameof(ActivePageTitle));
         OnPropertyChanged(nameof(ActivePageIconKey));
         OnPropertyChanged(nameof(IsConversationPageActive));
+        OnPropertyChanged(nameof(IsAnyModalOverlayOpen));
+        OnPropertyChanged(nameof(ShowGlauxCornerEntry));
         OnPropertyChanged(nameof(ShowTopRightChatControls));
         OnPropertyChanged(nameof(ShowUpdatePromptCard));
         OnPropertyChanged(nameof(IsBrowserPreviewActive));
@@ -2038,6 +2063,34 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     }
 
     private void OnPageCloseRequested(object? sender, EventArgs e) => ReturnToConversation();
+
+    private void OnGlauxPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(GlauxModalViewModel.IsOpen)
+            or nameof(GlauxModalViewModel.IsGlauxEntryEnabled))
+        {
+            OnPropertyChanged(nameof(IsGlauxOpen));
+            OnPropertyChanged(nameof(IsAnyModalOverlayOpen));
+            OnPropertyChanged(nameof(ShowGlauxCornerEntry));
+            OnPropertyChanged(nameof(ShowTopRightChatControls));
+            OnPropertyChanged(nameof(ShowUpdatePromptCard));
+            OnPropertyChanged(nameof(IsBrowserPreviewActive));
+            OnPropertyChanged(nameof(IsNativeOfficePreviewSuppressed));
+            OnPropertyChanged(nameof(IsRightPaneNativeOccludingBottomRight));
+            SyncPolisHostSuppression();
+        }
+    }
+
+    [RelayCommand]
+    private async Task HandOffConversationToGlauxAsync(ConversationSessionItemViewModel? session)
+    {
+        if (_glaux == null || session == null) return;
+        if (_glauxOrchestrator != null)
+        {
+            await _glauxOrchestrator.AdoptSessionAsync(session.HistoryId, "从会话菜单交给 Glaux 跟进");
+        }
+        await _glaux.OpenWithPrefillAsync($"请跟进会话「{session.Title}」（history_id: {session.HistoryId}）：");
+    }
 
     [RelayCommand]
     private async Task OpenDetailedLogsAsync()
@@ -2620,6 +2673,12 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         _relativeTimeRefreshTimer = null;
         _cronSessionLauncher?.DetachHost(this);
         _conversationNavigator?.DetachTarget(this);
+        _glauxOrchestrator?.DetachHost(this);
+        if (_glaux != null)
+        {
+            _glaux.PropertyChanged -= OnGlauxPropertyChanged;
+            _glaux.Dispose();
+        }
         if (_configurationSession != null)
             _configurationSession.CurrentChanged -= OnCurrentConfigChanged;
         TrackMainLayout(null);

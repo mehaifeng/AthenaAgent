@@ -116,6 +116,8 @@ public partial class MainWindow : Window
     private Border? _leftTitleBar;
     private Border? _rightTitleBar;
     private Border? _modalTitleBarShield;
+    private GlauxCornerEntryView? _glauxCornerEntry;
+    private GlauxModalView? _glauxModal;
     private StackPanel? _topRightChromeCluster;
     private StackPanel? _titleBarCaptionButtons;
     private Border? _captionButtonsDivider;
@@ -218,6 +220,8 @@ public partial class MainWindow : Window
         _leftTitleBar = this.FindControl<Border>("LeftTitleBar");
         _rightTitleBar = this.FindControl<Border>("RightTitleBar");
         _modalTitleBarShield = this.FindControl<Border>("ModalTitleBarShield");
+        _glauxCornerEntry = this.FindControl<GlauxCornerEntryView>("GlauxCornerEntry");
+        _glauxModal = this.FindControl<GlauxModalView>("GlauxModal");
         _topRightChromeCluster = this.FindControl<StackPanel>("TopRightChromeCluster");
         _titleBarCaptionButtons = this.FindControl<StackPanel>("TitleBarCaptionButtons");
         _captionButtonsDivider = this.FindControl<Border>("CaptionButtonsDivider");
@@ -268,6 +272,8 @@ public partial class MainWindow : Window
         Deactivated += (_, _) => _viewModel?.MainConversationViewModel?.DisarmStopEscape();
         AddHandler(KeyDownEvent, OnWindowKeyDownBubble, RoutingStrategies.Bubble, handledEventsToo: false);
         AddHandler(KeyUpEvent, OnWindowKeyUpBubble, RoutingStrategies.Bubble, handledEventsToo: true);
+        AddHandler(PointerMovedEvent, OnWindowPointerMovedForGlaux, RoutingStrategies.Tunnel, handledEventsToo: true);
+        PointerExited += (_, _) => _glauxCornerEntry?.ClearWindowPointer();
     }
 
     private void SyncTitleBarChromeState()
@@ -407,9 +413,46 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
+    private void OnWindowPointerMovedForGlaux(object? sender, PointerEventArgs e)
+    {
+        if (_glauxCornerEntry == null) return;
+        var suppress = _viewModel == null || !_viewModel.ShowGlauxCornerEntry;
+        _glauxCornerEntry.UpdateWindowPointer(this, e.GetPosition(this), Bounds.Height, suppress);
+    }
+
     private void OnWindowKeyDownBubble(object? sender, KeyEventArgs e)
     {
-        if (_viewModel is null || !_viewModel.IsConversationPageActive) return;
+        if (_viewModel is null) return;
+
+        // Glaux 快捷键：默认 Primary+Shift+G（macOS 为 Cmd+Shift+G，Win/Linux 为 Ctrl+Shift+G）
+        var primaryShift = OperatingSystem.IsMacOS()
+            ? e.KeyModifiers == (KeyModifiers.Meta | KeyModifiers.Shift)
+            : e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift);
+        if (primaryShift && e.Key == Key.G && _viewModel.Glaux is { IsGlauxEntryEnabled: true } glauxShortcut)
+        {
+            if (glauxShortcut.IsOpen)
+                glauxShortcut.Close();
+            else
+                _ = glauxShortcut.OpenAsync();
+            e.Handled = true;
+            return;
+        }
+
+        // Glaux 弹窗开启时按 Esc 优先关闭抽屉或弹窗本身
+        if (_viewModel.IsGlauxOpen)
+        {
+            if (e.Key == Key.Escape && e.KeyModifiers == KeyModifiers.None)
+            {
+                if (_viewModel.Glaux?.IsDrawerOpen == true)
+                    _viewModel.Glaux.CloseDrawer();
+                else
+                    _viewModel.Glaux?.Close();
+                e.Handled = true;
+            }
+            return;
+        }
+
+        if (!_viewModel.IsConversationPageActive) return;
 
         // 右侧工作区快捷键：Ctrl/Cmd + T 打开「+」功能页，Ctrl/Cmd + W 关闭当前右侧标签
         var primaryMod = OperatingSystem.IsMacOS()
@@ -554,16 +597,24 @@ public partial class MainWindow : Window
             IsVisible
             && WindowState != WindowState.Minimized
             && _viewModel.IsConversationPageActive
-            && !_viewModel.IsModePortalVisible);
+            && !_viewModel.IsModePortalVisible
+            && !_viewModel.IsGlauxOpen);
 
     private void UpdateModalBackdropState()
     {
-        var modalOpen = _viewModel is { IsConversationPageActive: false };
+        var modalOpen = _viewModel is { IsAnyModalOverlayOpen: true };
         if (_backdropLayer != null)
             _backdropLayer.Effect = modalOpen ? _modalBackdropBlur : null;
         if (_captionButtonsDivider != null)
             _captionButtonsDivider.IsVisible = !IsMacOSLayout && !modalOpen && _viewModel?.IsModePortalVisible != true;
         UpdateHeaderReservedMargins();
+
+        if (_viewModel is { IsGlauxOpen: true })
+        {
+            _glauxCornerEntry?.SetNearImmediate(false);
+            _glauxModal?.FocusInputOrDialog();
+            return;
+        }
 
         if (!modalOpen || _mainPageHost == null) return;
         var focused = FocusManager?.GetFocusedElement() as Visual;
@@ -605,7 +656,9 @@ public partial class MainWindow : Window
             ApplyShellPanelMaterial();
         }
         else if (e.PropertyName is nameof(MainWindowViewModel.IsConversationPageActive)
-                 or nameof(MainWindowViewModel.IsModePortalVisible))
+                 or nameof(MainWindowViewModel.IsModePortalVisible)
+                 or nameof(MainWindowViewModel.IsGlauxOpen)
+                 or nameof(MainWindowViewModel.IsAnyModalOverlayOpen))
         {
             UpdateGameRenderVisibility();
             UpdateModalBackdropState();
@@ -639,6 +692,8 @@ public partial class MainWindow : Window
         var opacity = ShellMaterial.ResolveTintOpacity(_viewModel?.ShellPanelOpacity ?? 1.0, glass, isLight);
         var canvasColor = ResolveThemedColor("SemiColorBackground0", isLight ? "#FFFFFF" : "#08080A", effectiveTheme);
         var sidebarColor = ResolveThemedColor("App.SurfaceBackground", isLight ? "#F8F8F8" : "#121214", effectiveTheme);
+        var raisedColor = ResolveThemedColor("App.RaisedBackground", isLight ? "#EFEFEF" : "#1C1C1F", effectiveTheme);
+        var textColor = ResolveThemedColor("App.TextPrimary", isLight ? "#181818" : "#F2F2F2", effectiveTheme);
         var accentColor = ResolveThemedColor("App.EmphasisForeground", isLight ? "#262626" : "#E0E0E0", effectiveTheme);
         var canvasBrush = new SolidColorBrush(canvasColor, opacity);
         var sidebarBrush = new SolidColorBrush(sidebarColor, opacity);
@@ -663,6 +718,8 @@ public partial class MainWindow : Window
             canvasColorOverride: canvasColor,
             surfaceColorOverride: sidebarColor,
             accentColorOverride: accentColor);
+        _glauxCornerEntry?.SyncThemeColors(isLight, sidebarColor, raisedColor, textColor, accentColor);
+        _glauxModal?.SyncThemeColors(isLight, sidebarColor, raisedColor, textColor, accentColor);
     }
 
     private static readonly BoxShadows GlassPanelShadow = BoxShadows.Parse("0 6 22 0 #26000000");

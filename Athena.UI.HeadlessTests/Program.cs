@@ -265,6 +265,11 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "task-plan")
     TaskPlanBarHeadlessTests.Run();
     Environment.Exit(0);
 }
+if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "glaux")
+{
+    GlauxHeadlessTests.Run();
+    Environment.Exit(0);
+}
 if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "composer-commands")
 {
     ComposerCommandHeadlessTests.Run();
@@ -390,6 +395,7 @@ PtcTests.VerifyUiProjection();
 ExecutionTimelineHeadlessTests.Run();
 ClarificationHeadlessTests.Run();
 TaskPlanBarHeadlessTests.Run();
+GlauxHeadlessTests.Run();
 ComposerCommandHeadlessTests.Run();
 PromptQueueHeadlessTests.Run();
 AgentLoopHeadlessTests.Run();
@@ -5457,7 +5463,7 @@ partial class Program
             [new CatalogModelMetadata("openai/gpt-4o", "GPT-4o", "gpt", [], 128_000, 16_384, ["text"], ["text"], new CatalogModelCapabilities(Tools: true))]));
         var settingsInteraction = new HeadlessInteractionService(confirmResult: true);
         using var modePicker = new ToolApprovalModePickerViewModel(session, settingsInteraction, settingsLocalization);
-        var aboutVm = new AboutViewModel(settingsLocalization, null, aboutCatalog);
+        var aboutVm = new AboutViewModel(settingsLocalization, null, metadataCatalog: aboutCatalog);
         var appSettings = new AppSettingsViewModel(
             session,
             aboutVm,

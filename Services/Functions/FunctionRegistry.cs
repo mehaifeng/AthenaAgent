@@ -1789,7 +1789,10 @@ public class FunctionRegistry : IFunctionRegistry
         foreach (var chatTool in tools)
         {
             var name = chatTool.FunctionName;
-            if (coreOnly && !ToolCatalogFunctions.IsCoreTool(name))
+            if (coreOnly
+                && !ToolCatalogFunctions.IsCoreTool(name)
+                && !(ToolApprovalContext.CurrentMode == ToolApprovalContext.ExecutionMode.GlauxAutonomous
+                     && name.StartsWith("glaux_", StringComparison.OrdinalIgnoreCase)))
                 continue;
 
             if (readOnlyTurnOnly && !ToolRiskClassifier.IsAllowedInReadOnlyTurn(name))

@@ -1,0 +1,47 @@
+{
+  "idle": {
+    "frames": 1,
+    "size": 256,
+    "bytes": 7008
+  },
+  "land": {
+    "frames": 30,
+    "size": 256,
+    "bytes": 188330
+  },
+  "wake": {
+    "frames": 30,
+    "size": 256,
+    "bytes": 180905
+  },
+  "tilt": {
+    "frames": 19,
+    "size": 256,
+    "bytes": 103970
+  },
+  "preen": {
+    "frames": 16,
+    "size": 256,
+    "bytes": 98974
+  },
+  "turn": {
+    "frames": 16,
+    "size": 256,
+    "bytes": 97727
+  },
+  "poke": {
+    "frames": 16,
+    "size": 256,
+    "bytes": 102640
+  },
+  "happy": {
+    "frames": 16,
+    "size": 256,
+    "bytes": 100846
+  },
+  "pet": {
+    "frames": 18,
+    "size": 256,
+    "bytes": 97654
+  }
+}

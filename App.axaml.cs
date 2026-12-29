@@ -1477,6 +1477,70 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetRequiredService<ILocalizationService>(),
                 Log.ForContext<Athena.UI.Services.Composer.ComposerTurnResolver>()));
 
+        // --- Glaux 核心存储、永续记忆、回收站与跨模式编排栈 ---
+        services.AddSingleton<Athena.UI.Services.Glaux.GlauxDatabase>(sp =>
+            new Athena.UI.Services.Glaux.GlauxDatabase(
+                sp.GetRequiredService<IPlatformPathService>(),
+                Log.ForContext<Athena.UI.Services.Glaux.GlauxDatabase>()));
+        services.AddSingleton<IGlauxThreadStore>(sp =>
+            new Athena.UI.Services.Glaux.GlauxThreadStore(
+                sp.GetRequiredService<Athena.UI.Services.Glaux.GlauxDatabase>()));
+        services.AddSingleton<IGlauxAuditLedger>(sp =>
+            new Athena.UI.Services.Glaux.GlauxAuditLedger(
+                sp.GetRequiredService<Athena.UI.Services.Glaux.GlauxDatabase>()));
+        services.AddSingleton<IGlauxRecycleBin>(sp =>
+        {
+            var bin = new Athena.UI.Services.Glaux.GlauxRecycleBin(
+                sp.GetRequiredService<Athena.UI.Services.Glaux.GlauxDatabase>(),
+                sp.GetRequiredService<IPlatformPathService>(),
+                sp.GetRequiredService<IConfigService>(),
+                Log.ForContext<Athena.UI.Services.Glaux.GlauxRecycleBin>());
+            _ = Task.Run(async () =>
+            {
+                try { await bin.PurgeExpiredAsync(); }
+                catch (Exception ex) { Log.Warning(ex, "Startup Glaux recycle-bin expiry purge failed"); }
+            });
+            return bin;
+        });
+        services.AddSingleton<IGlauxNoteStore>(sp =>
+            new Athena.UI.Services.Glaux.GlauxNoteStore(
+                sp.GetRequiredService<Athena.UI.Services.Glaux.GlauxDatabase>()));
+        services.AddSingleton<IGlauxMemoryIndexService>(sp =>
+            new Athena.UI.Services.Glaux.GlauxMemoryIndexService(
+                sp.GetRequiredService<Athena.UI.Services.Glaux.GlauxDatabase>(),
+                sp.GetRequiredService<IGlauxThreadStore>(),
+                Log.ForContext<Athena.UI.Services.Glaux.GlauxMemoryIndexService>(),
+                sp.GetService<IEmbeddingService>()));
+        services.AddSingleton<IGlauxCompactionCoordinator>(sp =>
+            new Athena.UI.Services.Glaux.GlauxCompactionCoordinator(
+                sp.GetRequiredService<IGlauxThreadStore>(),
+                sp.GetRequiredService<IGlauxMemoryIndexService>(),
+                sp.GetRequiredService<IConfigService>(),
+                Log.ForContext<Athena.UI.Services.Glaux.GlauxCompactionCoordinator>()));
+        services.AddSingleton<IGlauxSessionOrchestrator>(sp =>
+            new Athena.UI.Services.Glaux.GlauxSessionOrchestrator(
+                sp.GetRequiredService<IWorkspaceService>(),
+                sp.GetRequiredService<IConversationArchiveStore>(),
+                sp.GetRequiredService<IConversationArchiveReader>(),
+                sp.GetRequiredService<IGlauxNoteStore>(),
+                sp.GetRequiredService<IGlauxRecycleBin>(),
+                sp.GetRequiredService<IGlauxAuditLedger>(),
+                sp.GetRequiredService<IPlatformPathService>(),
+                Log.ForContext<Athena.UI.Services.Glaux.GlauxSessionOrchestrator>(),
+                sp.GetService<ICronTaskService>()));
+        services.AddSingleton<GlauxMemoryFunctions>(sp =>
+            new GlauxMemoryFunctions(
+                sp.GetRequiredService<IGlauxMemoryIndexService>(),
+                sp.GetRequiredService<IGlauxThreadStore>(),
+                sp.GetRequiredService<IGlauxNoteStore>(),
+                sp.GetRequiredService<IGlauxRecycleBin>(),
+                sp.GetRequiredService<IGlauxAuditLedger>(),
+                Log.ForContext<GlauxMemoryFunctions>()));
+        services.AddSingleton<GlauxOrchestrationFunctions>(sp =>
+            new GlauxOrchestrationFunctions(
+                sp.GetRequiredService<IGlauxSessionOrchestrator>(),
+                Log.ForContext<GlauxOrchestrationFunctions>()));
+
         services.AddSingleton<IFunctionRegistry>(sp =>
         {
             var cronTaskFunctions = sp.GetRequiredService<CronTaskFunctions>();
@@ -1501,9 +1565,12 @@ public partial class App : Application, IAsyncDisposable
             var backgroundJobFunctions = sp.GetRequiredService<BackgroundJobFunctions>();
             var conversationHistoryFunctions = sp.GetService<ConversationHistoryFunctions>();
             var taskPlanFunctions = sp.GetRequiredService<TaskPlanFunctions>();
+            var glauxAuditLedger = sp.GetRequiredService<IGlauxAuditLedger>();
+            var glauxMemoryFunctions = sp.GetRequiredService<GlauxMemoryFunctions>();
+            var glauxOrchestrationFunctions = sp.GetRequiredService<GlauxOrchestrationFunctions>();
             var logger = Log.ForContext<FunctionRegistry>();
 
-            return new FunctionRegistry(cronTaskFunctions, knowledgeFunctions, configFunctions, fileSystemFunctions, cliFunctions, webSearchFunctions, webFetchFunctions, imageGenerationFunctions, computerUseFunctions, subAgentFunctions, documentParserFunctions, spreadsheetFunctions, documentFunctions, presentationFunctions, sp.GetRequiredService<PtcFunctions>(), sp.GetRequiredService<ClarificationFunctions>(), configService, logger, approvalService, mcpToolHost, mcpManagementFunctions, skillFunctions, backgroundJobFunctions, conversationHistoryFunctions, taskPlanFunctions);
+            return new FunctionRegistry(cronTaskFunctions, knowledgeFunctions, configFunctions, fileSystemFunctions, cliFunctions, webSearchFunctions, webFetchFunctions, imageGenerationFunctions, computerUseFunctions, subAgentFunctions, documentParserFunctions, spreadsheetFunctions, documentFunctions, presentationFunctions, sp.GetRequiredService<PtcFunctions>(), sp.GetRequiredService<ClarificationFunctions>(), configService, logger, approvalService, mcpToolHost, mcpManagementFunctions, skillFunctions, backgroundJobFunctions, conversationHistoryFunctions, taskPlanFunctions, glauxAuditLedger, glauxMemoryFunctions, glauxOrchestrationFunctions);
         });
 
         // 统一 Agent Loop 编排引擎（主对话、子代理、知识库维护共用；无 UI 类型依赖）。
@@ -1663,6 +1730,40 @@ public partial class App : Application, IAsyncDisposable
             return new ConversationArchiveService(store, draftStore, titleGenerator, platformPathService, logger, imageSessionService);
         });
 
+        services.AddSingleton<IGlauxAgentService>(sp =>
+            new Athena.UI.Services.Glaux.GlauxAgentService(
+                sp.GetRequiredService<IConfigService>(),
+                sp.GetRequiredService<IFunctionRegistry>(),
+                sp.GetRequiredService<IGlauxThreadStore>(),
+                sp.GetRequiredService<IGlauxAuditLedger>(),
+                sp.GetRequiredService<IGlauxNoteStore>(),
+                sp.GetRequiredService<IGlauxCompactionCoordinator>(),
+                sp.GetRequiredService<IGlauxMemoryIndexService>(),
+                sp.GetRequiredService<Athena.UI.Services.AgentLoop.AgentLoopEngine>(),
+                Log.ForContext<Athena.UI.Services.Glaux.GlauxAgentService>(),
+                sp.GetService<IWorkspaceService>(),
+                sp.GetService<IUserProfileService>(),
+                sp.GetService<ISkillCatalogService>(),
+                sp.GetService<Athena.UI.Services.Mcp.IMcpToolHost>(),
+                sp.GetService<IAgentShellSessionService>()));
+
+        services.AddSingleton<GlauxModalViewModel>(sp =>
+            new GlauxModalViewModel(
+                sp.GetRequiredService<IConfigService>(),
+                sp.GetRequiredService<IGlauxThreadStore>(),
+                sp.GetRequiredService<IGlauxAuditLedger>(),
+                sp.GetRequiredService<IGlauxRecycleBin>(),
+                sp.GetRequiredService<IGlauxNoteStore>(),
+                sp.GetRequiredService<IGlauxMemoryIndexService>(),
+                sp.GetRequiredService<IGlauxSessionOrchestrator>(),
+                sp.GetRequiredService<IGlauxAgentService>(),
+                Log.ForContext<GlauxModalViewModel>(),
+                sp.GetService<ICronTaskReader>(),
+                sp.GetService<IWorkspaceService>(),
+                sp.GetService<ISkillCatalogService>(),
+                sp.GetService<Athena.UI.Services.Mcp.IMcpToolHost>(),
+                sp.GetService<IFunctionRegistry>()));
+
         // ViewModels
         services.AddSingleton<MainWindowViewModel>(sp =>
         {
@@ -1750,7 +1851,10 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetRequiredService<EmbeddedBrowserViewModel>(),
                 sp.GetRequiredService<ClarificationQueueViewModel>(),
                 sp.GetService<IAutoUpdateCheckService>(),
-                sp.GetService<IUpdateService>());
+                sp.GetService<IUpdateService>(),
+                openUpdateDialogAsync: null,
+                glaux: sp.GetRequiredService<GlauxModalViewModel>(),
+                glauxOrchestrator: sp.GetRequiredService<IGlauxSessionOrchestrator>());
         });
 
         Log.Debug("Dependency injection services configured");

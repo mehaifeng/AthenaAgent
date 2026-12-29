@@ -105,6 +105,7 @@
     <Compile Include="../Models/Glaux/*.cs" Link="Source/Models/Glaux/%(Filename)%(Extension)" />
     <Compile Include="../Services/Interfaces/IGlauxCoreServices.cs" Link="Source/Services/Interfaces/IGlauxCoreServices.cs" />
     <Compile Include="../Services/Interfaces/IGlauxSessionHost.cs" Link="Source/Services/Interfaces/IGlauxSessionHost.cs" />
+    <Compile Include="../Services/Interfaces/IGlauxAgentService.cs" Link="Source/Services/Interfaces/IGlauxAgentService.cs" />
     <Compile Include="../Services/Glaux/*.cs" Link="Source/Services/Glaux/%(Filename)%(Extension)" />
     <Compile Include="../Services/Functions/GlauxMemoryFunctions.cs" Link="Source/Services/Functions/GlauxMemoryFunctions.cs" />
     <Compile Include="../Services/Functions/GlauxOrchestrationFunctions.cs" Link="Source/Services/Functions/GlauxOrchestrationFunctions.cs" />

@@ -24,6 +24,7 @@
     <AvaloniaResource Include="../Assets/SubAgents/**" Link="Assets/SubAgents/%(RecursiveDir)%(Filename)%(Extension)" />
     <AvaloniaResource Include="../Assets/Polis/**" Exclude="../Assets/Polis/CLAUDE.md" Link="Assets/Polis/%(RecursiveDir)%(Filename)%(Extension)" />
     <AvaloniaResource Include="../Assets/Portal/**" Link="Assets/Portal/%(RecursiveDir)%(Filename)%(Extension)" />
+    <AvaloniaResource Include="../Assets/Glaux/**" Link="Assets/Glaux/%(RecursiveDir)%(Filename)%(Extension)" />
     <AvaloniaResource Include="../Assets/*.webp" Link="Assets/%(Filename)%(Extension)" />
     <AvaloniaResource Include="../Assets/EmptyConversationLogo.png" Link="Assets/EmptyConversationLogo.png" />
     <AvaloniaResource Include="../Assets/AthenaAgent-256.png" Link="Assets/AthenaAgent-256.png" />
