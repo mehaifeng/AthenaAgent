@@ -1,4 +1,5 @@
 using Athena.UI.Controls;
+using Athena.UI.Converters;
 using Athena.UI.Models;
 using Athena.UI.Services;
 using Athena.UI.Services.Glaux;
@@ -11,6 +12,7 @@ using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Serilog;
 
 internal static class GlauxHeadlessTests
@@ -20,8 +22,10 @@ internal static class GlauxHeadlessTests
         VerifyPackedAssetsThemeRenderingAndDizzyGesture();
         VerifyCornerEntrySizingOpaqueHoverFadeOutAndUnreadColors();
         VerifyModalRedesignHeaderOwlTimelineLoadingAndTunnelEnter();
+        VerifySessionLaunchLandingHeaderEntranceAndScrollToBottom();
+        VerifyGlauxDispatchedSessionShowsGlauxBubbleAndPersistsRole();
         VerifyMainWindowOverlaySuppression();
-        Console.WriteLine("[PASS] Glaux UI & controls: 512px smooth RGB-opaque sprites, 9 palettes x light/dark Skia rendering, orbit dizzy gesture & animation, 56x56 opaque corner button + ribbon fade-out + Default/chromatic unread colors, larger sidebar-free modal, header owl entrance handoff, timeline dividers, inline loading, focusless Tunnel Enter/Shift+Enter, MainWindow overlay suppression");
+        Console.WriteLine("[PASS] Glaux UI & controls: 512px smooth RGB-opaque sprites, 9 palettes x light/dark Skia rendering, orbit dizzy gesture & animation, 56x56 opaque corner button + ribbon fade-out + Default/chromatic unread colors, larger sidebar-free modal, per-launch hero landing -> chat -> header owl entrance choreography, async-layout bottom pinning & user scroll respect, Glaux-role sender bubbles in dispatched/continued/restored/forked sessions, timeline dividers, inline loading, focusless Tunnel Enter/Shift+Enter, MainWindow overlay suppression");
     }
 
     private static void VerifyPackedAssetsThemeRenderingAndDizzyGesture()
@@ -555,6 +559,461 @@ internal static class GlauxHeadlessTests
         }
     }
 
+    private static void VerifySessionLaunchLandingHeaderEntranceAndScrollToBottom()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"athena-glaux-launch-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            var paths = new TempPathService(root);
+            var cfg = new AppConfig();
+            cfg.Glaux.FullAutonomyConfirmed = true;
+            // Even when LastClosedAtUtc exceeds WakeUpGapMinutes, first open after app launch must play landing -> chat -> header entrance
+            cfg.Glaux.LastClosedAtUtc = DateTimeOffset.UtcNow.AddHours(-5);
+            var configService = new InMemoryConfigService(cfg);
+            using var db = new GlauxDatabase(paths, Log.Logger);
+            var threadStore = new GlauxThreadStore(db);
+            using var fakeAgent = new FakeAgentService(threadStore);
+
+            // Seed 60 messages (30 turns) with multi-line Markdown so initial page (50) overflows viewport and CanLoadOlderHistory is true
+            var seedTime = DateTimeOffset.UtcNow.AddHours(-3);
+            for (var i = 0; i < 30; i++)
+            {
+                Pump(threadStore.AppendMessageAsync(new GlauxMessageRecord(
+                    0, string.Empty, "user", GlauxMessageKind.User, GlauxTriggerSource.UserChat,
+                    $"第 {i + 1} 轮提问：请帮我核对发布前的改动清单与测试覆盖情况。",
+                    null, null, null, null, seedTime.AddMinutes(i * 2), null, false)));
+                Pump(threadStore.AppendMessageAsync(new GlauxMessageRecord(
+                    0, string.Empty, "assistant", GlauxMessageKind.Assistant, GlauxTriggerSource.UserChat,
+                    $"### 第 {i + 1} 轮回复\n\n- 已完成核心模块核查\n- 已确认布局与状态同步细节\n- 最新进度摘要：条目 #{i + 1} 一切正常。",
+                    null, null, null, null, seedTime.AddMinutes(i * 2 + 1), null, false)));
+            }
+
+            // 1. Fresh app launch with existing conversation history (mirrors MainWindow binding IsVisible="{Binding IsOpen}")
+            using (var vm = new GlauxModalViewModel(configService, threadStore, fakeAgent, Log.Logger))
+            {
+                var modalView = new GlauxModalView { DataContext = vm };
+                modalView.Bind(Visual.IsVisibleProperty, new Avalonia.Data.Binding(nameof(GlauxModalViewModel.IsOpen)));
+                var window = new Window { Content = modalView, Width = 1200, Height = 880 };
+                try
+                {
+                    window.Show();
+                    Dispatcher.UIThread.RunJobs();
+
+                    var chatHeroOwl = modalView.FindControl<GlauxAvatarControl>("ChatHeroOwl")
+                        ?? throw new InvalidOperationException("ChatHeroOwl missing");
+                    var scrollViewer = modalView.FindControl<ScrollViewer>("MessageScrollViewer")
+                        ?? throw new InvalidOperationException("MessageScrollViewer missing");
+
+                    var requestedSeqs = new List<string>();
+                    vm.AvatarSequenceRequested += (_, seq) => requestedSeqs.Add(seq);
+
+                    // First open since software launch: big Glaux must appear and play 'land' first, hiding message list & header owl
+                    Pump(vm.OpenCommand.ExecuteAsync(null));
+                    Dispatcher.UIThread.RunJobs();
+                    modalView.UpdateLayout();
+                    Dispatcher.UIThread.RunJobs();
+
+                    Check(vm.IsOpen && vm.IsLaunchLandingAnimating && !vm.IsWakeUpAnimating,
+                        "First open after launch must enter IsLaunchLandingAnimating (not wake-up)");
+                    Check(vm.ShowHeroEmptyStage && !vm.ShowMessageList && !vm.ShowHeaderOwl,
+                        "During launch landing, big hero Glaux must show while message list and header owl stay hidden");
+                    Check(requestedSeqs.LastOrDefault() == "hero-land",
+                        $"First open after launch must request 'hero-land' (got '{requestedSeqs.LastOrDefault()}')");
+                    Check(chatHeroOwl.CurrentAnimationKey == "land" && chatHeroOwl.CurrentMode == GlauxAvatarControl.PlaybackMode.Play,
+                        $"ChatHeroOwl must immediately be playing 'land' (got mode={chatHeroOwl.CurrentMode}, key={chatHeroOwl.CurrentAnimationKey})");
+                    Check(Math.Abs(modalView.HeaderTitleTranslateX) < 0.1 && !modalView.HeaderOwlHostVisible,
+                        "Header title must sit at X=0 and header owl must stay hidden during launch landing");
+
+                    // Pointer tap/release while landing must NOT hijack or abort 'land'
+                    using var pointer = new Avalonia.Input.Pointer(1, PointerType.Mouse, true);
+                    var releaseEvt = new PointerReleasedEventArgs(
+                        chatHeroOwl, pointer, window, new Point(100, 100), 0,
+                        new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased),
+                        KeyModifiers.None, MouseButton.Left);
+                    chatHeroOwl.RaiseEvent(releaseEvt);
+                    Dispatcher.UIThread.RunJobs();
+                    Check(chatHeroOwl.CurrentAnimationKey == "land" && chatHeroOwl.CurrentMode == GlauxAvatarControl.PlaybackMode.Play,
+                        "Clicking ChatHeroOwl during landing animation must NOT interrupt 'land'");
+
+                    // Advance 'land' sequence to completion -> big Glaux hides, conversation loads at bottom, header owl enters
+                    var clock = GlauxAvatarControl.CurrentClockMs;
+                    for (var step = 0; step < 45 && chatHeroOwl.CurrentMode == GlauxAvatarControl.PlaybackMode.Play; step++)
+                    {
+                        clock += 220.0;
+                        chatHeroOwl.StepAtForTest(clock);
+                    }
+                    Check(!vm.IsLaunchLandingAnimating && !vm.ShowHeroEmptyStage && vm.ShowMessageList && vm.ShowHeaderOwl,
+                        "Finishing launch landing must hide hero owl, show message list, and show header owl");
+                    Check(requestedSeqs.LastOrDefault() == "header-entrance" && modalView.IsHeaderTransitionRunning,
+                        "Finishing launch landing with history must trigger 2-stage 'header-entrance' animation");
+
+                    // Verify header owl 2-stage choreography keyframes after launch landing
+                    modalView.AdvanceHeaderTransitionForTest(250.0);
+                    Check(modalView.HeaderTitleTranslateX is > 10.0 and < 50.0 && !modalView.HeaderOwlHostVisible,
+                        "Post-landing header transition stage 1 must slide title right before owl appears");
+                    modalView.AdvanceHeaderTransitionForTest(650.0);
+                    Check(Math.Abs(modalView.HeaderTitleTranslateX - 56.0) < 0.1 && modalView.HeaderOwlHostVisible && modalView.HeaderOwlTranslateX < -10.0,
+                        "Post-landing header transition stage 2A must peek owl from left edge");
+                    modalView.AdvanceHeaderTransitionForTest(1400.0);
+                    Check(!modalView.IsHeaderTransitionRunning && Math.Abs(modalView.HeaderOwlTranslateX) < 0.1 && modalView.HeaderOwlHostVisible,
+                        "Post-landing header transition must settle owl upright at X=0");
+
+                    // Pump layout & async MarkdownRenderer passes; verify viewport is scrolled all the way to the bottom!
+                    PumpLayoutAndMarkdown(modalView, scrollViewer, requireOverflow: true);
+                    var maxOffset = Math.Max(0.0, scrollViewer.Extent.Height - scrollViewer.Viewport.Height);
+                    Check(maxOffset > 200.0, $"Seeded history must overflow viewport (Extent={scrollViewer.Extent.Height:0.0}, Viewport={scrollViewer.Viewport.Height:0.0})");
+                    Check(Math.Abs(scrollViewer.Offset.Y - maxOffset) <= 2.0,
+                        $"First open after launch must scroll to bottom showing latest messages (OffsetY={scrollViewer.Offset.Y:0.0}, MaxOffset={maxOffset:0.0})");
+
+                    // Simulate delayed post-open Markdown expansion (e.g. cold MarkdownRenderer finishing asynchronously): must stay pinned at new bottom!
+                    var prevExtent = scrollViewer.Extent.Height;
+                    vm.Messages[^1].Content += "\n\n" + string.Join("\n\n", Enumerable.Range(1, 14).Select(n => $"补充异步渲染段落 {n}：确保视口紧贴最新消息底部。"));
+                    PumpLayoutAndMarkdown(modalView, scrollViewer, requireOverflow: true, minExtentHeight: prevExtent + 80.0);
+                    var expandedMaxOffset = Math.Max(0.0, scrollViewer.Extent.Height - scrollViewer.Viewport.Height);
+                    Check(scrollViewer.Extent.Height > prevExtent + 50.0, "Simulated async Markdown expansion must grow Extent.Height");
+                    Check(Math.Abs(scrollViewer.Offset.Y - expandedMaxOffset) <= 2.0,
+                        $"Async content expansion while pinned must keep viewport at bottom (OffsetY={scrollViewer.Offset.Y:0.0}, MaxOffset={expandedMaxOffset:0.0})");
+
+                    // User manually scrolling UP must unpin auto-scroll; further content growth & LoadOlderHistory must NOT yank user back to bottom
+                    scrollViewer.Offset = new Vector(0, Math.Max(0, expandedMaxOffset - 420.0));
+                    Dispatcher.UIThread.RunJobs();
+                    modalView.UpdateLayout();
+                    Dispatcher.UIThread.RunJobs();
+                    var userOffset = scrollViewer.Offset.Y;
+                    Check(!modalView.IsPinnedToBottomForTest, "Scrolling upward must release bottom pinning");
+
+                    vm.Messages[^1].Content += "\n\n后台追加内容：不应打断用户向上翻阅历史记录。\n\n再加一行验证高度增长。";
+                    PumpLayoutAndMarkdown(modalView, scrollViewer, requireOverflow: true);
+                    Check(Math.Abs(scrollViewer.Offset.Y - userOffset) <= 5.0,
+                        $"Content growth while user scrolled up must NOT yank viewport to bottom (expected ~{userOffset:0.0}, got {scrollViewer.Offset.Y:0.0})");
+
+                    Check(vm.CanLoadOlderHistory, "60 seeded messages must enable CanLoadOlderHistory");
+                    Pump(vm.LoadOlderHistoryCommand.ExecuteAsync(null));
+                    PumpLayoutAndMarkdown(modalView, scrollViewer, requireOverflow: true);
+                    var afterOlderMax = Math.Max(0.0, scrollViewer.Extent.Height - scrollViewer.Viewport.Height);
+                    Check(!modalView.IsPinnedToBottomForTest && scrollViewer.Offset.Y < afterOlderMax - 100.0,
+                        $"Loading older history must NOT yank viewport to bottom (OffsetY={scrollViewer.Offset.Y:0.0}, MaxOffset={afterOlderMax:0.0})");
+
+                    // Second open within the SAME app session: no duplicate launch landing, header owl snaps in place, and viewport re-scrolls to bottom!
+                    vm.Close();
+                    Dispatcher.UIThread.RunJobs();
+                    cfg.Glaux.LastClosedAtUtc = DateTimeOffset.UtcNow;
+                    requestedSeqs.Clear();
+
+                    Pump(vm.OpenCommand.ExecuteAsync(null));
+                    PumpLayoutAndMarkdown(modalView, scrollViewer, requireOverflow: true);
+                    var reopenMax = Math.Max(0.0, scrollViewer.Extent.Height - scrollViewer.Viewport.Height);
+                    Check(!vm.IsLaunchLandingAnimating && vm.ShowMessageList && vm.ShowHeaderOwl,
+                        "Re-opening Glaux in the same app session must skip launch landing and show messages immediately");
+                    Check(!requestedSeqs.Contains("hero-land") && !requestedSeqs.Contains("header-entrance") && !modalView.IsHeaderTransitionRunning,
+                        "Re-opening Glaux in the same session must NOT replay hero-land or header-entrance");
+                    Check(modalView.HeaderOwlHostVisible && Math.Abs(modalView.HeaderTitleTranslateX - 56.0) < 0.1,
+                        "Re-opening Glaux must snap HeaderOwl into its settled position");
+                    Check(Math.Abs(scrollViewer.Offset.Y - reopenMax) <= 2.0,
+                        $"Re-opening Glaux must scroll to bottom showing latest messages (OffsetY={scrollViewer.Offset.Y:0.0}, MaxOffset={reopenMax:0.0})");
+                }
+                finally
+                {
+                    window.Close();
+                    Dispatcher.UIThread.RunJobs();
+                }
+            }
+
+            // 2. Sending a message mid-landing must cleanly cancel landing, trigger header-entrance, and scroll to bottom
+            using (var vm = new GlauxModalViewModel(configService, threadStore, fakeAgent, Log.Logger))
+            {
+                var modalView = new GlauxModalView { DataContext = vm };
+                modalView.Bind(Visual.IsVisibleProperty, new Avalonia.Data.Binding(nameof(GlauxModalViewModel.IsOpen)));
+                var window = new Window { Content = modalView, Width = 1200, Height = 880 };
+                try
+                {
+                    window.Show();
+                    Dispatcher.UIThread.RunJobs();
+                    var scrollViewer = modalView.FindControl<ScrollViewer>("MessageScrollViewer")
+                        ?? throw new InvalidOperationException("MessageScrollViewer missing");
+
+                    Pump(vm.OpenCommand.ExecuteAsync(null));
+                    Check(vm.IsLaunchLandingAnimating && !vm.ShowHeaderOwl, "Mid-landing send test must start in landing state");
+
+                    vm.InputText = "落地中途直接发消息";
+                    Pump(vm.SendCommand.ExecuteAsync(null));
+                    PumpLayoutAndMarkdown(modalView, scrollViewer, requireOverflow: true);
+
+                    Check(!vm.IsLaunchLandingAnimating && vm.ShowMessageList && vm.ShowHeaderOwl,
+                        "Sending mid-landing must cancel landing and show messages + header owl");
+                    Check(modalView.IsHeaderTransitionRunning,
+                        "Sending mid-landing must smoothly animate header owl entrance instead of snapping");
+                    var maxOff = Math.Max(0.0, scrollViewer.Extent.Height - scrollViewer.Viewport.Height);
+                    Check(Math.Abs(scrollViewer.Offset.Y - maxOff) <= 2.0,
+                        $"Sending mid-landing must scroll to bottom (OffsetY={scrollViewer.Offset.Y:0.0}, MaxOffset={maxOff:0.0})");
+                }
+                finally
+                {
+                    window.Close();
+                    Dispatcher.UIThread.RunJobs();
+                }
+            }
+
+            // 3. ReducedMotion=true on fresh app launch must complete landing synchronously, reveal chat scrolled to bottom, and settle header owl
+            using (var vm = new GlauxModalViewModel(configService, threadStore, fakeAgent, Log.Logger))
+            {
+                var modalView = new GlauxModalView { DataContext = vm };
+                modalView.Bind(Visual.IsVisibleProperty, new Avalonia.Data.Binding(nameof(GlauxModalViewModel.IsOpen)));
+                var window = new Window { Content = modalView, Width = 1200, Height = 880 };
+                try
+                {
+                    window.Show();
+                    Dispatcher.UIThread.RunJobs();
+                    var chatHeroOwl = modalView.FindControl<GlauxAvatarControl>("ChatHeroOwl")!;
+                    var headerOwl = modalView.FindControl<GlauxAvatarControl>("HeaderOwl")!;
+                    var scrollViewer = modalView.FindControl<ScrollViewer>("MessageScrollViewer")!;
+                    chatHeroOwl.ReducedMotion = true;
+                    headerOwl.ReducedMotion = true;
+
+                    Pump(vm.OpenCommand.ExecuteAsync(null));
+                    PumpLayoutAndMarkdown(modalView, scrollViewer, requireOverflow: true);
+
+                    Check(!vm.IsLaunchLandingAnimating && vm.ShowMessageList && vm.ShowHeaderOwl,
+                        "ReducedMotion launch must finish landing synchronously and show conversation");
+                    Check(!modalView.IsHeaderTransitionRunning && modalView.HeaderOwlHostVisible && Math.Abs(modalView.HeaderTitleTranslateX - 56.0) < 0.1,
+                        "ReducedMotion launch must snap HeaderOwl into final position");
+                    var maxOff = Math.Max(0.0, scrollViewer.Extent.Height - scrollViewer.Viewport.Height);
+                    Check(Math.Abs(scrollViewer.Offset.Y - maxOff) <= 2.0,
+                        $"ReducedMotion launch must scroll to bottom (OffsetY={scrollViewer.Offset.Y:0.0}, MaxOffset={maxOff:0.0})");
+                }
+                finally
+                {
+                    window.Close();
+                    Dispatcher.UIThread.RunJobs();
+                }
+            }
+
+            // 4. Fresh app launch with 0 messages must play landing and remain on hero empty stage without header owl
+            var emptyRoot = Path.Combine(Path.GetTempPath(), $"athena-glaux-launch-empty-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(emptyRoot);
+            try
+            {
+                var emptyPaths = new TempPathService(emptyRoot);
+                using var emptyDb = new GlauxDatabase(emptyPaths, Log.Logger);
+                var emptyStore = new GlauxThreadStore(emptyDb);
+                using var emptyAgent = new FakeAgentService(emptyStore);
+                using var vm = new GlauxModalViewModel(configService, emptyStore, emptyAgent, Log.Logger);
+                var modalView = new GlauxModalView { DataContext = vm };
+                modalView.Bind(Visual.IsVisibleProperty, new Avalonia.Data.Binding(nameof(GlauxModalViewModel.IsOpen)));
+                var window = new Window { Content = modalView, Width = 1200, Height = 880 };
+                try
+                {
+                    window.Show();
+                    Dispatcher.UIThread.RunJobs();
+                    var chatHeroOwl = modalView.FindControl<GlauxAvatarControl>("ChatHeroOwl")!;
+
+                    Pump(vm.OpenCommand.ExecuteAsync(null));
+                    Check(vm.IsLaunchLandingAnimating && vm.ShowHeroEmptyStage && !vm.ShowHeaderOwl,
+                        "Empty-history launch must play hero landing");
+
+                    var clock = GlauxAvatarControl.CurrentClockMs;
+                    for (var step = 0; step < 45 && chatHeroOwl.CurrentMode == GlauxAvatarControl.PlaybackMode.Play; step++)
+                    {
+                        clock += 220.0;
+                        chatHeroOwl.StepAtForTest(clock);
+                    }
+                    Check(!vm.IsLaunchLandingAnimating && vm.ShowHeroEmptyStage && !vm.ShowMessageList && !vm.ShowHeaderOwl,
+                        "Empty-history launch must stay on hero stage without header owl after landing finishes");
+                }
+                finally
+                {
+                    window.Close();
+                    Dispatcher.UIThread.RunJobs();
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(emptyRoot, recursive: true); } catch { }
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    private static void PumpLayoutAndMarkdown(
+        GlauxModalView modalView,
+        ScrollViewer scrollViewer,
+        bool requireOverflow,
+        double minExtentHeight = 0.0,
+        int timeoutMs = 4000)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        double lastExtent = -1;
+        var stablePasses = 0;
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            Dispatcher.UIThread.RunJobs();
+            modalView.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+
+            var extent = scrollViewer.Extent.Height;
+            var viewport = scrollViewer.Viewport.Height;
+            var ready = viewport > 0
+                        && extent >= minExtentHeight
+                        && (!requireOverflow || extent > viewport + 50.0);
+            if (ready && Math.Abs(extent - lastExtent) < 0.5)
+            {
+                stablePasses++;
+                if (stablePasses >= 3) return;
+            }
+            else
+            {
+                stablePasses = 0;
+            }
+            lastExtent = extent;
+            Thread.Sleep(15);
+        }
+    }
+
+    private static void VerifyGlauxDispatchedSessionShowsGlauxBubbleAndPersistsRole()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"athena-glaux-dispatch-bubble-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            var paths = new TempPathService(root);
+            var cfg = new AppConfig();
+            cfg.Glaux.FullAutonomyConfirmed = true;
+            var configService = new InMemoryConfigService(cfg);
+            using var db = new GlauxDatabase(paths, Log.Logger);
+            var threadStore = new GlauxThreadStore(db);
+            using var archiveStore = new ConversationArchiveStore(paths, Log.Logger);
+            var fakeChat = new PlainReplyChatService();
+            var fakeOrchestrator = new FakeOrchestrator();
+            using var fakeAgent = new FakeAgentService(threadStore);
+            using var glauxVm = new GlauxModalViewModel(configService, threadStore, fakeAgent, Log.Logger);
+
+            using var mainVm = new MainWindowViewModel(
+                chatService: fakeChat,
+                configService: configService,
+                promptService: new HeadlessPromptService(),
+                logService: null,
+                knowledgeBaseService: null,
+                localizationService: null,
+                fileSystemService: null,
+                platformPathService: paths,
+                functionRegistry: null,
+                tokenService: null,
+                attachmentStoreService: null,
+                systemAudioService: null,
+                archiveService: null,
+                imageGenerationSessionService: null,
+                glaux: glauxVm,
+                glauxOrchestrator: fakeOrchestrator,
+                conversationStore: archiveStore);
+
+            const string initialInstruction = "请整理本周项目风险并列出待跟进事项。";
+            var createTask = mainVm.CreateAndRunSessionAsync(
+                new GlauxSessionDispatchSpec(AppMode.Peripatos, null, "周度风险整理", initialInstruction),
+                waitForCompletion: true,
+                glauxOperationNote: "Glaux 发起整理");
+            Pump(createTask);
+            var outcome = createTask.GetAwaiter().GetResult();
+            Check(outcome.Succeeded, $"CreateAndRunSessionAsync must succeed (error={outcome.Error})");
+
+            var session = mainVm.ConversationGroups.SelectMany(g => g.Conversations).FirstOrDefault(c => c.HistoryId == outcome.HistoryId)
+                ?? throw new InvalidOperationException("Dispatched session missing from conversation tree");
+            var visibleMessages = session.Chat.Messages.Where(m => m.IsBubbleVisible).ToList();
+            Check(visibleMessages.Count == 2,
+                $"Glaux-launched session must have 2 visible bubbles (Glaux sender + Athena reply), got {visibleMessages.Count}");
+
+            var glauxMsg = visibleMessages[0];
+            var athenaMsg = visibleMessages[1];
+            Check(glauxMsg.Role == "user" && !glauxMsg.IsHidden && glauxMsg.IsGlauxSender,
+                "First bubble in Glaux-launched session must be visible user-side message marked IsGlauxSender");
+            Check(glauxMsg.Content == initialInstruction && glauxMsg.DisplayRoleKind == "glaux",
+                $"Glaux bubble must carry exact instruction and DisplayRoleKind='glaux' (got '{glauxMsg.DisplayRoleKind}', '{glauxMsg.Content}')");
+            Check(athenaMsg.Role == "assistant" && !athenaMsg.IsGlauxSender && athenaMsg.Content.Contains(PlainReplyChatService.Reply, StringComparison.Ordinal),
+                "Second bubble must be Athena's assistant reply");
+
+            var converter = new RoleToTitleConverter();
+            Check(string.Equals(converter.Convert(glauxMsg.DisplayRoleKind, typeof(string), null, System.Globalization.CultureInfo.InvariantCulture)?.ToString(), "Glaux", StringComparison.Ordinal),
+                "RoleToTitleConverter must render 'glaux' role kind as 'Glaux'");
+            Check(!string.Equals(converter.Convert("user", typeof(string), null, System.Globalization.CultureInfo.InvariantCulture)?.ToString(), "Glaux", StringComparison.Ordinal),
+                "RoleToTitleConverter must keep normal 'user' distinct from 'Glaux'");
+
+            // Render MainConversationView and verify the actual UI tree shows both "Glaux" sender title and Athena reply
+            var convView = new MainConversationView { DataContext = session.Chat };
+            var window = new Window { Content = convView, Width = 1000, Height = 760 };
+            try
+            {
+                window.Show();
+                Dispatcher.UIThread.RunJobs();
+                convView.UpdateLayout();
+                Dispatcher.UIThread.RunJobs();
+
+                var roleTitleTexts = convView.GetVisualDescendants()
+                    .OfType<TextBlock>()
+                    .Where(tb => tb.Classes.Contains("role-title") && tb.IsEffectivelyVisible)
+                    .Select(tb => tb.Text)
+                    .ToList();
+                Check(roleTitleTexts.Contains("Glaux", StringComparer.Ordinal),
+                    $"MainConversationView must render a visible 'Glaux' role-title bubble header (found: [{string.Join(", ", roleTitleTexts)}])");
+                Check(roleTitleTexts.Count >= 2,
+                    $"MainConversationView must render both Glaux and Athena bubble headers (found: [{string.Join(", ", roleTitleTexts)}])");
+            }
+            finally
+            {
+                window.Close();
+                Dispatcher.UIThread.RunJobs();
+            }
+
+            // Continue session via Glaux -> second visible Glaux sender bubble appears
+            const string followUpInstruction = "再补一条下周一的检查项。";
+            var contTask = mainVm.ContinueSessionAsync(outcome.HistoryId, followUpInstruction, waitForCompletion: true, "Glaux 续跑");
+            Pump(contTask);
+            var contOutcome = contTask.GetAwaiter().GetResult();
+            Check(contOutcome.Succeeded, $"ContinueSessionAsync must succeed (error={contOutcome.Error})");
+            Check(session.Chat.Messages.Count(m => m.IsGlauxSender && m.IsBubbleVisible) == 2,
+                "Continuing session via Glaux must add a second visible Glaux sender bubble");
+
+            // Archive persistence round-trip: reload from SQLite and verify Glaux sender role survives without touching ChatMessage JSON fields
+            var persisted = PumpResult(archiveStore.LoadConversationAsync(outcome.HistoryId))
+                ?? throw new InvalidOperationException("Persisted Glaux session missing in ConversationArchiveStore");
+            Check(persisted.GlauxMetadata?.DispatchedMessageIds?.Count == 2,
+                $"GlauxMetadata.DispatchedMessageIds must persist both Glaux messages (got {persisted.GlauxMetadata?.DispatchedMessageIds?.Count ?? 0})");
+
+            using var restoredChat = new MainConversationViewModel(fakeChat, configService, new HeadlessPromptService(), null, null, null);
+            restoredChat.RestorePersistedConversation(persisted);
+            var restoredGlauxMsgs = restoredChat.Messages.Where(m => m.IsGlauxSender).ToList();
+            Check(restoredGlauxMsgs.Count == 2 && restoredGlauxMsgs[0].Content == initialInstruction && restoredGlauxMsgs[1].Content == followUpInstruction,
+                "Restoring archived Glaux session must hydrate IsGlauxSender on all Glaux-sent bubbles");
+
+            // Forking a Glaux session must preserve DispatchedMessageIds for surviving messages
+            var forkSnapTask = restoredChat.CaptureForkSnapshotAsync(
+                Guid.NewGuid().ToString(),
+                Guid.NewGuid().ToString("N"),
+                outcome.HistoryId,
+                "周度风险整理 · 分支",
+                DateTime.Now,
+                isPinned: false,
+                workspaceId: null,
+                forkPointMessage: restoredGlauxMsgs[1]);
+            Pump(forkSnapTask);
+            var (forkSnap, _) = forkSnapTask.GetAwaiter().GetResult();
+            Check(forkSnap.GlauxMetadata?.DispatchedMessageIds?.SequenceEqual([restoredGlauxMsgs[0].Id]) == true,
+                "Forking before the second Glaux message must keep only the surviving first Glaux message ID in GlauxMetadata");
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    private static T PumpResult<T>(Task<T> task, int timeoutMs = 15000)
+    {
+        Pump(task, timeoutMs);
+        return task.GetAwaiter().GetResult();
+    }
+
     private static void VerifyMainWindowOverlaySuppression()
     {
         var root = Path.Combine(Path.GetTempPath(), $"athena-glaux-shell-{Guid.NewGuid():N}");
@@ -688,6 +1147,9 @@ internal static class GlauxHeadlessTests
         public bool IsBusy => _pendingReply != null;
         public event EventHandler<bool>? BusyChanged { add { } remove { } }
         public event EventHandler<GlauxMessageRecord>? ProactiveMessageArrived;
+
+        public void PublishProactiveMessage(GlauxMessageRecord message)
+            => ProactiveMessageArrived?.Invoke(this, message);
 
         public void HoldNextReply() => _pendingReply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 

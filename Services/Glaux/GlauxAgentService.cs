@@ -81,6 +81,12 @@ public sealed class GlauxAgentService : IGlauxAgentService
     public event EventHandler<bool>? BusyChanged;
     public event EventHandler<GlauxMessageRecord>? ProactiveMessageArrived;
 
+    public void PublishProactiveMessage(GlauxMessageRecord message)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        ProactiveMessageArrived?.Invoke(this, message);
+    }
+
     public GlauxAgentService(
         IConfigService configService,
         IFunctionRegistry functionRegistry,

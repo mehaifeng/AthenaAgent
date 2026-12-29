@@ -141,6 +141,39 @@ public sealed class GlauxConversationMetadata
     /// <summary>最近一次由 Glaux 操作的简要说明（供侧栏悬停提示展示）。</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? LastOperationNote { get; set; }
+
+    /// <summary>由 Glaux 发起/续跑时写入的用户侧消息 ID 列表（用于恢复「Glaux」角色气泡，不触碰 Rule-2 ChatMessage 白名单）。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? DispatchedMessageIds { get; set; }
+
+    public GlauxConversationMetadata Clone(IEnumerable<string>? survivingMessageIds = null)
+    {
+        List<string>? ids = null;
+        if (DispatchedMessageIds is { Count: > 0 })
+        {
+            if (survivingMessageIds == null)
+            {
+                ids = new List<string>(DispatchedMessageIds);
+            }
+            else
+            {
+                var allowed = survivingMessageIds as HashSet<string>
+                              ?? new HashSet<string>(survivingMessageIds, StringComparer.Ordinal);
+                var filtered = DispatchedMessageIds.Where(allowed.Contains).Distinct(StringComparer.Ordinal).ToList();
+                if (filtered.Count > 0) ids = filtered;
+            }
+        }
+
+        return new GlauxConversationMetadata
+        {
+            OperatedByGlaux = OperatedByGlaux,
+            FirstOperatedAtUtc = FirstOperatedAtUtc,
+            LastOperatedAtUtc = LastOperatedAtUtc,
+            LastOperationKind = LastOperationKind,
+            LastOperationNote = LastOperationNote,
+            DispatchedMessageIds = ids
+        };
+    }
 }
 
 /// <summary>

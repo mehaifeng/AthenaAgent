@@ -229,6 +229,9 @@ internal static class GlauxProactiveTests
         public event EventHandler<bool>? BusyChanged { add { } remove { } }
         public event EventHandler<GlauxMessageRecord>? ProactiveMessageArrived;
 
+        public void PublishProactiveMessage(GlauxMessageRecord message)
+            => ProactiveMessageArrived?.Invoke(this, message);
+
         public Task<GlauxAgentTurnResult> SendUserMessageAsync(
             string userText,
             Action<GlauxAgentStreamEvent>? onEvent = null,

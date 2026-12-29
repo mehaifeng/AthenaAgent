@@ -273,7 +273,7 @@
                         <!-- 2. 正常主对话流（确认完成后） -->
                         <Grid RowDefinitions="*,Auto"
                               IsVisible="{Binding ShowChatFlow}">
-                            <!-- 空态 / 久别醒来大舞台（发首条消息后隐去，交接给标题栏 HeaderOwl） -->
+                            <!-- 空态 / 首次启动落地 / 久别醒来大舞台（落地或发首条消息后隐去，交接给标题栏 HeaderOwl） -->
                             <Grid Grid.Row="0"
                                   IsVisible="{Binding ShowHeroEmptyStage}">
                                 <controls:GlauxAvatarControl x:Name="ChatHeroOwl"

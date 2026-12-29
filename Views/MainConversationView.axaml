@@ -370,6 +370,9 @@
         <Style Selector="TextBlock.user-title">
             <Setter Property="Foreground" Value="{DynamicResource App.EmphasisForeground}"/>
         </Style>
+        <Style Selector="TextBlock.role-title.glaux-title">
+            <Setter Property="Foreground" Value="{DynamicResource App.IconAccentForeground}"/>
+        </Style>
         <Style Selector="TextBlock.assistant-title">
             <Setter Property="Foreground" Value="{DynamicResource SemiGreen6}"/>
         </Style>
@@ -664,10 +667,17 @@
                                         Spacing="4">
 
                                 <StackPanel Orientation="Horizontal" Spacing="8" Margin="4,0">
-                                    <TextBlock Text="{Binding IsUser, Converter={StaticResource RoleToTitleConverter}}"
-                                               Classes.role-title="True"
-                                               Classes.user-title="{Binding IsUser}"
-                                               Classes.assistant-title="{Binding !IsUser}"/>
+                                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                        <PathIcon Data="{StaticResource AthenaIconGlaux}" Width="12" Height="12"
+                                                  Foreground="{DynamicResource App.IconAccentForeground}"
+                                                  VerticalAlignment="Center"
+                                                  IsVisible="{Binding IsGlauxSender}"/>
+                                        <TextBlock Text="{Binding DisplayRoleKind, Converter={StaticResource RoleToTitleConverter}}"
+                                                   Classes.role-title="True"
+                                                   Classes.user-title="{Binding IsUser}"
+                                                   Classes.glaux-title="{Binding IsGlauxSender}"
+                                                   Classes.assistant-title="{Binding !IsUser}"/>
+                                    </StackPanel>
                                     
                                     <TextBlock Text="{Binding TimestampText}"
                                                Foreground="{DynamicResource Chat.TimestampFg}" 

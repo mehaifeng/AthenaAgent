@@ -254,7 +254,7 @@ public partial class MainWindowViewModel
         try
         {
             var result = await Dispatcher.UIThread.InvokeAsync(() =>
-                chat.RunScheduledInstructionAsync(instruction, cancellationToken));
+                chat.RunGlauxInstructionAsync(instruction, cancellationToken));
             var succeeded = result.Outcome == TaskExecutionOutcome.Succeeded;
 
             var (replyText, artifacts) = await Dispatcher.UIThread.InvokeAsync(() =>

@@ -1608,8 +1608,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         var chat = useInitial && initial != null && ReferenceEquals(initial, MainConversationViewModel)
             ? initial : _chatSessionFactory?.Create()
             ?? new MainConversationViewModel(
-                null,
-                null,
+                _chatService,
+                _configService,
                 null,
                 null,
                 new TokenService(),

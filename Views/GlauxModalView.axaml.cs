@@ -54,6 +54,10 @@ public partial class GlauxModalView : UserControl
 
     private GlauxModalViewModel? _viewModel;
     private bool _isImeComposing;
+    private bool _pinToBottom;
+    private bool _scrollToBottomQueued;
+    private bool _applyingProgrammaticScroll;
+    private double _lastScrollOffset;
 
     internal double HeaderTitleTranslateX => _headerTitleTranslate.X;
     internal double HeaderOwlTranslateX => _headerOwlTranslate.X;
@@ -61,6 +65,7 @@ public partial class GlauxModalView : UserControl
     internal double HeaderOwlRotateAngle => _headerOwlRotate.Angle;
     internal bool HeaderOwlHostVisible => _headerOwlHost?.IsVisible == true;
     internal bool IsHeaderTransitionRunning => _headerTransitionActive;
+    internal bool IsPinnedToBottomForTest => _pinToBottom;
 
     public GlauxModalView()
     {
@@ -91,6 +96,13 @@ public partial class GlauxModalView : UserControl
             _onboardingOwl.AnimationCompleted += OnAvatarAnimationCompleted;
         if (_chatHeroOwl != null)
             _chatHeroOwl.AnimationCompleted += OnAvatarAnimationCompleted;
+
+        if (_scrollViewer != null)
+        {
+            _scrollViewer.ScrollChanged += OnMessageScrollChanged;
+            _scrollViewer.PropertyChanged += OnMessageScrollViewerPropertyChanged;
+            _scrollViewer.AddHandler(PointerWheelChangedEvent, OnMessageScrollViewerPointerWheelChanged, RoutingStrategies.Tunnel, handledEventsToo: true);
+        }
 
         if (_inputBox != null)
         {
@@ -145,6 +157,16 @@ public partial class GlauxModalView : UserControl
     {
         base.OnDetachedFromVisualTree(e);
         StopHeaderTransitionTimer();
+        _scrollToBottomQueued = false;
+    }
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == IsVisibleProperty && change.GetNewValue<bool>() && _pinToBottom)
+        {
+            QueueScrollToBottom();
+        }
     }
 
     private void OnViewDataContextChanged(object? sender, EventArgs e)
@@ -153,6 +175,7 @@ public partial class GlauxModalView : UserControl
         {
             _viewModel.AvatarSequenceRequested -= OnAvatarSequenceRequested;
             _viewModel.ScrollToBottomRequested -= OnScrollToBottomRequested;
+            _viewModel.OlderHistoryPrepending -= OnOlderHistoryPrepending;
             _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
         }
 
@@ -161,6 +184,7 @@ public partial class GlauxModalView : UserControl
         {
             _viewModel.AvatarSequenceRequested += OnAvatarSequenceRequested;
             _viewModel.ScrollToBottomRequested += OnScrollToBottomRequested;
+            _viewModel.OlderHistoryPrepending += OnOlderHistoryPrepending;
             _viewModel.PropertyChanged += OnViewModelPropertyChanged;
             SnapHeaderLayoutToState(_viewModel.ShowHeaderOwl);
         }
@@ -169,6 +193,13 @@ public partial class GlauxModalView : UserControl
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (_viewModel == null) return;
+        if (e.PropertyName is nameof(GlauxModalViewModel.IsOpen) && !_viewModel.IsOpen)
+        {
+            _chatHeroOwl?.ResetToLiveSilent();
+            _onboardingOwl?.ResetToLiveSilent();
+            _scrollToBottomQueued = false;
+        }
+
         if (e.PropertyName is nameof(GlauxModalViewModel.ShowHeaderOwl) or nameof(GlauxModalViewModel.IsOpen))
         {
             if (!_viewModel.IsOpen || !_viewModel.ShowHeaderOwl)
@@ -194,13 +225,29 @@ public partial class GlauxModalView : UserControl
             return;
         }
 
+        if (string.Equals(sequence, "hero-land", StringComparison.Ordinal))
+        {
+            // 同步切到飞行落地第 0 帧，避免首次打开主视图时先闪出一帧静止站立的大 Glaux
+            if (Dispatcher.UIThread.CheckAccess())
+                _chatHeroOwl?.PlayEntrance();
+            else
+                Dispatcher.UIThread.Post(() => _chatHeroOwl?.PlayEntrance(), DispatcherPriority.Render);
+            return;
+        }
+
+        if (string.Equals(sequence, "land", StringComparison.Ordinal))
+        {
+            if (Dispatcher.UIThread.CheckAccess())
+                _onboardingOwl?.PlayEntrance();
+            else
+                Dispatcher.UIThread.Post(() => _onboardingOwl?.PlayEntrance(), DispatcherPriority.Render);
+            return;
+        }
+
         Dispatcher.UIThread.Post(() =>
         {
             switch (sequence)
             {
-                case "land":
-                    _onboardingOwl?.PlayEntrance();
-                    break;
                 case "wake":
                     _chatHeroOwl?.PlayWakeUp();
                     break;
@@ -354,18 +401,127 @@ public partial class GlauxModalView : UserControl
     private void OnAvatarAnimationCompleted(object? sender, string sequenceKey)
     {
         _viewModel?.OnAvatarSequenceCompleted(sequenceKey);
-        if (string.Equals(sequenceKey, "wake", StringComparison.Ordinal))
+        if ((string.Equals(sequenceKey, "wake", StringComparison.Ordinal)
+             || string.Equals(sequenceKey, "land", StringComparison.Ordinal))
+            && _viewModel?.ShowChatFlow == true)
         {
             FocusInputOrDialog();
         }
     }
 
+    private void OnOlderHistoryPrepending(object? sender, EventArgs e)
+        => _pinToBottom = false;
+
     private void OnScrollToBottomRequested(object? sender, EventArgs e)
     {
+        var forcePin = e is not GlauxScrollRequestEventArgs req || req.ForcePin;
+        if (forcePin)
+        {
+            _pinToBottom = true;
+            if (_scrollViewer != null)
+            {
+                _lastScrollOffset = _scrollViewer.Offset.Y;
+            }
+        }
+
+        if (_pinToBottom)
+        {
+            QueueScrollToBottom();
+        }
+    }
+
+    private void OnMessageScrollViewerPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == IsVisibleProperty && e.GetNewValue<bool>() && _pinToBottom)
+        {
+            if (_scrollViewer != null)
+            {
+                _lastScrollOffset = _scrollViewer.Offset.Y;
+            }
+            QueueScrollToBottom();
+        }
+    }
+
+    private void OnMessageScrollViewerPointerWheelChanged(object? sender, PointerWheelEventArgs e)
+    {
+        if (e.Delta.Y > 0
+            && _scrollViewer != null
+            && _scrollViewer.Extent.Height - _scrollViewer.Viewport.Height > 1.0)
+        {
+            _pinToBottom = false;
+        }
+    }
+
+    private void OnMessageScrollChanged(object? sender, ScrollChangedEventArgs e)
+    {
+        var scrollViewer = _scrollViewer;
+        if (scrollViewer == null || !ReferenceEquals(e.Source, scrollViewer)) return;
+
+        var currentOffset = scrollViewer.Offset.Y;
+        var maxOffset = Math.Max(0.0, scrollViewer.Extent.Height - scrollViewer.Viewport.Height);
+
+        if (_applyingProgrammaticScroll)
+        {
+            _lastScrollOffset = currentOffset;
+            return;
+        }
+
+        if (maxOffset <= 1.0)
+        {
+            _lastScrollOffset = currentOffset;
+            return;
+        }
+
+        if (currentOffset >= maxOffset - 2.0)
+        {
+            _pinToBottom = true;
+            _lastScrollOffset = currentOffset;
+            return;
+        }
+
+        if (e.OffsetDelta.Y < -1.0 || currentOffset < _lastScrollOffset - 5.0)
+        {
+            _pinToBottom = false;
+            _lastScrollOffset = currentOffset;
+            return;
+        }
+
+        if (_pinToBottom && (Math.Abs(e.ExtentDelta.Y) > 0.5 || Math.Abs(e.ViewportDelta.Y) > 0.5))
+        {
+            _lastScrollOffset = currentOffset;
+            QueueScrollToBottom();
+            return;
+        }
+
+        _lastScrollOffset = currentOffset;
+    }
+
+    private void QueueScrollToBottom()
+    {
+        var scrollViewer = _scrollViewer;
+        if (scrollViewer == null || _scrollToBottomQueued) return;
+        _scrollToBottomQueued = true;
         Dispatcher.UIThread.Post(() =>
         {
-            _scrollViewer?.ScrollToEnd();
-        }, DispatcherPriority.Render);
+            _scrollToBottomQueued = false;
+            if (!_pinToBottom || !ReferenceEquals(scrollViewer, _scrollViewer)) return;
+            if (!scrollViewer.IsEffectivelyVisible) return;
+            ApplyScrollToBottom(scrollViewer);
+        }, DispatcherPriority.Loaded);
+    }
+
+    private void ApplyScrollToBottom(ScrollViewer scrollViewer)
+    {
+        _applyingProgrammaticScroll = true;
+        try
+        {
+            scrollViewer.ScrollToEnd();
+            _lastScrollOffset = scrollViewer.Offset.Y;
+        }
+        finally
+        {
+            _applyingProgrammaticScroll = false;
+        }
     }
 
     private void OnModalPointerMoved(object? sender, PointerEventArgs e)

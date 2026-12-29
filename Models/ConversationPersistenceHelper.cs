@@ -37,6 +37,7 @@ public static class ConversationPersistenceHelper
             ProviderId = msg.ProviderId,
             ModelId = msg.ModelId,
             IsHeartbeat = msg.IsHeartbeat,
+            IsGlauxSender = msg.IsGlauxSender,
             IsLoading = false,
             ToolCallId = msg.ToolCallId,
             ToolCallsJson = msg.ToolCallsJson,

@@ -43,6 +43,12 @@ public interface IGlauxAgentService : IDisposable
     event EventHandler<bool>? BusyChanged;
     event EventHandler<GlauxMessageRecord>? ProactiveMessageArrived;
 
+    /// <summary>
+    /// 把一条已经写入永续时间线的主动消息（到点提醒等）转成 <see cref="ProactiveMessageArrived"/> 通知 UI。
+    /// C# 的事件只能由声明类型触发，主动引擎自行 AppendMessageAsync 后需要经由这里发布。
+    /// </summary>
+    void PublishProactiveMessage(GlauxMessageRecord message);
+
     Task<GlauxAgentTurnResult> SendUserMessageAsync(
         string userText,
         Action<GlauxAgentStreamEvent>? onEvent = null,

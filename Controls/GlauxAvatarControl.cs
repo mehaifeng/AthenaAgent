@@ -291,6 +291,25 @@ public sealed class GlauxAvatarControl : Control
         _wakeDelayTimer.Start();
     }
 
+    /// <summary>静默取消当前播放中的过渡动画并回到 Live 待机态（不触发 AnimationCompleted）。</summary>
+    public void ResetToLiveSilent()
+    {
+        CancelWakeDelay();
+        StopHoldTimer();
+        StopRubTimer();
+        _holding = false;
+        _earlyExit = false;
+        _isPointerHolding = false;
+        _rubCount = 0;
+        _onCompletedOnce = null;
+        _mode = PlaybackMode.Live;
+        _activeKey = "idle";
+        _currentFrame = 0;
+        _dizzyElapsedMs = 0;
+        _liveStartMs = NowMs();
+        InvalidateVisual();
+    }
+
     /// <summary>进入柔和呼吸小憩循环。</summary>
     public void EnterDoze()
     {
@@ -393,6 +412,7 @@ public sealed class GlauxAvatarControl : Control
     {
         base.OnPointerPressed(e);
         if (!EnablePointerInteractions) return;
+        if (IsProtectedTransitionSequence()) return;
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
 
         e.Handled = true;
@@ -413,6 +433,7 @@ public sealed class GlauxAvatarControl : Control
     {
         base.OnPointerReleased(e);
         if (!EnablePointerInteractions) return;
+        if (IsProtectedTransitionSequence()) return;
         StopHoldTimer();
         if (_isPointerHolding)
         {
@@ -469,7 +490,7 @@ public sealed class GlauxAvatarControl : Control
         if (!EnablePointerInteractions || ReducedMotion) return;
 
         TrackOrbitGesture(pos, now);
-        if (_mode == PlaybackMode.Dizzy) return;
+        if (_mode == PlaybackMode.Dizzy || IsProtectedTransitionSequence()) return;
         if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
 
         var w = Bounds.Width;
@@ -554,11 +575,14 @@ public sealed class GlauxAvatarControl : Control
             _canonicalEyes ?? Array.Empty<EyeMetrics>()));
     }
 
+    private bool IsProtectedTransitionSequence()
+        => _mode == PlaybackMode.Play && (_activeKey == "land" || _activeKey == "wake");
+
     private void TrackOrbitGesture(Point pos, double now)
     {
         if (!EnablePointerInteractions || ReducedMotion) return;
         if (_mode == PlaybackMode.Dizzy || now < _dizzyCooldownUntilMs) return;
-        if (_mode == PlaybackMode.Play && (_activeKey == "land" || _activeKey == "wake")) return;
+        if (IsProtectedTransitionSequence()) return;
 
         var w = Bounds.Width;
         var h = Bounds.Height;
@@ -674,6 +698,7 @@ public sealed class GlauxAvatarControl : Control
         _exposureIndex = 0;
         _currentFrame = seq.Exposure[0].Frame;
         _stepStartMs = NowMs();
+        UpdateTimerState();
         InvalidateVisual();
     }
 

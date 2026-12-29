@@ -61,6 +61,7 @@ public partial class ChatMessage : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(DisplayText))]
     [NotifyPropertyChangedFor(nameof(IsUser))]
+    [NotifyPropertyChangedFor(nameof(DisplayRoleKind))]
     [NotifyPropertyChangedFor(nameof(IsVisibleToUser))]
     [NotifyPropertyChangedFor(nameof(IsBubbleVisible))]
     [NotifyPropertyChangedFor(nameof(HasExecutionTimelineAction))]
@@ -110,6 +111,14 @@ public partial class ChatMessage : ObservableObject
     /// </summary>
     [ObservableProperty]
     private bool _isHeartbeat;
+
+    /// <summary>
+    /// 是否由 Glaux 作为发送方发出（纯 UI 投影，持久化真源为会话级 <see cref="GlauxConversationMetadata.DispatchedMessageIds"/>，不触碰 Rule-2 白名单）。
+    /// </summary>
+    [ObservableProperty]
+    [property: JsonIgnore]
+    [NotifyPropertyChangedFor(nameof(DisplayRoleKind))]
+    private bool _isGlauxSender;
 
     /// <summary>
     /// 是否正在加载中
@@ -574,6 +583,12 @@ public partial class ChatMessage : ObservableObject
     /// </summary>
     [JsonIgnore]
     public bool IsUser => Role == "user";
+
+    /// <summary>
+    /// 气泡角色标题标识（"glaux" / "user" / "assistant"）。
+    /// </summary>
+    [JsonIgnore]
+    public string DisplayRoleKind => IsGlauxSender ? "glaux" : (IsUser ? "user" : "assistant");
 
     /// <summary>
     /// 是否在 UI 中可见（system 和 tool 消息只对 LLM 可见，不对用户显示）

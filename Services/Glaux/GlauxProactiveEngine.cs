@@ -201,6 +201,9 @@ public sealed class GlauxProactiveEngine : IGlauxProactiveEngine
             Succeeded: true,
             DurationMs: 0), cancellationToken).ConfigureAwait(false);
 
+        // 只写库不抛事件的话，UI 既不会新增气泡也不会点亮未读角标 —— 提醒就在前台静默蒸发了。
+        _agentService.PublishProactiveMessage(record);
+
         var notified = await TryNotifyUserAsync("Glaux 提醒", signal.Summary, highPriority: true, cancellationToken).ConfigureAwait(false);
         return new GlauxProactiveDecision(true, notified, "Reminder delivered.", record);
     }

@@ -280,6 +280,27 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         MarkPersistenceMetadataChanged();
     }
 
+    private void RecordGlauxDispatchedMessage(string messageId)
+    {
+        if (string.IsNullOrWhiteSpace(messageId)) return;
+        var now = DateTimeOffset.UtcNow;
+        _glauxMetadata ??= new GlauxConversationMetadata();
+        _glauxMetadata.OperatedByGlaux = true;
+        _glauxMetadata.FirstOperatedAtUtc ??= now;
+        _glauxMetadata.LastOperatedAtUtc = now;
+        _glauxMetadata.DispatchedMessageIds ??= new List<string>();
+        if (!_glauxMetadata.DispatchedMessageIds.Contains(messageId, StringComparer.Ordinal))
+        {
+            _glauxMetadata.DispatchedMessageIds.Add(messageId);
+        }
+        OnPropertyChanged(nameof(GlauxMetadata));
+        OnPropertyChanged(nameof(IsOperatedByGlaux));
+        MarkPersistenceMetadataChanged();
+    }
+
+    private GlauxConversationMetadata? CaptureGlauxMetadata(IEnumerable<string> survivingMessageIds)
+        => _glauxMetadata?.Clone(survivingMessageIds);
+
     /// <summary>
     /// 打上 cron 溯源标记。必须在会话创建后、第一次持久化之前调用，
     /// 否则第一版快照会以普通会话落库，重启后就再也认不出它是定时产物。
@@ -3429,6 +3450,44 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>
+    /// 在本会话里执行一次由 Glaux 派发或续跑的任务指令：
+    /// 与后台定时任务的隐藏注入不同，Glaux 派发的消息以可见的「Glaux」角色气泡呈现在对话流中，
+    /// 随后由 Athena 执行并回复。
+    /// </summary>
+    public async Task<TaskExecutionResult> RunGlauxInstructionAsync(string instruction, CancellationToken cancellationToken = default)
+    {
+        if (_chatService == null)
+        {
+            _logger.Warning("Ignoring Glaux instruction: chat service is not initialized");
+            return TaskExecutionResult.Failed("Chat service is not available.");
+        }
+
+        var trimmed = instruction?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(trimmed))
+        {
+            return TaskExecutionResult.Failed("The Glaux instruction is empty.");
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        _logger.Information("Running Glaux dispatched instruction in conversation {ConversationId}", _conversationId);
+
+        var glauxMessage = new ChatMessage
+        {
+            Role = "user",
+            Content = trimmed,
+            IsHidden = false,
+            IsGlauxSender = true,
+            Timestamp = DateTime.Now
+        };
+        Messages.Add(glauxMessage);
+        RecordGlauxDispatchedMessage(glauxMessage.Id);
+        UpdateConversationContext();
+
+        // 仍通过 scheduledInstruction 走无人值守审批边界，避免后台派发在交互确认上无限挂起。
+        return await GetAiResponseAsync(string.Empty, addToContext: false, scheduledInstruction: trimmed);
+    }
+
+    /// <summary>
     /// 一轮回复收尾时把不在场的用户叫回来。
     ///
     /// 定时会话在这里被排除：它有自己的完成通知，那条知道任务名和成败，
@@ -3502,6 +3561,9 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         _createdByCronTaskId = null;
         _cronTaskRunId = null;
         _scheduledFiredAt = null;
+        _glauxMetadata = null;
+        OnPropertyChanged(nameof(GlauxMetadata));
+        OnPropertyChanged(nameof(IsOperatedByGlaux));
 
         _compressionHistory.Clear();
         _contextAnchors = new List<ContextAnchorRecord>();
@@ -4370,7 +4432,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             CreatedByCronTaskId = _createdByCronTaskId,
             CronTaskRunId = _cronTaskRunId,
             ScheduledFiredAt = _scheduledFiredAt,
-            GlauxMetadata = _glauxMetadata,
+            GlauxMetadata = CaptureGlauxMetadata(messages.Select(message => message.Id)),
             Messages = messages,
             WorkspaceId = workspaceId,
             Draft = InputText,
@@ -4468,6 +4530,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             ForkedFromConversationId = _conversationId,
             ForkedFromHistoryId = forkedFromHistoryId,
             ForkedAtMessageId = forkPointMessage?.Id,
+            GlauxMetadata = CaptureGlauxMetadata(keptClones.Select(message => message.Id)),
             Messages = keptClones,
             WorkspaceId = workspaceId,
             Draft = forkPointMessage?.Content ?? string.Empty,
@@ -5477,7 +5540,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         _createdByCronTaskId = history.CreatedByCronTaskId;
         _cronTaskRunId = history.CronTaskRunId;
         _scheduledFiredAt = history.ScheduledFiredAt;
-        _glauxMetadata = history.GlauxMetadata;
+        _glauxMetadata = history.GlauxMetadata?.Clone();
         OnPropertyChanged(nameof(GlauxMetadata));
         OnPropertyChanged(nameof(IsOperatedByGlaux));
 
@@ -5512,9 +5575,16 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         UndoCompressionCommand.NotifyCanExecuteChanged();
 
         var restoredMessages = ownsMessages ? history.Messages ?? [] : ConversationPersistenceHelper.CloneMessages(history.Messages ?? []);
+        var glauxDispatchedIds = history.GlauxMetadata?.DispatchedMessageIds is { Count: > 0 } dispatchedIds
+            ? new HashSet<string>(dispatchedIds, StringComparer.Ordinal)
+            : null;
         foreach (var message in restoredMessages)
         {
             ConversationPersistenceHelper.PrepareRestoredMessage(message);
+            if (glauxDispatchedIds != null && glauxDispatchedIds.Contains(message.Id))
+            {
+                message.IsGlauxSender = true;
+            }
         }
         _isBulkLoadingMessages = true;
         try

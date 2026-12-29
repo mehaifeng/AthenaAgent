@@ -16,6 +16,12 @@ using Serilog;
 
 namespace Athena.UI.ViewModels;
 
+/// <summary>Glaux 对话滚底请求参数：区分强行吸底（打开/切换/发送）与跟随吸底（流式增量/主动推送）。</summary>
+public sealed class GlauxScrollRequestEventArgs(bool forcePin) : EventArgs
+{
+    public bool ForcePin { get; } = forcePin;
+}
+
 public sealed partial class GlauxMessageItemViewModel : ObservableObject
 {
     public long SeqId { get; }
@@ -159,12 +165,16 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
     private long? _oldestLoadedSeqId;
     private bool _hasMoreHistory;
     private bool _initialHistoryLoaded;
+    private bool _hasPlayedSessionLaunchEntrance;
 
-    /// <summary>通知视图层播放对应猫头鹰动画（"land" / "wake" / "header-entrance" / "live"）。</summary>
+    /// <summary>通知视图层播放对应猫头鹰动画（"land" / "hero-land" / "wake" / "header-entrance" / "live"）。</summary>
     public event EventHandler<string>? AvatarSequenceRequested;
 
     /// <summary>通知视图层滚动到底部。</summary>
     public event EventHandler? ScrollToBottomRequested;
+
+    /// <summary>通知视图层即将在列表头部插入更早历史记录，避免自动吸底把视口拉回底部。</summary>
+    internal event EventHandler? OlderHistoryPrepending;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowConfirmationFlow))]
@@ -185,6 +195,12 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
 
     [ObservableProperty]
     private bool _isConfirmationCardVisible;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowHeroEmptyStage))]
+    [NotifyPropertyChangedFor(nameof(ShowMessageList))]
+    [NotifyPropertyChangedFor(nameof(ShowHeaderOwl))]
+    private bool _isLaunchLandingAnimating;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowHeroEmptyStage))]
@@ -226,10 +242,10 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
 
     public bool ShowConfirmationFlow => IsOpen && !IsFullAutonomyConfirmed;
     public bool ShowChatFlow => IsOpen && IsFullAutonomyConfirmed;
-    public bool ShowHeroEmptyStage => ShowChatFlow && (Messages.Count == 0 || IsWakeUpAnimating);
-    public bool ShowMessageList => ShowChatFlow && Messages.Count > 0 && !IsWakeUpAnimating;
+    public bool ShowHeroEmptyStage => ShowChatFlow && (Messages.Count == 0 || IsLaunchLandingAnimating || IsWakeUpAnimating);
+    public bool ShowMessageList => ShowChatFlow && Messages.Count > 0 && !IsLaunchLandingAnimating && !IsWakeUpAnimating;
 
-    /// <summary>首次进入/无消息/久别唤醒大舞台时标题栏无小鸮；发送首条消息进入对话流后标题栏小鸮登场。</summary>
+    /// <summary>首次进入/无消息/启动落地/久别唤醒大舞台时标题栏无小鸮；进入对话流后标题栏小鸮登场。</summary>
     public bool ShowHeaderOwl => ShowMessageList;
 
     public bool ShowCornerBusy => IsSending || IsBackgroundBusy;
@@ -280,8 +296,10 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
         if (!IsFullAutonomyConfirmed)
         {
             IsConfirmationCardVisible = false;
+            IsLaunchLandingAnimating = false;
             IsWakeUpAnimating = false;
             IsOpen = true;
+            NotifyStageVisibilityChanged();
             AvatarSequenceRequested?.Invoke(this, "land");
             return;
         }
@@ -291,11 +309,27 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
             await LoadLatestHistoryAsync();
         }
 
+        var wasOpen = IsOpen;
+        var shouldLaunchLand = !_hasPlayedSessionLaunchEntrance;
+        _hasPlayedSessionLaunchEntrance = true;
+
+        if (shouldLaunchLand)
+        {
+            IsLaunchLandingAnimating = true;
+            IsWakeUpAnimating = false;
+            IsOpen = true;
+            NotifyStageVisibilityChanged();
+            AvatarSequenceRequested?.Invoke(this, "hero-land");
+            return;
+        }
+
         var g = _configService.Load().Glaux;
         var gapMinutes = Math.Max(1, g.WakeUpGapMinutes);
-        var shouldWake = g.LastClosedAtUtc.HasValue
+        var shouldWake = !wasOpen
+                         && g.LastClosedAtUtc.HasValue
                          && (DateTimeOffset.UtcNow - g.LastClosedAtUtc.Value).TotalMinutes >= gapMinutes;
 
+        IsLaunchLandingAnimating = false;
         IsWakeUpAnimating = shouldWake;
         IsOpen = true;
         NotifyStageVisibilityChanged();
@@ -303,7 +337,7 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
         AvatarSequenceRequested?.Invoke(this, shouldWake ? "wake" : "live");
         if (!shouldWake && Messages.Count > 0)
         {
-            ScrollToBottomRequested?.Invoke(this, EventArgs.Empty);
+            RequestScrollToBottom(forcePin: true);
         }
     }
 
@@ -322,6 +356,7 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
     {
         if (!IsOpen) return;
         IsOpen = false;
+        IsLaunchLandingAnimating = false;
         IsWakeUpAnimating = false;
 
         if (IsFullAutonomyConfirmed)
@@ -354,18 +389,44 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
     /// <summary>由视图层在「飞入落地」或「醒来」动画播放完成时回调。</summary>
     public void OnAvatarSequenceCompleted(string sequenceKey)
     {
-        if (string.Equals(sequenceKey, "land", StringComparison.Ordinal) && !IsFullAutonomyConfirmed)
+        if (string.Equals(sequenceKey, "land", StringComparison.Ordinal))
         {
-            IsConfirmationCardVisible = true;
-        }
-        else if (string.Equals(sequenceKey, "wake", StringComparison.Ordinal) && IsWakeUpAnimating)
-        {
-            IsWakeUpAnimating = false;
-            NotifyStageVisibilityChanged();
-            if (Messages.Count > 0)
+            if (!IsFullAutonomyConfirmed)
             {
-                ScrollToBottomRequested?.Invoke(this, EventArgs.Empty);
+                IsConfirmationCardVisible = true;
+                return;
             }
+
+            if (IsLaunchLandingAnimating)
+            {
+                CompleteHeroStageTransition();
+            }
+            return;
+        }
+
+        if (string.Equals(sequenceKey, "wake", StringComparison.Ordinal) && IsWakeUpAnimating)
+        {
+            CompleteHeroStageTransition();
+        }
+    }
+
+    private void CompleteHeroStageTransition()
+    {
+        var willShowHeaderOwl = IsOpen && IsFullAutonomyConfirmed && Messages.Count > 0;
+        var shouldAnimateHeader = willShowHeaderOwl && !ShowHeaderOwl;
+        if (shouldAnimateHeader)
+        {
+            // 必须在 ShowHeaderOwl 变为 true 之前同步起播，避免视图层 PropertyChanged 抢先 Snap 到终点
+            AvatarSequenceRequested?.Invoke(this, "header-entrance");
+        }
+
+        IsLaunchLandingAnimating = false;
+        IsWakeUpAnimating = false;
+        NotifyStageVisibilityChanged();
+
+        if (Messages.Count > 0)
+        {
+            RequestScrollToBottom(forcePin: true);
         }
     }
 
@@ -377,17 +438,33 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
         config.Glaux.FullAutonomyConfirmedAtUtc = DateTimeOffset.UtcNow;
         await _configService.SaveAsync(config);
 
-        IsFullAutonomyConfirmed = true;
-        IsConfirmationCardVisible = false;
-        IsWakeUpAnimating = false;
+        _hasPlayedSessionLaunchEntrance = true;
 
         if (!_initialHistoryLoaded)
         {
             await LoadLatestHistoryAsync();
         }
 
+        var shouldAnimateHeader = IsOpen && Messages.Count > 0 && !ShowHeaderOwl;
+        if (shouldAnimateHeader)
+        {
+            AvatarSequenceRequested?.Invoke(this, "header-entrance");
+        }
+
+        IsFullAutonomyConfirmed = true;
+        IsConfirmationCardVisible = false;
+        IsLaunchLandingAnimating = false;
+        IsWakeUpAnimating = false;
+
         NotifyStageVisibilityChanged();
-        AvatarSequenceRequested?.Invoke(this, "live");
+        if (Messages.Count > 0)
+        {
+            RequestScrollToBottom(forcePin: true);
+        }
+        else
+        {
+            AvatarSequenceRequested?.Invoke(this, "live");
+        }
     }
 
     [RelayCommand]
@@ -477,12 +554,11 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
         if ((string.IsNullOrWhiteSpace(text) && PendingAttachments.Count == 0) || IsSending || !IsFullAutonomyConfirmed)
             return;
 
-        var hadMessagesBefore = Messages.Count > 0;
+        var shouldAnimateHeader = !ShowHeaderOwl;
         var attachmentsToSend = PendingAttachments.ToList();
         PendingAttachments.Clear();
         InputText = string.Empty;
         StatusNotice = string.Empty;
-        IsWakeUpAnimating = false;
         IsSending = true;
 
         var nowUtc = DateTimeOffset.UtcNow;
@@ -502,13 +578,15 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
         Messages.Add(assistantVm);
         RefreshTimelineDividers();
 
-        // 发送第一条消息时：先启动标题右移 500ms + 左侧探头走入的过渡动画，再切换大舞台可见性，避免首帧闪跳
-        if (!hadMessagesBefore)
+        // 标题栏小鸮尚未登场时：先启动标题右移 500ms + 左侧探头走入的过渡动画，再切换大舞台可见性，避免首帧闪跳
+        if (shouldAnimateHeader)
         {
             AvatarSequenceRequested?.Invoke(this, "header-entrance");
         }
+        IsLaunchLandingAnimating = false;
+        IsWakeUpAnimating = false;
         NotifyStageVisibilityChanged();
-        ScrollToBottomRequested?.Invoke(this, EventArgs.Empty);
+        RequestScrollToBottom(forcePin: true);
 
         var executedTools = new List<string>();
         try
@@ -525,7 +603,7 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
                             {
                                 assistantVm.ActiveActivityText = string.Empty;
                             }
-                            ScrollToBottomRequested?.Invoke(this, EventArgs.Empty);
+                            RequestScrollToBottom(forcePin: false);
                             break;
                         case GlauxStreamEventKind.ReasoningDelta:
                             if (string.IsNullOrEmpty(assistantVm.Content))
@@ -535,7 +613,7 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
                             break;
                         case GlauxStreamEventKind.ToolStarting when !string.IsNullOrWhiteSpace(ev.ToolName):
                             assistantVm.ActiveActivityText = $"正在执行 {ev.ToolName}…";
-                            ScrollToBottomRequested?.Invoke(this, EventArgs.Empty);
+                            RequestScrollToBottom(forcePin: false);
                             break;
                         case GlauxStreamEventKind.ToolCompleted when !string.IsNullOrWhiteSpace(ev.ToolName):
                             if (!executedTools.Contains(ev.ToolName, StringComparer.Ordinal))
@@ -599,7 +677,7 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
             IsSending = false;
             RefreshTimelineDividers();
             NotifyStageVisibilityChanged();
-            ScrollToBottomRequested?.Invoke(this, EventArgs.Empty);
+            RequestScrollToBottom(forcePin: false);
         }
     }
 
@@ -673,6 +751,8 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
         _oldestLoadedSeqId = older[0].SeqId;
         _hasMoreHistory = older.Count >= InitialPageSize;
         CanLoadOlderHistory = _hasMoreHistory;
+
+        OlderHistoryPrepending?.Invoke(this, EventArgs.Empty);
 
         var inserted = new List<GlauxMessageItemViewModel>(older.Count);
         for (var i = older.Count - 1; i >= 0; i--)
@@ -761,6 +841,9 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
         return $"{messageLocal.Year}年{messageLocal.Month}月{messageLocal.Day}日 {time}";
     }
 
+    private void RequestScrollToBottom(bool forcePin)
+        => ScrollToBottomRequested?.Invoke(this, new GlauxScrollRequestEventArgs(forcePin));
+
     private void NotifyStageVisibilityChanged()
     {
         OnPropertyChanged(nameof(ShowConfirmationFlow));
@@ -782,9 +865,9 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
                 Messages.Add(new GlauxMessageItemViewModel(message));
                 RefreshTimelineDividers();
                 NotifyStageVisibilityChanged();
-                if (IsOpen)
+                if (IsOpen && ShowMessageList)
                 {
-                    ScrollToBottomRequested?.Invoke(this, EventArgs.Empty);
+                    RequestScrollToBottom(forcePin: false);
                 }
             }
             if (!IsOpen)

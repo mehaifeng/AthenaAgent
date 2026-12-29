@@ -52,10 +52,26 @@ public class RoleToTitleConverter : IValueConverter
 {
     public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
     {
-        string key = (value is bool isUser && isUser) ? "Chat.RoleUser" : "Chat.RoleAssistant";
+        if (value is string roleKind)
+        {
+            if (string.Equals(roleKind, "glaux", StringComparison.OrdinalIgnoreCase))
+            {
+                return "Glaux";
+            }
+
+            return ResolveRoleTitle(string.Equals(roleKind, "user", StringComparison.OrdinalIgnoreCase));
+        }
+
+        return ResolveRoleTitle(value is bool isUser && isUser);
+    }
+
+    private static string ResolveRoleTitle(bool isUser)
+    {
+        string key = isUser ? "Chat.RoleUser" : "Chat.RoleAssistant";
         var localizationService = App.Services?.GetService(typeof(ILocalizationService)) as ILocalizationService;
         return localizationService?.GetString(key, key) ?? key;
     }
+
     public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) => throw new NotImplementedException();
 }
 
