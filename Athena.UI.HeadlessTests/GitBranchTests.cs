@@ -24,14 +24,18 @@ internal static class GitBranchTests
 
     private static async Task TestServiceAsync()
     {
-        var parent = Path.Combine(Path.GetTempPath(), "athena-branches-" + Guid.NewGuid().ToString("N"));
-        var root = Path.Combine(parent, "仓库 with spaces");
-        Directory.CreateDirectory(root);
+        var rawParent = Path.Combine(Path.GetTempPath(), "athena-branches-" + Guid.NewGuid().ToString("N"));
+        var rawRoot = Path.Combine(rawParent, "仓库 with spaces");
+        Directory.CreateDirectory(rawRoot);
         var activity = new RepositoryActivityGate();
         var service = new GitBranchService(activity);
+        var parent = rawParent;
         try
         {
-            Init(root);
+            Init(rawRoot);
+            // macOS 上 Path.GetTempPath() 经 /var -> /private/var 软链，与 git rev-parse --show-toplevel 返回的规范路径对齐。
+            var root = Path.GetFullPath(Git(rawRoot, "rev-parse", "--show-toplevel").Trim());
+            parent = Path.GetDirectoryName(root)!;
             Directory.CreateDirectory(Path.Combine(root, "sub"));
             File.WriteAllText(Path.Combine(root, "sub", "keep.txt"), "keep");
             Git(root, "add", "."); Git(root, "commit", "-qm", "subdirectory");

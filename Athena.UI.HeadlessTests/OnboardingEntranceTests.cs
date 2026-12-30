@@ -90,10 +90,14 @@ internal static class OnboardingEntranceTests
                 "入场不能展开已收起的左侧栏。");
             Check(window.FindControl<Grid>("RightPanelGrid")!.IsVisible == !rightCollapsed,
                 "入场不能展开已收起的工作台。");
-            if (center.Opacity > 0.01 && center.Opacity < 1)
+            if (center.Opacity > 0.01)
             {
-                centerLed |= (!left.IsVisible || center.Opacity > left.Opacity)
-                    && (!right.IsVisible || center.Opacity > right.Opacity);
+                // 中间栏 250ms 结束，左右栏 280ms/330ms 结束；慢速 CI 机器上单帧可能落在 250–330ms 之间，
+                // 此时中间栏已到 1.0 而侧栏仍在入场，不能用 center.Opacity < 1 误杀合法领先帧。
+                centerLed |= (!left.IsVisible || center.Opacity >= left.Opacity)
+                    && (!right.IsVisible || center.Opacity >= right.Opacity)
+                    && ((left.IsVisible && center.Opacity > left.Opacity)
+                        || (right.IsVisible && center.Opacity > right.Opacity));
             }
             leftMovedInward |= left.RenderTransform?.Value.M31 < 0;
             rightMovedInward |= right.RenderTransform?.Value.M31 > 0;

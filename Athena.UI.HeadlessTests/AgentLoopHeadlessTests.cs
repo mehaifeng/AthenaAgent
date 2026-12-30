@@ -82,6 +82,11 @@ internal static class AgentLoopHeadlessTests
                 fullConfig.FileSystemPolicy.Platforms.Linux.ReadAccess.BlockedDirectories.Remove("/var");
                 fullConfig.FileSystemPolicy.Platforms.Linux.WriteAccess.BlockedDirectories.Remove("/var");
             }
+            if (OperatingSystem.IsMacOS())
+            {
+                fullConfig.FileSystemPolicy.Platforms.MacOS.ReadAccess.BlockedDirectories.Remove("/private/var");
+                fullConfig.FileSystemPolicy.Platforms.MacOS.WriteAccess.BlockedDirectories.Remove("/private");
+            }
             await using var fullSp = BuildProvider(root, fullConfig, out var sessions, out _);
             var reg = fullSp.GetRequiredService<IFunctionRegistry>();
             var core = reg.GetToolDefinitions().Cast<ChatTool>().ToArray();
@@ -563,7 +568,8 @@ internal static class AgentLoopHeadlessTests
 
     private static string CreateTempRoot(string tag)
     {
-        var dir = Path.Combine(Path.GetTempPath(), $"athena-hl-loop-{tag}-{Guid.NewGuid():N}");
+        var tempBase = OperatingSystem.IsMacOS() ? "/tmp" : Path.GetTempPath();
+        var dir = Path.Combine(tempBase, $"athena-hl-loop-{tag}-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
         return dir;
     }

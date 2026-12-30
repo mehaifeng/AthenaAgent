@@ -9478,8 +9478,11 @@ partial class Program
         cfg.FileSystemPolicy.Platforms.MacOS.WriteAccess.BlockedDirectories = [];
         var service = new FileSystemService(new FakeConfigService(cfg), harness.PathService, Log.Logger);
 
-        var dir = Path.Combine(harness.Root, "posix_special");
+        var shortTempBase = Directory.Exists("/tmp") ? "/tmp" : Path.GetTempPath();
+        var dir = Path.Combine(shortTempBase, $"apx-{Guid.NewGuid():N}"[..12]);
         Directory.CreateDirectory(dir);
+        try
+        {
         var normalPath = Path.Combine(dir, "normal.txt");
         await File.WriteAllTextAsync(normalPath, "NEEDLE_AFTER_SPECIAL_FILES\n");
 
@@ -9500,7 +9503,7 @@ partial class Program
         var linkToFifo = Path.Combine(dir, "link_to_fifo");
         File.CreateSymbolicLink(linkToFifo, fifoPath);
 
-        // Unix 域套接字（与 /tmp/dotnet-diagnostic-*-socket 同类）
+        // Unix 域套接字（与 /tmp/dotnet-diagnostic-*-socket 同类；macOS sun_path 上限 104 字节，需放在短路径下）
         var sockPath = Path.Combine(dir, "dotnet-diagnostic-test-socket");
         using var unixSocket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         unixSocket.Bind(new UnixDomainSocketEndPoint(sockPath));
@@ -9547,6 +9550,11 @@ partial class Program
         await AssertRejectsFastAsync(() => service.ModifyFileAsync(fifoPath, [new TextEditOperation("a", "b")]), "ModifyFileAsync(fifo)");
         await AssertRejectsFastAsync(() => service.CopyFileAsync(fifoPath, Path.Combine(dir, "copied.txt")), "CopyFileAsync(fifo)");
         await AssertRejectsFastAsync(() => service.WriteFileAsync(fifoPath, "hello"), "WriteFileAsync(fifo)");
+        }
+        finally
+        {
+            try { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); } catch { }
+        }
     }
 
     static bool TryCreateDirectorySymlink(string linkPath, string targetPath)

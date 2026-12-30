@@ -1499,7 +1499,7 @@ partial class Program
             var rawLen = new System.IO.FileInfo(bigPath).Length;
             AssertTrue(rawLen > 10 * 1024 * 1024, $"test fixture must exceed 10 MiB, got {rawLen}");
 
-            var fsCfg = new StaticTestConfigService(new AppConfig());
+            var fsCfg = new StaticTestConfigService(CreateReadUnrestrictedConfig());
             var fsPaths = new TestPlatformPathService(tmpDir);
             var fs = new FileSystemService(fsCfg, fsPaths, Log.Logger);
 

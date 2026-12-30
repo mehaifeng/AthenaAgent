@@ -632,7 +632,11 @@ internal static class PtcTests
 
     private sealed class Fixture : IAsyncDisposable
     {
-        public string Root { get; } = Path.Combine(Directory.Exists("/tmp/opencode") ? "/tmp/opencode" : Path.GetTempPath(), "athena-ptc-" + Guid.NewGuid().ToString("N"));
+        public string Root { get; } = Path.Combine(
+            Directory.Exists("/tmp/opencode") ? "/tmp/opencode"
+            : Directory.Exists("/private/tmp") ? "/private/tmp"
+            : Path.GetTempPath(),
+            "athena-ptc-" + Guid.NewGuid().ToString("N"));
         public string File => Path.Combine(Root, "fixture.txt");
         public AppConfig Config { get; } = new() { PtcEnabled = true, ToolApprovalMode = ToolApprovalMode.Balanced, ImageGenerationEnabled = false, EnableSkills = false, EnableMcp = false };
         public IConfigService ConfigService { get; }

@@ -1592,7 +1592,7 @@ partial class Program
             throw new InvalidOperationException("Clicking the conversation overflow button did not open its menu.");
         var pinnedMenuItems = WaitForMenuItems(
             pinnedMenuFlyout,
-            ["重命名", "Unpin", "分支", "导出", "删除"],
+            ["重命名", "Unpin", "分支", "导出", "交给 Glaux 跟进", "删除"],
             "Pinned conversation menu commands or icons are incomplete.");
         pinnedMenuFlyout.Hide();
 
@@ -1601,7 +1601,7 @@ partial class Program
         activeMenuButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Dispatcher.UIThread.RunJobs();
         var activeMenu = (MenuFlyout)activeMenuButton.ContextFlyout!;
-        var reopenedItems = WaitForMenuItems(activeMenu, ["重命名", "Pin", "分支", "导出", "删除"], "The menu must follow its current conversation.");
+        var reopenedItems = WaitForMenuItems(activeMenu, ["重命名", "Pin", "分支", "导出", "交给 Glaux 跟进", "删除"], "The menu must follow its current conversation.");
         if (!ReferenceEquals(reopenedItems[^1].Command, activeSession.RequestDeleteCommand))
             throw new InvalidOperationException("The reused conversation menu retained a command from its previous row.");
         activeMenu.Hide();

@@ -750,7 +750,8 @@ internal static class PromptQueueHeadlessTests
 
     private static string CreateTempRoot(string tag)
     {
-        var dir = Path.Combine(Path.GetTempPath(), $"athena-prompt-queue-{tag}-{Guid.NewGuid():N}");
+        var tempBase = OperatingSystem.IsMacOS() ? "/tmp" : Path.GetTempPath();
+        var dir = Path.Combine(tempBase, $"athena-prompt-queue-{tag}-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
         return dir;
     }
