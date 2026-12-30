@@ -311,7 +311,8 @@ partial class Program
         int maxParallel,
         AppConfig? config = null,
         ExecutionTimelineCollector? timeline = null,
-        IBoundaryMessageInjector? injector = null)
+        IBoundaryMessageInjector? injector = null,
+        Func<int, int, string?>? buildSoftBudgetReminder = null)
     {
         var effectiveConfig = config ?? new AppConfig { ToolApprovalMode = mode, MaxParallelToolCalls = maxParallel };
         var effectiveModel = new EffectiveOpenAiModel("Custom", "Test", "http://127.0.0.1:1/v1", "k", "m", null, 4096);
@@ -360,7 +361,8 @@ partial class Program
             },
             InitialDelegatedTask = ToolApprovalContext.DescribeTask(context.ApprovalUserRequests),
             ExecutionTimeline = timeline,
-            BoundaryInjector = injector
+            BoundaryInjector = injector,
+            BuildSoftBudgetReminder = buildSoftBudgetReminder
         };
         return (req, context);
     }
@@ -624,7 +626,7 @@ partial class Program
         AssertEqual(ToolRisk.ReadOnly, ToolRiskClassifier.Classify("manage_background_jobs", """{"action":"list"}""", sensitive).Risk, "list is ReadOnly");
         AssertEqual(ToolRisk.Sensitive, ToolRiskClassifier.Classify("manage_background_jobs", """{"action":"stop","jobId":"j1"}""", sensitive).Risk, "stop is Sensitive");
 
-        // dispatch_subagents: 同步模式拒绝单任务；background=true 接受单任务并立即非阻塞返回，脱离 turnCt 生命周期。
+        // dispatch_subagents: 同步模式与后台模式均允许 1–8 个任务（支持轻量 explorer 单任务派发）；空数组被拒绝；background=true 立即非阻塞返回并脱离 turnCt。
         await using var jobService = new BackgroundJobService(Log.Logger);
         var sessions = new StubSessionAccessor();
         var subAgentRelease = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -632,13 +634,76 @@ partial class Program
         var orchestrator = new StubSubAgentOrchestrator(async (tasks, ct) =>
         {
             capturedMode = ToolApprovalContext.CurrentMode;
+            if (tasks.Length == 1 && string.Equals(tasks[0].AgentType, "explorer", StringComparison.OrdinalIgnoreCase))
+            {
+                return "--- Solo Explorer — OK ---\nFound GlauxAgentService.cs:138";
+            }
             return await subAgentRelease.Task.WaitAsync(ct);
         });
         var fn = new SubAgentFunctions(orchestrator, Log.Logger, jobService, sessions);
         var single = new[] { new SubAgentTaskInput { Title = "Solo Research", Instruction = "Gather facts", AgentType = "researcher" } };
 
-        var syncSingle = await fn.DispatchSubagentsAsync(single, background: false);
-        AssertTrue(!syncSingle.Success, "blocking mode must still reject single sub-agent task");
+        var emptyRes = await fn.DispatchSubagentsAsync(Array.Empty<SubAgentTaskInput>(), background: false);
+        AssertTrue(!emptyRes.Success, "dispatch_subagents must reject empty task arrays");
+
+        var explorerPreset = SubAgentTypes.Resolve("explorer");
+        AssertEqual("explorer", explorerPreset.Name, "explorer preset must resolve by name");
+        AssertEqual(ReasoningEffort.Low, explorerPreset.DefaultEffortOverride, "explorer preset must default to Low reasoning effort when SubAgent effort is unconfigured");
+        AssertEqual(6, explorerPreset.SoftBudgetRounds, "explorer preset must set soft budget rounds");
+        AssertEqual(24, explorerPreset.SoftBudgetToolCalls, "explorer preset must set soft budget tool calls");
+        AssertEqual<ReasoningEffort?>(null, SubAgentTypes.Resolve("general").DefaultEffortOverride, "general preset must keep Auto default effort");
+        AssertTrue(explorerPreset.AllowedTools.Contains("search_in_directory")
+                   && explorerPreset.AllowedTools.Contains("list_system_directory")
+                   && !explorerPreset.AllowedTools.Contains("execute_terminal_command")
+                   && !explorerPreset.AllowedTools.Contains("write_system_file")
+                   && !explorerPreset.AllowedTools.Contains("dispatch_subagents"),
+            "explorer preset must remain strictly read-only without shell/write/recursive dispatch tools");
+
+        // SoftExplorationBudgetTracker: silent below budget, polite wrap-up at threshold, throttled every 3 rounds, never hard-kills
+        var budgetTracker = new SoftExplorationBudgetTracker(softRounds: 6, softToolCalls: 24);
+        AssertEqual<string?>(null, budgetTracker.MaybeBuildReminder(1, 3), "round 1 below budget must stay silent");
+        AssertEqual<string?>(null, budgetTracker.MaybeBuildReminder(5, 20), "round 5 below budget must stay silent");
+        var noticeAt6 = budgetTracker.MaybeBuildReminder(6, 22);
+        AssertTrue(noticeAt6 != null && noticeAt6.Contains("<exploration_budget_notice>", StringComparison.Ordinal),
+            "round 6 reaching soft round cap must emit <exploration_budget_notice>");
+        AssertEqual<string?>(null, budgetTracker.MaybeBuildReminder(7, 26), "round 7 inside repeat cooldown must not spam");
+        AssertEqual<string?>(null, budgetTracker.MaybeBuildReminder(8, 30), "round 8 inside repeat cooldown must not spam");
+        var noticeAt9 = budgetTracker.MaybeBuildReminder(9, 32);
+        AssertTrue(noticeAt9 != null && noticeAt9.Contains("<exploration_budget_notice>", StringComparison.Ordinal),
+            "round 9 after repeat interval must emit follow-up wrap-up notice");
+
+        var callBudgetTracker = new SoftExplorationBudgetTracker(softRounds: 6, softToolCalls: 24);
+        var noticeByCalls = callBudgetTracker.MaybeBuildReminder(2, 24);
+        AssertTrue(noticeByCalls != null && noticeByCalls.Contains("24 tool call(s)", StringComparison.Ordinal),
+            "reaching 24 tool calls before round 6 must also emit wrap-up notice");
+
+        // AgentLoopEngine wires BuildSoftBudgetReminder transiently without polluting ConversationContext or ApprovalUserRequests
+        {
+            var loopTracker = new SoftExplorationBudgetTracker(softRounds: 1, softToolCalls: 1);
+            var loopTransport = new ScriptedTransport("responses", [
+                _ => YieldSingleReadAsync(),
+                _ => YieldPlainTextAsync("Structured explorer findings.")
+            ]);
+            var loopReg = new DelegateRegistry((_, _, _) => Task.FromResult(FunctionResult.SuccessResult("read ok")));
+            var (loopReq, loopCtx) = BuildTestLoopRequest(
+                loopTransport, loopReg, ToolApprovalMode.Off, maxParallel: 1,
+                buildSoftBudgetReminder: loopTracker.MaybeBuildReminder);
+            var initialApprovalCount = loopCtx.ApprovalUserRequests.Count;
+            var outcome = await new AgentLoopEngine().RunAsync(loopReq, NullAgentLoopObserver.Instance, CancellationToken.None);
+            var injectedIntoWire = loopReq.Messages.OfType<OpenAI.Chat.UserChatMessage>()
+                .Any(m => string.Concat(m.Content.Select(p => p.Text)).Contains("<exploration_budget_notice>", StringComparison.Ordinal));
+            AssertTrue(outcome.Succeeded && injectedIntoWire && outcome.FinalText.Contains("Structured explorer findings", StringComparison.Ordinal),
+                "AgentLoopEngine must inject <exploration_budget_notice> transiently and let the explorer wrap up cleanly");
+            AssertTrue(!loopCtx.Messages.Any(m => (m.Content ?? string.Empty).Contains("<exploration_budget_notice>", StringComparison.Ordinal)),
+                "Soft exploration budget notice must remain transient and never persist into ConversationContext");
+            AssertEqual(initialApprovalCount, loopCtx.ApprovalUserRequests.Count, "Soft exploration budget notice must never enter ApprovalUserRequests");
+        }
+
+        var syncSingleExplorer = await fn.DispatchSubagentsAsync(
+            [new SubAgentTaskInput { Title = "Solo Explorer", Instruction = "Locate Glaux entry", AgentType = "explorer" }],
+            background: false);
+        AssertTrue(syncSingleExplorer.Success && syncSingleExplorer.Message.Contains("GlauxAgentService.cs", StringComparison.Ordinal),
+            $"blocking mode must allow lightweight single explorer task, got: {syncSingleExplorer.Message}");
 
         using var turnCts = new CancellationTokenSource();
         string jobId;
@@ -1162,34 +1227,38 @@ partial class Program
                     $"MATCH_TOKEN_PARTIAL line in file {i}\n" + new string('x', 8000));
             }
 
-            static async Task<DirectorySearchCancelledException?> TryCancelSearchAsync(FileSystemService service, string root, int delayMs)
+            static async Task<(DirectorySearchCancelledException? Ex, string Info)> TryCancelSearchAsync(FileSystemService service, string root, int delayMs)
             {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
                 using var searchCts = new CancellationTokenSource();
                 searchCts.CancelAfter(delayMs);
                 try
                 {
-                    await service.SearchInDirectoryAsync(root, "MATCH_TOKEN_PARTIAL", new DirectorySearchOptions { MaxTotalMatches = 500 }, searchCts.Token);
-                    return null;
+                    var res = await service.SearchInDirectoryAsync(root, "MATCH_TOKEN_PARTIAL", new DirectorySearchOptions { MaxTotalMatches = 500 }, searchCts.Token);
+                    return (null, $"d={delayMs}:completed({sw.ElapsedMilliseconds}ms,scanned={res.FilesScanned},matches={res.TotalMatches})");
                 }
                 catch (DirectorySearchCancelledException ex)
                 {
-                    return ex;
+                    return (ex, $"d={delayMs}:partial({sw.ElapsedMilliseconds}ms,scanned={ex.PartialResult.FilesScanned},matches={ex.PartialResult.TotalMatches})");
                 }
                 catch (OperationCanceledException)
                 {
-                    return null;
+                    return (null, $"d={delayMs}:plainOCE({sw.ElapsedMilliseconds}ms)");
                 }
             }
 
             DirectorySearchCancelledException? partialEx = null;
-            foreach (var delayMs in new[] { 10, 4, 2, 1 })
+            var attempts = new List<string>();
+            foreach (var delayMs in new[] { 10, 25, 50, 100, 4, 2, 1 })
             {
-                partialEx = await TryCancelSearchAsync(fs, harness.Root, delayMs);
+                var (ex, info) = await TryCancelSearchAsync(fs, harness.Root, delayMs);
+                attempts.Add(info);
+                partialEx = ex;
                 if (partialEx is not null) break;
             }
 
             AssertTrue(partialEx is not null && partialEx.PartialResult.FilesScanned > 0 && partialEx.PartialResult.Truncated && partialEx.PartialResult.TotalMatches > 0,
-                $"DirectorySearchCancelledException must carry partial matches when interrupted mid-scan (caught={partialEx != null}, scanned={partialEx?.PartialResult.FilesScanned}, matches={partialEx?.PartialResult.TotalMatches})");
+                $"DirectorySearchCancelledException must carry partial matches when interrupted mid-scan (caught={partialEx != null}, scanned={partialEx?.PartialResult.FilesScanned}, matches={partialEx?.PartialResult.TotalMatches}, trace=[{string.Join("; ", attempts)}])");
         }
 
         // 6) ToolCatalogFunctions.InvokeMcpToolAsync forwards ToolExecutionContext.CurrentCancellationToken and returns user_stopped.

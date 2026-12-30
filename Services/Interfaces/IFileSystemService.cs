@@ -19,6 +19,8 @@ public interface IFileSystemService
     Task<bool> CopyFileAsync(string sourcePath, string destinationPath, bool overwrite = false);
     Task<DirectoryCreateOutcome> CreateDirectoryAsync(string absolutePath);
     Task<DirectoryListResult> ListDirectoryAsync(string absolutePath, bool recursive = false, string? filter = null, CancellationToken cancellationToken = default);
+    Task<DirectoryListResult> ListDirectoryAsync(string absolutePath, bool recursive, string? filter, int? maxDepth, bool includeIgnoredDirectories, CancellationToken cancellationToken = default)
+        => ListDirectoryAsync(absolutePath, recursive, filter, cancellationToken);
     Task<FileMetadata?> GetFileInfoAsync(string absolutePath, bool includeTextStatistics = false);
     Task<FileSearchResult> SearchInFileAsync(string absolutePath, string pattern, int contextLines = 3, int maxMatches = 10);
     Task<DirectorySearchResult> SearchInDirectoryAsync(string absolutePath, string pattern, DirectorySearchOptions options, CancellationToken cancellationToken = default);
@@ -44,6 +46,8 @@ public class DirectoryListResult
     public bool Truncated { get; set; }
     public string? TruncationReason { get; set; }
     public int DirectoriesVisited { get; set; }
+    public int? MaxDepthApplied { get; set; }
+    public List<string> SkippedIgnoredDirectories { get; set; } = new();
 }
 
 public class FileMetadata
@@ -83,10 +87,18 @@ public enum DirectoryCreateOutcome
     AlreadyExisted
 }
 
+/// <summary>跨文件搜索输出模式：content（完整行与上下文）、files_with_matches（仅命中路径）、count（每文件命中计数）。</summary>
+public enum DirectorySearchOutputMode
+{
+    Content = 0,
+    FilesWithMatches = 1,
+    Count = 2
+}
+
 /// <summary>跨文件搜索的边界参数。每一项都是硬上限，用来把一次搜索的代价钉死。</summary>
 public class DirectorySearchOptions
 {
-    /// <summary>逗号分隔的文件名通配（如 "*.cs,*.axaml"）。为空表示全部文本文件。</summary>
+    /// <summary>逗号分隔的文件名或路径通配（如 "*.cs,*.axaml" 或 "Services/**/*.cs"）。为空表示全部文本文件。</summary>
     public string? FilePattern { get; set; }
     public bool Recursive { get; set; } = true;
     public int ContextLines { get; set; } = 2;
@@ -100,8 +112,11 @@ public class DirectorySearchOptions
     /// <summary>单次目录搜索的墙钟时长上限，超时后返回已收集结果并标记截断。</summary>
     public TimeSpan MaxDuration { get; set; } = TimeSpan.FromSeconds(15);
 
-    /// <summary>是否搜索 bin/obj/node_modules/.git 这类构建与依赖产物目录。</summary>
+    /// <summary>是否搜索 bin/obj/node_modules/.git 以及 .gitignore/.ignore 忽略的目录与文件。</summary>
     public bool IncludeGeneratedDirectories { get; set; }
+
+    /// <summary>输出粒度：Content（默认）返回带上下文行；FilesWithMatches 仅返回命中路径；Count 返回每文件命中计数。</summary>
+    public DirectorySearchOutputMode OutputMode { get; set; } = DirectorySearchOutputMode.Content;
 }
 
 public class DirectorySearchResult
@@ -113,6 +128,7 @@ public class DirectorySearchResult
     public int DirectoriesVisited { get; set; }
     public bool Truncated { get; set; }
     public List<string> Warnings { get; set; } = new();
+    public List<string> SkippedIgnoredDirectories { get; set; } = new();
 }
 
 /// <summary>

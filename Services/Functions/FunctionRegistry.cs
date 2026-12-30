@@ -570,8 +570,9 @@ public class FunctionRegistry : IFunctionRegistry
 
         // --- Sub-Agents (parallel delegation, sync or non-blocking background) ---
         RegisterFunction("dispatch_subagents", subAgentFunctions.DispatchSubagentsAsync,
-            "Delegates independent subtasks to isolated sub-agents, subject to the configured parallelism limit. " +
-            "By default (background=false), runs 2–8 subtasks synchronously and returns their combined concise summaries. " +
+            "Delegates 1–8 independent subtasks to isolated sub-agents (each with its own context window), subject to the configured parallelism limit. " +
+            "Use agent_type='explorer' (even for a single task) when doing broad multi-directory codebase investigation so noisy search outputs stay out of the main context. " +
+            "By default (background=false), runs 1–8 subtasks synchronously and returns their combined concise summaries. " +
             "Pass top-level background=true (e.g. {\"tasks\":[...],\"background\":true}; NEVER inside tasks[] items) to launch 1–8 subtasks asynchronously and immediately get a jobId — after finishing any other independent work, simply end your reply with no tool calls to wait reactively for automatic <background_job_completed> resumption (do not poll status in a loop). " +
             "Each task's 'instruction' MUST be complete and self-contained, because the sub-agent cannot see this conversation. Sub-agents cannot themselves dispatch further sub-agents.",
             new
@@ -582,7 +583,7 @@ public class FunctionRegistry : IFunctionRegistry
                     tasks = new
                     {
                         type = "array",
-                        description = "Independent subtasks (2–8 when top-level background=false; 1–8 when top-level background=true). Each element accepts ONLY title, agent_type, and instruction (do NOT place 'background' inside a task object). Items may queue when the batch exceeds SubAgents.MaxParallel.",
+                        description = "Independent subtasks (1–8 tasks, sync or background). Each element accepts ONLY title, agent_type, and instruction (do NOT place 'background' inside a task object). Items may queue when the batch exceeds SubAgents.MaxParallel.",
                         minItems = 1,
                         maxItems = 8,
                         items = new
@@ -590,8 +591,8 @@ public class FunctionRegistry : IFunctionRegistry
                             type = "object",
                             properties = new
                             {
-                                title = new { type = "string", minLength = 1, maxLength = 80, description = "Short UI label, for example '竞品价格调研'." },
-                                agent_type = new { type = "string", @enum = new[] { "general", "researcher", "file_worker" }, description = "researcher: web/browser/memory reading. file_worker: local file operations. general: broad toolset.", @default = "general" },
+                                title = new { type = "string", minLength = 1, maxLength = 80, description = "Short UI label, for example '调研动效架构'." },
+                                agent_type = new { type = "string", @enum = new[] { "explorer", "general", "researcher", "file_worker" }, description = "explorer: fast read-only codebase/directory investigation returning structured findings. researcher: web/memory/file research. file_worker: local file edits. general: broad toolset.", @default = "general" },
                                 instruction = new { type = "string", minLength = 1, maxLength = 12000, description = "Complete, self-contained instruction with context, constraints, and expected deliverable; the sub-agent cannot see this conversation." }
                             },
                             required = new[] { "title", "instruction" }
@@ -694,7 +695,7 @@ public class FunctionRegistry : IFunctionRegistry
             });
 
         RegisterFunction("search_in_directory", fileSystemFunctions.SearchInDirectoryAsync,
-            "Searches every text file under a directory and returns matches grouped by file. Use this FIRST to locate a symbol, string, or config key anywhere in a project — it replaces listing a tree and then calling search_in_file once per file. Build outputs, dependency folders (bin, obj, node_modules, .git, dist, target, __pycache__, venv), macOS package bundles (.photoslibrary, .app, .framework) and binary files are skipped automatically. When checking top-level dotfiles or configs under a huge directory such as the home directory (~), set recursive=false. Results are bounded by maxMatchesPerFile, maxTotalMatches, directory-visit and time budgets; when 'truncated' is true, narrow path, filePattern or the pattern itself instead of re-running the same search.",
+            "Breadth-first searches text files under a directory and returns matches grouped by file. Use this FIRST to locate symbols, strings, or config keys in a project — prefer outputMode='files_with_matches' or 'count' for broad discovery before pulling full content snippets. Respects .gitignore/.ignore and skips build/dependency folders (bin, obj, node_modules, .git, dist, target, __pycache__, venv) and binary files automatically; passing an ignored folder directly as 'path' or setting includeGeneratedDirectories=true searches it losslessly. Skipped ignored directories are listed in 'skippedIgnoredDirectories'.",
             new
             {
                 type = "object",
@@ -702,12 +703,13 @@ public class FunctionRegistry : IFunctionRegistry
                 {
                     path = new { type = "string", minLength = 1, maxLength = 4096, description = "Directory to search." },
                     pattern = new { type = "string", minLength = 1, maxLength = 2000, description = "Case-insensitive .NET regular expression matched per line. Escape regex metacharacters for a literal search. Keep it simple: the engine aborts a line after 2 seconds." },
-                    filePattern = new { type = "string", minLength = 1, maxLength = 512, description = "Comma-separated filename wildcards such as '*.cs' or '*.cs,*.axaml'. Omit to search every text file. Narrowing this is the cheapest way to speed up a search." },
+                    filePattern = new { type = "string", minLength = 1, maxLength = 512, description = "Comma-separated filename or path globs such as '*.cs,*.axaml' or 'Services/**/*.cs'. Narrowing this is the cheapest way to speed up a search." },
                     recursive = new { type = "boolean", @default = true, description = "Descend into subdirectories. Set false when searching top-level files (e.g., dotfiles in ~)." },
-                    contextLines = new { type = "integer", minimum = 0, maximum = 20, @default = 2, description = "Context lines on each side of a match." },
-                    maxMatchesPerFile = new { type = "integer", minimum = 1, maximum = 50, @default = 5, description = "Returned matches per file; each file still reports its true totalMatches." },
-                    maxTotalMatches = new { type = "integer", minimum = 1, maximum = 500, @default = 100, description = "Stop once this many matches have been collected across all files." },
-                    includeGeneratedDirectories = new { type = "boolean", @default = false, description = "Also search build output and dependency directories. Leave false unless the target genuinely lives there." }
+                    contextLines = new { type = "integer", minimum = 0, maximum = 20, @default = 2, description = "Context lines on each side of a match (used when outputMode='content')." },
+                    maxMatchesPerFile = new { type = "integer", minimum = 1, maximum = 50, @default = 5, description = "Returned matches per file in 'content' mode; each file still reports its true totalMatches." },
+                    maxTotalMatches = new { type = "integer", minimum = 1, maximum = 500, @default = 100, description = "Maximum matches (in 'content' mode) or matched files (in 'files_with_matches'/'count' modes)." },
+                    includeGeneratedDirectories = new { type = "boolean", @default = false, description = "Also search build/dependency folders and .gitignore-ignored paths. Leave false unless the target genuinely lives there." },
+                    outputMode = new { type = "string", @enum = new[] { "content", "files_with_matches", "count" }, @default = "content", description = "'files_with_matches': compact list of matched file paths only (lowest token cost for broad scans). 'count': per-file match counts without line snippets. 'content': full matching lines with context." }
                 },
                 required = new[] { "path", "pattern" }
             });
@@ -818,15 +820,17 @@ public class FunctionRegistry : IFunctionRegistry
             });
 
         RegisterFunction("list_system_directory", fileSystemFunctions.ListSystemDirectoryAsync,
-            "Lists files and subdirectories at a given path. Use this to explore unfamiliar directory structures before deciding which files to read.",
+            "Lists files and subdirectories breadth-first with .gitignore and build-folder filtering. Supports filename wildcards and path globs (e.g. '**/*Glaux*.cs', 'Services/**/*.cs') so you do not need shell 'find'. When recursive=true without a filter, defaults to maxDepth=2 to keep output compact; pass a higher maxDepth or a glob filter to look deeper. Pass an ignored directory directly as 'path' or set includeIgnoredDirectories=true to inspect ignored artifacts.",
             new
             {
                 type = "object",
                 properties = new
                 {
                     path = new { type = "string", minLength = 1, maxLength = 4096, description = "Directory path." },
-                    recursive = new { type = "boolean", description = "Whether to list subdirectories recursively.", @default = false },
-                    filter = new { type = "string", minLength = 1, maxLength = 260, description = "Optional .NET file search pattern such as '*.cs'; not a full recursive glob expression." }
+                    recursive = new { type = "boolean", description = "Whether to list subdirectories recursively (BFS).", @default = false },
+                    filter = new { type = "string", minLength = 1, maxLength = 260, description = "Optional comma-separated filename wildcard or path glob such as '*.cs', '**/*Glaux*.cs', or 'Services/**/*.cs'." },
+                    maxDepth = new { type = "integer", minimum = 1, maximum = 20, description = "Maximum recursion depth when recursive=true (defaults to 2 without filter, 8 with filter)." },
+                    includeIgnoredDirectories = new { type = "boolean", description = "Also descend into .gitignore and build/dependency folders (bin, obj, node_modules, .git).", @default = false }
                 },
                 required = new[] { "path" }
             });

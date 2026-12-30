@@ -394,6 +394,11 @@ public sealed class AgentLoopRequest
     /// 返回非空文本时由引擎作为瞬态尾部提醒追加到本轮请求列表（不入归档、不改前缀缓存、不进审批委托任务）。
     /// </summary>
     public Func<bool, int, string?>? BuildMidTurnTaskPlanReminder { get; init; }
+    /// <summary>
+    /// 可选的软探索预算催收尾回调（入参：已完成工具轮数、累计工具调用总数）。
+    /// 返回非空文本时以瞬态尾部提醒追加到请求末尾（不硬掐断、不落盘、不污染审批上下文）。
+    /// </summary>
+    public Func<int, int, string?>? BuildSoftBudgetReminder { get; init; }
     public System.Text.StringBuilder? AccumulatedContentBuilder { get; init; }
 }
 

@@ -122,7 +122,8 @@ public class FileSystemFunctions
         int contextLines = 2,
         int maxMatchesPerFile = 5,
         int maxTotalMatches = 100,
-        bool includeGeneratedDirectories = false)
+        bool includeGeneratedDirectories = false,
+        string? outputMode = null)
     {
         try
         {
@@ -135,6 +136,10 @@ public class FileSystemFunctions
             if (maxTotalMatches is < 1 or > 500)
                 return FunctionResult.FailureResult("maxTotalMatches must be between 1 and 500.");
 
+            var parsedMode = ParseSearchOutputMode(outputMode);
+            if (parsedMode == null)
+                return FunctionResult.FailureResult("outputMode must be one of 'content', 'files_with_matches', or 'count'.");
+
             var options = new DirectorySearchOptions
             {
                 FilePattern = filePattern,
@@ -142,35 +147,94 @@ public class FileSystemFunctions
                 ContextLines = contextLines,
                 MaxMatchesPerFile = maxMatchesPerFile,
                 MaxTotalMatches = maxTotalMatches,
-                IncludeGeneratedDirectories = includeGeneratedDirectories
+                IncludeGeneratedDirectories = includeGeneratedDirectories,
+                OutputMode = parsedMode.Value
             };
 
             var result = await _fileSystemService.SearchInDirectoryAsync(
                 path, pattern, options,
                 Athena.UI.Services.SubAgents.ToolExecutionContext.CurrentCancellationToken);
 
-            var message = result.TotalMatches == 0
+            var explicitOutputMode = !string.IsNullOrWhiteSpace(outputMode);
+            var effectiveMode = parsedMode.Value;
+            var autoDowngraded = false;
+            var estimatedContentChars = 0;
+
+            if (effectiveMode == DirectorySearchOutputMode.Content && result.Files.Count > 0)
+            {
+                estimatedContentChars = EstimateDirectorySearchContentChars(result.Files);
+                // 防止宽松正则在默认 content 模式下产生 200KB–500KB 上下文炸弹触发落盘压缩：
+                // - 未显式指定 outputMode 时：超过 20 KB 或跨 15+ 文件且 40+ 命中，自动降级为每文件精确计数 + 首命中行号；
+                // - 显式指定 content 但跨 10+ 文件且超 48 KB 时同样自动降级保护上下文预算（少量目标文件仍保留片段）。
+                var shouldAutoDowngrade = (!explicitOutputMode && (estimatedContentChars > 20_000 || (result.Files.Count > 15 && result.TotalMatches > 40)))
+                    || (explicitOutputMode && result.Files.Count >= 10 && estimatedContentChars > 48_000);
+                if (shouldAutoDowngrade)
+                {
+                    effectiveMode = DirectorySearchOutputMode.Count;
+                    autoDowngraded = true;
+                }
+            }
+
+            var modeLabel = effectiveMode switch
+            {
+                DirectorySearchOutputMode.FilesWithMatches => "files_with_matches",
+                DirectorySearchOutputMode.Count => "count",
+                _ => "content"
+            };
+
+            var message = result.Files.Count == 0
                 ? $"No matches for '{pattern}' in {result.FilesScanned} scanned file(s)."
-                : $"Found {result.TotalMatches} match(es) across {result.Files.Count} file(s); scanned {result.FilesScanned}.";
+                : effectiveMode == DirectorySearchOutputMode.FilesWithMatches
+                    ? $"Matched {result.Files.Count} file(s); scanned {result.FilesScanned}."
+                    : $"Found {result.TotalMatches} match(es) across {result.Files.Count} file(s); scanned {result.FilesScanned}.";
+            if (autoDowngraded)
+            {
+                message += $" Auto-downgraded outputMode from 'content' (~{estimatedContentChars:N0} chars) to compact per-file 'count' summary with firstMatchLine to protect context budget — narrow 'path'/'filePattern' or call search_in_file / search_in_directory(..., outputMode='content') on specific files for line snippets.";
+            }
             if (result.Truncated) message += " Results are incomplete — narrow the search and retry.";
+            if (result.SkippedIgnoredDirectories.Count > 0 && result.Files.Count == 0)
+            {
+                message += $" Skipped ignored/generated dirs: {string.Join(", ", result.SkippedIgnoredDirectories.Take(8))} (pass that path directly or set includeGeneratedDirectories=true if the target lives there).";
+            }
+
+            object filesPayload = effectiveMode switch
+            {
+                DirectorySearchOutputMode.FilesWithMatches => result.Files.Select(group => group.Path).ToList(),
+                DirectorySearchOutputMode.Count => result.Files.Select(group => new
+                {
+                    path = group.Path,
+                    totalMatches = group.TotalMatches,
+                    firstMatchLine = group.Matches.Count > 0 ? group.Matches[0].LineNumber : (int?)null
+                }).ToList(),
+                _ => result.Files.Select(group => new
+                {
+                    path = group.Path,
+                    totalMatches = group.TotalMatches,
+                    returnedMatches = group.Matches.Count,
+                    matches = group.Matches.Select(m => new
+                    {
+                        lineNumber = m.LineNumber,
+                        content = ClampSearchSnippet(m.Content, 400),
+                        contextBefore = ClampSearchSnippet(m.ContextBefore, 400),
+                        contextAfter = ClampSearchSnippet(m.ContextAfter, 400)
+                    }).ToList()
+                }).ToList()
+            };
 
             return FunctionResult.SuccessResult(message, new
             {
                 root = path,
-                totalMatches = result.TotalMatches,
+                outputMode = modeLabel,
+                autoDowngraded = autoDowngraded ? (bool?)true : null,
+                totalMatches = effectiveMode == DirectorySearchOutputMode.FilesWithMatches ? (int?)null : result.TotalMatches,
                 filesMatched = result.Files.Count,
                 filesScanned = result.FilesScanned,
                 filesSkipped = result.FilesSkipped,
                 directoriesVisited = result.DirectoriesVisited,
                 truncated = result.Truncated,
+                skippedIgnoredDirectories = result.SkippedIgnoredDirectories.Count > 0 ? result.SkippedIgnoredDirectories : null,
                 warnings = result.Warnings,
-                files = result.Files.Select(group => new
-                {
-                    path = group.Path,
-                    totalMatches = group.TotalMatches,
-                    returnedMatches = group.Matches.Count,
-                    matches = group.Matches
-                })
+                files = filesPayload
             });
         }
         catch (DirectorySearchCancelledException ex)
@@ -539,15 +603,43 @@ public class FileSystemFunctions
         }
     }
 
-    public async Task<FunctionResult> ListSystemDirectoryAsync(string path, bool recursive = false, string? filter = null)
+    private static DirectorySearchOutputMode? ParseSearchOutputMode(string? outputMode)
+    {
+        if (string.IsNullOrWhiteSpace(outputMode)) return DirectorySearchOutputMode.Content;
+        return outputMode.Trim().ToLowerInvariant() switch
+        {
+            "content" => DirectorySearchOutputMode.Content,
+            "files_with_matches" => DirectorySearchOutputMode.FilesWithMatches,
+            "count" => DirectorySearchOutputMode.Count,
+            _ => null
+        };
+    }
+
+    public async Task<FunctionResult> ListSystemDirectoryAsync(
+        string path,
+        bool recursive = false,
+        string? filter = null,
+        int? maxDepth = null,
+        bool includeIgnoredDirectories = false)
     {
         try
         {
             if (string.IsNullOrWhiteSpace(path)) return FunctionResult.FailureResult("Error: the 'path' parameter is required.");
+            if (maxDepth is < 1 or > 20)
+                return FunctionResult.FailureResult("maxDepth must be between 1 and 20.");
+
+            // 无过滤条件开启递归浏览时默认收敛到 2 层（避免整仓大树一次吐出十万字符）；
+            // 带通配过滤（如 **/*Glaux*.cs）时默认给到 8 层，兼顾全局按路径找文件。
+            var effectiveMaxDepth = !recursive
+                ? 1
+                : maxDepth ?? (string.IsNullOrWhiteSpace(filter) ? 2 : 8);
+
             var listing = await _fileSystemService.ListDirectoryAsync(
                 path,
                 recursive,
                 filter,
+                effectiveMaxDepth,
+                includeIgnoredDirectories,
                 Athena.UI.Services.SubAgents.ToolExecutionContext.CurrentCancellationToken);
             var formatted = listing.Entries.Select(e => new { e.Name, e.FullPath, e.Type, e.SizeBytes, lastModified = e.LastModified.ToString("yyyy-MM-dd HH:mm:ss") }).ToList();
 
@@ -559,13 +651,19 @@ public class FileSystemFunctions
                     : listing.TruncationReason;
                 message += $" [Note: {reason}]";
             }
+            else if (recursive && listing.MaxDepthApplied.HasValue && string.IsNullOrWhiteSpace(filter))
+            {
+                message += $" [depth <= {listing.MaxDepthApplied.Value}; pass higher maxDepth or filter/glob to descend further]";
+            }
 
             return FunctionResult.SuccessResult(message, new
             {
                 path,
                 entries = formatted,
                 truncated = listing.Truncated,
-                directoriesVisited = listing.DirectoriesVisited
+                directoriesVisited = listing.DirectoriesVisited,
+                maxDepthApplied = listing.MaxDepthApplied,
+                skippedIgnoredDirectories = listing.SkippedIgnoredDirectories.Count > 0 ? listing.SkippedIgnoredDirectories : null
             });
         }
         catch (OperationCanceledException)
@@ -682,6 +780,29 @@ public class FileSystemFunctions
             _logger.Warning(ex, "Function CopySystemFile failed: {Stage}", "copy file");
             return FunctionResult.FailureResult($"Failed to copy: {ex.Message}");
         }
+    }
+
+    private static int EstimateDirectorySearchContentChars(IReadOnlyList<FileSearchGroup> groups)
+    {
+        var total = 256;
+        foreach (var group in groups)
+        {
+            total += (group.Path?.Length ?? 0) + 64;
+            foreach (var match in group.Matches)
+            {
+                total += 48
+                    + Math.Min(400, match.Content?.Length ?? 0)
+                    + Math.Min(400, match.ContextBefore?.Length ?? 0)
+                    + Math.Min(400, match.ContextAfter?.Length ?? 0);
+            }
+        }
+        return total;
+    }
+
+    private static string ClampSearchSnippet(string? text, int maxChars)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length <= maxChars) return text ?? string.Empty;
+        return text[..maxChars] + "… (truncated; use read_system_file or search_in_file for full line)";
     }
 
     private static bool IsBinaryDocument(string path) => BinaryDocumentExtensions.Contains(Path.GetExtension(path));

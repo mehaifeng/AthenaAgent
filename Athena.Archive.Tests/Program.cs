@@ -202,6 +202,8 @@ var tests = new (string Name, Func<Task> Run)[]
     ("tool result budget compresses arrays and long text but keeps metadata", TestToolResultBudgetAsync),
     ("filesystem: directory search groups by file, prunes build output and honors caps", TestSearchInDirectoryAsync),
     ("filesystem: directory search and listing honor directory caps, single-pass patterns, bundle/symlink pruning, and cancellation", TestDirectoryTraversalGuardsAndListingAsync),
+    ("filesystem: BFS search, .gitignore lossless recall, path globs, outputMode, and layered list maxDepth", TestBoundedSearchGitIgnoreBfsOutputModesAndListDepthAsync),
+    ("filesystem: POSIX non-regular files (FIFO, symlink-to-FIFO, Unix socket) never block search, read, info, outline, modify, or copy", TestPosixSpecialFilesNeverBlockAsync),
     ("catalog: every FunctionRegistry tool is cleanly partitioned into Core or DeferredBuiltInMetadata with unwrapping & display", TestUnifiedToolCatalogPartitionAndUnwrappingAsync),
     ("responses transport reports usage and finish reason for every terminal status", TestResponsesTerminalStatusAsync),
     ("a failed response carries the provider's own reason, and never triggers the chat fallback", TestResponsesFailureDetailAsync),
@@ -309,6 +311,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("glaux-core: thread store O(1) append, reverse pagination, chapter sealing, and verbatim slice recall", GlauxCoreTests.TestThreadStorePaginationAndChapterSealingAsync),
     ("glaux-core: slim audit ledger, companion owl system prompt, and wire user message timestamps", GlauxCoreTests.TestAuditLedgerCompanionPromptAndWireTimestampsAsync),
     ("glaux-core: GlauxAutonomous approval gate confirmation, always-on proactivity, interactive-UI deny, and config self-preservation", GlauxCoreTests.TestGlauxAutonomousApprovalGateAsync),
+    ("glaux-core: KV-cache system prompt pinning, note wire-appendix deltas, and runtime storage path self-awareness", GlauxCoreTests.TestGlauxKvCachePinningAndRuntimePathsAsync),
     ("glaux-memory: CJK bigram BM25 + keyword recall, graceful degradation without embeddings, and metadata filtering", GlauxMemoryTests.TestCjkBm25AndKeywordRecallWithMetadataFiltersAsync),
     ("glaux-memory: hybrid dense vector + BM25 RRF semantic recall", GlauxMemoryTests.TestHybridVectorSemanticRecallAsync),
     ("glaux-memory: sliding hot-tail compaction, Layer-1 tool clearing, cold-chapter verbatim recall, and direct note delete", GlauxMemoryTests.TestSlidingTailCompactionAndVerbatimToolRecallAsync),
@@ -9342,6 +9345,208 @@ partial class Program
         var blockedList = await blockedService.ListDirectoryAsync(blockedRoot, recursive: true);
         AssertEqual(1, blockedList.DirectoriesVisited, "ListDirectoryAsync 同样应提前剪枝 BlockedDirectories 子树");
         AssertFalse(blockedList.Entries.Any(e => e.Name == "secret.txt"), "ListDirectoryAsync 不得列出受限子目录内部文件");
+    }
+
+    static async Task TestBoundedSearchGitIgnoreBfsOutputModesAndListDepthAsync()
+    {
+        using var harness = new TestHarness();
+        var service = new FileSystemService(
+            new FakeConfigService(CreateReadUnrestrictedConfig()), harness.PathService, Log.Logger);
+
+        // 1) BFS 优先：a_deep 深层子树有大量文件时，浅层兄弟 z_src/Target.cs 在小文件上限下仍优先被命中
+        var bfsRoot = Path.Combine(harness.Root, "bfs_repo");
+        var deepLeaf = Path.Combine(bfsRoot, "a_deep", "l1", "l2", "l3");
+        var shallowSibling = Path.Combine(bfsRoot, "z_src");
+        Directory.CreateDirectory(deepLeaf);
+        Directory.CreateDirectory(shallowSibling);
+        for (var i = 0; i < 15; i++)
+            await File.WriteAllTextAsync(Path.Combine(deepLeaf, $"noise_{i:D2}.txt"), "just noise\n");
+        await File.WriteAllTextAsync(Path.Combine(shallowSibling, "Target.cs"), "class ShallowTarget { void BFS_WIN() {} }\n");
+
+        var bfsRes = await service.SearchInDirectoryAsync(
+            bfsRoot,
+            "BFS_WIN",
+            new DirectorySearchOptions { MaxFilesScanned = 5 });
+        AssertEqual(1, bfsRes.TotalMatches, "BFS 必须在进入深层子树耗尽配额前优先扫描浅层兄弟目录 z_src");
+
+        // 2) .gitignore 感知 + 显式目录免忽略（无损召回）+ includeGeneratedDirectories 逃生舱
+        var repo = Path.Combine(harness.Root, "ignore_repo");
+        Directory.CreateDirectory(Path.Combine(repo, ".git"));
+        Directory.CreateDirectory(Path.Combine(repo, "src", "Glaux"));
+        Directory.CreateDirectory(Path.Combine(repo, "ignored_jobs", "run1"));
+        Directory.CreateDirectory(Path.Combine(repo, "sub", "local_cache"));
+        await File.WriteAllTextAsync(Path.Combine(repo, ".gitignore"), "ignored_jobs/\n*.log\n!important.log\n");
+        await File.WriteAllTextAsync(Path.Combine(repo, "sub", ".gitignore"), "local_cache/\n");
+        await File.WriteAllTextAsync(Path.Combine(repo, "src", "Glaux", "GlauxService.cs"), "NEEDLE_TOKEN line1\nNEEDLE_TOKEN line2\n");
+        await File.WriteAllTextAsync(Path.Combine(repo, "src", "Other.cs"), "NEEDLE_TOKEN other\n");
+        await File.WriteAllTextAsync(Path.Combine(repo, "debug.log"), "NEEDLE_TOKEN debug log\n");
+        await File.WriteAllTextAsync(Path.Combine(repo, "important.log"), "NEEDLE_TOKEN important negated log\n");
+        await File.WriteAllTextAsync(Path.Combine(repo, "ignored_jobs", "run1", "dump.txt"), "NEEDLE_TOKEN inside ignored_jobs\n");
+        await File.WriteAllTextAsync(Path.Combine(repo, "sub", "local_cache", "tmp.txt"), "NEEDLE_TOKEN inside nested cache\n");
+
+        var defaultSearch = await service.SearchInDirectoryAsync(repo, "NEEDLE_TOKEN", new DirectorySearchOptions());
+        AssertEqual(3, defaultSearch.Files.Count, "默认搜索应命中 GlauxService.cs、Other.cs 与反选的 important.log");
+        AssertFalse(defaultSearch.Files.Any(f => f.Path.Contains("ignored_jobs", StringComparison.Ordinal) || f.Path.Contains("local_cache", StringComparison.Ordinal) || f.Path.EndsWith("debug.log", StringComparison.Ordinal)),
+            "默认搜索必须跳过 .gitignore 忽略的目录与文件");
+        AssertTrue(defaultSearch.SkippedIgnoredDirectories.Any(d => d.Contains("ignored_jobs", StringComparison.Ordinal)),
+            $"结果必须透明回报被跳过的忽略目录，实际: [{string.Join(", ", defaultSearch.SkippedIgnoredDirectories)}]");
+
+        // 显式指向被忽略目录：自动免忽略，保证 100% 召回
+        var explicitIgnoredSearch = await service.SearchInDirectoryAsync(
+            Path.Combine(repo, "ignored_jobs"),
+            "NEEDLE_TOKEN",
+            new DirectorySearchOptions { IncludeGeneratedDirectories = false });
+        AssertEqual(1, explicitIgnoredSearch.TotalMatches, "直接指定 .gitignore 忽略目录为搜索根路径时必须无损召回");
+
+        // includeGeneratedDirectories=true 逃生舱：全部召回
+        var allIncludedSearch = await service.SearchInDirectoryAsync(
+            repo,
+            "NEEDLE_TOKEN",
+            new DirectorySearchOptions { IncludeGeneratedDirectories = true });
+        AssertEqual(6, allIncludedSearch.Files.Count, "IncludeGeneratedDirectories=true 时必须完整召回所有 6 个文件");
+
+        // 3) 路径级 glob 与 outputMode ('files_with_matches' / 'count')
+        var pathGlobSearch = await service.SearchInDirectoryAsync(
+            repo,
+            "NEEDLE_TOKEN",
+            new DirectorySearchOptions { FilePattern = "**/*Glaux*.cs" });
+        AssertEqual(1, pathGlobSearch.Files.Count, "路径级 glob **/*Glaux*.cs 应仅命中 GlauxService.cs");
+
+        var filesOnly = await service.SearchInDirectoryAsync(
+            repo,
+            "NEEDLE_TOKEN",
+            new DirectorySearchOptions { FilePattern = "src/**/*.cs", OutputMode = DirectorySearchOutputMode.FilesWithMatches });
+        AssertEqual(2, filesOnly.Files.Count, "files_with_matches 应命中 src 下 2 个 .cs 文件");
+        AssertTrue(filesOnly.Files.All(f => f.Matches.Count == 0), "files_with_matches 模式不应返回正文行片段");
+
+        var countOnly = await service.SearchInDirectoryAsync(
+            repo,
+            "NEEDLE_TOKEN",
+            new DirectorySearchOptions { FilePattern = "**/*Glaux*.cs", OutputMode = DirectorySearchOutputMode.Count });
+        AssertEqual(1, countOnly.Files.Count, "count 模式应返回 1 个文件");
+        AssertEqual(2, countOnly.Files[0].TotalMatches, "count 模式必须统计文件内全部 2 处匹配");
+        AssertEqual(0, countOnly.Files[0].Matches.Count, "count 模式不应附带行正文");
+
+        var onlyInIgnored = await service.SearchInDirectoryAsync(repo, "inside ignored_jobs", new DirectorySearchOptions());
+        AssertEqual(0, onlyInIgnored.TotalMatches, "默认搜索不应命中仅在忽略目录中的内容");
+        AssertTrue(onlyInIgnored.SkippedIgnoredDirectories.Count >= 1, "0 命中时仍须回报被跳过的忽略目录供上层给出逃生提示");
+
+        // 4) list_system_directory 分层 maxDepth、路径 glob 过滤与 .gitignore 无损召回
+        var deepTree = Path.Combine(repo, "d1", "d2", "d3");
+        Directory.CreateDirectory(deepTree);
+        await File.WriteAllTextAsync(Path.Combine(deepTree, "deep_file.txt"), "hi");
+
+        var depth1 = await service.ListDirectoryAsync(repo, recursive: true, filter: null, maxDepth: 1, includeIgnoredDirectories: false);
+        AssertEqual(1, depth1.MaxDepthApplied, "显式 maxDepth=1 应记录在结果中");
+        AssertFalse(depth1.Entries.Any(e => e.Name == "deep_file.txt"), "maxDepth=1 不应下钻到 d1/d2/d3/deep_file.txt");
+        AssertTrue(depth1.SkippedIgnoredDirectories.Any(d => d.Contains("ignored_jobs", StringComparison.Ordinal)),
+            "ListDirectoryAsync 应跳过 .gitignore 忽略目录并回报列表");
+
+        var depth2 = await service.ListDirectoryAsync(repo, recursive: true, filter: null, maxDepth: 2, includeIgnoredDirectories: false);
+        AssertEqual(2, depth2.MaxDepthApplied, "maxDepth=2 应记录在结果中");
+        AssertTrue(depth2.Entries.Any(e => e.Name == "Other.cs"), "maxDepth=2（等价 find -maxdepth 2）应列出第 2 层 src/Other.cs");
+        AssertFalse(depth2.Entries.Any(e => e.Name == "GlauxService.cs"), "maxDepth=2 不应下钻列出第 3 层 src/Glaux/GlauxService.cs");
+
+        var depth3 = await service.ListDirectoryAsync(repo, recursive: true, filter: null, maxDepth: 3, includeIgnoredDirectories: false);
+        AssertTrue(depth3.Entries.Any(e => e.Name == "GlauxService.cs"), "maxDepth=3 应列出第 3 层 src/Glaux/GlauxService.cs");
+        AssertFalse(depth3.Entries.Any(e => e.Name == "deep_file.txt"), "maxDepth=3 不应下钻列出第 4 层 d1/d2/d3/deep_file.txt");
+
+        var filteredDeep = await service.ListDirectoryAsync(repo, recursive: true, filter: "**/*Glaux*.cs", maxDepth: 8, includeIgnoredDirectories: false);
+        AssertTrue(filteredDeep.Entries.Any(e => e.Name == "GlauxService.cs")
+                   && filteredDeep.Entries.All(e => e.Name.Contains("Glaux", StringComparison.OrdinalIgnoreCase)),
+            "带路径 glob 的递归列举应精准命中 GlauxService.cs");
+
+        var explicitListIgnored = await service.ListDirectoryAsync(
+            Path.Combine(repo, "ignored_jobs"), recursive: true, filter: null, maxDepth: 4, includeIgnoredDirectories: false);
+        AssertTrue(explicitListIgnored.Entries.Any(e => e.Name == "dump.txt"),
+            "显式列举被忽略目录时必须无损返回其内容");
+
+        var includeIgnoredList = await service.ListDirectoryAsync(
+            repo, recursive: true, filter: null, maxDepth: 4, includeIgnoredDirectories: true);
+        AssertTrue(includeIgnoredList.Entries.Any(e => e.Name == "dump.txt"),
+            "includeIgnoredDirectories=true 时必须完整列举被忽略目录");
+    }
+
+    static async Task TestPosixSpecialFilesNeverBlockAsync()
+    {
+        if (OperatingSystem.IsWindows()) return;
+
+        using var harness = new TestHarness();
+        var cfg = CreateReadUnrestrictedConfig();
+        cfg.FileSystemPolicy.Global.FollowSymlinks = true;
+        cfg.FileSystemPolicy.Platforms.Linux.WriteAccess.BlockedDirectories = [];
+        cfg.FileSystemPolicy.Platforms.MacOS.WriteAccess.BlockedDirectories = [];
+        var service = new FileSystemService(new FakeConfigService(cfg), harness.PathService, Log.Logger);
+
+        var dir = Path.Combine(harness.Root, "posix_special");
+        Directory.CreateDirectory(dir);
+        var normalPath = Path.Combine(dir, "normal.txt");
+        await File.WriteAllTextAsync(normalPath, "NEEDLE_AFTER_SPECIAL_FILES\n");
+
+        var fifoPath = Path.Combine(dir, "clr-debug-pipe-test-in");
+        using (var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = "mkfifo",
+            ArgumentList = { fifoPath },
+            RedirectStandardError = true,
+            UseShellExecute = false
+        }))
+        {
+            AssertTrue(proc != null, "mkfifo 进程应可启动");
+            await proc!.WaitForExitAsync();
+            AssertEqual(0, proc.ExitCode, "mkfifo 创建测试命名管道必须成功");
+        }
+
+        var linkToFifo = Path.Combine(dir, "link_to_fifo");
+        File.CreateSymbolicLink(linkToFifo, fifoPath);
+
+        // Unix 域套接字（与 /tmp/dotnet-diagnostic-*-socket 同类）
+        var sockPath = Path.Combine(dir, "dotnet-diagnostic-test-socket");
+        using var unixSocket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        unixSocket.Bind(new UnixDomainSocketEndPoint(sockPath));
+
+        var guard = TimeSpan.FromSeconds(3);
+
+        // 1) 目录搜索必须秒级跳过 FIFO、指向 FIFO 的软链与 Unix socket，精准命中普通文件且绝不阻塞
+        var searchRes = await service.SearchInDirectoryAsync(dir, "NEEDLE_AFTER_SPECIAL_FILES", new DirectorySearchOptions())
+            .WaitAsync(guard);
+        AssertEqual(1, searchRes.TotalMatches, "目录搜索应命中普通文件且不被 FIFO/Socket 挂死");
+        AssertTrue(searchRes.FilesSkipped >= 3, $"FIFO、软链到 FIFO 与 Unix Socket 必须计入 FilesSkipped（实际 {searchRes.FilesSkipped}）");
+
+        // 2) 列举目录不得阻塞且正确标出非普通文件类型
+        var listRes = await service.ListDirectoryAsync(dir, recursive: false).WaitAsync(guard);
+        AssertTrue(listRes.Entries.Any(e => e.Name == "clr-debug-pipe-test-in" && e.Type == "Fifo"),
+            "ListDirectoryAsync 应安全列出 FIFO 并标注类型 Fifo");
+        AssertTrue(listRes.Entries.Any(e => e.Name == "dotnet-diagnostic-test-socket" && e.Type == "Socket"),
+            "ListDirectoryAsync 应安全列出 Unix socket 并标注类型 Socket");
+
+        // 3) get_file_info 不得调用 BOM 打开探测而卡死
+        var fifoInfo = await service.GetFileInfoAsync(fifoPath, includeTextStatistics: true).WaitAsync(guard);
+        AssertTrue(fifoInfo != null && fifoInfo.MimeType.Contains("fifo", StringComparison.OrdinalIgnoreCase),
+            $"GetFileInfoAsync 对 FIFO 应即时返回特殊文件元信息，实际: {fifoInfo?.MimeType}");
+
+        // 4) read / search_in_file / outline / modify / copy 对 FIFO 与指向 FIFO 的软链必须立即拒绝而不阻塞
+        static async Task AssertRejectsFastAsync(Func<Task> action, string label)
+        {
+            var threw = false;
+            try
+            {
+                await action().WaitAsync(TimeSpan.FromSeconds(3));
+            }
+            catch (InvalidOperationException)
+            {
+                threw = true;
+            }
+            AssertTrue(threw, $"{label} 必须对 FIFO/非普通文件立即抛 InvalidOperationException 而非阻塞");
+        }
+
+        await AssertRejectsFastAsync(() => service.ReadFileAsync(fifoPath), "ReadFileAsync(fifo)");
+        await AssertRejectsFastAsync(() => service.ReadFileAsync(linkToFifo), "ReadFileAsync(link->fifo)");
+        await AssertRejectsFastAsync(() => service.SearchInFileAsync(fifoPath, "x"), "SearchInFileAsync(fifo)");
+        await AssertRejectsFastAsync(() => service.GetDocumentOutlineAsync(fifoPath), "GetDocumentOutlineAsync(fifo)");
+        await AssertRejectsFastAsync(() => service.ModifyFileAsync(fifoPath, [new TextEditOperation("a", "b")]), "ModifyFileAsync(fifo)");
+        await AssertRejectsFastAsync(() => service.CopyFileAsync(fifoPath, Path.Combine(dir, "copied.txt")), "CopyFileAsync(fifo)");
+        await AssertRejectsFastAsync(() => service.WriteFileAsync(fifoPath, "hello"), "WriteFileAsync(fifo)");
     }
 
     static bool TryCreateDirectorySymlink(string linkPath, string targetPath)

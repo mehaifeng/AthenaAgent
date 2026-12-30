@@ -30,12 +30,9 @@ public class SubAgentFunctions
 
     public async Task<FunctionResult> DispatchSubagentsAsync(SubAgentTaskInput[] tasks, bool background = false)
     {
-        var minTasks = background ? 1 : 2;
-        if (tasks == null || tasks.Length < minTasks)
+        if (tasks == null || tasks.Length < 1)
         {
-            return FunctionResult.FailureResult(background
-                ? "dispatch_subagents requires at least 1 task when background=true."
-                : "dispatch_subagents requires at least 2 independent tasks in blocking mode; complete a single task directly or pass background=true.");
+            return FunctionResult.FailureResult("dispatch_subagents requires at least 1 task.");
         }
         if (tasks.Length > 8)
             return FunctionResult.FailureResult("dispatch_subagents accepts at most 8 tasks per batch.");

@@ -122,6 +122,7 @@
     <Compile Include="../Services/Functions/CliFunctions.cs" Link="Source/Services/Functions/CliFunctions.cs" />
     <Compile Include="../Services/Interfaces/ISubAgentProgress.cs" Link="Source/Services/Interfaces/ISubAgentProgress.cs" />
     <Compile Include="../Services/Interfaces/ISubAgentOrchestrator.cs" Link="Source/Services/Interfaces/ISubAgentOrchestrator.cs" />
+    <Compile Include="../Services/SubAgents/SubAgentTypes.cs" Link="Source/Services/SubAgents/SubAgentTypes.cs" />
     <Compile Include="../Services/Functions/SubAgentFunctions.cs" Link="Source/Services/Functions/SubAgentFunctions.cs" />
     <Compile Include="../Models/KnowledgeMaintenanceModels.cs" Link="Source/Models/KnowledgeMaintenanceModels.cs" />
     <Compile Include="../Models/RawContextEntry.cs" Link="Source/Models/RawContextEntry.cs" />
@@ -160,7 +161,9 @@
     <Compile Include="../Models/FileOperationModels.cs" Link="Source/Models/FileOperationModels.cs" />
     <Compile Include="../Services/DiffApplier.cs" Link="Source/Services/DiffApplier.cs" />
     <Compile Include="../Services/FileSystemService.cs" Link="Source/Services/FileSystemService.cs" />
+    <Compile Include="../Services/PosixFileTypeProbe.cs" Link="Source/Services/PosixFileTypeProbe.cs" />
     <Compile Include="../Services/GeneratedDirectories.cs" Link="Source/Services/GeneratedDirectories.cs" />
+    <Compile Include="../Services/GitIgnoreMatcher.cs" Link="Source/Services/GitIgnoreMatcher.cs" />
     <Compile Include="../Services/DocumentOutlineExtractor.cs" Link="Source/Services/DocumentOutlineExtractor.cs" />
     <Compile Include="../Services/Interfaces/IFileSystemService.cs" Link="Source/Services/Interfaces/IFileSystemService.cs" />
     <Compile Include="../Models/ImageGenerationSessionRecord.cs" Link="Source/Models/ImageGenerationSessionRecord.cs" />

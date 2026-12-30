@@ -71,11 +71,11 @@ public sealed class SubAgentRunner
     {
         var preset = SubAgentTypes.Resolve(task.AgentType);
         var config = _configService.Load();
-        // Default sub-agent reasoning effort to provider default (Auto) unless explicitly overridden on the SubAgent role; auxiliary role sends no temperature.
+        // Default sub-agent reasoning effort to the preset override (e.g. Low for fast read-only explorer) or Auto unless explicitly overridden on the SubAgent role; auxiliary role sends no temperature.
         var resolvedSubAgent = OpenAiModelRuntimeFactory.Resolve(config, AiModelRole.SubAgent);
         var effective = config.AiModels.SubAgent.ReasoningEffort.HasValue
             ? resolvedSubAgent
-            : resolvedSubAgent with { Effort = ReasoningEffort.Auto };
+            : resolvedSubAgent with { Effort = preset.DefaultEffortOverride ?? ReasoningEffort.Auto };
         var providerId = config.AiModels.SubAgent.ProviderId ?? "subagent";
 
         _logger.Information(
@@ -116,6 +116,7 @@ public sealed class SubAgentRunner
             preset.SystemPrompt,
             config.Timeout,
             config.ContextPolicy);
+        OpenAiModelRuntimeFactory.ApplyChatReasoningEffort(runtime.ChatOptions, effective.Effort);
 
         var subContext = new ConversationContext();
         subContext.AddUserMessage(task.Instruction, isUserAuthored: false);
@@ -135,6 +136,9 @@ public sealed class SubAgentRunner
         var ephemeralShellScope = $"subagent:{Guid.NewGuid():N}";
 
         var observer = new SubAgentLoopObserver(task.Title, vm, uiPost, _logger);
+        var softBudgetTracker = preset.SoftBudgetRounds.HasValue || preset.SoftBudgetToolCalls.HasValue
+            ? new SoftExplorationBudgetTracker(preset.SoftBudgetRounds, preset.SoftBudgetToolCalls)
+            : null;
         var loopRequest = new AgentLoopRequest
         {
             Runtime = runtime,
@@ -164,6 +168,7 @@ public sealed class SubAgentRunner
                     cancelScope.Dispose();
                 });
             },
+            BuildSoftBudgetReminder = softBudgetTracker is null ? null : softBudgetTracker.MaybeBuildReminder,
             InitialDelegatedTask = parentDelegatedTask
         };
 

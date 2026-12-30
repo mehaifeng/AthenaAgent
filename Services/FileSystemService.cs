@@ -364,6 +364,7 @@ public class FileSystemService : IFileSystemService
             _logger.Debug("FileSystem ReadFile target missing: Path={Path}", fullPath);
             return null;
         }
+        EnsureRegularFile(fullPath, "read");
 
         var fileInfo = new FileInfo(fullPath);
 
@@ -574,6 +575,7 @@ public class FileSystemService : IFileSystemService
             "FileSystem WriteFile started: Path={Path}, Bytes={Bytes}",
             fullPath, sizeBytes);
         ValidatePathAndSecurity(fullPath, true, false, sizeBytes);
+        EnsureNotSpecialFile(fullPath, "write");
         // 无 BOM 写入 + 原子替换，避免污染文件并防止写入中崩溃损坏数据。
         await AtomicWriteAsync(fullPath, EncodeUtf8(content, withBom: false));
         _logger.Information("FileSystem WriteFile succeeded: Path={Path}", fullPath);
@@ -590,6 +592,7 @@ public class FileSystemService : IFileSystemService
         _logger.Information("FileSystem ModifyFile started: Path={Path}, Edits={Count}", fullPath, edits?.Count ?? 0);
         ValidatePathAndSecurity(fullPath, true);
         if (!File.Exists(fullPath)) return new FileUpdateResult { Success = false, Message = "文件不存在。" };
+        EnsureRegularFile(fullPath, "modify");
         if (edits == null || edits.Count == 0)
             return new FileUpdateResult { Success = false, Message = "至少需要提供一个编辑项。" };
 
@@ -680,6 +683,8 @@ public class FileSystemService : IFileSystemService
 
         if (File.Exists(src))
         {
+            EnsureRegularFile(src, "copy");
+            EnsureNotSpecialFile(dest, "copy into");
             var destDir = Path.GetDirectoryName(dest);
             if (!string.IsNullOrEmpty(destDir)) Directory.CreateDirectory(destDir);
             File.Move(src, dest);
@@ -704,6 +709,8 @@ public class FileSystemService : IFileSystemService
 
         if (File.Exists(src))
         {
+            EnsureRegularFile(src, "copy");
+            EnsureNotSpecialFile(dest, "copy into");
             var destDir = Path.GetDirectoryName(dest);
             if (!string.IsNullOrEmpty(destDir)) Directory.CreateDirectory(destDir);
             File.Copy(src, dest, overwrite);
@@ -741,6 +748,26 @@ public class FileSystemService : IFileSystemService
             maxEntries: 1000,
             maxDirectoriesVisited: DefaultMaxDirectoriesVisited,
             maxDuration: DefaultDirectoryTraversalDuration,
+            maxDepth: null,
+            includeIgnoredDirectories: false,
+            cancellationToken: cancellationToken);
+
+    public Task<DirectoryListResult> ListDirectoryAsync(
+        string absolutePath,
+        bool recursive,
+        string? filter,
+        int? maxDepth,
+        bool includeIgnoredDirectories,
+        CancellationToken cancellationToken = default)
+        => ListDirectoryBoundedAsync(
+            absolutePath,
+            recursive,
+            filter,
+            maxEntries: 1000,
+            maxDirectoriesVisited: DefaultMaxDirectoriesVisited,
+            maxDuration: DefaultDirectoryTraversalDuration,
+            maxDepth: maxDepth,
+            includeIgnoredDirectories: includeIgnoredDirectories,
             cancellationToken: cancellationToken);
 
     internal async Task<DirectoryListResult> ListDirectoryBoundedAsync(
@@ -751,9 +778,30 @@ public class FileSystemService : IFileSystemService
         int maxDirectoriesVisited,
         TimeSpan maxDuration,
         CancellationToken cancellationToken = default)
+        => await ListDirectoryBoundedAsync(
+            absolutePath,
+            recursive,
+            filter,
+            maxEntries,
+            maxDirectoriesVisited,
+            maxDuration,
+            maxDepth: null,
+            includeIgnoredDirectories: false,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+
+    internal async Task<DirectoryListResult> ListDirectoryBoundedAsync(
+        string absolutePath,
+        bool recursive,
+        string? filter,
+        int maxEntries,
+        int maxDirectoriesVisited,
+        TimeSpan maxDuration,
+        int? maxDepth,
+        bool includeIgnoredDirectories,
+        CancellationToken cancellationToken = default)
     {
         var fullPath = Path.GetFullPath(ExpandPath(absolutePath));
-        _logger.Debug("FileSystem ListDirectory: Path={Path}, Recursive={Recursive}", fullPath, recursive);
+        _logger.Debug("FileSystem ListDirectory: Path={Path}, Recursive={Recursive}, MaxDepth={MaxDepth}", fullPath, recursive, maxDepth);
         ValidatePathAndSecurity(fullPath, false, true);
         if (!Directory.Exists(fullPath)) return new DirectoryListResult();
 
@@ -770,6 +818,8 @@ public class FileSystemService : IFileSystemService
             clampedMaxEntries,
             clampedMaxDirs,
             clampedDuration,
+            maxDepth,
+            includeIgnoredDirectories,
             traversalPolicy,
             cancellationToken), CancellationToken.None).ConfigureAwait(false);
     }
@@ -781,6 +831,8 @@ public class FileSystemService : IFileSystemService
         int maxEntries,
         int maxDirectoriesVisited,
         TimeSpan maxDuration,
+        int? maxDepth,
+        bool includeIgnoredDirectories,
         ReadTraversalPolicy traversalPolicy,
         CancellationToken cancellationToken)
     {
@@ -789,9 +841,16 @@ public class FileSystemService : IFileSystemService
         var files = new List<FileSystemEntry>();
         var ignoreCase = !OperatingSystem.IsLinux();
         var stopwatch = Stopwatch.StartNew();
+        var effectiveMaxDepth = !recursive ? 1 : (maxDepth.HasValue ? Math.Clamp(maxDepth.Value, 1, 20) : (int?)null);
+        result.MaxDepthApplied = effectiveMaxDepth;
 
-        var queue = new Queue<string>();
-        queue.Enqueue(rootPath);
+        var compiledFilters = PathGlobMatcher.CompileCommaSeparated(filter, ignoreCase);
+        var hasPathGlob = compiledFilters.Exists(p => p.IsPathGlob);
+        var gitIgnore = includeIgnoredDirectories ? null : GitIgnoreMatcher.Create(rootPath, ignoreCase);
+        var skippedDirsSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        var queue = new Queue<(string Path, int Depth)>();
+        queue.Enqueue((rootPath, 0));
         var visitedRealDirs = CreateVisitedRealDirectorySet(rootPath, traversalPolicy);
 
         while (queue.Count > 0)
@@ -812,10 +871,12 @@ public class FileSystemService : IFileSystemService
                 break;
             }
 
-            var current = queue.Dequeue();
+            var (current, depth) = queue.Dequeue();
             result.DirectoriesVisited++;
 
-            var nextSubDirs = recursive ? new List<string>() : null;
+            var canGoDeeper = recursive && (!effectiveMaxDepth.HasValue || depth + 1 < effectiveMaxDepth.Value);
+            var dirIgnoreRules = gitIgnore?.GetEffectiveRulesForDirectory(current);
+            var nextSubDirs = canGoDeeper ? new List<string>() : null;
             var hitLimit = false;
             var entryTick = 0;
 
@@ -844,8 +905,25 @@ public class FileSystemService : IFileSystemService
                     }
 
                     var isDir = entry.IsDirectory || (entry.IsReparsePoint && Directory.Exists(entry.FullPath));
-                    var matchesFilter = filter == null
-                        || System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(filter, entry.Name, ignoreCase);
+                    if (!includeIgnoredDirectories)
+                    {
+                        if (isDir && (IsSkippedSearchSubdirectory(entry.Name) || (dirIgnoreRules is { Count: > 0 } && gitIgnore!.IsEntryIgnored(dirIgnoreRules, entry.FullPath, isDirectory: true))))
+                        {
+                            RecordSkippedIgnoredDir(rootPath, entry.FullPath, skippedDirsSeen, result.SkippedIgnoredDirectories);
+                            continue;
+                        }
+                        if (!isDir && dirIgnoreRules is { Count: > 0 } && gitIgnore!.IsEntryIgnored(dirIgnoreRules, entry.FullPath, isDirectory: false))
+                        {
+                            continue;
+                        }
+                    }
+
+                    var matchesFilter = compiledFilters.Count == 0;
+                    if (!matchesFilter)
+                    {
+                        var rel = hasPathGlob ? Path.GetRelativePath(rootPath, entry.FullPath).Replace('\\', '/') : entry.Name;
+                        matchesFilter = PathGlobMatcher.MatchesAny(compiledFilters, rel, entry.Name, ignoreCase);
+                    }
 
                     if (isDir)
                     {
@@ -854,7 +932,7 @@ public class FileSystemService : IFileSystemService
                             if (directories.Count + files.Count >= maxEntries)
                             {
                                 result.Truncated = true;
-                                result.TruncationReason = $"results truncated to the first {maxEntries} entries; use a more specific path or filter";
+                                result.TruncationReason = $"results truncated to the first {maxEntries} entries; use a more specific path, smaller maxDepth, or filter";
                                 hitLimit = true;
                                 break;
                             }
@@ -878,7 +956,7 @@ public class FileSystemService : IFileSystemService
                         if (directories.Count + files.Count >= maxEntries)
                         {
                             result.Truncated = true;
-                            result.TruncationReason = $"results truncated to the first {maxEntries} entries; use a more specific path or filter";
+                            result.TruncationReason = $"results truncated to the first {maxEntries} entries; use a more specific path, smaller maxDepth, or filter";
                             hitLimit = true;
                             break;
                         }
@@ -889,11 +967,22 @@ public class FileSystemService : IFileSystemService
                             try { sizeBytes = new FileInfo(entry.FullPath).Length; }
                             catch { /* preserve dirent length */ }
                         }
+                        var entryType = "File";
+                        if (PosixFileTypeProbe.IsNonRegularSpecialFile(entry.FullPath, out var listedKind, followSymlinks: false))
+                        {
+                            entryType = listedKind switch
+                            {
+                                SpecialFileKind.Fifo => "Fifo",
+                                SpecialFileKind.Socket => "Socket",
+                                SpecialFileKind.CharDevice or SpecialFileKind.BlockDevice => "Device",
+                                _ => "Special"
+                            };
+                        }
                         files.Add(new FileSystemEntry
                         {
                             Name = entry.Name,
                             FullPath = entry.FullPath,
-                            Type = "File",
+                            Type = entryType,
                             SizeBytes = sizeBytes,
                             LastModified = entry.LastModified
                         });
@@ -913,7 +1002,7 @@ public class FileSystemService : IFileSystemService
                 nextSubDirs.Sort(StringComparer.Ordinal);
                 foreach (var subDir in nextSubDirs)
                 {
-                    queue.Enqueue(subDir);
+                    queue.Enqueue((subDir, depth + 1));
                 }
             }
         }
@@ -937,6 +1026,19 @@ public class FileSystemService : IFileSystemService
         // 查元数据不加载文件内容，不受整文件大小配额限制。
         ValidatePathAndSecurity(fullPath, false, enforceSizeLimit: false);
         if (!File.Exists(fullPath)) return null;
+
+        if (PosixFileTypeProbe.IsNonRegularSpecialFile(fullPath, out var specialKind))
+        {
+            var specialInfo = new FileInfo(fullPath);
+            return new FileMetadata
+            {
+                SizeBytes = specialInfo.Length,
+                LastModified = specialInfo.LastWriteTime,
+                ChunkCount = 0,
+                MimeType = $"inode/{specialKind.ToString().ToLowerInvariant()}",
+                Encoding = $"n/a ({PosixFileTypeProbe.DescribeKind(specialKind)})"
+            };
+        }
 
         var info = new FileInfo(fullPath);
         var metadata = new FileMetadata
@@ -965,6 +1067,7 @@ public class FileSystemService : IFileSystemService
         ValidatePathAndSecurity(fullPath, false, enforceSizeLimit: false);
         var result = new FileSearchResult();
         if (!File.Exists(fullPath)) return result;
+        EnsureRegularFile(fullPath, "search");
 
         // 快速二进制探测：前 8 KiB 含 NUL 字节直接跳过，避免对大权重/归档文件空扫。
         using (var probeStream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
@@ -1095,7 +1198,8 @@ public class FileSystemService : IFileSystemService
             return result;
         }
 
-        var filePatterns = SplitFilePatterns(options.FilePattern);
+        var ignoreCase = !OperatingSystem.IsLinux();
+        var compiledPatterns = PathGlobMatcher.CompileCommaSeparated(options.FilePattern, ignoreCase);
         var contextLines = Math.Clamp(options.ContextLines, 0, 20);
         var maxPerFile = Math.Clamp(options.MaxMatchesPerFile, 1, 50);
         var maxTotal = Math.Clamp(options.MaxTotalMatches, 1, 500);
@@ -1107,9 +1211,10 @@ public class FileSystemService : IFileSystemService
         return await Task.Run(() => SearchInDirectoryCoreAsync(
             rootPath,
             regex,
-            filePatterns,
+            compiledPatterns,
             options.Recursive,
             options.IncludeGeneratedDirectories,
+            options.OutputMode,
             contextLines,
             maxPerFile,
             maxTotal,
@@ -1123,9 +1228,10 @@ public class FileSystemService : IFileSystemService
     private async Task<DirectorySearchResult> SearchInDirectoryCoreAsync(
         string rootPath,
         Regex regex,
-        IReadOnlyList<string> filePatterns,
+        IReadOnlyList<PathGlobMatcher.CompiledPattern> filePatterns,
         bool recursive,
         bool includeGenerated,
+        DirectorySearchOutputMode outputMode,
         int contextLines,
         int maxPerFile,
         int maxTotal,
@@ -1138,15 +1244,21 @@ public class FileSystemService : IFileSystemService
         var result = new DirectorySearchResult();
         var regexTimeouts = 0;
         var ignoreCase = !OperatingSystem.IsLinux();
+        var hasPathGlob = filePatterns.Any(p => p.IsPathGlob);
         var stopwatch = Stopwatch.StartNew();
 
-        var stack = new Stack<string>();
-        stack.Push(rootPath);
+        var gitIgnore = includeGenerated ? null : GitIgnoreMatcher.Create(rootPath, ignoreCase);
+        var skippedDirsSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // 使用按层广度优先（BFS Queue）代替深度优先（DFS Stack）：
+        // 优先扫完所有浅层兄弟目录（如 Services/、Views/、ViewModels/），避免被单个深层大子树吸干 maxFiles 预算。
+        var queue = new Queue<string>();
+        queue.Enqueue(rootPath);
         var visitedRealDirs = CreateVisitedRealDirectorySet(rootPath, traversalPolicy);
 
         try
         {
-            while (stack.Count > 0)
+            while (queue.Count > 0)
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
@@ -1156,10 +1268,12 @@ public class FileSystemService : IFileSystemService
                     result.Warnings.Add($"Stopped after scanning {maxFiles} files. Narrow the search with filePattern or a deeper starting path.");
                     break;
                 }
-                if (result.TotalMatches >= maxTotal)
+                if (HasReachedMatchCap(result, outputMode, maxTotal))
                 {
                     result.Truncated = true;
-                    result.Warnings.Add($"Stopped at {maxTotal} total matches. Refine the pattern to see the rest.");
+                    result.Warnings.Add(outputMode == DirectorySearchOutputMode.Content
+                        ? $"Stopped at {maxTotal} total matches. Refine the pattern or use outputMode='files_with_matches' to see all matched files."
+                        : $"Stopped at {maxTotal} matched files. Refine the pattern or narrow path to see the rest.");
                     break;
                 }
                 if (stopwatch.Elapsed >= maxDuration)
@@ -1177,9 +1291,10 @@ public class FileSystemService : IFileSystemService
                     break;
                 }
 
-                var current = stack.Pop();
+                var current = queue.Dequeue();
                 result.DirectoriesVisited++;
 
+                var dirIgnoreRules = gitIgnore?.GetEffectiveRulesForDirectory(current);
                 var matchedFiles = new List<string>();
                 var childDirectories = recursive ? new List<string>() : null;
                 var stoppedByDuration = false;
@@ -1201,7 +1316,9 @@ public class FileSystemService : IFileSystemService
                             var isReparse = (entry.Attributes & FileAttributes.ReparsePoint) != 0;
                             if (isReparse) return true;
                             if (entry.IsDirectory) return recursive;
-                            return filePatterns.Count == 0 || MatchesAnyPattern(entry.FileName, filePatterns, ignoreCase);
+                            if (filePatterns.Count == 0 || hasPathGlob) return true;
+                            var name = entry.FileName.ToString();
+                            return PathGlobMatcher.MatchesAny(filePatterns, name, name, ignoreCase);
                         }
                     };
 
@@ -1221,14 +1338,27 @@ public class FileSystemService : IFileSystemService
                         if (isDir)
                         {
                             if (childDirectories == null) continue;
-                            if (!includeGenerated && IsSkippedSearchSubdirectory(entry.Name)) continue;
+                            if (!includeGenerated && (IsSkippedSearchSubdirectory(entry.Name) || (dirIgnoreRules is { Count: > 0 } && gitIgnore!.IsEntryIgnored(dirIgnoreRules, entry.FullPath, isDirectory: true))))
+                            {
+                                RecordSkippedIgnoredDir(rootPath, entry.FullPath, skippedDirsSeen, result.SkippedIgnoredDirectories);
+                                continue;
+                            }
                             if (!CanDescendDirectory(entry.FullPath, entry.IsReparsePoint, traversalPolicy, visitedRealDirs)) continue;
                             childDirectories.Add(entry.FullPath);
                         }
                         else
                         {
-                            if (entry.IsReparsePoint && filePatterns.Count > 0 && !MatchesAnyPattern(entry.Name, filePatterns, ignoreCase))
+                            if (!includeGenerated && dirIgnoreRules is { Count: > 0 } && gitIgnore!.IsEntryIgnored(dirIgnoreRules, entry.FullPath, isDirectory: false))
+                            {
+                                result.FilesSkipped++;
                                 continue;
+                            }
+                            if (filePatterns.Count > 0 && (hasPathGlob || entry.IsReparsePoint))
+                            {
+                                var rel = hasPathGlob ? Path.GetRelativePath(rootPath, entry.FullPath).Replace('\\', '/') : entry.Name;
+                                if (!PathGlobMatcher.MatchesAny(filePatterns, rel, entry.Name, ignoreCase))
+                                    continue;
+                            }
                             matchedFiles.Add(entry.FullPath);
                         }
                     }
@@ -1262,10 +1392,12 @@ public class FileSystemService : IFileSystemService
                         stoppedByLimit = true;
                         break;
                     }
-                    if (result.TotalMatches >= maxTotal)
+                    if (HasReachedMatchCap(result, outputMode, maxTotal))
                     {
                         result.Truncated = true;
-                        result.Warnings.Add($"Stopped at {maxTotal} total matches. Refine the pattern to see the rest.");
+                        result.Warnings.Add(outputMode == DirectorySearchOutputMode.Content
+                            ? $"Stopped at {maxTotal} total matches. Refine the pattern or use outputMode='files_with_matches' to see all matched files."
+                            : $"Stopped at {maxTotal} matched files. Refine the pattern or narrow path to see the rest.");
                         stoppedByLimit = true;
                         break;
                     }
@@ -1290,6 +1422,14 @@ public class FileSystemService : IFileSystemService
                         continue;
                     }
 
+                    // 绝不打开 FIFO 管道、Unix 域套接字、字符/块设备等非普通文件：
+                    // Linux 上对 FIFO 调用阻塞 openat 会永久卡在内核 wait_for_partner 且无视 CancellationToken。
+                    if (PosixFileTypeProbe.IsNonRegularSpecialFile(file, out _))
+                    {
+                        result.FilesSkipped++;
+                        continue;
+                    }
+
                     // 校验通过后才允许打开文件探测内容。
                     if (await HasBinaryContentAsync(file, cancellationToken).ConfigureAwait(false))
                     {
@@ -1297,12 +1437,10 @@ public class FileSystemService : IFileSystemService
                         continue;
                     }
 
-                    result.FilesScanned++;
-
                     FileSearchGroup? group = null;
                     try
                     {
-                        group = await SearchOneFileAsync(file, regex, contextLines, maxPerFile, cancellationToken,
+                        group = await SearchOneFileAsync(file, regex, outputMode, contextLines, maxPerFile, cancellationToken,
                             () => regexTimeouts++).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException)
@@ -1316,6 +1454,8 @@ public class FileSystemService : IFileSystemService
                         continue;
                     }
 
+                    result.FilesScanned++;
+
                     if (group is null) continue;
 
                     result.Files.Add(group);
@@ -1326,11 +1466,10 @@ public class FileSystemService : IFileSystemService
 
                 if (childDirectories != null && childDirectories.Count > 0)
                 {
-                    // 逆序入栈，让弹出顺序与目录名字典序一致，结果稳定可复现。
                     childDirectories.Sort(StringComparer.Ordinal);
-                    for (var i = childDirectories.Count - 1; i >= 0; i--)
+                    foreach (var child in childDirectories)
                     {
-                        stack.Push(childDirectories[i]);
+                        queue.Enqueue(child);
                     }
                 }
             }
@@ -1364,9 +1503,28 @@ public class FileSystemService : IFileSystemService
         return result;
     }
 
+    private static bool HasReachedMatchCap(DirectorySearchResult result, DirectorySearchOutputMode outputMode, int maxTotal)
+        => outputMode == DirectorySearchOutputMode.Content
+            ? result.TotalMatches >= maxTotal
+            : result.Files.Count >= maxTotal;
+
+    private static void RecordSkippedIgnoredDir(
+        string rootPath,
+        string dirPath,
+        HashSet<string> seen,
+        List<string> target)
+    {
+        if (target.Count >= 20) return;
+        var rel = Path.GetRelativePath(rootPath, dirPath).Replace('\\', '/');
+        if (string.IsNullOrEmpty(rel) || rel == ".") return;
+        if (seen.Add(rel))
+            target.Add(rel);
+    }
+
     private static async Task<FileSearchGroup?> SearchOneFileAsync(
         string path,
         Regex regex,
+        DirectorySearchOutputMode outputMode,
         int contextLines,
         int maxPerFile,
         CancellationToken cancellationToken,
@@ -1374,8 +1532,10 @@ public class FileSystemService : IFileSystemService
     {
         // 逐行流式读取 + 环形缓冲保留前文：整份文件绝不进内存，
         // 因此对几百 MB 的日志做搜索也只是常数级内存开销。
-        var before = new Queue<string>(contextLines + 1);
-        var pendingAfter = new List<(FileSearchMatch Match, List<string> Lines)>();
+        var collectContent = outputMode == DirectorySearchOutputMode.Content;
+        var firstMatchOnly = outputMode == DirectorySearchOutputMode.FilesWithMatches;
+        var before = collectContent && contextLines > 0 ? new Queue<string>(contextLines + 1) : null;
+        var pendingAfter = collectContent && contextLines > 0 ? new List<(FileSearchMatch Match, List<string> Lines)>() : null;
         FileSearchGroup? group = null;
 
         using var reader = new StreamReader(path, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
@@ -1385,13 +1545,16 @@ public class FileSystemService : IFileSystemService
         {
             lineNumber++;
 
-            for (int i = pendingAfter.Count - 1; i >= 0; i--)
+            if (pendingAfter != null)
             {
-                pendingAfter[i].Lines.Add(line);
-                if (pendingAfter[i].Lines.Count >= contextLines)
+                for (int i = pendingAfter.Count - 1; i >= 0; i--)
                 {
-                    pendingAfter[i].Match.ContextAfter = string.Join("\n", pendingAfter[i].Lines);
-                    pendingAfter.RemoveAt(i);
+                    pendingAfter[i].Lines.Add(line);
+                    if (pendingAfter[i].Lines.Count >= contextLines)
+                    {
+                        pendingAfter[i].Match.ContextAfter = string.Join("\n", pendingAfter[i].Lines);
+                        pendingAfter.RemoveAt(i);
+                    }
                 }
             }
 
@@ -1410,29 +1573,36 @@ public class FileSystemService : IFileSystemService
             {
                 group ??= new FileSearchGroup { Path = path };
                 group.TotalMatches++;
-                if (group.Matches.Count < maxPerFile)
+                if (firstMatchOnly)
+                {
+                    return group;
+                }
+                if (collectContent && group.Matches.Count < maxPerFile)
                 {
                     var match = new FileSearchMatch
                     {
                         LineNumber = lineNumber,
                         Content = line,
-                        ContextBefore = string.Join("\n", before)
+                        ContextBefore = before != null ? string.Join("\n", before) : string.Empty
                     };
                     group.Matches.Add(match);
-                    if (contextLines > 0) pendingAfter.Add((match, new List<string>()));
+                    if (pendingAfter != null) pendingAfter.Add((match, new List<string>()));
                 }
             }
 
-            if (contextLines > 0)
+            if (before != null)
             {
                 before.Enqueue(line);
                 while (before.Count > contextLines) before.Dequeue();
             }
         }
 
-        foreach (var (match, lines) in pendingAfter)
+        if (pendingAfter != null)
         {
-            match.ContextAfter = string.Join("\n", lines);
+            foreach (var (match, lines) in pendingAfter)
+            {
+                match.ContextAfter = string.Join("\n", lines);
+            }
         }
 
         return group;
@@ -1581,19 +1751,6 @@ public class FileSystemService : IFileSystemService
         return false;
     }
 
-    private static bool MatchesAnyPattern(
-        ReadOnlySpan<char> fileName,
-        IReadOnlyList<string> filePatterns,
-        bool ignoreCase)
-    {
-        for (var i = 0; i < filePatterns.Count; i++)
-        {
-            if (System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(filePatterns[i], fileName, ignoreCase))
-                return true;
-        }
-        return false;
-    }
-
     private static TimeSpan ClampTraversalDuration(TimeSpan requested)
     {
         if (requested <= TimeSpan.Zero) return DefaultDirectoryTraversalDuration;
@@ -1607,18 +1764,12 @@ public class FileSystemService : IFileSystemService
             ? $"{duration.TotalSeconds:0.#}s"
             : $"{(int)duration.TotalMilliseconds}ms";
 
-    private static IReadOnlyList<string> SplitFilePatterns(string? filePattern)
-    {
-        if (string.IsNullOrWhiteSpace(filePattern)) return Array.Empty<string>();
-        return filePattern
-            .Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-    }
-
     /// <summary>读首 4 KB 探 NUL 字节判定二进制（UTF-16 文本除外）。调用前路径必须已过安全校验。</summary>
     private static async Task<bool> HasBinaryContentAsync(string path, CancellationToken cancellationToken)
     {
+        if (PosixFileTypeProbe.IsNonRegularSpecialFile(path, out _))
+            return true;
+
         try
         {
             await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, useAsync: true);
@@ -1652,7 +1803,27 @@ public class FileSystemService : IFileSystemService
         _logger.Debug("FileSystem GetDocumentOutline: Path={Path}", fullPath);
         ValidatePathAndSecurity(fullPath, false);
         if (!File.Exists(fullPath)) return new DocumentOutline();
+        EnsureRegularFile(fullPath, "inspect");
         return await DocumentOutlineExtractor.ExtractLocalAsync(fullPath);
+    }
+
+    private static void EnsureRegularFile(string fullPath, string operation)
+    {
+        if (PosixFileTypeProbe.IsNonRegularSpecialFile(fullPath, out var kind))
+        {
+            throw new InvalidOperationException(
+                $"Cannot {operation} non-regular file ({PosixFileTypeProbe.DescribeKind(kind)}): '{fullPath}'. Only regular files are supported.");
+        }
+    }
+
+    private static void EnsureNotSpecialFile(string fullPath, string operation)
+    {
+        if (PosixFileTypeProbe.IsNonRegularSpecialFile(fullPath, out var kind, followSymlinks: true)
+            || PosixFileTypeProbe.IsNonRegularSpecialFile(fullPath, out kind, followSymlinks: false))
+        {
+            throw new InvalidOperationException(
+                $"Cannot {operation} non-regular file ({PosixFileTypeProbe.DescribeKind(kind)}): '{fullPath}'. Only regular files are supported.");
+        }
     }
 
     private string GetMimeType(string path)
