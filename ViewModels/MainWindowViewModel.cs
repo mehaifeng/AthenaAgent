@@ -650,14 +650,14 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
 
     /// <summary>选中的归档读取完成时，用代次检查它是否仍是用户选中的会话。</summary>
     private int _conversationSurfaceGeneration;
-    /// <summary>首次启动落定到初始会话后置位，避免此后切到历史空会话时误触发首启入场动效。</summary>
-    private bool _startupEmptyLogoEntranceResolved;
+    /// <summary>本次应用运行周期内是否已触发过空对话 Logo 的 5 秒入场动效（重启后仅首次新建对话触发一次）。</summary>
+    private bool _hasTriggeredEmptyLogoEntrance;
 
     /// <summary>会话行选中动效跑完之前不换绑，见 <see cref="ShellMaterial.RowSelectionSettle"/>。</summary>
     private DispatcherTimer? _surfaceSwapTimer;
     private DispatcherTimer? _relativeTimeRefreshTimer;
 
-    /// <summary>新建空白会话直接换绑（不显示加载幕布、不等待行选中延迟），切入后立即触发一次性 Logo 入场动效。</summary>
+    /// <summary>新建空白会话直接换绑（不显示加载幕布、不等待行选中延迟）；仅本次应用运行后的首次新建对话触发一次 5 秒 Logo 入场动效，其余均直接显示静态图。</summary>
     private void CommitImmediateEmptyConversationSwap(ConversationSessionItemViewModel target)
     {
         _conversationSurfaceGeneration++;
@@ -667,7 +667,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         if (_disposed) return;
 
         var previousConversation = MainConversationViewModel;
-        _startupEmptyLogoEntranceResolved = true;
         var chat = target.Chat;
         MainConversationViewModel = chat;
         DisplayedConversation = chat;
@@ -680,8 +679,11 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         }
         ActivateConversationScope(target);
         RightPane.AttachConversation(chat);
-        if (chat.Messages.Count == 0)
+        if (!_hasTriggeredEmptyLogoEntrance && chat.Messages.Count == 0)
+        {
+            _hasTriggeredEmptyLogoEntrance = true;
             chat.RequestEmptyLogoEntrance();
+        }
     }
 
     /// <summary>先更新会话行并让选中动画完成。连续选择会重置计时器。</summary>
@@ -728,14 +730,6 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             }
             if (_disposed || generation != _conversationSurfaceGeneration || !ReferenceEquals(SelectedConversation, target)) return;
             var previousConversation = MainConversationViewModel;
-            if (!_startupEmptyLogoEntranceResolved)
-            {
-                _startupEmptyLogoEntranceResolved = true;
-                if (target.Chat.Messages.Count == 0)
-                {
-                    target.Chat.RequestEmptyLogoEntrance();
-                }
-            }
             MainConversationViewModel = target.Chat;
             DisplayedConversation = target.Chat;
             _approvalQueue?.ShowConversation(target.ConversationId);

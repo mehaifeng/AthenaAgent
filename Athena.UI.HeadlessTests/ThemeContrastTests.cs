@@ -2,6 +2,7 @@ using Athena.UI;
 using Athena.UI.Controls;
 using Athena.UI.Models;
 using Athena.UI.Services;
+using Athena.UI.Services.Interfaces;
 using Athena.UI.Styles;
 using Athena.UI.ViewModels;
 using Athena.UI.Views;
@@ -413,9 +414,72 @@ internal static class ThemeContrastTests
             Dispatcher.UIThread.RunJobs();
             Check(!entrance.IsPlaying && !entrance.IsVisible && !entrance.HasActiveDecoder && !staticLogo.IsEffectivelyVisible,
                 "adding a message mid-entrance must stop playback, release decoder, and hide the empty-state logo");
+            // 3. Validate app-session once-per-launch gating on MainWindowViewModel:
+            //    after restarting with an existing non-empty chat, the FIRST new conversation plays the 5s entrance
+            //    once (with no loading veil), and any subsequent new conversation in the same app session uses the static logo.
+            var seededHistory = new ConversationHistoryItem
+            {
+                Id = "history-existing-chat",
+                Summary = "已有历史会话",
+                SessionMode = AppMode.Ergasterion,
+                UpdatedAt = DateTime.UtcNow,
+                Messages = [new ChatMessage { Role = "user", Content = "历史消息" }]
+            };
+            using var restartSession = new AppConfigurationSession(new HeadlessConfigService(new AppConfig()));
+            using var restartVm = new MainWindowViewModel(
+                null, null, null, null, null, null, null, null, null, null, null, null,
+                archiveService: new SingleHistoryArchiveService(seededHistory),
+                imageGenerationSessionService: null,
+                configurationSession: restartSession);
+            var restartWindow = new MainWindow { DataContext = restartVm, Width = 960, Height = 640 };
+            restartWindow.Show();
+            try
+            {
+                Settle();
+                var restartChatView = restartWindow.FindControl<MainConversationView>("MainConversationView")!;
+                var restartEntrance = restartChatView.FindControl<EmptyConversationLogoEntranceControl>("EmptyConversationLogoEntrance")!;
+                var restartStatic = restartChatView.FindControl<Image>("EmptyConversationLogo")!;
+                var restartVeilLogo = restartChatView.FindControl<Image>("ConversationSwitchVeilLogo")!;
+                Check(restartVm.DisplayedConversation.Messages.Count == 1 && !restartEntrance.IsPlaying,
+                    "restarting into an existing non-empty chat must not trigger the empty logo entrance");
+
+                // First new conversation after app restart -> plays once with NO loading veil.
+                restartVm.CreateConversationCommand.Execute(restartVm.GlobalConversationGroup);
+                Dispatcher.UIThread.RunJobs();
+                Check(!restartVm.IsConversationSwitching && !restartVeilLogo.IsEffectivelyVisible,
+                    "first new conversation after restart must skip the loading veil");
+                Check(restartEntrance.IsPlaying && restartEntrance.HasActiveDecoder && Math.Abs(restartStatic.Opacity) < 0.01,
+                    "first new conversation after app restart must trigger the 5s logo entrance");
+
+                // Finish / leave and create a SECOND new conversation in the same app run -> static logo immediately, no replay.
+                restartEntrance.AdvanceForElapsedMs(5020.0);
+                Dispatcher.UIThread.RunJobs();
+                restartVm.CreateConversationCommand.Execute(restartVm.GlobalConversationGroup);
+                Dispatcher.UIThread.RunJobs();
+                Check(!restartVm.IsConversationSwitching && !restartVeilLogo.IsEffectivelyVisible,
+                    "subsequent new conversations must also skip the loading veil");
+                Check(!restartEntrance.IsPlaying && !restartEntrance.HasActiveDecoder
+                    && restartStatic.IsEffectivelyVisible && Math.Abs(restartStatic.Opacity - 1.0) < 0.001,
+                    "second and later new conversations in the same app launch must show the static logo directly without replaying");
+            }
+            finally { restartWindow.Close(); }
         }
         finally { window.Close(); }
-        Console.WriteLine("[PASS] empty conversation logo 5s transparent entrance decodes, tints live across palettes, crossfades, and plays once per launch/new chat");
+        Console.WriteLine("[PASS] empty conversation logo 5s transparent entrance decodes, tints live across palettes, hands off seamlessly, and triggers only on the first new chat per app launch");
+    }
+
+    private sealed class SingleHistoryArchiveService(ConversationHistoryItem item) : IConversationArchiveService
+    {
+        public event EventHandler<ConversationArchiveResultEventArgs>? ArchiveStaged { add { } remove { } }
+        public event EventHandler<ConversationArchiveResultEventArgs>? ArchiveCompleted { add { } remove { } }
+        public event EventHandler<ConversationArchiveResultEventArgs>? ArchiveFailed { add { } remove { } }
+        public Task<List<ConversationHistoryItem>> LoadAllAsync() => Task.FromResult(new List<ConversationHistoryItem> { item });
+        public Task<ConversationHistoryItem?> LoadByIdAsync(string id) => Task.FromResult<ConversationHistoryItem?>(id == item.Id ? item : null);
+        public Task DeleteAsync(string id) => Task.CompletedTask;
+        public void SaveDraft(ConversationDraftSnapshot snapshot) { }
+        public ConversationDraftSnapshot? LoadDraft() => null;
+        public void DeleteDraft() { }
+        public Task StageArchiveAsync(ConversationArchiveSnapshot snapshot, CancellationToken ct = default) => Task.CompletedTask;
     }
 
     private static byte[] ReadLogoPixels(Bitmap bitmap)
@@ -567,9 +631,9 @@ internal static class ThemeContrastTests
                 "creating a new empty conversation must NOT display the loading veil or logo spinner");
             Check(ReferenceEquals(vm.DisplayedConversation, vm.SelectedConversation?.Chat) && emptyLogo.IsEffectivelyVisible,
                 "the new conversation must land on the surface immediately");
-            Check(emptyEntrance.IsPlaying && emptyEntrance.HasActiveDecoder,
-                "creating a new conversation via MainWindowViewModel must immediately start the one-shot 5s logo entrance");
-            Console.WriteLine("[PASS] switching existing chats shows the veil; creating a new chat skips the veil and plays the 5s logo entrance immediately");
+            Check(!emptyEntrance.IsPlaying && !emptyEntrance.HasActiveDecoder && Math.Abs(emptyLogo.Opacity - 1.0) < 0.001,
+                "a subsequent new conversation after startup's initial new chat must show the static logo directly");
+            Console.WriteLine("[PASS] switching existing chats shows the veil; subsequent new chats skip the veil and render the static logo directly");
         }
         finally { window.Close(); }
     }
