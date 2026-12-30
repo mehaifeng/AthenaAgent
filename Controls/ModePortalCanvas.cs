@@ -1,7 +1,5 @@
 using System;
 using System.Diagnostics;
-using System.Diagnostics.CodeAnalysis;
-using System.IO;
 using System.Threading;
 using Athena.UI.Models;
 using Avalonia;
@@ -21,11 +19,8 @@ namespace Athena.UI.Controls;
 /// - 默认双模式（ShowPolis = false）：Peripatos × Ergasterion 左右 50/50 羽化中缝拼接（悬停微移 ±2%，且不解码 Polis 资源）；
 /// - 启用游戏模式时（ShowPolis = true）：Peripatos × Ergasterion × Polis 三栏手风琴（1/3 等宽，悬停展宽至 ~48%）；
 /// - 实时通知 <see cref="SeamLayoutChanged"/> 使文字排版层与点击命中层与着色器边界逐帧完全同步；
-/// - 漫游（Peripatos）与工坊（Ergasterion）使用内置无缝循环动态 WebP（SKCodec 错峰逐帧流式解码 + 引用计数帧租约），
-///   隐藏或关闭门廊时立即停表并释放全部解码器与位图，零常驻内存与计时器开销。
+/// - 保持零放大、进退镜像对称的主题色薄雾过渡；隐藏时零资产解码与零计时器开销。
 /// </summary>
-[SuppressMessage("Design", "CA1001",
-    Justification = "Portal animated WebP tracks and timer are disposed in SetActive(false) and OnDetachedFromVisualTree.")]
 public sealed class ModePortalCanvas : Control
 {
     private enum PortalMotionPhase
@@ -69,12 +64,21 @@ public sealed class ModePortalCanvas : Control
     public event EventHandler<AppMode>? TransitionCompleted;
     public event EventHandler? DismissCompleted;
 
-    private PortalAssetTrack? _peripatosDark;
-    private PortalAssetTrack? _peripatosLight;
-    private PortalAssetTrack? _ergasterionDark;
-    private PortalAssetTrack? _ergasterionLight;
-    private PortalAssetTrack? _polisDark;
-    private PortalAssetTrack? _polisLight;
+    private static readonly object AssetGate = new();
+    private static SKImage? _peripatosDark;
+    private static SKImage? _peripatosLight;
+    private static SKImage? _ergasterionDark;
+    private static SKImage? _ergasterionLight;
+    private static SKImage? _polisDark;
+    private static SKImage? _polisLight;
+    private static SKShader? _peripatosDarkShader;
+    private static SKShader? _peripatosLightShader;
+    private static SKShader? _ergasterionDarkShader;
+    private static SKShader? _ergasterionLightShader;
+    private static SKShader? _polisDarkShader;
+    private static SKShader? _polisLightShader;
+    private static bool _baseAssetsLoaded;
+    private static bool _polisAssetsLoaded;
 
     private DispatcherTimer? _timer;
     private bool _isActive;
@@ -82,22 +86,13 @@ public sealed class ModePortalCanvas : Control
     private PortalMotionPhase _phase = PortalMotionPhase.Idle;
     private AppMode _chosenMode;
     private long _phaseStartTimestamp;
-    private long _playbackStartTimestamp;
-    private bool _useManualPlaybackClock;
     private Point _originNormalized = new(0.5, 0.5);
     private bool _completionRaised;
     private bool _entranceChromeSignaled;
     private float _committedEnterFog;
     private float _committedEnterReveal;
 
-    private const double ErgasterionDecodeStaggerMs = 40.0;
-
     internal bool IsActive => _isActive;
-    internal bool HasActiveAnimatedDecoders =>
-        (_peripatosDark?.IsAnimated == true) || (_peripatosLight?.IsAnimated == true)
-        || (_ergasterionDark?.IsAnimated == true) || (_ergasterionLight?.IsAnimated == true);
-    internal int ActivePeripatosFrameIndex => (IsLightTheme ? _peripatosLight : _peripatosDark)?.CurrentFrameIndex ?? -1;
-    internal int ActiveErgasterionFrameIndex => (IsLightTheme ? _ergasterionLight : _ergasterionDark)?.CurrentFrameIndex ?? -1;
 
     /// <summary>当前手风琴左缝与右缝归一化位置（供测试与叠加层读取）。</summary>
     public double CurrentSeam1 => _seam1;
@@ -217,7 +212,7 @@ public sealed class ModePortalCanvas : Control
             if (!showPolis && HoveredMode == AppMode.Polis)
                 HoveredMode = null;
             if (showPolis && _isActive)
-                EnsureAssetsLoaded(includeDark: !IsLightTheme || _themeMix < 0.999f, includeLight: IsLightTheme || _themeMix > 0.001f, includePolis: true);
+                EnsureAssetsLoaded(includePolis: true);
             var (s1, s2) = TargetSeamsFor(HoveredMode, showPolis);
             _seam1 = s1;
             _seam2 = s2;
@@ -232,7 +227,7 @@ public sealed class ModePortalCanvas : Control
         base.OnAttachedToVisualTree(e);
         if (_isActive)
         {
-            EnsureAssetsLoaded(includeDark: !IsLightTheme, includeLight: IsLightTheme, includePolis: ShowPolis);
+            EnsureAssetsLoaded(includePolis: ShowPolis);
             if (!_completionRaised) StartTimer();
             InvalidateVisual();
             return;
@@ -243,7 +238,6 @@ public sealed class ModePortalCanvas : Control
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         StopTimer();
-        ReleaseAllTracks();
         base.OnDetachedFromVisualTree(e);
     }
 
@@ -253,18 +247,14 @@ public sealed class ModePortalCanvas : Control
         {
             _isActive = false;
             _hasRenderedFrame = false;
-            _useManualPlaybackClock = false;
             StopTimer();
-            ReleaseAllTracks();
             _phase = PortalMotionPhase.Idle;
             return;
         }
 
         _isActive = true;
         _hasRenderedFrame = false;
-        _useManualPlaybackClock = false;
-        _playbackStartTimestamp = Stopwatch.GetTimestamp();
-        EnsureAssetsLoaded(includeDark: !IsLightTheme, includeLight: IsLightTheme, includePolis: ShowPolis);
+        EnsureAssetsLoaded(includePolis: ShowPolis);
         _themeMix = IsLightTheme ? 1f : 0f;
         SnapThemeColors();
         ResetHoverStateImmediate();
@@ -345,7 +335,6 @@ public sealed class ModePortalCanvas : Control
         _completionRaised = true;
         _isActive = false;
         StopTimer();
-        ReleaseAllTracks();
         TransitionStarted?.Invoke(this, mode);
         TransitionCompleted?.Invoke(this, mode);
     }
@@ -407,7 +396,7 @@ public sealed class ModePortalCanvas : Control
 
     private void EnsureTimerRunningIfActive()
     {
-        if (_isActive && !_useManualPlaybackClock && _timer == null && !_completionRaised) StartTimer();
+        if (_isActive && _timer == null && !_completionRaised) StartTimer();
     }
 
     private void SnapThemeColors()
@@ -539,54 +528,8 @@ public sealed class ModePortalCanvas : Control
             _scale[i] += (_targetScale[i] - _scale[i]) * relaxFactor;
         }
 
-        AdvanceAnimatedTracks();
         InvalidateVisual();
         AdvanceTimedPhase();
-    }
-
-    private void AdvanceAnimatedTracks()
-    {
-        if (_useManualPlaybackClock) return;
-        // 纯薄雾入场前期不解码视频帧，保持首段过渡轻快。
-        if (_phase == PortalMotionPhase.Entering)
-        {
-            var enterElapsed = Stopwatch.GetElapsedTime(_phaseStartTimestamp).TotalMilliseconds;
-            if (enterElapsed < EnterRevealStartMs) return;
-        }
-
-        var needDark = _themeMix < 0.999f;
-        var needLight = _themeMix > 0.001f;
-        EnsureAssetsLoaded(includeDark: needDark, includeLight: needLight, includePolis: ShowPolis);
-
-        var elapsedMs = Stopwatch.GetElapsedTime(_playbackStartTimestamp).TotalMilliseconds;
-        AdvanceTracksForElapsedMs(elapsedMs, needDark, needLight);
-    }
-
-    /// <summary>供无头测试确定性推进门廊动图时间轴（毫秒），冻结自动墙钟并暂停计时器以免软件 Skia 截帧陷入 16ms 抢占循环。</summary>
-    internal void AdvanceAnimatedTracksForTesting(double elapsedMs)
-    {
-        _useManualPlaybackClock = true;
-        StopTimer();
-        var needDark = _themeMix < 0.999f || !IsLightTheme;
-        var needLight = _themeMix > 0.001f || IsLightTheme;
-        EnsureAssetsLoaded(includeDark: needDark, includeLight: needLight, includePolis: ShowPolis);
-        AdvanceTracksForElapsedMs(elapsedMs, needDark, needLight);
-        InvalidateVisual();
-    }
-
-    private void AdvanceTracksForElapsedMs(double elapsedMs, bool needDark, bool needLight)
-    {
-        // 漫游与工坊错峰 40ms 解码，确保任一 16ms UI 帧最多解码一张 540x720 帧。
-        if (needDark)
-        {
-            _peripatosDark?.AdvanceToElapsedMs(elapsedMs);
-            _ergasterionDark?.AdvanceToElapsedMs(elapsedMs + ErgasterionDecodeStaggerMs);
-        }
-        if (needLight)
-        {
-            _peripatosLight?.AdvanceToElapsedMs(elapsedMs);
-            _ergasterionLight?.AdvanceToElapsedMs(elapsedMs + ErgasterionDecodeStaggerMs);
-        }
     }
 
     private void AdvanceTimedPhase()
@@ -615,7 +558,6 @@ public sealed class ModePortalCanvas : Control
                 _completionRaised = true;
                 _isActive = false;
                 StopTimer();
-                ReleaseAllTracks();
                 TransitionCompleted?.Invoke(this, _chosenMode);
             }
         }
@@ -627,7 +569,6 @@ public sealed class ModePortalCanvas : Control
                 _completionRaised = true;
                 _isActive = false;
                 StopTimer();
-                ReleaseAllTracks();
                 DismissCompleted?.Invoke(this, EventArgs.Empty);
             }
         }
@@ -688,24 +629,16 @@ public sealed class ModePortalCanvas : Control
                 : 0f;
         }
 
-        var needDark = _themeMix < 0.999f;
-        var needLight = _themeMix > 0.001f;
-        EnsureAssetsLoaded(includeDark: needDark, includeLight: needLight, includePolis: ShowPolis);
-
-        var leftDarkLease = needDark ? _peripatosDark?.AcquireCurrentFrame() : null;
-        var leftLightLease = needLight ? _peripatosLight?.AcquireCurrentFrame() : null;
-        var midDarkLease = needDark ? _ergasterionDark?.AcquireCurrentFrame() : null;
-        var midLightLease = needLight ? _ergasterionLight?.AcquireCurrentFrame() : null;
-        var rightDarkLease = needDark && ShowPolis ? _polisDark?.AcquireCurrentFrame() : null;
-        var rightLightLease = needLight && ShowPolis ? _polisLight?.AcquireCurrentFrame() : null;
-
         context.Custom(new PortalDrawOperation(
             this,
             bounds,
             ShowPolis,
-            leftDarkLease, leftLightLease,
-            midDarkLease, midLightLease,
-            rightDarkLease, rightLightLease,
+            _peripatosDark, _peripatosLight,
+            _ergasterionDark, _ergasterionLight,
+            _polisDark, _polisLight,
+            _peripatosDarkShader, _peripatosLightShader,
+            _ergasterionDarkShader, _ergasterionLightShader,
+            _polisDarkShader, _polisLightShader,
             _themeMix,
             new[] { _canvasR, _canvasG, _canvasB },
             new[] { _surfaceR, _surfaceG, _surfaceB },
@@ -729,252 +662,49 @@ public sealed class ModePortalCanvas : Control
     private static double EaseOutSine(double t) => Math.Sin(t * Math.PI * 0.5);
     private static double EaseInOutSine(double t) => 0.5 - 0.5 * Math.Cos(Math.PI * t);
 
-    private void EnsureAssetsLoaded(bool includeDark, bool includeLight, bool includePolis)
+    private static void EnsureAssetsLoaded(bool includePolis)
     {
-        if (includeDark)
+        if (_baseAssetsLoaded && (!includePolis || _polisAssetsLoaded)) return;
+        lock (AssetGate)
         {
-            _peripatosDark ??= PortalAssetTrack.TryOpen("Portal/PeripatosDark.webp");
-            _ergasterionDark ??= PortalAssetTrack.TryOpen("Portal/ErgasterionDark.webp");
-            if (includePolis)
-                _polisDark ??= PortalAssetTrack.TryOpen("Portal/PolisDark.webp");
-        }
-        if (includeLight)
-        {
-            _peripatosLight ??= PortalAssetTrack.TryOpen("Portal/PeripatosLight.webp");
-            _ergasterionLight ??= PortalAssetTrack.TryOpen("Portal/ErgasterionLight.webp");
-            if (includePolis)
-                _polisLight ??= PortalAssetTrack.TryOpen("Portal/PolisLight.webp");
-        }
-        _ = ModePortalShaders.PortalEffect;
-    }
-
-    private void ReleaseAllTracks()
-    {
-        _peripatosDark?.Dispose(); _peripatosDark = null;
-        _peripatosLight?.Dispose(); _peripatosLight = null;
-        _ergasterionDark?.Dispose(); _ergasterionDark = null;
-        _ergasterionLight?.Dispose(); _ergasterionLight = null;
-        _polisDark?.Dispose(); _polisDark = null;
-        _polisLight?.Dispose(); _polisLight = null;
-    }
-
-    /// <summary>供无头测试检查指定门廊资产的尺寸、帧数与循环时长。</summary>
-    internal static (int Width, int Height, int FrameCount, double TotalDurationMs) InspectPortalAssetForTesting(string relativeAsset)
-    {
-        using var track = PortalAssetTrack.TryOpen(relativeAsset)
-            ?? throw new InvalidOperationException($"Failed to open portal asset {relativeAsset}");
-        using var frame = track.AcquireCurrentFrame()
-            ?? throw new InvalidOperationException($"Portal asset {relativeAsset} has no decoded frame");
-        return (frame.Width, frame.Height, track.FrameCount, track.TotalDurationMs);
-    }
-
-    private sealed class FrameLease(SKImage image, SKShader shader) : IDisposable
-    {
-        private int _refCount = 1;
-
-        public SKImage Image => image;
-        public SKShader Shader => shader;
-        public int Width => image.Width;
-        public int Height => image.Height;
-
-        public FrameLease? TryAddRef()
-        {
-            while (true)
+            if (!_baseAssetsLoaded)
             {
-                var current = Volatile.Read(ref _refCount);
-                if (current <= 0) return null;
-                if (Interlocked.CompareExchange(ref _refCount, current + 1, current) == current)
-                    return this;
+                _baseAssetsLoaded = true;
+                _peripatosDark = LoadSkImage("Portal/PeripatosDark.webp");
+                _peripatosLight = LoadSkImage("Portal/PeripatosLight.webp");
+                _ergasterionDark = LoadSkImage("Portal/ErgasterionDark.webp");
+                _ergasterionLight = LoadSkImage("Portal/ErgasterionLight.webp");
+                _peripatosDarkShader = _peripatosDark?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+                _peripatosLightShader = _peripatosLight?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+                _ergasterionDarkShader = _ergasterionDark?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+                _ergasterionLightShader = _ergasterionLight?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+                _ = ModePortalShaders.PortalEffect;
             }
-        }
-
-        public void Dispose()
-        {
-            if (Interlocked.Decrement(ref _refCount) == 0)
+            if (includePolis && !_polisAssetsLoaded)
             {
-                shader.Dispose();
-                image.Dispose();
+                _polisAssetsLoaded = true;
+                _polisDark = LoadSkImage("Portal/PolisDark.webp");
+                _polisLight = LoadSkImage("Portal/PolisLight.webp");
+                _polisDarkShader = _polisDark?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+                _polisLightShader = _polisLight?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
             }
         }
     }
 
-    private sealed class PortalAssetTrack : IDisposable
+    private static SKImage? LoadSkImage(string relativeAsset)
     {
-        private const int DefaultFrameDurationMs = 80;
-        private static readonly SKSamplingOptions LinearSampling = new(SKFilterMode.Linear, SKMipmapMode.None);
-
-        private SKData? _encodedData;
-        private SKCodec? _codec;
-        private SKCodecFrameInfo[] _frameInfos = Array.Empty<SKCodecFrameInfo>();
-        private double[] _frameEndMs = Array.Empty<double>();
-        private SKBitmap? _canvasBitmap;
-        private SKBitmap? _restorePreviousBackup;
-        private FrameLease? _currentLease;
-        private int _decodedFrameIndex = -1;
-        private int _currentFrameIndex = -1;
-        private double _totalDurationMs;
-
-        public bool IsAnimated => _codec != null && _frameInfos.Length > 1;
-        public int FrameCount => _frameInfos.Length;
-        public int CurrentFrameIndex => _currentFrameIndex;
-        public double TotalDurationMs => _totalDurationMs;
-
-        public static PortalAssetTrack? TryOpen(string relativeAsset)
+        try
         {
-            var track = new PortalAssetTrack();
-            if (track.Open(relativeAsset)) return track;
-            track.Dispose();
+            using var stream = AssetLoader.Open(new Uri("avares://Athena.Assets/Assets/" + relativeAsset));
+            using var bitmap = SKBitmap.Decode(stream);
+            if (bitmap == null) return null;
+            bitmap.SetImmutable();
+            return SKImage.FromBitmap(bitmap);
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "ModePortalCanvas failed to decode asset {Asset}", relativeAsset);
             return null;
-        }
-
-        private bool Open(string relativeAsset)
-        {
-            try
-            {
-                var uri = new Uri("avares://Athena.Assets/Assets/" + relativeAsset);
-                if (!AssetLoader.Exists(uri))
-                {
-                    Log.Warning("ModePortalCanvas asset missing: {Asset}", relativeAsset);
-                    return false;
-                }
-
-                using var stream = AssetLoader.Open(uri);
-                using var ms = new MemoryStream();
-                stream.CopyTo(ms);
-
-                _encodedData = SKData.CreateCopy(ms.ToArray());
-                _codec = SKCodec.Create(_encodedData);
-                if (_codec == null)
-                {
-                    Log.Warning("ModePortalCanvas failed to create SKCodec for {Asset}", relativeAsset);
-                    return false;
-                }
-
-                var infos = _codec.FrameInfo;
-                if (infos == null || infos.Length <= 1)
-                {
-                    // Static WebP (e.g. PolisDark / PolisLight): decode once and immediately free codec & encoded buffer.
-                    var staticInfo = new SKImageInfo(_codec.Info.Width, _codec.Info.Height, SKColorType.Rgba8888, SKAlphaType.Opaque);
-                    using var bmp = new SKBitmap(staticInfo);
-                    var res = _codec.GetPixels(staticInfo, bmp.GetPixels());
-                    if (res != SKCodecResult.Success && res != SKCodecResult.IncompleteInput)
-                        return false;
-                    bmp.SetImmutable();
-                    var img = SKImage.FromBitmap(bmp);
-                    if (img == null) return false;
-                    var shader = img.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp, LinearSampling);
-                    _currentLease = new FrameLease(img, shader);
-                    _frameInfos = [new SKCodecFrameInfo { Duration = 0, RequiredFrame = -1 }];
-                    _currentFrameIndex = 0;
-                    _decodedFrameIndex = 0;
-                    _codec.Dispose(); _codec = null;
-                    _encodedData.Dispose(); _encodedData = null;
-                    return true;
-                }
-
-                _frameInfos = infos;
-                _frameEndMs = new double[infos.Length];
-                double cumulative = 0;
-                for (var i = 0; i < infos.Length; i++)
-                {
-                    var dur = infos[i].Duration > 0 ? infos[i].Duration : DefaultFrameDurationMs;
-                    cumulative += dur;
-                    _frameEndMs[i] = cumulative;
-                }
-                _totalDurationMs = cumulative;
-
-                var info = new SKImageInfo(_codec.Info.Width, _codec.Info.Height, SKColorType.Rgba8888, SKAlphaType.Premul);
-                _canvasBitmap = new SKBitmap(info);
-                return AdvanceToFrame(0);
-            }
-            catch (Exception ex)
-            {
-                Log.Warning(ex, "ModePortalCanvas failed to decode asset {Asset}", relativeAsset);
-                return false;
-            }
-        }
-
-        public FrameLease? AcquireCurrentFrame() => _currentLease?.TryAddRef();
-
-        public bool AdvanceToElapsedMs(double elapsedMs)
-        {
-            if (_codec == null || _frameInfos.Length <= 1 || _totalDurationMs <= 0.0) return false;
-            var wrapped = elapsedMs % _totalDurationMs;
-            if (wrapped < 0) wrapped += _totalDurationMs;
-            var idx = Array.BinarySearch(_frameEndMs, wrapped);
-            if (idx < 0) idx = ~idx;
-            else idx++;
-            var target = Math.Clamp(idx, 0, _frameInfos.Length - 1);
-            if (target == _currentFrameIndex) return false;
-            return AdvanceToFrame(target);
-        }
-
-        private bool AdvanceToFrame(int targetFrame)
-        {
-            if (_codec == null || _canvasBitmap == null) return false;
-            targetFrame = Math.Clamp(targetFrame, 0, _frameInfos.Length - 1);
-
-            // Find the nearest independent keyframe (RequiredFrame < 0) at or before targetFrame
-            // so seeks and loop wraps decode in O(1) without replaying intermediate frames.
-            var startFrame = _decodedFrameIndex + 1;
-            if (targetFrame < _decodedFrameIndex)
-            {
-                _decodedFrameIndex = -1;
-                _restorePreviousBackup?.Dispose();
-                _restorePreviousBackup = null;
-                startFrame = 0;
-            }
-            for (var k = targetFrame; k >= startFrame; k--)
-            {
-                if (_frameInfos[k].RequiredFrame < 0)
-                {
-                    startFrame = k;
-                    break;
-                }
-            }
-
-            for (var i = startFrame; i <= targetFrame; i++)
-            {
-                var info = _frameInfos[i];
-                var required = info.RequiredFrame;
-                if (_decodedFrameIndex >= 0 && required != _decodedFrameIndex)
-                {
-                    var prevDisposal = _frameInfos[_decodedFrameIndex].DisposalMethod;
-                    if (prevDisposal == SKCodecAnimationDisposalMethod.RestorePrevious && _restorePreviousBackup != null)
-                        _restorePreviousBackup.CopyTo(_canvasBitmap);
-                }
-                if (info.DisposalMethod == SKCodecAnimationDisposalMethod.RestorePrevious)
-                {
-                    _restorePreviousBackup ??= new SKBitmap(_canvasBitmap.Info);
-                    _canvasBitmap.CopyTo(_restorePreviousBackup);
-                }
-                var prior = required >= 0 && required == _decodedFrameIndex ? required : -1;
-                var res = _codec.GetPixels(_canvasBitmap.Info, _canvasBitmap.GetPixels(), new SKCodecOptions(i, prior));
-                if (res != SKCodecResult.Success && res != SKCodecResult.IncompleteInput)
-                    return false;
-                _decodedFrameIndex = i;
-            }
-
-            // _canvasBitmap is mutable so SKImage.FromBitmap makes an independent snapshot for thread-safe GPU rendering.
-            var img = SKImage.FromBitmap(_canvasBitmap);
-            if (img == null) return false;
-            var shader = img.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp, LinearSampling);
-            var nextLease = new FrameLease(img, shader);
-            var oldLease = Interlocked.Exchange(ref _currentLease, nextLease);
-            oldLease?.Dispose();
-            _currentFrameIndex = targetFrame;
-            return true;
-        }
-
-        public void Dispose()
-        {
-            Interlocked.Exchange(ref _currentLease, null)?.Dispose();
-            _restorePreviousBackup?.Dispose(); _restorePreviousBackup = null;
-            _canvasBitmap?.Dispose(); _canvasBitmap = null;
-            _codec?.Dispose(); _codec = null;
-            _encodedData?.Dispose(); _encodedData = null;
-            _frameInfos = Array.Empty<SKCodecFrameInfo>();
-            _frameEndMs = Array.Empty<double>();
         }
     }
 
@@ -982,9 +712,12 @@ public sealed class ModePortalCanvas : Control
         ModePortalCanvas owner,
         Rect bounds,
         bool showPolis,
-        FrameLease? leftDark, FrameLease? leftLight,
-        FrameLease? midDark, FrameLease? midLight,
-        FrameLease? rightDark, FrameLease? rightLight,
+        SKImage? leftDark, SKImage? leftLight,
+        SKImage? midDark, SKImage? midLight,
+        SKImage? rightDark, SKImage? rightLight,
+        SKShader? sLD, SKShader? sLL,
+        SKShader? sMD, SKShader? sML,
+        SKShader? sRD, SKShader? sRL,
         float themeMix,
         float[] themeCanvas, float[] themeSurface, float[] themeAccent,
         float seam1, float seam2, float hoverIdx,
@@ -1000,16 +733,7 @@ public sealed class ModePortalCanvas : Control
         public Rect Bounds => bounds;
         public bool HitTest(Point p) => bounds.Contains(p);
         public bool Equals(ICustomDrawOperation? other) => false;
-
-        public void Dispose()
-        {
-            leftDark?.Dispose();
-            leftLight?.Dispose();
-            midDark?.Dispose();
-            midLight?.Dispose();
-            rightDark?.Dispose();
-            rightLight?.Dispose();
-        }
+        public void Dispose() { }
 
         public void Render(ImmediateDrawingContext context)
         {
@@ -1047,9 +771,28 @@ public sealed class ModePortalCanvas : Control
                 return;
             }
 
-            var showPolisFlag = showPolis ? 1f : 0f;
+            var effect = ModePortalShaders.PortalEffect;
+            var missingRight = showPolis && (rightDark == null || rightLight == null || sRD == null || sRL == null);
+            if (effect == null || leftDark == null || leftLight == null
+                || midDark == null || midLight == null
+                || sLD == null || sLL == null || sMD == null || sML == null
+                || missingRight)
+            {
+                var bg = new SKColor(
+                    (byte)Math.Clamp(Math.Round(themeCanvas[0] * 255f), 0, 255),
+                    (byte)Math.Clamp(Math.Round(themeCanvas[1] * 255f), 0, 255),
+                    (byte)Math.Clamp(Math.Round(themeCanvas[2] * 255f), 0, 255));
+                var alphaScalar = chosenIdx >= -0.5f ? (1f - veilLift) : enterFog;
+                using var fallbackPaint = new SKPaint { Color = bg.WithAlpha((byte)(Math.Clamp(alphaScalar, 0f, 1f) * 255)) };
+                canvas.DrawRect(0, 0, w, h, fallbackPaint);
+                if (chosenIdx < -0.5f) owner.NotifyEntranceFrameCommitted(enterFog, enterReveal);
+                return;
+            }
 
             // 单主题快速路径（99%+ 渲染帧）：仅绑定当前主题图像采样器与单一调色管线。
+            var boundRightDark = showPolis ? sRD! : sMD;
+            var boundRightLight = showPolis ? sRL! : sML;
+            var showPolisFlag = showPolis ? 1f : 0f;
             SKRuntimeEffect? singleEffect = themeMix <= 0.001f
                 ? ModePortalShaders.DarkPortalEffect
                 : themeMix >= 0.999f
@@ -1058,21 +801,10 @@ public sealed class ModePortalCanvas : Control
             if (singleEffect != null)
             {
                 var useLight = themeMix >= 0.999f;
-                var activeLeft = useLight ? leftLight : leftDark;
-                var activeMid = useLight ? midLight : midDark;
-                var activeRight = showPolis ? (useLight ? rightLight : rightDark) : activeMid;
-                if (activeLeft == null || activeMid == null || activeRight == null)
-                {
-                    RenderFallbackFill(canvas, w, h);
-                    return;
-                }
-
                 using var singleUniforms = new SKRuntimeEffectUniforms(singleEffect)
                 {
                     ["uRes"] = new[] { w, h },
-                    ["uLeftRes"] = new[] { (float)activeLeft.Width, (float)activeLeft.Height },
-                    ["uMidRes"] = new[] { (float)activeMid.Width, (float)activeMid.Height },
-                    ["uRightRes"] = new[] { (float)activeRight.Width, (float)activeRight.Height },
+                    ["uImgRes"] = new[] { (float)leftDark.Width, (float)leftDark.Height },
                     ["uThemeCanvas"] = themeCanvas,
                     ["uThemeSurface"] = themeSurface,
                     ["uThemeAccent"] = themeAccent,
@@ -1106,9 +838,9 @@ public sealed class ModePortalCanvas : Control
                 };
                 using var singleChildren = new SKRuntimeEffectChildren(singleEffect)
                 {
-                    ["uLeft"] = activeLeft.Shader,
-                    ["uMid"] = activeMid.Shader,
-                    ["uRight"] = activeRight.Shader
+                    ["uLeft"] = useLight ? sLL : sLD,
+                    ["uMid"] = useLight ? sML : sMD,
+                    ["uRight"] = useLight ? boundRightLight : boundRightDark
                 };
                 using var singleShader = singleEffect.ToShader(singleUniforms, singleChildren);
                 using var singlePaint = new SKPaint { Shader = singleShader, IsAntialias = true };
@@ -1117,23 +849,10 @@ public sealed class ModePortalCanvas : Control
                 return;
             }
 
-            var effect = ModePortalShaders.PortalEffect;
-            var boundRightDark = showPolis ? rightDark : midDark;
-            var boundRightLight = showPolis ? rightLight : midLight;
-            if (effect == null || leftDark == null || leftLight == null
-                || midDark == null || midLight == null
-                || boundRightDark == null || boundRightLight == null)
-            {
-                RenderFallbackFill(canvas, w, h);
-                return;
-            }
-
             using var uniforms = new SKRuntimeEffectUniforms(effect)
             {
                 ["uRes"] = new[] { w, h },
-                ["uLeftRes"] = new[] { (float)leftDark.Width, (float)leftDark.Height },
-                ["uMidRes"] = new[] { (float)midDark.Width, (float)midDark.Height },
-                ["uRightRes"] = new[] { (float)boundRightDark.Width, (float)boundRightDark.Height },
+                ["uImgRes"] = new[] { (float)leftDark.Width, (float)leftDark.Height },
                 ["uThemeMix"] = themeMix,
                 ["uThemeCanvas"] = themeCanvas,
                 ["uThemeSurface"] = themeSurface,
@@ -1169,29 +888,17 @@ public sealed class ModePortalCanvas : Control
 
             using var children = new SKRuntimeEffectChildren(effect)
             {
-                ["uLeftDark"] = leftDark.Shader,
-                ["uLeftLight"] = leftLight.Shader,
-                ["uMidDark"] = midDark.Shader,
-                ["uMidLight"] = midLight.Shader,
-                ["uRightDark"] = boundRightDark.Shader,
-                ["uRightLight"] = boundRightLight.Shader
+                ["uLeftDark"] = sLD,
+                ["uLeftLight"] = sLL,
+                ["uMidDark"] = sMD,
+                ["uMidLight"] = sML,
+                ["uRightDark"] = boundRightDark,
+                ["uRightLight"] = boundRightLight
             };
 
             using var shader = effect.ToShader(uniforms, children);
             using var paint = new SKPaint { Shader = shader, IsAntialias = true };
             canvas.DrawRect(0, 0, w, h, paint);
-            if (chosenIdx < -0.5f) owner.NotifyEntranceFrameCommitted(enterFog, enterReveal);
-        }
-
-        private void RenderFallbackFill(SKCanvas canvas, float w, float h)
-        {
-            var bg = new SKColor(
-                (byte)Math.Clamp(Math.Round(themeCanvas[0] * 255f), 0, 255),
-                (byte)Math.Clamp(Math.Round(themeCanvas[1] * 255f), 0, 255),
-                (byte)Math.Clamp(Math.Round(themeCanvas[2] * 255f), 0, 255));
-            var alphaScalar = chosenIdx >= -0.5f ? (1f - veilLift) : enterFog;
-            using var fallbackPaint = new SKPaint { Color = bg.WithAlpha((byte)(Math.Clamp(alphaScalar, 0f, 1f) * 255)) };
-            canvas.DrawRect(0, 0, w, h, fallbackPaint);
             if (chosenIdx < -0.5f) owner.NotifyEntranceFrameCommitted(enterFog, enterReveal);
         }
     }

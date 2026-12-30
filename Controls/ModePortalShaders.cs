@@ -123,9 +123,7 @@ internal static class ModePortalShaders
         uniform shader uMid;
         uniform shader uRight;
         uniform float2 uRes;
-        uniform float2 uLeftRes;
-        uniform float2 uMidRes;
-        uniform float2 uRightRes;
+        uniform float2 uImgRes;
         uniform float3 uThemeCanvas;
         uniform float3 uThemeSurface;
         uniform float3 uThemeAccent;
@@ -157,14 +155,14 @@ internal static class ModePortalShaders
         uniform float uEnterFog;
         uniform float uEnterReveal;
 
-        float2 mapPanelUv(float2 fragCoord, float panelCenterX, float refWidth, float focusX, float focusY, float scale, float2 parallax, float2 imgRes) {
+        float2 mapPanelUv(float2 fragCoord, float panelCenterX, float refWidth, float focusX, float focusY, float scale, float2 parallax) {
             float halfStartX = panelCenterX - refWidth * 0.5;
             float2 local = float2((fragCoord.x - halfStartX) / max(1.0, refWidth), fragCoord.y / max(1.0, uRes.y));
             float2 centered = (local - 0.5) / max(0.5, scale) + 0.5;
             centered -= parallax / float2(max(1.0, refWidth), max(1.0, uRes.y));
 
             float boxAspect = refWidth / max(1.0, uRes.y);
-            float imgAspect = imgRes.x / max(1.0, imgRes.y);
+            float imgAspect = uImgRes.x / max(1.0, uImgRes.y);
             float2 uv = centered;
             if (boxAspect > imgAspect) {
                 float ratio = imgAspect / boxAspect;
@@ -173,7 +171,7 @@ internal static class ModePortalShaders
                 float ratio = boxAspect / imgAspect;
                 uv.x = (uv.x - focusX) * ratio + focusX;
             }
-            return clamp(uv, float2(0.0), float2(1.0)) * imgRes;
+            return clamp(uv, float2(0.0), float2(1.0)) * uImgRes;
         }
 
         {{grader}}
@@ -221,7 +219,7 @@ internal static class ModePortalShaders
             if (w0 > 0.001) {
                 float center0 = showPolis > 0.5 ? seam1X * 0.5 : refWidth * 0.5;
                 float focusX0 = showPolis > 0.5 ? 0.48 : 0.44;
-                float2 uv0 = mapPanelUv(fragCoord, center0, refWidth, focusX0, 0.36, uScale0, uParallax0, uLeftRes);
+                float2 uv0 = mapPanelUv(fragCoord, center0, refWidth, focusX0, 0.36, uScale0, uParallax0);
                 float d0 = length(fragCoord - uSpot0 * uRes);
                 float spot0 = (1.0 - smoothstep(uRadius0 * 0.28, max(1.0, uRadius0), d0)) * uLit0;
                 float un0 = isSelecting * (1.0 - ch0);
@@ -232,7 +230,7 @@ internal static class ModePortalShaders
             if (w1 > 0.001) {
                 float center1 = showPolis > 0.5 ? (seam1X + seam2X) * 0.5 : (uRes.x - refWidth * 0.5);
                 float focusX1 = showPolis > 0.5 ? 0.54 : 0.56;
-                float2 uv1 = mapPanelUv(fragCoord, center1, refWidth, focusX1, 0.36, uScale1, uParallax1, uMidRes);
+                float2 uv1 = mapPanelUv(fragCoord, center1, refWidth, focusX1, 0.36, uScale1, uParallax1);
                 float d1 = length(fragCoord - uSpot1 * uRes);
                 float spot1 = (1.0 - smoothstep(uRadius1 * 0.28, max(1.0, uRadius1), d1)) * uLit1;
                 float un1 = isSelecting * (1.0 - ch1);
@@ -242,7 +240,7 @@ internal static class ModePortalShaders
             float4 res2 = float4(0.0);
             if (w2 > 0.001) {
                 float center2 = (seam2X + uRes.x) * 0.5;
-                float2 uv2 = mapPanelUv(fragCoord, center2, refWidth, 0.52, 0.38, uScale2, uParallax2, uRightRes);
+                float2 uv2 = mapPanelUv(fragCoord, center2, refWidth, 0.52, 0.38, uScale2, uParallax2);
                 float d2 = length(fragCoord - uSpot2 * uRes);
                 float spot2 = (1.0 - smoothstep(uRadius2 * 0.28, max(1.0, uRadius2), d2)) * uLit2;
                 float un2 = isSelecting * (1.0 - ch2);
@@ -341,9 +339,7 @@ internal static class ModePortalShaders
         uniform shader uRightDark;
         uniform shader uRightLight;
         uniform float2 uRes;
-        uniform float2 uLeftRes;
-        uniform float2 uMidRes;
-        uniform float2 uRightRes;
+        uniform float2 uImgRes;
         uniform float uThemeMix;       // 0 = Dark, 1 = Light
         uniform float3 uThemeCanvas;   // Main window canvas sRGB (0..1)
         uniform float3 uThemeSurface;  // Main window sidebar surface sRGB (0..1)
@@ -376,14 +372,14 @@ internal static class ModePortalShaders
         uniform float uEnterFog;
         uniform float uEnterReveal;
 
-        float2 mapPanelUv(float2 fragCoord, float panelCenterX, float refWidth, float focusX, float focusY, float scale, float2 parallax, float2 imgRes) {
+        float2 mapPanelUv(float2 fragCoord, float panelCenterX, float refWidth, float focusX, float focusY, float scale, float2 parallax) {
             float halfStartX = panelCenterX - refWidth * 0.5;
             float2 local = float2((fragCoord.x - halfStartX) / max(1.0, refWidth), fragCoord.y / max(1.0, uRes.y));
             float2 centered = (local - 0.5) / max(0.5, scale) + 0.5;
             centered -= parallax / float2(max(1.0, refWidth), max(1.0, uRes.y));
 
             float boxAspect = refWidth / max(1.0, uRes.y);
-            float imgAspect = imgRes.x / max(1.0, imgRes.y);
+            float imgAspect = uImgRes.x / max(1.0, uImgRes.y);
             float2 uv = centered;
             if (boxAspect > imgAspect) {
                 float ratio = imgAspect / boxAspect;
@@ -392,7 +388,7 @@ internal static class ModePortalShaders
                 float ratio = boxAspect / imgAspect;
                 uv.x = (uv.x - focusX) * ratio + focusX;
             }
-            return clamp(uv, float2(0.0), float2(1.0)) * imgRes;
+            return clamp(uv, float2(0.0), float2(1.0)) * uImgRes;
         }
 
         float4 gradePortraitDark(
@@ -510,7 +506,7 @@ internal static class ModePortalShaders
             if (w0 > 0.001) {
                 float center0 = showPolis > 0.5 ? seam1X * 0.5 : refWidth * 0.5;
                 float focusX0 = showPolis > 0.5 ? 0.48 : 0.44;
-                float2 uv0 = mapPanelUv(fragCoord, center0, refWidth, focusX0, 0.36, uScale0, uParallax0, uLeftRes);
+                float2 uv0 = mapPanelUv(fragCoord, center0, refWidth, focusX0, 0.36, uScale0, uParallax0);
                 float d0 = length(fragCoord - uSpot0 * uRes);
                 float spot0 = (1.0 - smoothstep(uRadius0 * 0.28, max(1.0, uRadius0), d0)) * uLit0;
                 float un0 = isSelecting * (1.0 - ch0);
@@ -530,7 +526,7 @@ internal static class ModePortalShaders
             if (w1 > 0.001) {
                 float center1 = showPolis > 0.5 ? (seam1X + seam2X) * 0.5 : (uRes.x - refWidth * 0.5);
                 float focusX1 = showPolis > 0.5 ? 0.54 : 0.56;
-                float2 uv1 = mapPanelUv(fragCoord, center1, refWidth, focusX1, 0.36, uScale1, uParallax1, uMidRes);
+                float2 uv1 = mapPanelUv(fragCoord, center1, refWidth, focusX1, 0.36, uScale1, uParallax1);
                 float d1 = length(fragCoord - uSpot1 * uRes);
                 float spot1 = (1.0 - smoothstep(uRadius1 * 0.28, max(1.0, uRadius1), d1)) * uLit1;
                 float un1 = isSelecting * (1.0 - ch1);
@@ -549,7 +545,7 @@ internal static class ModePortalShaders
             float4 res2 = float4(0.0);
             if (w2 > 0.001) {
                 float center2 = (seam2X + uRes.x) * 0.5;
-                float2 uv2 = mapPanelUv(fragCoord, center2, refWidth, 0.52, 0.38, uScale2, uParallax2, uRightRes);
+                float2 uv2 = mapPanelUv(fragCoord, center2, refWidth, 0.52, 0.38, uScale2, uParallax2);
                 float d2 = length(fragCoord - uSpot2 * uRes);
                 float spot2 = (1.0 - smoothstep(uRadius2 * 0.28, max(1.0, uRadius2), d2)) * uLit2;
                 float un2 = isSelecting * (1.0 - ch2);

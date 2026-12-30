@@ -18,96 +18,11 @@ internal static class DualModePortalHeadlessTests
 {
     public static void Run()
     {
-        VerifyAnimatedPortalAssetsAndPlaybackLifecycle();
         VerifyPortalTriggerDirectSwitchSessionIsolationAndLayout();
         VerifyColdStartPortalEntranceAndHideRecovery();
         VerifySessionMountBarAndDynamicMountsInView();
         VerifyAutonomousSkillCreationAndFunctionRegistryGating();
-        Console.WriteLine("[PASS] dual-mode (Peripatos × Ergasterion): animated portal WebP assets & decoder lifecycle, first-launch portal & non-repeat gate, cold-start reverse entrance & hide/show timer recovery, in-shell direct switch without portal animation, strict session & pinned isolation, per-mode layout collapse, zero workbench overhead in Peripatos, SessionMountBar mount/unmount UI, and autonomous skill creation + tool gating");
-    }
-
-    private static void VerifyAnimatedPortalAssetsAndPlaybackLifecycle()
-    {
-        // 1. Validate all four replaced Portal portraits decode as 540x720 seamless 6s animated WebPs,
-        //    while Polis portraits remain single-frame 864x1152 static WebPs.
-        foreach (var asset in new[]
-                 {
-                     "Portal/PeripatosDark.webp",
-                     "Portal/PeripatosLight.webp",
-                     "Portal/ErgasterionDark.webp",
-                     "Portal/ErgasterionLight.webp"
-                 })
-        {
-            var (w, h, frames, totalMs) = ModePortalCanvas.InspectPortalAssetForTesting(asset);
-            Check(w == 540 && h == 720, $"{asset} must be 540x720, got {w}x{h}");
-            Check(frames == 75, $"{asset} must have 75 frames (6.0s @ 12.5fps), got {frames}");
-            Check(Math.Abs(totalMs - 6000.0) <= 100.0, $"{asset} loop duration must be ~6000ms, got {totalMs}ms");
-        }
-        foreach (var polis in new[] { "Portal/PolisDark.webp", "Portal/PolisLight.webp" })
-        {
-            var (w, h, frames, _) = ModePortalCanvas.InspectPortalAssetForTesting(polis);
-            Check(w == 864 && h == 1152 && frames == 1, $"{polis} must remain static 864x1152 (got {w}x{h}, frames={frames})");
-        }
-
-        // 2. Validate live streaming decode, staggered frame advance, loop wrap, light/dark/3-mode rendering,
-        //    and full decoder release when the portal closes.
-        var timerField = typeof(ModePortalCanvas).GetField("_timer", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var canvas = new ModePortalCanvas { Width = 1280, Height = 820, IsLightTheme = false, ShowPolis = false };
-        var window = new Window { Content = canvas, Width = 1280, Height = 820 };
-        window.Show();
-        try
-        {
-            canvas.SetActive(true, playReverseEntrance: false);
-            Check(canvas.IsActive && canvas.HasActiveAnimatedDecoders && timerField.GetValue(canvas) != null,
-                "active ModePortalCanvas must load animated WebP decoders and start the render timer");
-
-            canvas.AdvanceAnimatedTracksForTesting(0.0);
-            var p0 = canvas.ActivePeripatosFrameIndex;
-            var e0 = canvas.ActiveErgasterionFrameIndex;
-            canvas.AdvanceAnimatedTracksForTesting(1600.0);
-            var pMid = canvas.ActivePeripatosFrameIndex;
-            var eMid = canvas.ActiveErgasterionFrameIndex;
-            Check(pMid == 20 && eMid == 20, $"expected frame 20 at 1600ms (with 40ms stagger still within 80ms frame), got P={pMid}, E={eMid}");
-            Check(pMid != p0 && eMid != e0, "animated portal tracks must advance frames over time");
-
-            // Test seamless wrap-around past 6000ms loop boundary
-            canvas.AdvanceAnimatedTracksForTesting(6160.0);
-            Check(canvas.ActivePeripatosFrameIndex == 2,
-                $"expected loop wrap to frame 2 at 6160ms, got {canvas.ActivePeripatosFrameIndex}");
-
-            // Capture Dark & Light renders (including 3-mode with Polis to verify independent per-panel uLeftRes/uMidRes/uRightRes)
-            var outDir = Path.Combine(Path.GetTempPath(), "athena-portal-verify");
-            Directory.CreateDirectory(outDir);
-            using (var darkFrame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Missing Dark portal capture"))
-            using (var fs = File.Create(Path.Combine(outDir, "portal-animated-dark.png")))
-                darkFrame.Save(fs, Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
-
-            canvas.IsLightTheme = true;
-            canvas.SetActive(true, playReverseEntrance: false);
-            canvas.AdvanceAnimatedTracksForTesting(2400.0);
-            Check(canvas.ActivePeripatosFrameIndex == 30,
-                $"expected Light Peripatos frame 30 at 2400ms, got {canvas.ActivePeripatosFrameIndex}");
-            using (var lightFrame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Missing Light portal capture"))
-            using (var fs = File.Create(Path.Combine(outDir, "portal-animated-light.png")))
-                lightFrame.Save(fs, Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
-
-            canvas.ShowPolis = true;
-            canvas.AdvanceAnimatedTracksForTesting(3200.0);
-            using (var threeFrame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Missing 3-mode portal capture"))
-            using (var fs = File.Create(Path.Combine(outDir, "portal-animated-3mode-light.png")))
-                threeFrame.Save(fs, Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
-
-            // Closing the portal must release all SKCodec/bitmap decoder state immediately.
-            canvas.SetActive(false);
-            Check(!canvas.IsActive && !canvas.HasActiveAnimatedDecoders,
-                "closing ModePortalCanvas must release all animated WebP decoders");
-        }
-        finally
-        {
-            window.Close();
-            Dispatcher.UIThread.RunJobs();
-        }
-        Console.WriteLine("[PASS] Portal 4 animated WebPs (540x720, 75f, 6s loop) stream via SKCodec, loop cleanly, render Dark/Light/3-mode, and release decoders on close");
+        Console.WriteLine("[PASS] dual-mode (Peripatos × Ergasterion): first-launch portal & non-repeat gate, cold-start reverse entrance & hide/show timer recovery, in-shell direct switch without portal animation, strict session & pinned isolation, per-mode layout collapse, zero workbench overhead in Peripatos, SessionMountBar mount/unmount UI, and autonomous skill creation + tool gating");
     }
 
     private static void VerifyPortalTriggerDirectSwitchSessionIsolationAndLayout()
