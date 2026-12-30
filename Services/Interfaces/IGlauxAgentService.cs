@@ -25,8 +25,7 @@ public sealed record GlauxAgentStreamEvent(
     string? ToolName = null,
     bool? ToolSucceeded = null,
     string? ToolCallId = null,
-    string? ToolArguments = null,
-    string? ToolResultPreview = null);
+    string? ToolArguments = null);
 
 /// <summary>Glaux 一次对话或后台自主探索的执行结果。</summary>
 public sealed record GlauxAgentTurnResult(

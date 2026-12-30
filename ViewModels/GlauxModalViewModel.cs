@@ -3,13 +3,11 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Linq;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Athena.UI.Models;
 using Athena.UI.Services.Glaux;
 using Athena.UI.Services.Interfaces;
-using Athena.UI.Services.Shell;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
@@ -58,14 +56,11 @@ public sealed partial class GlauxMessageItemViewModel : ObservableObject
     private bool _isStopped;
 
     public ObservableCollection<ChatAttachment> Attachments { get; } = new();
-    public ObservableCollection<ChatMessageSegment> Segments { get; } = new();
 
     public bool IsUser => string.Equals(Role, "user", StringComparison.OrdinalIgnoreCase);
     public bool IsAssistant => !IsUser;
     public bool HasContent => !string.IsNullOrWhiteSpace(Content);
     public bool HasAttachments => Attachments.Count > 0;
-    public bool HasSegments => Segments.Count > 0;
-    public bool ShowLegacyBody => !HasSegments;
     public bool HasToolSummary => !string.IsNullOrWhiteSpace(ToolStatusSummary);
     public bool HasSourceTag => TriggerSource != GlauxTriggerSource.UserChat;
 
@@ -79,7 +74,7 @@ public sealed partial class GlauxMessageItemViewModel : ObservableObject
 
     public string TimestampText => TimestampUtc.ToLocalTime().ToString("MM-dd HH:mm", CultureInfo.InvariantCulture);
 
-    public GlauxMessageItemViewModel(GlauxMessageRecord record)
+    public GlauxMessageItemViewModel(GlauxMessageRecord record, ILocalizationService? localizationService = null)
     {
         SeqId = record.SeqId;
         Id = record.Id;
@@ -88,7 +83,7 @@ public sealed partial class GlauxMessageItemViewModel : ObservableObject
         TriggerSource = record.TriggerSource;
         TimestampUtc = record.TimestampUtc;
         _content = record.Content ?? string.Empty;
-        _toolStatusSummary = FormatToolSummary(record.ToolCallsJson);
+        _toolStatusSummary = GlauxActivityFormatter.FormatPersistedToolSummary(record.ToolCallsJson, localizationService);
         foreach (var attachment in GlauxMessageMetadata.ParseAttachments(record.MetadataJson))
         {
             Attachments.Add(attachment);
@@ -118,156 +113,18 @@ public sealed partial class GlauxMessageItemViewModel : ObservableObject
                 Attachments.Add(attachment);
             }
         }
-        Segments.CollectionChanged += (_, _) =>
-        {
-            OnPropertyChanged(nameof(HasSegments));
-            OnPropertyChanged(nameof(ShowLegacyBody));
-        };
-    }
-
-    internal void AppendTextDelta(string delta)
-    {
-        if (string.IsNullOrEmpty(delta)) return;
-
-        StopActiveReasoningAppending();
-        if (Segments.Count > 0 && Segments[^1].Kind == ChatMessageSegmentKind.Markdown)
-        {
-            Segments[^1].Text += delta;
-        }
-        else
-        {
-            Segments.Add(new ChatMessageSegment
-            {
-                Kind = ChatMessageSegmentKind.Markdown,
-                Text = delta
-            });
-            if (!string.IsNullOrEmpty(Content) && !Content.EndsWith("\n", StringComparison.Ordinal))
-            {
-                Content += "\n\n";
-            }
-        }
-
-        Content += delta;
-    }
-
-    internal void AppendReasoningDelta(string delta)
-    {
-        if (string.IsNullOrEmpty(delta)) return;
-
-        if (Segments.Count > 0 && Segments[^1].Kind == ChatMessageSegmentKind.Reasoning)
-        {
-            var reasoning = Segments[^1];
-            reasoning.Text += delta;
-            reasoning.IsAppending = true;
-            return;
-        }
-
-        Segments.Add(new ChatMessageSegment
-        {
-            Kind = ChatMessageSegmentKind.Reasoning,
-            Text = delta,
-            IsAppending = true,
-            IsExpanded = false
-        });
-    }
-
-    internal void AddToolCall(ToolCallEntry entry)
-    {
-        ArgumentNullException.ThrowIfNull(entry);
-        StopActiveReasoningAppending();
-
-        if (Segments.Count > 0 && Segments[^1].Kind == ChatMessageSegmentKind.ToolCallGroup)
-        {
-            Segments[^1].ToolCalls.Add(entry);
-            return;
-        }
-
-        var group = new ChatMessageSegment { Kind = ChatMessageSegmentKind.ToolCallGroup };
-        group.ToolCalls.Add(entry);
-        Segments.Add(group);
-    }
-
-    internal void FinalizeLiveSegments(bool wasCancelled)
-    {
-        StopActiveReasoningAppending();
-        foreach (var seg in Segments)
-        {
-            if (seg.Kind != ChatMessageSegmentKind.ToolCallGroup) continue;
-            foreach (var tool in seg.ToolCalls)
-            {
-                if (tool.IsRunning)
-                {
-                    tool.Status = wasCancelled ? ToolCallStatus.Failed : ToolCallStatus.Success;
-                    tool.LiveTailText = string.Empty;
-                    tool.SilenceHintText = string.Empty;
-                }
-            }
-        }
-    }
-
-    private void StopActiveReasoningAppending()
-    {
-        for (var i = Segments.Count - 1; i >= 0; i--)
-        {
-            if (Segments[i].Kind == ChatMessageSegmentKind.Reasoning && Segments[i].IsAppending)
-            {
-                Segments[i].IsAppending = false;
-            }
-        }
-    }
-
-    internal static string FormatLiveToolSummary(IReadOnlyList<string> distinctToolNames, int totalToolCalls)
-    {
-        if (totalToolCalls <= 0) return string.Empty;
-        if (distinctToolNames.Count == 0) return $"已执行 {totalToolCalls} 步操作";
-        if (totalToolCalls == 1) return $"已执行：{distinctToolNames[0]}";
-        if (distinctToolNames.Count == 1) return $"已执行：{distinctToolNames[0]}（共 {totalToolCalls} 步）";
-
-        var preview = string.Join("、", distinctToolNames.Take(3));
-        return totalToolCalls > distinctToolNames.Count || distinctToolNames.Count > 3
-            ? $"已执行：{preview} 等 {totalToolCalls} 步"
-            : $"已执行：{preview}（共 {totalToolCalls} 步）";
-    }
-
-    private static string FormatToolSummary(string? toolCallsJson)
-    {
-        if (string.IsNullOrWhiteSpace(toolCallsJson)) return string.Empty;
-        try
-        {
-            using var doc = JsonDocument.Parse(toolCallsJson);
-            if (doc.RootElement.ValueKind != JsonValueKind.Array) return string.Empty;
-            var count = doc.RootElement.GetArrayLength();
-            if (count == 0) return string.Empty;
-            var names = new List<string>(Math.Min(count, 4));
-            foreach (var item in doc.RootElement.EnumerateArray())
-            {
-                if (item.TryGetProperty("ToolName", out var prop) && prop.GetString() is { Length: > 0 } name)
-                {
-                    if (!names.Contains(name, StringComparer.Ordinal))
-                        names.Add(name);
-                }
-                if (names.Count >= 4) break;
-            }
-            return FormatLiveToolSummary(names, count);
-        }
-        catch
-        {
-            return string.Empty;
-        }
     }
 }
 
 /// <summary>
 /// Glaux 纯净单栏模态弹窗与左下角入口视图模型：
-/// - 专注永续对话流、初次确认、久别唤醒、标题栏小鸮登场交接、长间隔时间线分隔、处理中 loading 与未读消息提醒；
-/// - 彻底移除所有侧边栏抽屉与配置开关，一切自主探索、作息与备份删除交由 LLM 与 harness 自主决断。
+/// - 专注永续对话流、初次确认、久别唤醒、标题栏小鸮登场交接、长间隔时间线分隔、单行实时人话状态与未读消息提醒；
+/// - 彻底移除所有侧边栏抽屉、配置开关与重型工具卡片容器，保持个人助理简洁通透的阅读体验。
 /// </summary>
 public partial class GlauxModalViewModel : ObservableObject, IDisposable
 {
     private const int InitialPageSize = 50;
     private const int ActivityDebounceMs = 200;
-    private static readonly TimeSpan ElapsedDisplayThreshold = TimeSpan.FromSeconds(2);
-    private static readonly TimeSpan SilenceHintThreshold = TimeSpan.FromSeconds(30);
     internal static readonly TimeSpan TimelineDividerGap = TimeSpan.FromMinutes(30);
 
     private readonly IConfigService _configService;
@@ -276,14 +133,15 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
     private readonly IGlauxVoiceService? _voiceService;
     private readonly IAttachmentStoreService? _attachmentStoreService;
     private readonly IUserInteractionService? _userInteractionService;
-    private readonly ILiveTaskStreamService? _liveTaskStreams;
     private readonly IGlauxSessionOrchestrator? _orchestrator;
     private readonly ILocalizationService? _localizationService;
     private readonly ILogger _logger;
 
-    private readonly List<ToolCallEntry> _activeTurnTools = new();
-    private DispatcherTimer? _liveToolElapsedTimer;
+    private readonly List<ActiveToolSlot> _activeToolSlots = new();
+    private DispatcherTimer? _activityElapsedTimer;
     private GlauxMessageItemViewModel? _activeTurnAssistant;
+    private string _stageBaseLabel = string.Empty;
+    private DateTimeOffset _stageStartedAtUtc;
     private CancellationTokenSource? _activityDebounceCts;
     private long _lastActivityAppliedTickMs;
 
@@ -293,11 +151,13 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
     private bool _initialHistoryLoaded;
     private bool _hasPlayedSessionLaunchEntrance;
 
-    /// <summary>停靠在 Glaux 输入框上方的多步计划进度条（无计划时自动折叠占零空间）。</summary>
-    public TaskPlanBarViewModel TaskPlan { get; }
-
-    /// <summary>停靠在 Glaux 输入框上方的后台任务进度条（无后台任务时自动折叠占零空间）。</summary>
-    public BackgroundJobBarViewModel BackgroundJobs { get; }
+    private sealed class ActiveToolSlot(string? toolCallId, string toolName, string baseLabel, DateTimeOffset startedAtUtc)
+    {
+        public string? ToolCallId { get; } = toolCallId;
+        public string ToolName { get; } = toolName;
+        public string BaseLabel { get; set; } = baseLabel;
+        public DateTimeOffset StartedAtUtc { get; } = startedAtUtc;
+    }
 
     /// <summary>通知视图层播放对应猫头鹰动画（"land" / "hero-land" / "wake" / "header-entrance" / "live"）。</summary>
     public event EventHandler<string>? AvatarSequenceRequested;
@@ -394,9 +254,6 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
         IGlauxVoiceService? voiceService = null,
         IAttachmentStoreService? attachmentStoreService = null,
         IUserInteractionService? userInteractionService = null,
-        ITaskPlanService? taskPlanService = null,
-        IBackgroundJobService? backgroundJobService = null,
-        ILiveTaskStreamService? liveTaskStreams = null,
         IGlauxSessionOrchestrator? orchestrator = null,
         ILocalizationService? localizationService = null)
     {
@@ -407,19 +264,8 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
         _voiceService = voiceService;
         _attachmentStoreService = attachmentStoreService;
         _userInteractionService = userInteractionService;
-        _liveTaskStreams = liveTaskStreams;
         _orchestrator = orchestrator;
         _localizationService = localizationService;
-
-        TaskPlan = new TaskPlanBarViewModel(taskPlanService, Localize);
-        TaskPlan.SetConversationId(GlauxAgentService.MainShellScope);
-
-        BackgroundJobs = new BackgroundJobBarViewModel(
-            backgroundJobService,
-            Localize,
-            liveTaskStreams,
-            openTerminalMonitor: null);
-        BackgroundJobs.SetConversationId(GlauxAgentService.MainShellScope);
 
         PendingAttachments.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasPendingAttachments));
 
@@ -427,14 +273,9 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
 
         _agentService.BusyChanged += OnAgentBusyChanged;
         _agentService.ProactiveMessageArrived += OnProactiveMessageArrived;
-        if (_liveTaskStreams != null)
-            _liveTaskStreams.TailUpdated += OnLiveTaskTailUpdated;
         if (_orchestrator != null)
             _orchestrator.DispatchProgressChanged += OnDispatchProgressChanged;
     }
-
-    private string Localize(string key, string fallback)
-        => _localizationService?.GetString(key, fallback) ?? fallback;
 
     public void SyncFromConfig()
     {
@@ -745,12 +586,21 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
         NotifyStageVisibilityChanged();
         RequestScrollToBottom(forcePin: true);
 
-        var distinctTools = new List<string>();
+        var distinctCategories = new List<string>();
         var totalToolCalls = 0;
-        _activeTurnTools.Clear();
+        var isEnglish = GlauxActivityFormatter.IsEnglishLocale(_localizationService);
+        var thinkingLabel = isEnglish ? "Thinking…" : "正在思考…";
+        var summarizingLabel = isEnglish ? "Summarizing results…" : "正在整理结果…";
+        var compactingLabel = isEnglish ? "Organizing earlier conversation memory…" : "正在整理更早的对话记忆…";
+
+        _activeToolSlots.Clear();
         _activeTurnAssistant = assistantVm;
+        _stageBaseLabel = thinkingLabel;
+        _stageStartedAtUtc = nowUtc;
         _lastActivityAppliedTickMs = 0;
-        var wasCancelled = false;
+        assistantVm.ActiveActivityText = thinkingLabel;
+        EnsureActivityElapsedTimerRunning();
+
         try
         {
             var result = await _agentService.SendUserMessageAsync(text, ev =>
@@ -760,85 +610,75 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
                     switch (ev.Kind)
                     {
                         case GlauxStreamEventKind.TextDelta when !string.IsNullOrEmpty(ev.Text):
-                            assistantVm.AppendTextDelta(ev.Text);
-                            if (string.Equals(assistantVm.ActiveActivityText, "正在思考…", StringComparison.Ordinal))
+                            assistantVm.Content += ev.Text;
+                            if (_activeToolSlots.Count == 0
+                                && string.Equals(_stageBaseLabel, thinkingLabel, StringComparison.Ordinal))
                             {
+                                _stageBaseLabel = string.Empty;
                                 SetDebouncedActivityText(assistantVm, string.Empty, immediate: true);
                             }
                             RequestScrollToBottom(forcePin: false);
                             break;
-                        case GlauxStreamEventKind.ReasoningDelta when !string.IsNullOrEmpty(ev.Text):
-                            assistantVm.AppendReasoningDelta(ev.Text);
-                            if (string.IsNullOrEmpty(assistantVm.Content) && _activeTurnTools.Count == 0)
-                            {
-                                SetDebouncedActivityText(assistantVm, "正在思考…", immediate: false);
-                            }
-                            break;
                         case GlauxStreamEventKind.ReasoningDelta:
-                            if (string.IsNullOrEmpty(assistantVm.Content))
+                            if (_activeToolSlots.Count == 0 && string.IsNullOrEmpty(assistantVm.Content))
                             {
-                                SetDebouncedActivityText(assistantVm, "正在思考…", immediate: false);
+                                if (!string.Equals(_stageBaseLabel, thinkingLabel, StringComparison.Ordinal))
+                                {
+                                    _stageBaseLabel = thinkingLabel;
+                                    _stageStartedAtUtc = DateTimeOffset.UtcNow;
+                                }
+                                RefreshActiveActivityDisplay(assistantVm, immediate: false);
                             }
                             break;
                         case GlauxStreamEventKind.ToolStarting when !string.IsNullOrWhiteSpace(ev.ToolName):
                         {
-                            var toolEntry = new ToolCallEntry
-                            {
-                                ToolCallId = ev.ToolCallId,
-                                Name = ev.ToolName,
-                                Summary = ToolCallDisplay.Summarize(ev.ToolName, ev.ToolArguments, _localizationService),
-                                Arguments = ToolCallDisplay.PrettyArguments(ev.ToolArguments),
-                                Status = ToolCallStatus.Running,
-                                StartedAtUtc = DateTimeOffset.UtcNow
-                            };
-                            assistantVm.AddToolCall(toolEntry);
-                            _activeTurnTools.Add(toolEntry);
-                            EnsureLiveToolElapsedTimerRunning();
-
-                            var activityLabel = BuildToolStartingActivityText(ev.ToolName, ev.ToolArguments);
-                            var isFirstOrIdle = totalToolCalls == 0
-                                || string.IsNullOrEmpty(assistantVm.ActiveActivityText)
-                                || string.Equals(assistantVm.ActiveActivityText, "正在思考…", StringComparison.Ordinal);
-                            SetDebouncedActivityText(assistantVm, activityLabel, immediate: isFirstOrIdle);
+                            var actionLabel = GlauxActivityFormatter.FormatRunningAction(
+                                ev.ToolName,
+                                ev.ToolArguments,
+                                isEnglish);
+                            var wasIdle = _activeToolSlots.Count == 0;
+                            _activeToolSlots.Add(new ActiveToolSlot(
+                                ev.ToolCallId,
+                                ev.ToolName,
+                                actionLabel,
+                                DateTimeOffset.UtcNow));
+                            RefreshActiveActivityDisplay(assistantVm, immediate: wasIdle);
                             RequestScrollToBottom(forcePin: false);
                             break;
                         }
                         case GlauxStreamEventKind.ToolCompleted when !string.IsNullOrWhiteSpace(ev.ToolName):
                         {
                             totalToolCalls++;
-                            if (!distinctTools.Contains(ev.ToolName, StringComparer.Ordinal))
-                                distinctTools.Add(ev.ToolName);
-                            assistantVm.ToolStatusSummary = GlauxMessageItemViewModel.FormatLiveToolSummary(distinctTools, totalToolCalls);
+                            var category = GlauxActivityFormatter.FormatActionCategoryName(
+                                ev.ToolName,
+                                ev.ToolArguments,
+                                isEnglish);
+                            if (!distinctCategories.Contains(category, StringComparer.Ordinal))
+                                distinctCategories.Add(category);
 
-                            var entry = FindRunningToolEntry(ev.ToolCallId, ev.ToolName);
-                            if (entry != null)
-                            {
-                                entry.Status = ev.ToolSucceeded == false ? ToolCallStatus.Failed : ToolCallStatus.Success;
-                                entry.Result = !string.IsNullOrWhiteSpace(ev.ToolResultPreview)
-                                    ? ev.ToolResultPreview
-                                    : (ev.Text ?? string.Empty);
-                                entry.LiveTailText = string.Empty;
-                                entry.SilenceHintText = string.Empty;
-                                if (entry.StartedAtUtc.HasValue)
-                                {
-                                    var duration = DateTimeOffset.UtcNow - entry.StartedAtUtc.Value;
-                                    if (duration >= ElapsedDisplayThreshold)
-                                    {
-                                        entry.ElapsedText = FormatElapsed(duration);
-                                    }
-                                }
-                            }
+                            var singleDetail = totalToolCalls == 1
+                                ? GlauxActivityFormatter.FormatSingleStepSummary(ev.ToolName, ev.ToolArguments, isEnglish)
+                                : null;
+                            assistantVm.ToolStatusSummary = GlauxActivityFormatter.FormatCompletedSummary(
+                                distinctCategories,
+                                totalToolCalls,
+                                singleDetail,
+                                isEnglish);
 
-                            StopLiveToolElapsedTimerIfIdle();
-                            if (!_activeTurnTools.Any(t => t.IsRunning))
+                            RemoveCompletedToolSlot(ev.ToolCallId, ev.ToolName);
+                            if (_activeToolSlots.Count == 0)
                             {
-                                SetDebouncedActivityText(assistantVm, "正在整理结果…", immediate: false);
+                                _stageBaseLabel = summarizingLabel;
+                                _stageStartedAtUtc = DateTimeOffset.UtcNow;
                             }
+                            RefreshActiveActivityDisplay(assistantVm, immediate: false);
                             RequestScrollToBottom(forcePin: false);
                             break;
                         }
                         case GlauxStreamEventKind.Compacting:
-                            SetDebouncedActivityText(assistantVm, "正在整理更早的对话记忆…", immediate: true);
+                            _stageBaseLabel = compactingLabel;
+                            _stageStartedAtUtc = DateTimeOffset.UtcNow;
+                            RefreshActiveActivityDisplay(assistantVm, immediate: true);
                             break;
                         case GlauxStreamEventKind.StatusMessage when !string.IsNullOrWhiteSpace(ev.Text):
                             StatusNotice = ev.Text;
@@ -847,7 +687,6 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
                 });
             }, attachments: attachmentsToSend.Count > 0 ? attachmentsToSend : null);
 
-            wasCancelled = result.WasCancelled;
             if (result.WasCancelled)
             {
                 // 保留该条回复项：已有输出时「已停止」显示在回复左下方；尚无输出时直接处于原本要打印消息的位置
@@ -857,9 +696,9 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
             {
                 if (string.IsNullOrWhiteSpace(assistantVm.Content))
                 {
-                    assistantVm.AppendTextDelta(string.IsNullOrWhiteSpace(result.Error)
+                    assistantVm.Content = string.IsNullOrWhiteSpace(result.Error)
                         ? "这次未能拿到回复，请检查模型配置或稍后再试。"
-                        : result.Error);
+                        : result.Error;
                 }
                 else if (!string.IsNullOrWhiteSpace(result.Error))
                 {
@@ -868,7 +707,7 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
             }
             else if (!string.IsNullOrWhiteSpace(result.ReplyText) && string.IsNullOrWhiteSpace(assistantVm.Content))
             {
-                assistantVm.AppendTextDelta(result.ReplyText);
+                assistantVm.Content = result.ReplyText;
             }
 
             // 若用户在等待回复期间切走关掉了 Glaux 窗口，回复落地时点亮未读提醒
@@ -883,15 +722,15 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
             StatusNotice = ex.Message;
             if (string.IsNullOrWhiteSpace(assistantVm.Content))
             {
-                assistantVm.AppendTextDelta(ex.Message);
+                assistantVm.Content = ex.Message;
             }
         }
         finally
         {
             CancelPendingActivityDebounce();
-            StopLiveToolElapsedTimer();
-            assistantVm.FinalizeLiveSegments(wasCancelled);
-            _activeTurnTools.Clear();
+            StopActivityElapsedTimer();
+            _activeToolSlots.Clear();
+            _stageBaseLabel = string.Empty;
             _activeTurnAssistant = null;
             assistantVm.IsProcessing = false;
             assistantVm.ActiveActivityText = string.Empty;
@@ -978,7 +817,7 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
         var inserted = new List<GlauxMessageItemViewModel>(older.Count);
         for (var i = older.Count - 1; i >= 0; i--)
         {
-            var vm = new GlauxMessageItemViewModel(older[i]);
+            var vm = new GlauxMessageItemViewModel(older[i], _localizationService);
             Messages.Insert(0, vm);
             inserted.Add(vm);
         }
@@ -993,7 +832,7 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
         var loaded = new List<GlauxMessageItemViewModel>(recent.Count);
         foreach (var m in recent)
         {
-            var vm = new GlauxMessageItemViewModel(m);
+            var vm = new GlauxMessageItemViewModel(m, _localizationService);
             Messages.Add(vm);
             loaded.Add(vm);
         }
@@ -1083,7 +922,7 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
         {
             if (_initialHistoryLoaded)
             {
-                Messages.Add(new GlauxMessageItemViewModel(message));
+                Messages.Add(new GlauxMessageItemViewModel(message, _localizationService));
                 RefreshTimelineDividers();
                 NotifyStageVisibilityChanged();
                 if (IsOpen && ShowMessageList)
@@ -1110,98 +949,48 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
         }
     }
 
-    private string BuildToolStartingActivityText(string toolName, string? toolArguments)
-    {
-        if (string.Equals(toolName, "execute_terminal_command", StringComparison.OrdinalIgnoreCase)
-            && !string.IsNullOrWhiteSpace(toolArguments))
-        {
-            try
-            {
-                using var doc = JsonDocument.Parse(toolArguments);
-                if (doc.RootElement.TryGetProperty("command", out var cmdProp)
-                    && cmdProp.GetString() is { Length: > 0 } cmd)
-                {
-                    var title = TerminalCommandTitleParser.ExtractTitle(cmd);
-                    if (!string.IsNullOrWhiteSpace(title))
-                        return $"正在运行 {title}…";
-                }
-            }
-            catch
-            {
-                // 参数不完整时回退到工具名
-            }
-        }
-
-        return $"正在执行 {toolName}…";
-    }
-
-    private ToolCallEntry? FindRunningToolEntry(string? toolCallId, string? toolName)
+    private void RemoveCompletedToolSlot(string? toolCallId, string toolName)
     {
         if (!string.IsNullOrWhiteSpace(toolCallId))
         {
-            for (var i = _activeTurnTools.Count - 1; i >= 0; i--)
+            for (var i = _activeToolSlots.Count - 1; i >= 0; i--)
             {
-                var item = _activeTurnTools[i];
-                if (item.IsRunning && string.Equals(item.ToolCallId, toolCallId, StringComparison.Ordinal))
-                    return item;
+                if (string.Equals(_activeToolSlots[i].ToolCallId, toolCallId, StringComparison.Ordinal))
+                {
+                    _activeToolSlots.RemoveAt(i);
+                    return;
+                }
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(toolName))
+        for (var i = _activeToolSlots.Count - 1; i >= 0; i--)
         {
-            for (var i = _activeTurnTools.Count - 1; i >= 0; i--)
+            if (string.Equals(_activeToolSlots[i].ToolName, toolName, StringComparison.OrdinalIgnoreCase))
             {
-                var item = _activeTurnTools[i];
-                if (item.IsRunning && string.Equals(item.Name, toolName, StringComparison.OrdinalIgnoreCase))
-                    return item;
+                _activeToolSlots.RemoveAt(i);
+                return;
             }
+        }
+    }
+
+    private ActiveToolSlot? FindActiveToolSlot(string? toolCallId, string toolName)
+    {
+        if (!string.IsNullOrWhiteSpace(toolCallId))
+        {
+            for (var i = _activeToolSlots.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(_activeToolSlots[i].ToolCallId, toolCallId, StringComparison.Ordinal))
+                    return _activeToolSlots[i];
+            }
+        }
+
+        for (var i = _activeToolSlots.Count - 1; i >= 0; i--)
+        {
+            if (string.Equals(_activeToolSlots[i].ToolName, toolName, StringComparison.OrdinalIgnoreCase))
+                return _activeToolSlots[i];
         }
 
         return null;
-    }
-
-    private void OnLiveTaskTailUpdated(object? sender, LiveTaskTailUpdate update)
-    {
-        if (_disposed || !string.Equals(update.ConversationId, GlauxAgentService.MainShellScope, StringComparison.Ordinal))
-            return;
-
-        PostToUi(() =>
-        {
-            if (_disposed || _activeTurnTools.Count == 0) return;
-
-            ToolCallEntry? entry = null;
-            if (!string.IsNullOrWhiteSpace(update.ToolCallId))
-            {
-                entry = _activeTurnTools.LastOrDefault(t =>
-                    string.Equals(t.ToolCallId, update.ToolCallId, StringComparison.Ordinal));
-            }
-            entry ??= _activeTurnTools.LastOrDefault(t =>
-                string.Equals(t.LiveRunId, update.RunId, StringComparison.Ordinal));
-            entry ??= _activeTurnTools.LastOrDefault(t =>
-                t.IsRunning
-                && string.Equals(t.Name, "execute_terminal_command", StringComparison.OrdinalIgnoreCase)
-                && string.IsNullOrWhiteSpace(t.LiveRunId));
-
-            if (entry == null) return;
-
-            // Glaux 无右侧工作栏，只挂载纯实时尾行与心跳，绝不挂载右侧监视器入口
-            entry.LiveRunId = update.RunId;
-            entry.StartedAtUtc ??= update.StartedAtUtc;
-            entry.LastOutputAtUtc = update.LastOutputAtUtc;
-
-            if (update.State == LiveTaskRunState.Running && entry.IsRunning)
-            {
-                entry.LiveTailText = update.TailPreview;
-                entry.SilenceHintText = string.Empty;
-                EnsureLiveToolElapsedTimerRunning();
-                RequestScrollToBottom(forcePin: false);
-            }
-            else if (!entry.IsRunning)
-            {
-                entry.LiveTailText = string.Empty;
-                entry.SilenceHintText = string.Empty;
-            }
-        });
     }
 
     private void OnDispatchProgressChanged(object? sender, GlauxDispatchedSessionProgress progress)
@@ -1210,112 +999,110 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
 
         PostToUi(() =>
         {
-            if (_disposed || _activeTurnTools.Count == 0) return;
+            if (_disposed || _activeTurnAssistant is not { IsProcessing: true } assistant) return;
 
-            var entry = FindRunningToolEntry(progress.ToolCallId, "glaux_dispatch_sessions")
-                ?? FindRunningToolEntry(progress.ToolCallId, "glaux_continue_session");
-            if (entry == null) return;
+            var isEnglish = GlauxActivityFormatter.IsEnglishLocale(_localizationService);
+            var label = GlauxActivityFormatter.FormatDispatchStatus(
+                progress.Title,
+                progress.TargetMode,
+                progress.IsCompleted,
+                progress.Succeeded,
+                isEnglish);
 
-            entry.LiveTailText = progress.StatusLine;
-            entry.LastOutputAtUtc = DateTimeOffset.UtcNow;
-            entry.SilenceHintText = string.Empty;
-            if (_activeTurnAssistant is { IsProcessing: true } assistant)
+            var slot = FindActiveToolSlot(progress.ToolCallId, "glaux_dispatch_sessions")
+                ?? FindActiveToolSlot(progress.ToolCallId, "glaux_continue_session");
+            if (slot != null)
             {
-                SetDebouncedActivityText(assistant, progress.StatusLine, immediate: false);
+                slot.BaseLabel = label;
             }
-            RequestScrollToBottom(forcePin: false);
+            else
+            {
+                _stageBaseLabel = label;
+                _stageStartedAtUtc = DateTimeOffset.UtcNow;
+            }
+
+            RefreshActiveActivityDisplay(assistant, immediate: true);
         });
     }
 
-    private void EnsureLiveToolElapsedTimerRunning()
+    private string RenderActiveActivityText(DateTimeOffset nowUtc)
+    {
+        var isEnglish = GlauxActivityFormatter.IsEnglishLocale(_localizationService);
+        if (_activeToolSlots.Count > 0)
+        {
+            var current = _activeToolSlots[^1];
+            return GlauxActivityFormatter.FormatWithElapsed(
+                current.BaseLabel,
+                nowUtc - current.StartedAtUtc,
+                _activeToolSlots.Count,
+                isEnglish);
+        }
+
+        if (!string.IsNullOrEmpty(_stageBaseLabel))
+        {
+            return GlauxActivityFormatter.FormatWithElapsed(
+                _stageBaseLabel,
+                nowUtc - _stageStartedAtUtc,
+                parallelCount: 1,
+                isEnglish);
+        }
+
+        return string.Empty;
+    }
+
+    private void RefreshActiveActivityDisplay(GlauxMessageItemViewModel target, bool immediate)
+    {
+        var rendered = RenderActiveActivityText(DateTimeOffset.UtcNow);
+        SetDebouncedActivityText(target, rendered, immediate);
+    }
+
+    /// <summary>供无头测试以确定性时间戳验证实时计时刷新（不依赖真实 sleep）。</summary>
+    internal void RefreshActiveActivityClockForTest(DateTimeOffset nowUtc)
+    {
+        if (_disposed || _activeTurnAssistant is not { IsProcessing: true } assistant) return;
+        CancelPendingActivityDebounce();
+        assistant.ActiveActivityText = RenderActiveActivityText(nowUtc);
+    }
+
+    private void EnsureActivityElapsedTimerRunning()
     {
         if (_disposed) return;
-        if (_liveToolElapsedTimer == null)
+        if (_activityElapsedTimer == null)
         {
-            _liveToolElapsedTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-            _liveToolElapsedTimer.Tick += OnLiveToolElapsedTick;
+            _activityElapsedTimer = new DispatcherTimer(DispatcherPriority.Normal)
+            {
+                Interval = TimeSpan.FromSeconds(1)
+            };
+            _activityElapsedTimer.Tick += OnActivityElapsedTick;
         }
 
-        if (!_liveToolElapsedTimer.IsEnabled)
+        if (!_activityElapsedTimer.IsEnabled)
         {
-            _liveToolElapsedTimer.Start();
-        }
-    }
-
-    private void StopLiveToolElapsedTimerIfIdle()
-    {
-        if (!_activeTurnTools.Any(t => t.IsRunning))
-        {
-            StopLiveToolElapsedTimer();
+            _activityElapsedTimer.Start();
         }
     }
 
-    private void StopLiveToolElapsedTimer()
+    private void StopActivityElapsedTimer()
     {
-        if (_liveToolElapsedTimer?.IsEnabled == true)
+        if (_activityElapsedTimer?.IsEnabled == true)
         {
-            _liveToolElapsedTimer.Stop();
+            _activityElapsedTimer.Stop();
         }
     }
 
-    private void OnLiveToolElapsedTick(object? sender, EventArgs e)
+    private void OnActivityElapsedTick(object? sender, EventArgs e)
     {
-        if (_disposed || _activeTurnTools.Count == 0)
+        if (_disposed || _activeTurnAssistant is not { IsProcessing: true } assistant)
         {
-            StopLiveToolElapsedTimer();
+            StopActivityElapsedTimer();
             return;
         }
 
-        var now = DateTimeOffset.UtcNow;
-        var hasRunning = false;
-        var silenceTemplate = Localize("Tool.LiveSilenceHint", "No output for {0}");
-
-        foreach (var entry in _activeTurnTools)
+        var rendered = RenderActiveActivityText(DateTimeOffset.UtcNow);
+        if (!string.IsNullOrEmpty(rendered))
         {
-            if (!entry.IsRunning) continue;
-            hasRunning = true;
-
-            if (entry.StartedAtUtc.HasValue)
-            {
-                var elapsed = now - entry.StartedAtUtc.Value;
-                if (elapsed >= ElapsedDisplayThreshold)
-                {
-                    entry.ElapsedText = FormatElapsed(elapsed);
-                }
-            }
-
-            if (string.Equals(entry.Name, "execute_terminal_command", StringComparison.OrdinalIgnoreCase)
-                && !string.IsNullOrWhiteSpace(entry.LiveRunId))
-            {
-                var lastActivity = entry.LastOutputAtUtc ?? entry.StartedAtUtc;
-                if (lastActivity.HasValue)
-                {
-                    var silent = now - lastActivity.Value;
-                    if (silent >= SilenceHintThreshold)
-                    {
-                        entry.SilenceHintText = string.Format(
-                            CultureInfo.InvariantCulture,
-                            silenceTemplate,
-                            TerminalMonitorViewModel.FormatDuration(silent));
-                    }
-                }
-            }
+            assistant.ActiveActivityText = rendered;
         }
-
-        if (!hasRunning)
-        {
-            StopLiveToolElapsedTimer();
-        }
-    }
-
-    private static string FormatElapsed(TimeSpan elapsed)
-    {
-        if (elapsed < TimeSpan.Zero) elapsed = TimeSpan.Zero;
-        if (elapsed.TotalSeconds < 60)
-            return $"{(int)elapsed.TotalSeconds}s";
-        if (elapsed.TotalHours < 1)
-            return $"{(int)elapsed.TotalMinutes}m {elapsed.Seconds:D2}s";
-        return $"{(int)elapsed.TotalHours}h {elapsed.Minutes:D2}m";
     }
 
     private void SetDebouncedActivityText(GlauxMessageItemViewModel target, string nextText, bool immediate)
@@ -1337,12 +1124,11 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
         var delayMs = Math.Max(20, (int)(ActivityDebounceMs - elapsedSinceLast));
         var cts = new CancellationTokenSource();
         _activityDebounceCts = cts;
-        _ = FlushDebouncedActivityAsync(target, nextText, delayMs, cts.Token);
+        _ = FlushDebouncedActivityAsync(target, delayMs, cts.Token);
     }
 
     private async Task FlushDebouncedActivityAsync(
         GlauxMessageItemViewModel target,
-        string nextText,
         int delayMs,
         CancellationToken ct)
     {
@@ -1354,7 +1140,7 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
             PostToUi(() =>
             {
                 if (ct.IsCancellationRequested || _disposed || !target.IsProcessing) return;
-                target.ActiveActivityText = nextText;
+                target.ActiveActivityText = RenderActiveActivityText(DateTimeOffset.UtcNow);
                 _lastActivityAppliedTickMs = Environment.TickCount64;
             });
         }
@@ -1379,19 +1165,15 @@ public partial class GlauxModalViewModel : ObservableObject, IDisposable
         if (_disposed) return;
         _disposed = true;
         CancelPendingActivityDebounce();
-        StopLiveToolElapsedTimer();
-        if (_liveToolElapsedTimer != null)
+        StopActivityElapsedTimer();
+        if (_activityElapsedTimer != null)
         {
-            _liveToolElapsedTimer.Tick -= OnLiveToolElapsedTick;
-            _liveToolElapsedTimer = null;
+            _activityElapsedTimer.Tick -= OnActivityElapsedTick;
+            _activityElapsedTimer = null;
         }
         _agentService.BusyChanged -= OnAgentBusyChanged;
         _agentService.ProactiveMessageArrived -= OnProactiveMessageArrived;
-        if (_liveTaskStreams != null)
-            _liveTaskStreams.TailUpdated -= OnLiveTaskTailUpdated;
         if (_orchestrator != null)
             _orchestrator.DispatchProgressChanged -= OnDispatchProgressChanged;
-        TaskPlan.Dispose();
-        BackgroundJobs.Dispose();
     }
 }

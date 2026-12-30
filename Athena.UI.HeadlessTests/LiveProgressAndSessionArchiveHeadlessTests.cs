@@ -8,7 +8,6 @@ using Athena.UI.Services.ComputerUse;
 using Athena.UI.Services.Glaux;
 using Athena.UI.Services.Interfaces;
 using Athena.UI.Services.Shell;
-using Athena.UI.Services.TaskPlan;
 using Athena.UI.ViewModels;
 using Athena.UI.Views;
 using Avalonia.Controls;
@@ -23,8 +22,8 @@ internal static class LiveProgressAndSessionArchiveHeadlessTests
     {
         VerifyPerConversationRightPaneLayoutArchiveAndBackgroundSurvival();
         VerifyReadOnlyTerminalMonitorAndInlineLiveTail();
-        VerifyGlauxLiveSegmentsStepsDockedBarsAndIdleCpuFix();
-        Console.WriteLine("[PASS] live-progress & session-archive: per-conversation persisted right pane + layout archive + background browser/terminal survival + cold-restart restoration + delete cleanup; read-only TerminalMonitor with script-name title, disambiguation, idempotent focus, filter/wrap/retention, zero Stop button, Ergasterion/Peripatos auto-expand, and BackgroundJobBar watch entry; Glaux interleaved segments, accurate step count, live tail, docked TaskPlan/BackgroundJob bars (zero height idle), and hidden avatar/edge zero idle timer");
+        VerifyGlauxMinimalFixedLineLiveActivityAndIdleCpuFix();
+        Console.WriteLine("[PASS] live-progress & session-archive: per-conversation persisted right pane + layout archive + background browser/terminal survival + cold-restart restoration + delete cleanup; read-only TerminalMonitor with script-name title, disambiguation, idempotent focus, filter/wrap/retention, zero Stop button, Ergasterion/Peripatos auto-expand, and BackgroundJobBar watch entry; Glaux minimalist fixed-line plain-language action + target + live elapsed timer, zero tool cards/docked bars, accurate human step count, dispatch relay, and hidden avatar/edge zero idle timer");
     }
 
     private static void VerifyPerConversationRightPaneLayoutArchiveAndBackgroundSurvival()
@@ -479,7 +478,7 @@ internal static class LiveProgressAndSessionArchiveHeadlessTests
         }
     }
 
-    private static void VerifyGlauxLiveSegmentsStepsDockedBarsAndIdleCpuFix()
+    private static void VerifyGlauxMinimalFixedLineLiveActivityAndIdleCpuFix()
     {
         var root = CreateTempRoot("glaux-live-progress");
         var paths = new TestPathService(root);
@@ -492,19 +491,15 @@ internal static class LiveProgressAndSessionArchiveHeadlessTests
 
         using var db = new GlauxDatabase(paths, Log.Logger);
         var threadStore = new GlauxThreadStore(db);
-        var taskPlans = new TaskPlanService(Log.Logger);
-        var bgJobs = new BackgroundJobService(Log.Logger);
-        var liveStreams = new LiveTaskStreamService();
-        using var fakeAgent = new MultiStepFakeGlauxAgent(liveStreams);
+        var orchestrator = new DispatchProgressFakeOrchestrator();
+        using var fakeAgent = new MultiStepFakeGlauxAgent();
 
         using var vm = new GlauxModalViewModel(
             configService,
             threadStore,
             fakeAgent,
             Log.Logger,
-            taskPlanService: taskPlans,
-            backgroundJobService: bgJobs,
-            liveTaskStreams: liveStreams,
+            orchestrator: orchestrator,
             localizationService: localization);
 
         var modalView = new GlauxModalView { DataContext = vm, IsVisible = false };
@@ -549,68 +544,79 @@ internal static class LiveProgressAndSessionArchiveHeadlessTests
             Check(!heroOwl.IsTimerRunning && !headerOwl.IsTimerRunning && !onboardingOwl.IsTimerRunning,
                 "关闭 Glaux 弹窗后，所有 GlauxAvatarControl 必须立即停表实现零空闲 CPU");
 
-            // 2) Re-open Glaux and verify docked TaskPlanBarView & BackgroundJobBarView take zero space when idle
+            // 2) Re-open Glaux and verify strictly minimalist UI: ZERO docked bars, ZERO tool/reasoning cards!
             modalView.IsVisible = true;
             vm.OnAvatarSequenceCompleted("land");
             Dispatcher.UIThread.RunJobs();
 
-            var glauxTaskBar = modalView.FindControl<TaskPlanBarView>("GlauxTaskPlanBar")
-                ?? throw new InvalidOperationException("GlauxTaskPlanBar missing");
-            var glauxBgBar = modalView.FindControl<BackgroundJobBarView>("GlauxBackgroundJobBar")
-                ?? throw new InvalidOperationException("GlauxBackgroundJobBar missing");
-            Check(!glauxTaskBar.IsVisible && !glauxBgBar.IsVisible,
-                "空闲时 Glaux 的多步计划栏与后台任务栏必须完全隐藏（零占位）");
+            Check(modalView.FindControl<TaskPlanBarView>("GlauxTaskPlanBar") == null,
+                "Glaux 对话页不得包含停靠多步计划栏");
+            Check(modalView.FindControl<BackgroundJobBarView>("GlauxBackgroundJobBar") == null,
+                "Glaux 对话页不得包含停靠后台任务栏");
+            Check(!modalView.GetVisualDescendants().OfType<ToolCallRowView>().Any(),
+                "Glaux 对话页不得堆叠重型 ToolCallRowView 卡片");
+            Check(!modalView.GetVisualDescendants().OfType<ReasoningRowView>().Any(),
+                "Glaux 对话页不得堆叠 ReasoningRowView 容器");
 
-            // Activate TaskPlan & BackgroundJob under GlauxAgentService.MainShellScope ("glaux:main")
-            taskPlans.UpdatePlan(GlauxAgentService.MainShellScope, [
-                new TaskStepItem(1, "检查仓库状态", TaskStepStatus.Done, null),
-                new TaskStepItem(2, "执行构建与打包", TaskStepStatus.InProgress, "Release 模式")
-            ], "发布 1.14.0");
-            var bgGate = new TaskCompletionSource<BackgroundJobCompletion>(TaskCreationOptions.RunContinuationsAsynchronously);
-            bgJobs.StartJob(GlauxAgentService.MainShellScope, BackgroundJobKind.ShellCommand, "bash release.sh", (_, ct) => bgGate.Task.WaitAsync(ct));
-            PumpUntil(() => glauxTaskBar.IsVisible && glauxBgBar.IsVisible, 3000,
-                "glaux:main 存在活跃计划与后台任务时，两个停靠栏必须可见");
-            bgGate.TrySetResult(new BackgroundJobCompletion(BackgroundJobState.Succeeded, "ok", 0));
-            PumpUntil(() => !glauxBgBar.IsVisible, 3000, "后台任务完成后 Glaux 后台栏应自动隐藏");
-
-            // 3) Multi-round live progress: 3 calls to SAME tool + reasoning + stage text + live terminal tail
-            vm.InputText = "帮我跑完三个构建步骤";
+            // 3) Multi-round fixed-line live activity: plain-language action + target + live elapsed timer + dispatch relay
+            vm.InputText = "帮我跑完发布构建";
             var sendTask = vm.SendCommand.ExecuteAsync(null);
             PumpUntil(() => fakeAgent.IsWaitingForRelease, 3000, "等待测试代理进入运行态");
             Dispatcher.UIThread.RunJobs();
 
             var assistantMsg = vm.Messages.Last(m => m.IsAssistant);
-            Check(assistantMsg.HasSegments, "Glaux 活跃回复应生成结构化 Segments 时间轴");
-            Check(assistantMsg.Segments.Any(s => s.Kind == ChatMessageSegmentKind.Reasoning),
-                "Glaux 结构化时间轴应包含可折叠思考段");
+            Check(assistantMsg.IsProcessing, "运行期间应显示固定内联加载行");
+            Check(assistantMsg.ActiveActivityText.Contains("正在运行 release.sh", StringComparison.Ordinal)
+                  && !assistantMsg.ActiveActivityText.Contains("execute_terminal_command", StringComparison.Ordinal),
+                $"固定活动行应展示人话动作与脚本名而非英文函数名 (got: '{assistantMsg.ActiveActivityText}')");
 
-            // During the 3rd running execute_terminal_command, verify live tail & NO PinToMonitor button inside Glaux
-            var runningTool = assistantMsg.Segments
-                .Where(s => s.Kind == ChatMessageSegmentKind.ToolCallGroup)
-                .SelectMany(s => s.ToolCalls)
-                .Last(t => t.IsRunning);
-            PumpUntil(() => runningTool.ShowLiveTail && runningTool.LiveTailText.Contains("glaux live step 3", StringComparison.Ordinal),
-                3000, "Glaux 运行中的终端工具行应显示实时输出尾");
-            Check(!runningTool.CanPinToMonitor, "Glaux 无右侧工作栏，工具行绝不得暴露挂载监视器按钮");
+            // Deterministic clock tick verifies live elapsed suffix on the exact same fixed line
+            vm.RefreshActiveActivityClockForTest(DateTimeOffset.UtcNow.AddSeconds(14));
+            Check(assistantMsg.ActiveActivityText.Contains("正在运行 release.sh · 14s", StringComparison.Ordinal),
+                $"实时计时应直接刷新在原位单行尾部 (got: '{assistantMsg.ActiveActivityText}')");
+
+            // Dispatch progress updates the same fixed single line in-place when glaux_dispatch_sessions is active
+            fakeAgent.EmitDispatchStarting("g-call-dispatch");
+            Dispatcher.UIThread.RunJobs();
+            orchestrator.EmitProgress(new GlauxDispatchedSessionProgress(
+                ToolCallId: "g-call-dispatch",
+                Title: "发布 1.14.0",
+                TargetMode: AppMode.Ergasterion,
+                HistoryId: "hist-1",
+                IsCompleted: false,
+                Succeeded: false,
+                StatusLine: "正在工作区执行：发布 1.14.0"));
+            Dispatcher.UIThread.RunJobs();
+            vm.RefreshActiveActivityClockForTest(DateTimeOffset.UtcNow.AddSeconds(26));
+            Check(assistantMsg.ActiveActivityText.Contains("正在交给工作区处理「发布 1.14.0」", StringComparison.Ordinal)
+                  && assistantMsg.ActiveActivityText.Contains("26s", StringComparison.Ordinal),
+                $"委派会话进展应在原位单行展示人话状态与计时 (got: '{assistantMsg.ActiveActivityText}')");
+            fakeAgent.EmitDispatchCompleted("g-call-dispatch");
+            Dispatcher.UIThread.RunJobs();
+
+            // Still zero heavy tool/reasoning containers even during active multi-tool turn!
+            Check(!modalView.GetVisualDescendants().OfType<ToolCallRowView>().Any()
+                  && !modalView.GetVisualDescendants().OfType<ReasoningRowView>().Any(),
+                "运行多步工具期间 Glaux 对话页仍不得实例化任何工具卡片或思考折叠容器");
 
             fakeAgent.Release();
             PumpTask(sendTask, "完成 Glaux 多轮回复");
             Dispatcher.UIThread.RunJobs();
 
-            // Verify step count deduplication bug is FIXED: 3 calls to execute_terminal_command reports 3 steps!
-            Check(assistantMsg.ToolStatusSummary.Contains("3", StringComparison.Ordinal),
-                $"同名工具连续调用 3 次必须显示准确总步数 3 (got: '{assistantMsg.ToolStatusSummary}')");
-            Check(assistantMsg.Segments.Count(s => s.Kind == ChatMessageSegmentKind.Markdown) >= 2,
-                "Glaux 应按发生顺序保留阶段说明与最终回复两个穿插 Markdown 段");
-            Check(assistantMsg.Content.Contains("已完成第一阶段", StringComparison.Ordinal)
-                  && assistantMsg.Content.Contains("全部三步已完成", StringComparison.Ordinal),
-                "assistantVm.Content 应同时保留完整回复文本以保持兼容");
+            // Verify step count deduplication bug stays fixed AND uses plain-language human labels (no snake_case!)
+            Check(!assistantMsg.IsProcessing && string.IsNullOrEmpty(assistantMsg.ActiveActivityText),
+                "回复完成后应隐藏加载行并清空实时动作文本");
+            Check(assistantMsg.ToolStatusSummary.Contains("4", StringComparison.Ordinal)
+                  && assistantMsg.ToolStatusSummary.Contains("运行命令", StringComparison.Ordinal)
+                  && !assistantMsg.ToolStatusSummary.Contains("execute_terminal_command", StringComparison.Ordinal),
+                $"连续多步调用必须以人话汇总准确总步数 4 (got: '{assistantMsg.ToolStatusSummary}')");
+            Check(assistantMsg.Content.Contains("全部三步已完成", StringComparison.Ordinal),
+                "最终正文应完整呈现");
         }
         finally
         {
             window.Close();
             Dispatcher.UIThread.RunJobs();
-            PumpTask(bgJobs.DisposeAsync().AsTask(), "释放 Glaux BackgroundJobService");
             TryDeleteDirectory(root);
         }
     }
@@ -672,9 +678,10 @@ internal static class LiveProgressAndSessionArchiveHeadlessTests
         try { Directory.Delete(path, recursive: true); } catch { }
     }
 
-    private sealed class MultiStepFakeGlauxAgent(ILiveTaskStreamService liveStreams) : IGlauxAgentService
+    private sealed class MultiStepFakeGlauxAgent : IGlauxAgentService
     {
         private TaskCompletionSource? _gate;
+        private Action<GlauxAgentStreamEvent>? _activeOnEvent;
         public bool IsBusy => _gate is { Task.IsCompleted: false };
         public bool IsWaitingForRelease => _gate is { Task.IsCompleted: false };
         public event EventHandler<bool>? BusyChanged;
@@ -683,12 +690,28 @@ internal static class LiveProgressAndSessionArchiveHeadlessTests
         public void CancelCurrentUserTurn() => _gate?.TrySetCanceled();
         public void Release() => _gate?.TrySetResult();
 
+        public void EmitDispatchStarting(string toolCallId)
+            => _activeOnEvent?.Invoke(new GlauxAgentStreamEvent(
+                GlauxStreamEventKind.ToolStarting,
+                ToolName: "glaux_dispatch_sessions",
+                ToolCallId: toolCallId,
+                ToolArguments: "{\"tasksJson\":\"[{\\\"title\\\":\\\"发布 1.14.0\\\"}]\"}"));
+
+        public void EmitDispatchCompleted(string toolCallId)
+            => _activeOnEvent?.Invoke(new GlauxAgentStreamEvent(
+                GlauxStreamEventKind.ToolCompleted,
+                Text: "done",
+                ToolName: "glaux_dispatch_sessions",
+                ToolSucceeded: true,
+                ToolCallId: toolCallId));
+
         public async Task<GlauxAgentTurnResult> SendUserMessageAsync(
             string userText,
             Action<GlauxAgentStreamEvent>? onEvent = null,
             IReadOnlyList<ChatAttachment>? attachments = null,
             CancellationToken cancellationToken = default)
         {
+            _activeOnEvent = onEvent;
             BusyChanged?.Invoke(this, true);
             try
             {
@@ -696,29 +719,23 @@ internal static class LiveProgressAndSessionArchiveHeadlessTests
 
                 // Step 1
                 onEvent?.Invoke(new GlauxAgentStreamEvent(GlauxStreamEventKind.ToolStarting, ToolName: "execute_terminal_command", ToolCallId: "g-call-1", ToolArguments: "{\"command\":\"dotnet restore\"}"));
-                onEvent?.Invoke(new GlauxAgentStreamEvent(GlauxStreamEventKind.ToolCompleted, Text: "restored", ToolName: "execute_terminal_command", ToolSucceeded: true, ToolCallId: "g-call-1", ToolResultPreview: "restored"));
-
-                // Interleaved stage commentary
-                onEvent?.Invoke(new GlauxAgentStreamEvent(GlauxStreamEventKind.TextDelta, Text: "已完成第一阶段依赖还原，开始构建与打包。"));
+                onEvent?.Invoke(new GlauxAgentStreamEvent(GlauxStreamEventKind.ToolCompleted, Text: "restored", ToolName: "execute_terminal_command", ToolSucceeded: true, ToolCallId: "g-call-1", ToolArguments: "{\"command\":\"dotnet restore\"}"));
 
                 // Step 2
                 onEvent?.Invoke(new GlauxAgentStreamEvent(GlauxStreamEventKind.ToolStarting, ToolName: "execute_terminal_command", ToolCallId: "g-call-2", ToolArguments: "{\"command\":\"dotnet build -c Release\"}"));
-                onEvent?.Invoke(new GlauxAgentStreamEvent(GlauxStreamEventKind.ToolCompleted, Text: "built", ToolName: "execute_terminal_command", ToolSucceeded: true, ToolCallId: "g-call-2", ToolResultPreview: "built"));
+                onEvent?.Invoke(new GlauxAgentStreamEvent(GlauxStreamEventKind.ToolCompleted, Text: "built", ToolName: "execute_terminal_command", ToolSucceeded: true, ToolCallId: "g-call-2", ToolArguments: "{\"command\":\"dotnet build -c Release\"}"));
 
-                // Step 3 (stays running while test inspects live tail)
-                onEvent?.Invoke(new GlauxAgentStreamEvent(GlauxStreamEventKind.ToolStarting, ToolName: "execute_terminal_command", ToolCallId: "g-call-3", ToolArguments: "{\"command\":\"bash release.sh\"}"));
-                var liveRun = liveStreams.StartRun(GlauxAgentService.MainShellScope, "bash release.sh", "/tmp", toolCallId: "g-call-3");
-                await Task.Delay(280, cancellationToken);
-                liveStreams.AppendOutput(liveRun.RunId, "glaux live step 3 packing...\n");
+                // Step 3 (stays running past debounce window while test verifies fixed-line action + live clock + dispatch relay)
+                await Task.Delay(230, cancellationToken);
+                onEvent?.Invoke(new GlauxAgentStreamEvent(GlauxStreamEventKind.ToolStarting, ToolName: "execute_terminal_command", ToolCallId: "g-call-3", ToolArguments: "{\"command\":\"bash Scripts/release.sh --version 1.14.0\"}"));
 
                 _gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 await _gate.Task.WaitAsync(cancellationToken);
 
-                liveStreams.CompleteRun(liveRun.RunId, LiveTaskRunState.Succeeded, exitCode: 0);
-                onEvent?.Invoke(new GlauxAgentStreamEvent(GlauxStreamEventKind.ToolCompleted, Text: "packed", ToolName: "execute_terminal_command", ToolSucceeded: true, ToolCallId: "g-call-3", ToolResultPreview: "packed"));
+                onEvent?.Invoke(new GlauxAgentStreamEvent(GlauxStreamEventKind.ToolCompleted, Text: "packed", ToolName: "execute_terminal_command", ToolSucceeded: true, ToolCallId: "g-call-3", ToolArguments: "{\"command\":\"bash Scripts/release.sh --version 1.14.0\"}"));
                 onEvent?.Invoke(new GlauxAgentStreamEvent(GlauxStreamEventKind.TextDelta, Text: "全部三步已完成。"));
 
-                return new GlauxAgentTurnResult(true, "已完成第一阶段依赖还原，开始构建与打包。\n\n全部三步已完成。", null, 100, 50, 3, false, null);
+                return new GlauxAgentTurnResult(true, "全部三步已完成。", null, 100, 50, 3, false, null);
             }
             finally
             {
@@ -735,6 +752,27 @@ internal static class LiveProgressAndSessionArchiveHeadlessTests
             => Task.FromResult(new GlauxAgentTurnResult(true, string.Empty, null, 0, 0, 0, false, null));
 
         public void Dispose() { }
+    }
+
+    private sealed class DispatchProgressFakeOrchestrator : IGlauxSessionOrchestrator
+    {
+        public bool IsHostReady => true;
+        public event EventHandler<GlauxDispatchedSessionProgress>? DispatchProgressChanged;
+        public void EmitProgress(GlauxDispatchedSessionProgress progress) => DispatchProgressChanged?.Invoke(this, progress);
+        public void AttachHost(IGlauxSessionHost host) { }
+        public void DetachHost(IGlauxSessionHost host) { }
+        public Task<GlauxWorkspaceIntentResolution> ResolveWorkspaceForIntentAsync(string intent, CancellationToken cancellationToken = default)
+            => Task.FromResult(new GlauxWorkspaceIntentResolution(AppMode.Peripatos, null, null, "", Array.Empty<GlauxWorkspaceIntentCandidate>()));
+        public Task<IReadOnlyList<GlauxSessionRunOutcome>> DispatchSessionsAsync(IReadOnlyList<GlauxSessionDispatchSpec> specs, bool waitForAll = true, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<GlauxSessionRunOutcome>>(Array.Empty<GlauxSessionRunOutcome>());
+        public Task<GlauxSessionRunOutcome> ContinueSessionAsync(string historyId, string instruction, bool waitForCompletion = true, CancellationToken cancellationToken = default)
+            => Task.FromResult(new GlauxSessionRunOutcome(true, historyId, "", AppMode.Peripatos, null, "", "", Array.Empty<string>(), null));
+        public Task<bool> AdoptSessionAsync(string historyId, string? note = null, CancellationToken cancellationToken = default) => Task.FromResult(true);
+        public Task<(bool Succeeded, string Message)> DeleteSessionAsync(string historyId, string reason, CancellationToken cancellationToken = default) => Task.FromResult((true, ""));
+        public Task<(bool Succeeded, WorkspaceProfile? Workspace, string Message)> CreateWorkspaceAsync(string name, string directoryPath, CancellationToken cancellationToken = default) => Task.FromResult((true, (WorkspaceProfile?)null, ""));
+        public Task<(bool Succeeded, string Message)> DeleteWorkspaceAsync(string workspaceId, string reason, CancellationToken cancellationToken = default) => Task.FromResult((true, ""));
+        public Task<IReadOnlyList<GlauxLiveSessionSummary>> GetLiveSessionsSnapshotAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<GlauxLiveSessionSummary>>(Array.Empty<GlauxLiveSessionSummary>());
+        public Task NavigateToSessionAsync(string historyId, CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 
     private sealed class TestConfigService(AppConfig config, string path) : IConfigService
