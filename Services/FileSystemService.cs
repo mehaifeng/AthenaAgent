@@ -128,8 +128,11 @@ public class FileSystemService : IFileSystemService
             }
         }
 
+        var spillRoot = Athena.UI.Services.Functions.ToolOutputSpillStore.RootDirectory;
+        var spillRootResolved = TryResolveFully(spillRoot, out var realSpillRoot);
         var isInsideSpillRoot = pathsToCheck.All(p =>
-            Athena.UI.Services.Functions.ToolOutputSpillStore.IsPathInsideSpillRoot(p, comparison));
+            Athena.UI.Services.Functions.ToolOutputSpillStore.IsPathInsideSpillRoot(p, comparison, spillRoot)
+            || (spillRootResolved && Athena.UI.Services.Functions.ToolOutputSpillStore.IsPathInsideSpillRoot(p, comparison, realSpillRoot)));
         if (isInsideSpillRoot)
         {
             if (isWriteOperation)
