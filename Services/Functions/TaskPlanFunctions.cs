@@ -40,7 +40,10 @@ public sealed class TaskPlanFunctions
     public Task<FunctionResult> UpdateStepsAsync(TaskStepInput[] steps, string? title = null)
     {
         var execMode = ToolApprovalContext.CurrentMode;
-        if (execMode != ToolApprovalContext.ExecutionMode.Interactive)
+        var allowed = execMode == ToolApprovalContext.ExecutionMode.Interactive
+            || (execMode == ToolApprovalContext.ExecutionMode.GlauxAutonomous
+                && ToolApprovalContext.CurrentGlauxSource == GlauxTriggerSource.UserChat);
+        if (!allowed)
         {
             _logger.Warning("update_steps rejected outside interactive mode: ExecMode={ExecMode}", execMode);
             return Task.FromResult(new FunctionResult

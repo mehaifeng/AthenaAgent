@@ -270,6 +270,11 @@ if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "glaux")
     GlauxHeadlessTests.Run();
     Environment.Exit(0);
 }
+if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "live-progress")
+{
+    LiveProgressAndSessionArchiveHeadlessTests.Run();
+    Environment.Exit(0);
+}
 if (Environment.GetEnvironmentVariable("ATHENA_HEADLESS_ONLY") == "composer-commands")
 {
     ComposerCommandHeadlessTests.Run();
@@ -396,6 +401,7 @@ ExecutionTimelineHeadlessTests.Run();
 ClarificationHeadlessTests.Run();
 TaskPlanBarHeadlessTests.Run();
 GlauxHeadlessTests.Run();
+LiveProgressAndSessionArchiveHeadlessTests.Run();
 ComposerCommandHeadlessTests.Run();
 PromptQueueHeadlessTests.Run();
 AgentLoopHeadlessTests.Run();

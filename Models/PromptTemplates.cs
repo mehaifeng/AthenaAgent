@@ -112,6 +112,19 @@ public static class PromptTemplates
         """;
 
     /// <summary>
+    /// Restrained progress narration and long-running command policy injected in the static system prompt prefix
+    /// (KV-cache safe) across Ergasterion, Peripatos, and Glaux user chats.
+    /// </summary>
+    public const string ProgressNarrationPolicy = """
+        # Progress Visibility & Long-Running Commands
+
+        Keep the user clearly oriented during multi-step work without clutter or filler:
+        - **Brief milestone updates**: Before starting a distinct stage (such as building, running tests, querying CI, or pivoting after an error), write one concise plain-language sentence stating what you just found and what you are doing next. Skip commentary for trivial quick lookups, and never use conversational filler.
+        - **Prefer non-blocking runs for long waits**: When a shell command, build, or remote poll will likely run longer than ~60–90 seconds, prefer `waitForExit: false` or `backgroundOnTimeout: true` so the user sees continuous progress instead of an opaque wait.
+        - **Clean shell quoting**: Verify quotes and line continuations before calling `execute_terminal_command` so interactive shell prompts are never triggered.
+        """;
+
+    /// <summary>
     /// /plan 模式回合指令：引导先只读调研、遇到关键设计分支时使用 ask_user 对齐、最终输出可执行方案。
     /// 与 TurnToolPolicy.ReadOnlyWithClarification 搭配，确保本回合绝不发生写盘或副作用调用。
     /// </summary>

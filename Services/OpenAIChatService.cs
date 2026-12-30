@@ -1379,6 +1379,7 @@ public class OpenAIChatService : IChatService
         if (includeTaskPlanPolicy)
         {
             baseSystemParts.Add(PromptTemplates.TaskPlanPolicy);
+            baseSystemParts.Add(PromptTemplates.ProgressNarrationPolicy);
         }
         baseSystemParts.Add(GetPlatformContextMessage(functionCallingEnabled));
         var toolCatalogPrompt = BuildToolCatalogSummaryPrompt(functionCallingEnabled, enableMcp);

@@ -1216,6 +1216,7 @@ internal static class GlauxHeadlessTests
     private sealed class FakeOrchestrator : IGlauxSessionOrchestrator
     {
         public bool IsHostReady => true;
+        public event EventHandler<GlauxDispatchedSessionProgress>? DispatchProgressChanged { add { } remove { } }
         public void AttachHost(IGlauxSessionHost host) { }
         public void DetachHost(IGlauxSessionHost host) { }
 

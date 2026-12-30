@@ -85,10 +85,21 @@ public interface IGlauxSessionHost
     Task<IReadOnlyList<GlauxLiveSessionSummary>> GetLiveSessionsSnapshotAsync(CancellationToken cancellationToken = default);
 }
 
+/// <summary>Glaux 派发工作区/漫游会话的实时阶段状态（供 Glaux 弹窗工具行内联透传进展）。</summary>
+public sealed record GlauxDispatchedSessionProgress(
+    string? ToolCallId,
+    string Title,
+    AppMode TargetMode,
+    string? HistoryId,
+    bool IsCompleted,
+    bool Succeeded,
+    string StatusLine);
+
 /// <summary>Glaux 跨模式会话与工作区编排核心服务（删除直接生效，是否提前备份由 LLM 自主决断）。</summary>
 public interface IGlauxSessionOrchestrator
 {
     bool IsHostReady { get; }
+    event EventHandler<GlauxDispatchedSessionProgress>? DispatchProgressChanged;
     void AttachHost(IGlauxSessionHost host);
     void DetachHost(IGlauxSessionHost host);
 

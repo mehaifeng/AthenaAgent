@@ -1708,11 +1708,15 @@ public class FunctionRegistry : IFunctionRegistry
     {
         var readOnlyOnly = ToolApprovalContext.CurrentIsReadOnlyTurn;
         var allowInteractive = ToolApprovalContext.CurrentMode == ToolApprovalContext.ExecutionMode.Interactive;
+        var allowGlauxTaskPlan = ToolApprovalContext.CurrentMode == ToolApprovalContext.ExecutionMode.GlauxAutonomous
+            && ToolApprovalContext.CurrentGlauxSource == GlauxTriggerSource.UserChat;
         var activeNames = _tools
             .Select(t => t.FunctionName)
             .Where(name =>
                 (!readOnlyOnly || ToolRiskClassifier.IsAllowedInReadOnlyTurn(name))
-                && (allowInteractive || !ToolRiskClassifier.IsInteractiveUiOnlyTool(name))
+                && (allowInteractive
+                    || !ToolRiskClassifier.IsInteractiveUiOnlyTool(name)
+                    || (allowGlauxTaskPlan && ToolRiskClassifier.IsUiProgressChannel(name)))
                 && IsToolEnabledByConfig(name, config));
         return ToolNameSuggestion.FindClosest(requested, activeNames);
     }
@@ -1776,6 +1780,8 @@ public class FunctionRegistry : IFunctionRegistry
     private IEnumerable<ChatTool> FilterTools(IEnumerable<ChatTool> tools, bool coreOnly, bool allowInteractiveTools, bool readOnlyTurnOnly)
     {
         var config = _configService?.Load();
+        var allowGlauxTaskPlan = ToolApprovalContext.CurrentMode == ToolApprovalContext.ExecutionMode.GlauxAutonomous
+            && ToolApprovalContext.CurrentGlauxSource == GlauxTriggerSource.UserChat;
         foreach (var chatTool in tools)
         {
             var name = chatTool.FunctionName;
@@ -1788,7 +1794,9 @@ public class FunctionRegistry : IFunctionRegistry
             if (readOnlyTurnOnly && !ToolRiskClassifier.IsAllowedInReadOnlyTurn(name))
                 continue;
 
-            if (!allowInteractiveTools && ToolRiskClassifier.IsInteractiveUiOnlyTool(name))
+            if (!allowInteractiveTools
+                && ToolRiskClassifier.IsInteractiveUiOnlyTool(name)
+                && !(allowGlauxTaskPlan && ToolRiskClassifier.IsUiProgressChannel(name)))
                 continue;
 
             if (!IsToolEnabledByConfig(name, config))

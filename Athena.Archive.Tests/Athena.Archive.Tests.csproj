@@ -116,6 +116,11 @@
     <Compile Include="../Services/Interfaces/ITaskPlanService.cs" Link="Source/Services/Interfaces/ITaskPlanService.cs" />
     <Compile Include="../Services/TaskPlan/TaskPlanService.cs" Link="Source/Services/TaskPlan/TaskPlanService.cs" />
     <Compile Include="../Services/Functions/TaskPlanFunctions.cs" Link="Source/Services/Functions/TaskPlanFunctions.cs" />
+    <Compile Include="../Models/SessionUiStateModels.cs" Link="Source/Models/SessionUiStateModels.cs" />
+    <Compile Include="../Services/Interfaces/ISessionUiStateStore.cs" Link="Source/Services/Interfaces/ISessionUiStateStore.cs" />
+    <Compile Include="../Services/SessionUiStateStore.cs" Link="Source/Services/SessionUiStateStore.cs" />
+    <Compile Include="../Models/LiveTaskStreamModels.cs" Link="Source/Models/LiveTaskStreamModels.cs" />
+    <Compile Include="../Services/Interfaces/ILiveTaskStreamService.cs" Link="Source/Services/Interfaces/ILiveTaskStreamService.cs" />
     <Compile Include="../Services/Interfaces/IAgentShellSessionService.cs" Link="Source/Services/Interfaces/IAgentShellSessionService.cs" />
     <Compile Include="../Services/TerminalSession.cs" Link="Source/Services/TerminalSession.cs" />
     <Compile Include="../Services/Shell/*.cs" Link="Source/Services/Shell/%(Filename)%(Extension)" />

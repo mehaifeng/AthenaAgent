@@ -1134,10 +1134,14 @@ public partial class App : Application, IAsyncDisposable
             return new FileSystemFunctions(fileSystemService, knowledgeBaseService, logger, workspaceService, documentParserService, userProfileService);
         });
 
+        services.AddSingleton<ILiveTaskStreamService>(_ =>
+            new Athena.UI.Services.Shell.LiveTaskStreamService());
+
         services.AddSingleton<IAgentShellSessionService>(sp =>
             new Athena.UI.Services.Shell.AgentShellSessionService(
                 Log.ForContext<Athena.UI.Services.Shell.AgentShellSessionService>(),
-                sp.GetRequiredService<IBackgroundJobService>()));
+                sp.GetRequiredService<IBackgroundJobService>(),
+                sp.GetRequiredService<ILiveTaskStreamService>()));
 
         services.AddSingleton<CliFunctions>(sp =>
         {
@@ -1266,7 +1270,10 @@ public partial class App : Application, IAsyncDisposable
         });
 
         services.AddSingleton(_ => MarkdownWebPreview.Create());
-        services.AddSingleton<EmbeddedBrowser>();
+        services.AddSingleton<ISessionUiStateStore>(sp =>
+            new SessionUiStateStore(sp.GetRequiredService<IPlatformPathService>(), Log.Logger));
+        services.AddSingleton<EmbeddedBrowser>(sp =>
+            new EmbeddedBrowser(sp.GetRequiredService<IConfigService>(), sp.GetRequiredService<IConversationSessionAccessor>()));
         services.AddSingleton(sp => new ComputerUseService(sp.GetRequiredService<IConfigService>(),
             Log.ForContext<ComputerUseService>(), sp.GetRequiredService<EmbeddedBrowser>(),
             sp.GetRequiredService<ModelRoleProbeService>()) { CursorDisplay = new Athena.UI.Controls.DesktopCursorDisplay() });
@@ -1749,7 +1756,10 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetService<ISkillCatalogService>(),
                 sp.GetService<Athena.UI.Services.Mcp.IMcpToolHost>(),
                 sp.GetService<IAgentShellSessionService>(),
-                sp.GetService<IPlatformPathService>()));
+                sp.GetService<IPlatformPathService>(),
+                taskPlanService: sp.GetService<ITaskPlanService>(),
+                sessionAccessor: sp.GetService<IConversationSessionAccessor>(),
+                backgroundJobs: sp.GetService<IBackgroundJobService>()));
 
         services.AddSingleton<IGlauxSystemObserver>(sp =>
             new Athena.UI.Services.Glaux.GlauxSystemObserver(
@@ -1798,7 +1808,12 @@ public partial class App : Application, IAsyncDisposable
                 Log.ForContext<GlauxModalViewModel>(),
                 sp.GetService<IGlauxVoiceService>(),
                 sp.GetService<IAttachmentStoreService>(),
-                sp.GetService<IUserInteractionService>());
+                sp.GetService<IUserInteractionService>(),
+                taskPlanService: sp.GetService<ITaskPlanService>(),
+                backgroundJobService: sp.GetService<IBackgroundJobService>(),
+                liveTaskStreams: sp.GetService<ILiveTaskStreamService>(),
+                orchestrator: sp.GetService<IGlauxSessionOrchestrator>(),
+                localizationService: sp.GetService<ILocalizationService>());
 
             if (sp.GetService<Athena.UI.Services.Platform.IGlauxGlobalHotkeyService>() is { } hotkey)
             {
@@ -1903,7 +1918,9 @@ public partial class App : Application, IAsyncDisposable
                 glaux: sp.GetRequiredService<GlauxModalViewModel>(),
                 glauxOrchestrator: sp.GetRequiredService<IGlauxSessionOrchestrator>(),
                 glauxProactiveEngine: sp.GetRequiredService<IGlauxProactiveEngine>(),
-                glauxObserver: sp.GetRequiredService<IGlauxSystemObserver>());
+                glauxObserver: sp.GetRequiredService<IGlauxSystemObserver>(),
+                sessionUiStateStore: sp.GetRequiredService<ISessionUiStateStore>(),
+                liveTaskStreams: sp.GetService<ILiveTaskStreamService>());
         });
 
         Log.Debug("Dependency injection services configured");

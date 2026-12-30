@@ -32,7 +32,7 @@ namespace Athena.UI.Services.Glaux;
 /// </summary>
 public sealed class GlauxAgentService : IGlauxAgentService
 {
-    private const string MainShellScope = "glaux:main";
+    public const string MainShellScope = "glaux:main";
     private const int DefaultCompactionTriggerChars = 48_000;
     private const string TimestampFormat = "yyyy-MM-dd HH:mm:ss dddd";
 
@@ -72,6 +72,9 @@ public sealed class GlauxAgentService : IGlauxAgentService
     private readonly IMcpToolHost? _mcpToolHost;
     private readonly IAgentShellSessionService? _shellSessions;
     private readonly IPlatformPathService? _platformPathService;
+    private readonly ITaskPlanService? _taskPlanService;
+    private readonly IConversationSessionAccessor? _sessionAccessor;
+    private readonly IBackgroundJobService? _backgroundJobs;
 
     // 主对话热尾纪元级 KV Cache 锚定状态（均在 _userTurnGate 串行区读写）：
     // 顶部 SystemChatMessage 在同一 rollingSummary 纪元内严格保持字节不变；
@@ -115,7 +118,10 @@ public sealed class GlauxAgentService : IGlauxAgentService
         ISkillCatalogService? skillCatalogService = null,
         IMcpToolHost? mcpToolHost = null,
         IAgentShellSessionService? shellSessions = null,
-        IPlatformPathService? platformPathService = null)
+        IPlatformPathService? platformPathService = null,
+        ITaskPlanService? taskPlanService = null,
+        IConversationSessionAccessor? sessionAccessor = null,
+        IBackgroundJobService? backgroundJobs = null)
     {
         _configService = configService ?? throw new ArgumentNullException(nameof(configService));
         _functionRegistry = functionRegistry ?? throw new ArgumentNullException(nameof(functionRegistry));
@@ -132,6 +138,9 @@ public sealed class GlauxAgentService : IGlauxAgentService
         _mcpToolHost = mcpToolHost;
         _shellSessions = shellSessions;
         _platformPathService = platformPathService;
+        _taskPlanService = taskPlanService;
+        _sessionAccessor = sessionAccessor;
+        _backgroundJobs = backgroundJobs;
     }
 
     public void CancelCurrentUserTurn()
@@ -176,6 +185,7 @@ public sealed class GlauxAgentService : IGlauxAgentService
         var preparationSpan = executionTimeline?.Begin(ExecutionTimelineLane.System, ExecutionTimelineKind.Preparation, "preparation") ?? 0;
         try
         {
+            _taskPlanService?.ClearCompletedPlan(MainShellScope);
             var trimmed = userText?.Trim() ?? string.Empty;
             var delegatedTask = !string.IsNullOrWhiteSpace(trimmed)
                 ? trimmed
@@ -230,6 +240,9 @@ public sealed class GlauxAgentService : IGlauxAgentService
             }
 
             var observer = new GlauxLoopObserver(onEvent, _logger);
+            var boundaryInjector = _backgroundJobs != null
+                ? new BackgroundJobBoundaryInjector(_backgroundJobs, MainShellScope)
+                : null;
             var loopRequest = new AgentLoopRequest
             {
                 Runtime = runtime,
@@ -238,6 +251,26 @@ public sealed class GlauxAgentService : IGlauxAgentService
                 FunctionRegistry = _functionRegistry,
                 Policy = GlauxLoopPolicy,
                 ExecutionTimeline = executionTimeline,
+                BoundaryInjector = boundaryInjector,
+                HasPendingIdleWakeup = _backgroundJobs != null
+                    ? () => _backgroundJobs.HasPendingWakeupJobs(MainShellScope)
+                    : null,
+                WaitForIdleWakeupAsync = _backgroundJobs != null
+                    ? ct => _backgroundJobs.WaitForNextCompletionAsync(
+                        MainShellScope,
+                        timeout: null,
+                        coalesceWindow: TimeSpan.FromMilliseconds(350),
+                        cancellationToken: ct)
+                    : null,
+                BuildMidTurnTaskPlanReminder = _taskPlanService != null
+                    ? (hadToolFailure, roundsSinceUpdate) =>
+                    {
+                        var snapshot = _taskPlanService.GetPlan(MainShellScope);
+                        return snapshot is { RunState: TaskPlanRunState.Active, IsAllCompleted: false }
+                            ? TaskPlanContextFormatter.FormatMidTurnReminder(snapshot, hadToolFailure, roundsSinceUpdate)
+                            : null;
+                    }
+                    : null,
                 GetRetryOptions = () => _configService.Load().ProviderRetry,
                 GetApprovalMode = () => _configService.Load().ToolApprovalMode,
                 GetSensitiveLocations = () => SensitiveLocations.From(_configService.Load().FileSystemPolicy, _configService.ConfigFilePath),
@@ -248,8 +281,11 @@ public sealed class GlauxAgentService : IGlauxAgentService
                     var cancelScope = ToolExecutionContext.Enter(scopeReq.CancellationToken);
                     var mediaScope = ToolExecutionContext.EnterMediaContext(BuildToolMediaContext(context));
                     var shellScope = ToolExecutionContext.EnterShellScope(MainShellScope);
+                    var sessionScope = _sessionAccessor?.Enter(MainShellScope);
                     var approvalScope = ToolApprovalContext.EnterGlauxAutonomous(GlauxTriggerSource.UserChat, delegatedTask);
-                    return new CompositeDisposable(approvalScope, shellScope, mediaScope, cancelScope);
+                    return sessionScope != null
+                        ? new CompositeDisposable(approvalScope, sessionScope, shellScope, mediaScope, cancelScope)
+                        : new CompositeDisposable(approvalScope, shellScope, mediaScope, cancelScope);
                 },
                 InitialDelegatedTask = delegatedTask
             };
@@ -338,6 +374,7 @@ public sealed class GlauxAgentService : IGlauxAgentService
         }
         finally
         {
+            _taskPlanService?.MarkTurnEnded(MainShellScope);
             DecrementBusy();
             lock (_cancelLock)
             {
@@ -590,9 +627,17 @@ public sealed class GlauxAgentService : IGlauxAgentService
         sb.AppendLine("- **高效检索与分层探索**：排查代码库或本地目录时，优先使用原生有界工具而非盲目执行整盘 `find`/`grep`——先用 `search_in_directory`（推荐 `outputMode='files_with_matches'` 或 `'count'` 先定位文件，支持 `**/*Glaux*.cs` 等路径通配，默认自动跳过 `.gitignore` 产物目录并在返回中标明 `skippedIgnoredDirectories`；若确需排查被忽略目录，直接传入该目录路径或 `includeGeneratedDirectories=true` 即可无损召回）和 `list_system_directory`（分层 `maxDepth` + 路径 `filter`）；面对跨多个陌生子目录的开放式架构调研，直接用 `dispatch_subagents` 派发 `agent_type='explorer'` 只读探索子代理（1–8 个任务），把中间搜索噪音隔绝在主对话之外。");
         sb.AppendLine("- **备份与删除由你自主决断**：系统没有专门的回收站或保留天数机制。删除会话、项目注册、备忘或磁盘文件都会直接生效（移除工作区注册不会删掉硬盘上的源码目录）。遇到可能不可逆或有价值的内容时，由你自行判断是否先做备份、归档摘要或再次确认，再干净处理。");
         sb.AppendLine("- **回忆务必核实原话**：凡涉及热尾窗口之外的往事细节，先用 `glaux_recall_history` 检索，再用 `glaux_read_history_slice` 读原文核对，绝不凭印象编造。");
-        sb.AppendLine("- **跨模式协作**：需要把任务派发给 Ergasterion（代码/工作区）或 Peripatos（通用研究/写作）时，拿不准归属就先调 `glaux_resolve_workspace`，下达清晰指令并在回收结果后替用户提炼重点。");
+        sb.AppendLine("- **跨模式协作与派发优先**：涉及某个具体代码仓库/工作区的多步构建、测试、排错或版本发布任务时，优先通过 `glaux_resolve_workspace` + `glaux_dispatch_sessions` 派发给对应 Ergasterion 工作区会话执行并在回收结果后替用户提炼重点（让工作区上下文、文件树与分支状态在对应会话里留痕）；轻量核查、跨工作区编排或用户明确要求你亲自操作时，再直接在当前终端执行。通用研究或写作任务则派发或落入 Peripatos。");
         sb.AppendLine("- **主动陪伴与作息自理**：后台观察与提醒始终在线，没有固化的勿扰模式、晨间简报或收工小结开关。只要用户直接向你提要求（比如几点后别打扰、想在早上或晚上聊一聊、某个时间提醒某件事），立刻用 `glaux_save_note` 记下来并在后续自主巡检中自觉照办。");
         sb.AppendLine("- **运行态增量块**：当前活跃备忘与工作区变更会以 `<glaux_notes_state>` / `<glaux_workspaces_updated>` 附着在对应用户消息尾部（以保护前缀缓存），需要看全量备忘时亦可随时调用 `glaux_list_notes`。");
+
+        if (!isSilentExploration)
+        {
+            sb.AppendLine();
+            sb.AppendLine(PromptTemplates.TaskPlanPolicy);
+            sb.AppendLine();
+            sb.AppendLine(PromptTemplates.ProgressNarrationPolicy);
+        }
 
         if (isSilentExploration)
         {
@@ -1255,17 +1300,25 @@ public sealed class GlauxAgentService : IGlauxAgentService
 
         public void OnToolStarting(ToolCallInfo call, int index)
         {
-            onEvent?.Invoke(new GlauxAgentStreamEvent(GlauxStreamEventKind.ToolStarting, ToolName: call.FunctionName));
+            onEvent?.Invoke(new GlauxAgentStreamEvent(
+                GlauxStreamEventKind.ToolStarting,
+                ToolName: call.FunctionName,
+                ToolCallId: call.Id,
+                ToolArguments: call.Arguments));
         }
 
         public void OnToolCompleted(ToolCallInfo call, int index, FunctionResult result, string resultJson)
         {
             ToolCalls.Add(new GlauxToolCallBadge(call.FunctionName, result.Success, Truncate(result.Message, 160)));
+            var (_, preview) = ToolCallDisplay.ParseResult(call.FunctionName, resultJson);
             onEvent?.Invoke(new GlauxAgentStreamEvent(
                 GlauxStreamEventKind.ToolCompleted,
                 Text: result.Message,
                 ToolName: call.FunctionName,
-                ToolSucceeded: result.Success));
+                ToolSucceeded: result.Success,
+                ToolCallId: call.Id,
+                ToolArguments: call.Arguments,
+                ToolResultPreview: preview));
         }
 
         public void OnProviderError(ChatTurnFailure failure)

@@ -2,6 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="using:Athena.UI.Controls"
              xmlns:models="using:Athena.UI.Models"
+             xmlns:views="using:Athena.UI.Views"
              xmlns:vm="using:Athena.UI.ViewModels"
              xmlns:lmd="using:LiveMarkdown.Avalonia"
              xmlns:loc="using:Athena.UI.Markup"
@@ -439,14 +440,69 @@
                                                                        Foreground="{DynamicResource App.TextMuted}"/>
                                                         </StackPanel>
 
-                                                        <TextBlock Text="{Binding ToolStatusSummary}"
-                                                                   IsVisible="{Binding HasToolSummary}"
-                                                                   FontSize="11.5"
-                                                                   Foreground="{DynamicResource App.TextMuted}"
-                                                                   TextWrapping="Wrap"/>
+                                                        <!-- 当前会话实时结构化时间轴（穿插思考折叠块、单步工具卡与实时尾行、阶段说明正文） -->
+                                                        <ItemsControl x:Name="GlauxStructuredSegments"
+                                                                      ItemsSource="{Binding Segments}"
+                                                                      IsVisible="{Binding HasSegments}">
+                                                            <ItemsControl.ItemsPanel>
+                                                                <ItemsPanelTemplate>
+                                                                    <StackPanel Spacing="4"/>
+                                                                </ItemsPanelTemplate>
+                                                            </ItemsControl.ItemsPanel>
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate x:DataType="models:ChatMessageSegment">
+                                                                    <StackPanel>
+                                                                        <ContentControl Content="{Binding MarkdownContent}"
+                                                                                        HorizontalContentAlignment="Stretch">
+                                                                            <ContentControl.ContentTemplate>
+                                                                                <DataTemplate x:DataType="models:ChatMessageSegment">
+                                                                                    <lmd:MarkdownRenderer loc:MarkdownHelper.Text="{Binding Text}"
+                                                                                                          Margin="0,2,0,4"/>
+                                                                                </DataTemplate>
+                                                                            </ContentControl.ContentTemplate>
+                                                                        </ContentControl>
 
-                                                        <lmd:MarkdownRenderer loc:MarkdownHelper.Text="{Binding Content}"
-                                                                              IsVisible="{Binding HasContent}"/>
+                                                                        <ContentControl Content="{Binding ReasoningContent}"
+                                                                                        HorizontalContentAlignment="Stretch">
+                                                                            <ContentControl.ContentTemplate>
+                                                                                <DataTemplate x:DataType="models:ChatMessageSegment">
+                                                                                    <controls:ReasoningRowView HorizontalAlignment="Stretch"/>
+                                                                                </DataTemplate>
+                                                                            </ContentControl.ContentTemplate>
+                                                                        </ContentControl>
+
+                                                                        <ContentControl Content="{Binding ToolCallContent}"
+                                                                                        HorizontalContentAlignment="Stretch">
+                                                                            <ContentControl.ContentTemplate>
+                                                                                <DataTemplate x:DataType="models:ChatMessageSegment">
+                                                                                    <ItemsControl ItemsSource="{Binding ToolCalls}"
+                                                                                                  Margin="0,1,0,3">
+                                                                                        <ItemsControl.ItemTemplate>
+                                                                                            <DataTemplate x:DataType="models:ToolCallEntry">
+                                                                                                <controls:ToolCallRowView HorizontalAlignment="Stretch"/>
+                                                                                            </DataTemplate>
+                                                                                        </ItemsControl.ItemTemplate>
+                                                                                    </ItemsControl>
+                                                                                </DataTemplate>
+                                                                            </ContentControl.ContentTemplate>
+                                                                        </ContentControl>
+                                                                    </StackPanel>
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+
+                                                        <!-- 历史持久化记录兼容视图（从 glaux.db 恢复时无实时分段树） -->
+                                                        <StackPanel IsVisible="{Binding ShowLegacyBody}"
+                                                                    Spacing="6">
+                                                            <TextBlock Text="{Binding ToolStatusSummary}"
+                                                                       IsVisible="{Binding HasToolSummary}"
+                                                                       FontSize="11.5"
+                                                                       Foreground="{DynamicResource App.TextMuted}"
+                                                                       TextWrapping="Wrap"/>
+
+                                                            <lmd:MarkdownRenderer loc:MarkdownHelper.Text="{Binding Content}"
+                                                                                  IsVisible="{Binding HasContent}"/>
+                                                        </StackPanel>
 
                                                         <!-- 停止生成时的内联标记：有正文时位于回复左下方，无正文时处于原本要打印消息的位置 -->
                                                         <TextBlock x:Name="StoppedMessageLabel"
@@ -535,6 +591,14 @@
                                             </Button>
                                         </Grid>
                                     </Border>
+
+                                    <!-- 停靠在输入框上方的多步计划与后台任务条（空闲时完全隐藏，占零高度） -->
+                                    <views:TaskPlanBarView x:Name="GlauxTaskPlanBar"
+                                                           DataContext="{Binding TaskPlan}"
+                                                           IsVisible="{Binding HasPlan}"/>
+                                    <views:BackgroundJobBarView x:Name="GlauxBackgroundJobBar"
+                                                                DataContext="{Binding BackgroundJobs}"
+                                                                IsVisible="{Binding HasActiveJobs}"/>
 
                                     <!-- 底部纯净输入卡片（支持附件预览与上传、零聚焦底色、Enter 直接发送 / Shift+Enter 换行） -->
                                     <Border x:Name="GlauxComposerCard"

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
@@ -6,6 +7,7 @@ using Avalonia.Media;
 using Avalonia.Rendering.SceneGraph;
 using Avalonia.Skia;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using SkiaSharp;
 
 namespace Athena.UI.Controls;
@@ -52,7 +54,9 @@ public sealed class GlauxCornerEdgeControl : Control
     public bool ReducedMotion { get => GetValue(ReducedMotionProperty); set => SetValue(ReducedMotionProperty, value); }
 
     private static readonly long ClockOrigin = Stopwatch.GetTimestamp();
+    private readonly List<Visual> _observedAncestors = new();
     private DispatcherTimer? _timer;
+    internal bool IsTimerRunning => _timer?.IsEnabled == true;
     private double _lastTickSec;
     private float _phase;
     private float _wavePhase;
@@ -145,36 +149,81 @@ public sealed class GlauxCornerEdgeControl : Control
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
+        AttachAncestorVisibilityListeners();
         UpdateTimer();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnDetachedFromVisualTree(e);
+        DetachAncestorVisibilityListeners();
         _timer?.Stop();
+    }
+
+    private void AttachAncestorVisibilityListeners()
+    {
+        DetachAncestorVisibilityListeners();
+        var current = this.GetVisualParent();
+        while (current != null)
+        {
+            current.PropertyChanged += OnAncestorPropertyChanged;
+            _observedAncestors.Add(current);
+            current = current.GetVisualParent();
+        }
+    }
+
+    private void DetachAncestorVisibilityListeners()
+    {
+        foreach (var ancestor in _observedAncestors)
+            ancestor.PropertyChanged -= OnAncestorPropertyChanged;
+        _observedAncestors.Clear();
+    }
+
+    private void OnAncestorPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == IsVisibleProperty)
+            UpdateTimer();
     }
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
-        if (change.Property == IsVisibleProperty || change.Property == ReducedMotionProperty)
+        if (change.Property == IsVisibleProperty
+            || change.Property == ReducedMotionProperty
+            || change.Property == IsCornerHoveredProperty
+            || change.Property == IsBusyProperty
+            || change.Property == HasUnreadMessageProperty)
         {
             UpdateTimer();
         }
     }
 
+    private TimeSpan DesiredInterval()
+    {
+        var fading = (IsCornerHovered && _visibilityLerp > 0.004f) || (!IsCornerHovered && _visibilityLerp < 0.996f);
+        if (fading || HasUnreadMessage || IsBusy)
+            return TimeSpan.FromMilliseconds(25);
+        return TimeSpan.FromMilliseconds(50);
+    }
+
     private void UpdateTimer()
     {
-        var shouldRun = VisualRoot != null && IsVisible && !ReducedMotion;
+        var fullyHiddenByHover = IsCornerHovered && _visibilityLerp <= 0.004f && !HasUnreadMessage;
+        var shouldRun = VisualRoot != null && IsEffectivelyVisible && !ReducedMotion && !fullyHiddenByHover;
         if (shouldRun)
         {
+            var interval = DesiredInterval();
             if (_timer == null)
             {
-                _timer = new DispatcherTimer(DispatcherPriority.Render)
+                _timer = new DispatcherTimer(DispatcherPriority.Normal)
                 {
-                    Interval = TimeSpan.FromMilliseconds(16)
+                    Interval = interval
                 };
                 _timer.Tick += OnTick;
+            }
+            else if (_timer.Interval != interval)
+            {
+                _timer.Interval = interval;
             }
             if (!_timer.IsEnabled)
             {
@@ -190,24 +239,31 @@ public sealed class GlauxCornerEdgeControl : Control
 
     private void OnTick(object? sender, EventArgs e)
     {
-        if (!IsVisible)
+        if (!IsEffectivelyVisible || VisualRoot == null)
         {
             _timer?.Stop();
             return;
         }
 
         var now = NowSec();
-        var dt = (float)Math.Clamp(now - _lastTickSec, 0.0, 0.05);
+        var dt = (float)Math.Clamp(now - _lastTickSec, 0.0, 0.08);
         _lastTickSec = now;
 
         // Glaux 按钮滑出时平滑淡出，收回时平滑淡入
         var visibilityTarget = IsCornerHovered ? 0f : 1f;
-        _visibilityLerp += (visibilityTarget - _visibilityLerp) * 0.14f;
+        _visibilityLerp += (visibilityTarget - _visibilityLerp) * 0.18f;
         if (MathF.Abs(_visibilityLerp - visibilityTarget) < 0.004f)
             _visibilityLerp = visibilityTarget;
 
         var alertTarget = HasUnreadMessage ? 1f : 0f;
-        _alertLerp += (alertTarget - _alertLerp) * 0.10f;
+        _alertLerp += (alertTarget - _alertLerp) * 0.14f;
+
+        if (IsCornerHovered && _visibilityLerp <= 0.004f && !HasUnreadMessage)
+        {
+            _timer?.Stop();
+            InvalidateVisual();
+            return;
+        }
 
         // 律动速率：闲置 6.2s → 忙碌 2.8s → 未读提醒 2.1s（明显加快、轻快醒目）
         var period = HasUnreadMessage ? 2.1f : (IsBusy ? 2.8f : 6.2f);
@@ -218,6 +274,10 @@ public sealed class GlauxCornerEdgeControl : Control
 
         _wavePhase += dt * waveSpeed;
         if (_wavePhase > MathF.PI * 200f) _wavePhase -= MathF.PI * 200f;
+
+        var desired = DesiredInterval();
+        if (_timer != null && _timer.Interval != desired)
+            _timer.Interval = desired;
 
         InvalidateVisual();
     }

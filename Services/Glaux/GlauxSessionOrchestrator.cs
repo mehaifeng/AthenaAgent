@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Athena.UI.Models;
 using Athena.UI.Services.Interfaces;
+using Athena.UI.Services.SubAgents;
 using Serilog;
 
 namespace Athena.UI.Services.Glaux;
@@ -35,6 +36,7 @@ public sealed class GlauxSessionOrchestrator : IGlauxSessionOrchestrator
     private IGlauxSessionHost? _host;
 
     public bool IsHostReady => _host != null;
+    public event EventHandler<GlauxDispatchedSessionProgress>? DispatchProgressChanged;
 
     public GlauxSessionOrchestrator(
         IWorkspaceService workspaceService,
@@ -206,12 +208,33 @@ public sealed class GlauxSessionOrchestrator : IGlauxSessionOrchestrator
                 Title = string.IsNullOrWhiteSpace(spec.Title) ? Trim(spec.Instruction, 20) : spec.Title.Trim()
             };
 
+            var toolCallId = ToolExecutionContext.CurrentToolCallId;
+            DispatchProgressChanged?.Invoke(this, new GlauxDispatchedSessionProgress(
+                toolCallId,
+                normalizedSpec.Title,
+                mode,
+                HistoryId: null,
+                IsCompleted: false,
+                Succeeded: false,
+                StatusLine: $"正在派发：{normalizedSpec.Title}…"));
+
             var outcome = await host.CreateAndRunSessionAsync(
                 normalizedSpec,
                 waitForAll,
                 $"由 Glaux 派发（{source}）",
                 cancellationToken).ConfigureAwait(false);
             sw.Stop();
+
+            DispatchProgressChanged?.Invoke(this, new GlauxDispatchedSessionProgress(
+                toolCallId,
+                outcome.Title,
+                mode,
+                HistoryId: outcome.HistoryId,
+                IsCompleted: true,
+                Succeeded: outcome.Succeeded,
+                StatusLine: outcome.Succeeded
+                    ? $"已完成：{outcome.Title}"
+                    : $"失败：{outcome.Title}（{Trim(outcome.Error ?? "执行未完成", 48)}）"));
 
             if (!string.IsNullOrWhiteSpace(normalizedSpec.WorkspaceId))
             {

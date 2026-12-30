@@ -115,10 +115,17 @@ internal static class GlauxCoreTests
             "Companion owl personality traits must be present in Glaux System Prompt.");
         Assert(!chatPrompt.Contains("glaux_restore_recycled", StringComparison.Ordinal),
             "Removed tool glaux_restore_recycled must not appear in Glaux System Prompt.");
+        Assert(chatPrompt.Contains("update_steps", StringComparison.Ordinal)
+               && chatPrompt.Contains("# Progress Visibility & Long-Running Commands", StringComparison.Ordinal)
+               && chatPrompt.Contains("glaux_dispatch_sessions", StringComparison.Ordinal),
+            "Glaux user-chat static prompt must include TaskPlanPolicy, ProgressNarrationPolicy, and workspace delegation guidance.");
 
         var silentPrompt = GlauxAgentService.BuildStaticSystemPromptPrefix(isSilentExploration: true);
         Assert(silentPrompt.Contains("[NO_ACTION]", StringComparison.Ordinal),
             "Silent exploration prompt must retain [NO_ACTION] instruction.");
+        Assert(!silentPrompt.Contains("# Progress Visibility & Long-Running Commands", StringComparison.Ordinal)
+               && !silentPrompt.Contains("update_steps", StringComparison.Ordinal),
+            "Silent exploration prompt must omit interactive TaskPlanPolicy and ProgressNarrationPolicy.");
 
         // 4) 校验发送给模型的用户消息自动携带标准发送时间戳前缀（无需向存储注入人工分隔消息）
         var t1 = new DateTimeOffset(2026, 12, 29, 9, 15, 0, TimeSpan.FromHours(8));
@@ -204,15 +211,29 @@ internal static class GlauxCoreTests
             var allowed = await approval.EvaluateAsync("execute_terminal_command", "{\"command\":\"git status\"}", CancellationToken.None);
             Assert(allowed.Approved, "Confirmed GlauxAutonomous should always allow proactive execution without prompting.");
 
-            // ask_user / update_steps 仍禁止在非主交互区弹窗，防止卡死在模态窗后方
+            // ask_user 与非对话触发的 update_steps 必须拒绝，防止静默巡检弹窗或污染 Glaux 任务条
             var askDenied = await approval.EvaluateAsync("ask_user", "{}", CancellationToken.None);
-            Assert(!askDenied.Approved, "ask_user must remain denied in GlauxAutonomous.");
+            Assert(!askDenied.Approved, "ask_user must remain denied in GlauxAutonomous ProactiveExploration.");
+            var planDenied = await approval.EvaluateAsync("update_steps", "{\"steps\":[{\"title\":\"a\",\"status\":\"in_progress\"}]}", CancellationToken.None);
+            Assert(!planDenied.Approved, "update_steps must remain denied in GlauxAutonomous ProactiveExploration.");
+        }
+
+        using (ToolApprovalContext.EnterGlauxAutonomous(GlauxTriggerSource.ScheduledTask, "定时巡检"))
+        {
+            var schedPlanDenied = await approval.EvaluateAsync("update_steps", "{\"steps\":[{\"title\":\"a\",\"status\":\"in_progress\"}]}", CancellationToken.None);
+            Assert(!schedPlanDenied.Approved, "update_steps must remain denied in GlauxAutonomous ScheduledTask.");
         }
 
         using (ToolApprovalContext.EnterGlauxAutonomous(GlauxTriggerSource.UserChat))
         {
             var chatAllow = await approval.EvaluateAsync("execute_terminal_command", "{\"command\":\"ls\"}", CancellationToken.None);
             Assert(chatAllow.Approved, "Confirmed GlauxAutonomous must allow UserChat tool calls.");
+
+            var chatPlanAllow = await approval.EvaluateAsync("update_steps", "{\"steps\":[{\"title\":\"发布检查\",\"status\":\"in_progress\"}]}", CancellationToken.None);
+            Assert(chatPlanAllow.Approved, "Confirmed GlauxAutonomous UserChat must allow update_steps.");
+
+            var chatAskDenied = await approval.EvaluateAsync("ask_user", "{}", CancellationToken.None);
+            Assert(!chatAskDenied.Approved, "ask_user must remain denied in GlauxAutonomous UserChat.");
         }
 
         // 3) 底层 FileSystemService 依然保护 config.json 不被破坏

@@ -271,6 +271,10 @@ var tests = new (string Name, Func<Task> Run)[]
     ("agent-shell: ShellCommandFraming POSIX/PowerShell split sentinels, heredoc wrap, 1-byte streaming parse, and spoof immunity", TestShellCommandFramingAndStreamingParserAsync),
     ("agent-shell: persistent shell live cwd sensitive detection, shell_working_directory evidence, and state-mutation classification", TestPersistentShellRiskClassificationAndEvidenceAsync),
     ("agent-shell: real Linux bash PTY persistence, resetSession, long payload, Ctrl+C, background detach + send_input + stop, and sub-agent cleanup", TestPersistentPtyShellRealLinuxIntegrationAsync),
+    ("agent-shell: TerminalCommandTitleParser and LiveTaskStreamService ANSI/CR/spinner cleanup, ring cap, and monitor pin", TestTerminalCommandTitleParserAndLiveTaskStreamAsync),
+    ("agent-shell: POSIX unbalanced quote fast-fail guard and foreground-to-background unified LiveRunId streaming", TestPosixUnbalancedQuotesAndLiveStreamPtyIntegrationAsync),
+    ("session-ui-state: atomic per-conversation layout & right-pane archive round-trip, corruption fallback, and delete cleanup", LiveProgressAndSessionUiStateTests.TestSessionUiStateStoreRoundTripCorruptionAndDeleteAsync),
+    ("live-progress: zh-CN and en-US locale dictionaries maintain exact key parity for monitor and progress keys", LiveProgressAndSessionUiStateTests.TestLocaleParityForLiveProgressAndMonitorKeysAsync),
     ("right-pane: SessionArtifactExtractor derives deduplicated artifacts newest-first with invoke_tool unwrap, audio skip, markdown preview, and App.Title parity", TestSessionArtifactExtractorAndBrandingAsync),
     ("kv-cache: TurnWireAppendixBuilder ordering, read-only exit transition, explicit skill isolation, workspace delta, prune and digest", TestTurnWireAppendixBuilderAndLifecycleAsync),
     ("kv-cache: TurnWireAppendices and WorkspaceKnowledgeState round-trip through archive without changing ChatMessage schema", TestKvCacheSessionStatePersistenceRoundTripAsync),
@@ -9841,7 +9845,7 @@ partial class Program
             UserToggled = true,
             IsAppending = true,
         };
-        segment.ToolCalls.Add(new ToolCallEntry
+        var toolEntry = new ToolCallEntry
         {
             ToolCallId = "call-1",
             Name = "web_search",
@@ -9850,7 +9854,15 @@ partial class Program
             Result = "ok",
             Status = ToolCallStatus.Success,
             IsExpanded = true,
-        });
+            StartedAtUtc = DateTimeOffset.UtcNow,
+            LastOutputAtUtc = DateTimeOffset.UtcNow,
+            ElapsedText = "12s",
+            LiveTailText = "tail line",
+            SilenceHintText = "still running",
+            IsMonitorPinned = true,
+        };
+        toolEntry.AttachLiveMonitorHandler("run-1", _ => { });
+        segment.ToolCalls.Add(toolEntry);
         message.Segments.Add(segment);
 
         var serialized = JsonSerializer.Serialize(message, options);

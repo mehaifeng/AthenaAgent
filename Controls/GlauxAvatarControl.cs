@@ -12,6 +12,7 @@ using Avalonia.Platform;
 using Avalonia.Rendering.SceneGraph;
 using Avalonia.Skia;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Serilog;
 using SkiaSharp;
 
@@ -151,6 +152,7 @@ public sealed class GlauxAvatarControl : Control
     private static bool _idleAttempted;
 
     private readonly Random _rng = new();
+    private readonly List<Visual> _observedAncestors = new();
     private DispatcherTimer? _timer;
     private DispatcherTimer? _holdTimer;
     private DispatcherTimer? _rubReleaseTimer;
@@ -389,6 +391,7 @@ public sealed class GlauxAvatarControl : Control
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
+        AttachAncestorVisibilityListeners();
         EnsureSpriteLoaded("idle");
         UpdateTimerState();
     }
@@ -396,7 +399,33 @@ public sealed class GlauxAvatarControl : Control
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnDetachedFromVisualTree(e);
+        DetachAncestorVisibilityListeners();
         StopAllTimers();
+    }
+
+    private void AttachAncestorVisibilityListeners()
+    {
+        DetachAncestorVisibilityListeners();
+        var current = this.GetVisualParent();
+        while (current != null)
+        {
+            current.PropertyChanged += OnAncestorPropertyChanged;
+            _observedAncestors.Add(current);
+            current = current.GetVisualParent();
+        }
+    }
+
+    private void DetachAncestorVisibilityListeners()
+    {
+        foreach (var ancestor in _observedAncestors)
+            ancestor.PropertyChanged -= OnAncestorPropertyChanged;
+        _observedAncestors.Clear();
+    }
+
+    private void OnAncestorPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == IsVisibleProperty)
+            UpdateTimerState();
     }
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
@@ -735,18 +764,31 @@ public sealed class GlauxAvatarControl : Control
         }
     }
 
+    private TimeSpan DesiredTimerInterval()
+    {
+        // 动作播放/眩晕/指针跟随保持高帧率；静默呼吸与打盹态降至 20fps 以避免空转吃满 CPU。
+        if (_mode is PlaybackMode.Play or PlaybackMode.Dizzy || _hasPointerSample || _isPointerHolding)
+            return TimeSpan.FromMilliseconds(16);
+        return TimeSpan.FromMilliseconds(50);
+    }
+
     private void UpdateTimerState()
     {
-        var shouldRun = VisualRoot != null && IsVisible && !ReducedMotion;
+        var shouldRun = VisualRoot != null && IsEffectivelyVisible && !ReducedMotion;
         if (shouldRun)
         {
+            var interval = DesiredTimerInterval();
             if (_timer == null)
             {
-                _timer = new DispatcherTimer(DispatcherPriority.Render)
+                _timer = new DispatcherTimer(DispatcherPriority.Normal)
                 {
-                    Interval = TimeSpan.FromMilliseconds(16)
+                    Interval = interval
                 };
                 _timer.Tick += OnTick;
+            }
+            else if (_timer.Interval != interval)
+            {
+                _timer.Interval = interval;
             }
             if (!_timer.IsEnabled)
             {
@@ -787,12 +829,15 @@ public sealed class GlauxAvatarControl : Control
 
     private void OnTick(object? sender, EventArgs e)
     {
-        if (!IsVisible)
+        if (!IsEffectivelyVisible || VisualRoot == null)
         {
             _timer?.Stop();
             return;
         }
         StepAnimation(NowMs());
+        var desired = DesiredTimerInterval();
+        if (_timer != null && _timer.Interval != desired)
+            _timer.Interval = desired;
         InvalidateVisual();
     }
 
