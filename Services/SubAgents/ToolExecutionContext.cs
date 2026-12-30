@@ -27,6 +27,7 @@ public static class ToolExecutionContext
     private static readonly AsyncLocal<CancellationToken> _token = new();
     private static readonly AsyncLocal<string?> _shellScopeKey = new();
     private static readonly AsyncLocal<ToolConversationMediaContext?> _mediaContext = new();
+    private static readonly AsyncLocal<string?> _toolCallId = new();
 
     /// <summary>当前工具执行可用的取消令牌；未设置时为 CancellationToken.None。</summary>
     public static CancellationToken CurrentCancellationToken => _token.Value;
@@ -36,6 +37,9 @@ public static class ToolExecutionContext
 
     /// <summary>当前主对话回合的媒体附件与路径解析上下文（仅在主对话工具作用域内存在）。</summary>
     public static ToolConversationMediaContext? CurrentMediaContext => _mediaContext.Value;
+
+    /// <summary>当前正在执行的工具调用 ID（用于把实时终端任务流关联到对应 UI 工具行）。</summary>
+    public static string? CurrentToolCallId => _toolCallId.Value;
 
     /// <summary>进入一个工具执行作用域，设置取消令牌；Dispose 时恢复先前值。</summary>
     public static IDisposable Enter(CancellationToken token)
@@ -59,6 +63,26 @@ public static class ToolExecutionContext
         var previous = _mediaContext.Value;
         _mediaContext.Value = mediaContext;
         return new MediaScope(previous);
+    }
+
+    /// <summary>绑定当前工具调用 ID 作用域（供终端流中枢将实时输出精确映射回对应工具行）。</summary>
+    public static IDisposable EnterToolCallId(string? toolCallId)
+    {
+        var previous = _toolCallId.Value;
+        _toolCallId.Value = toolCallId;
+        return new ToolCallIdScope(previous);
+    }
+
+    private sealed class ToolCallIdScope(string? previous) : IDisposable
+    {
+        private bool _disposed;
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _toolCallId.Value = previous;
+        }
     }
 
     private sealed class MediaScope(ToolConversationMediaContext? previous) : IDisposable

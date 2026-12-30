@@ -187,18 +187,19 @@ public static class ShellCommandFraming
     {
         var trimmed = command.Trim();
         var hasNewline = command.IndexOfAny(['\r', '\n']) >= 0;
+        var hasUnbalancedSyntax = HasUnbalancedPosixQuotesOrContinuation(trimmed);
         var needsMultilineWrap = hasNewline
+                                 || hasUnbalancedSyntax
                                  || trimmed.Contains('#')
                                  || trimmed.EndsWith('&')
                                  || trimmed.EndsWith(';');
 
-        string script;
         if (!needsMultilineWrap)
         {
             var body = !string.IsNullOrWhiteSpace(workingDirectory)
                 ? $"cd -- {QuotePosix(workingDirectory.Trim())} && {{ {trimmed}; }}"
                 : $"{{ {trimmed}; }}";
-            script =
+            var script =
                 $"printf '\\n%s%s__\\n' '{StartPrefix}' '{nonce}'; " +
                 $"if {body}; then __athena_ec=0; else __athena_ec=$?; fi; " +
                 $"printf '\\n%s%s__:%d:%s__\\n' '{EndPrefix}' '{nonce}' \"$__athena_ec\" \"$(pwd -P | base64 2>/dev/null | tr -d '\\r\\n')\"\n";
@@ -207,26 +208,72 @@ public static class ShellCommandFraming
                 return script;
         }
 
-        // 多行脚本、heredoc、含注释/后台符或超长命令：用多行组命令 + 76 列折行 base64 heredoc 在当前 shell 中 eval 执行。
+        // 多行脚本、heredoc、含注释/后台符、超长命令或存在未闭合引号/续行符的命令：
+        // 仅把用户命令体本身做 76 列折行 base64 投递，起止哨兵留在外层脚本中。
+        // 这样即便用户命令存在未闭合单引号等语法错误，eval 也会在毫秒级报语法错返回非零退出码，
+        // 绝不会让 PTY 进入 quote>/dquote> 交互续行提示并干等整个超时窗口。
         var normalizedCommand = command.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
-        var multilineBody = !string.IsNullOrWhiteSpace(workingDirectory)
-            ? $"cd -- {QuotePosix(workingDirectory.Trim())} && {{\n{normalizedCommand}\n}}"
-            : $"{{\n{normalizedCommand}\n}}";
-        script =
-            $"printf '\\n%s%s__\\n' '{StartPrefix}' '{nonce}'\n" +
-            $"if {multilineBody}; then __athena_ec=0; else __athena_ec=$?; fi\n" +
-            $"printf '\\n%s%s__:%d:%s__\\n' '{EndPrefix}' '{nonce}' \"$__athena_ec\" \"$(pwd -P | base64 2>/dev/null | tr -d '\\r\\n')\"\n";
-
-        var b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(script));
+        var b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(normalizedCommand));
         var marker = $"__ATHENA_EOF_{nonce}__";
-        var sb = new StringBuilder(b64.Length + 160);
-        sb.Append("eval \"$(base64 -d <<'").Append(marker).Append("'\n");
+        var cdPrefix = !string.IsNullOrWhiteSpace(workingDirectory)
+            ? $"cd -- {QuotePosix(workingDirectory.Trim())} && "
+            : string.Empty;
+
+        var sb = new StringBuilder(b64.Length + 260);
+        sb.Append($"printf '\\n%s%s__\\n' '{StartPrefix}' '{nonce}'\n");
+        sb.Append("__athena_cmd=\"$(base64 -d <<'").Append(marker).Append("'\n");
         for (var i = 0; i < b64.Length; i += 76)
         {
             sb.Append(b64, i, Math.Min(76, b64.Length - i)).Append('\n');
         }
         sb.Append(marker).Append('\n').Append(")\"\n");
+        sb.Append($"if {cdPrefix}eval \"$__athena_cmd\"; then __athena_ec=0; else __athena_ec=$?; fi\n");
+        sb.Append("unset __athena_cmd\n");
+        sb.Append($"printf '\\n%s%s__:%d:%s__\\n' '{EndPrefix}' '{nonce}' \"$__athena_ec\" \"$(pwd -P | base64 2>/dev/null | tr -d '\\r\\n')\"\n");
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// 检测单行 POSIX 命令是否存在未闭合的单/双引号、反引号或末尾悬空反斜杠续行符。
+    /// 若存在则必须走分离式 base64 + eval 装帧，防止 PTY 陷入交互式 quote&gt;/dquote&gt; 续行死等。
+    /// </summary>
+    internal static bool HasUnbalancedPosixQuotesOrContinuation(string command)
+    {
+        var inSingle = false;
+        var inDouble = false;
+        var inBacktick = false;
+        var escaped = false;
+
+        for (var i = 0; i < command.Length; i++)
+        {
+            var ch = command[i];
+            if (escaped)
+            {
+                escaped = false;
+                continue;
+            }
+            if (ch == '\\' && !inSingle)
+            {
+                escaped = true;
+                continue;
+            }
+            if (ch == '\'' && !inDouble)
+            {
+                inSingle = !inSingle;
+                continue;
+            }
+            if (ch == '"' && !inSingle)
+            {
+                inDouble = !inDouble;
+                continue;
+            }
+            if (ch == '`' && !inSingle)
+            {
+                inBacktick = !inBacktick;
+            }
+        }
+
+        return inSingle || inDouble || inBacktick || escaped;
     }
 
     private static string BuildPowerShellFrame(

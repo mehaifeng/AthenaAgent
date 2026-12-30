@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -392,5 +394,145 @@ partial class Program
         public Task<AppConfig> LoadAsync() => Task.FromResult(config);
         public void Save(AppConfig updated) { }
         public Task SaveAsync(AppConfig updated) => Task.CompletedTask;
+    }
+
+    static Task TestTerminalCommandTitleParserAndLiveTaskStreamAsync()
+    {
+        // 1) 命令与脚本名提取（用于只读终端监视器标签名）
+        AssertEqual("release.sh", TerminalCommandTitleParser.ExtractTitle("./release.sh 1.14.0"), "direct script");
+        AssertEqual("build-local-feed.sh", TerminalCommandTitleParser.ExtractTitle("cd /tmp/repo && bash Libraries/Ptc/scripts/build-local-feed.sh"), "cd + bash script");
+        AssertEqual("deploy.py", TerminalCommandTitleParser.ExtractTitle("ENV=prod python3 ./scripts/deploy.py --dry-run"), "env + python script");
+        AssertEqual("dotnet build", TerminalCommandTitleParser.ExtractTitle("dotnet build Athena.UI.sln -c Release | tail -n 20"), "dotnet build with pipe");
+        AssertEqual("gh run view", TerminalCommandTitleParser.ExtractTitle("for i in $(seq 1 10); do out=$(gh run view 52756682384 --json status); sleep 30; done"), "polling loop unwrapping");
+        AssertEqual("npm run dev", TerminalCommandTitleParser.ExtractTitle("timeout 60 npm run dev -- --port 3000"), "timeout wrapper + npm run");
+        AssertEqual("git status", TerminalCommandTitleParser.ExtractTitle("git -C /tmp/repo status -s"), "git global -C flag skipped");
+        AssertEqual("terminal", TerminalCommandTitleParser.ExtractTitle("   "), "blank fallback");
+
+        // 2) LiveTaskStreamService：ANSI 剥离、\r 覆盖行归一化、盲文旋转动画过滤、256KiB 环形截断与 Pin 保护
+        var streams = new LiveTaskStreamService();
+        var run = streams.StartRun("conv-1", "./release.sh 1.14.0", "/tmp", toolCallId: "tc-1");
+        AssertEqual("release.sh", run.DisplayTitle, "run display title should come from parser");
+        AssertEqual(run.RunId, streams.GetRunByToolCallId("tc-1")?.RunId, "GetRunByToolCallId lookup");
+
+        var chunks = new ConcurrentQueue<LiveTaskChunkEvent>();
+        var tails = new ConcurrentQueue<LiveTaskTailUpdate>();
+        streams.ChunkAppended += (_, e) => chunks.Enqueue(e);
+        streams.TailUpdated += (_, e) => tails.Enqueue(e);
+
+        streams.AppendOutput(run.RunId, "\x1B[32mBuilding package...\x1B[0m\n");
+        streams.AppendOutput(run.RunId, "Downloading 10%\rDownloading 65%\rDownloading 100%\n");
+        streams.AppendOutput(run.RunId, "⠋\n⠙\n");
+
+        var snap = streams.GetRun(run.RunId)!;
+        AssertTrue(snap.TailPreview.Contains("Building package...", StringComparison.Ordinal)
+                   && snap.TailPreview.Contains("Downloading 100%", StringComparison.Ordinal)
+                   && !snap.TailPreview.Contains("Downloading 10%", StringComparison.Ordinal)
+                   && !snap.TailPreview.Contains("⠋", StringComparison.Ordinal),
+            $"TailPreview should clean ANSI/CR/Braille spinner, got: '{snap.TailPreview}'");
+        AssertTrue(chunks.Count >= 3, "ChunkAppended should emit immediately for monitors");
+
+        // AttachJob + CompleteRun 保持同一 RunId
+        streams.AttachJob(run.RunId, "job-42");
+        AssertEqual(run.RunId, streams.GetRunByJobId("job-42")?.RunId, "GetRunByJobId lookup");
+
+        // 256 KiB 环形截断
+        var bigChunk = new string('Z', 100 * 1024) + "\n";
+        for (var i = 0; i < 4; i++)
+            streams.AppendOutput(run.RunId, $"PART-{i}-" + bigChunk);
+        var buffered = streams.GetBufferedOutput(run.RunId);
+        AssertTrue(buffered.Length <= 256 * 1024 + 64 && buffered.Contains("PART-3-", StringComparison.Ordinal)
+                   && !buffered.Contains("PART-0-", StringComparison.Ordinal),
+            $"Ring buffer must cap at ~256 KiB and keep newest tail (len={buffered.Length})");
+
+        // Pin 保护：即使再产生 70 个已完成运行，已挂载监视器的旧运行仍不被淘汰
+        using (streams.PinForMonitor(run.RunId))
+        {
+            streams.CompleteRun(run.RunId, LiveTaskRunState.Succeeded, 0, "/tmp");
+            for (var i = 0; i < 70; i++)
+            {
+                var r = streams.StartRun("conv-1", $"echo {i}", "/tmp");
+                streams.CompleteRun(r.RunId, LiveTaskRunState.Succeeded, 0, "/tmp");
+            }
+            AssertTrue(streams.GetRun(run.RunId) is not null, "Pinned completed run must survive LRU eviction");
+        }
+
+        // 释放 Pin 后再补一条，老旧已完成项可按上限淘汰
+        var extra = streams.StartRun("conv-1", "echo extra", "/tmp");
+        streams.CompleteRun(extra.RunId, LiveTaskRunState.Succeeded, 0, "/tmp");
+        AssertTrue(streams.GetRun(run.RunId) is null, "Unpinned old completed run should evict once over cap");
+        return Task.CompletedTask;
+    }
+
+    static async Task TestPosixUnbalancedQuotesAndLiveStreamPtyIntegrationAsync()
+    {
+        // 1) 未闭合引号 / 行尾续行符检测
+        AssertTrue(ShellCommandFraming.HasUnbalancedPosixQuotesOrContinuation("awk 'print $1"), "unclosed single quote");
+        AssertTrue(ShellCommandFraming.HasUnbalancedPosixQuotesOrContinuation("echo \"hello"), "unclosed double quote");
+        AssertTrue(ShellCommandFraming.HasUnbalancedPosixQuotesOrContinuation("echo hi \\"), "trailing backslash");
+        AssertTrue(!ShellCommandFraming.HasUnbalancedPosixQuotesOrContinuation("echo 'it\"s ok' && printf \"%s\" \"a'b\""), "balanced nested quotes");
+        AssertTrue(!ShellCommandFraming.HasUnbalancedPosixQuotesOrContinuation("echo \\'not a quote"), "escaped single quote outside quotes");
+        AssertTrue(!ShellCommandFraming.HasUnbalancedPosixQuotesOrContinuation("echo \"escaped \\\" quote\""), "escaped double quote inside double quotes");
+
+        if (OperatingSystem.IsWindows())
+            return;
+
+        var rawTempRoot = Path.Combine(Path.GetTempPath(), $"athena-live-pty-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(rawTempRoot);
+        var tempRoot = FileSystemService.TryResolveFully(rawTempRoot, out var resolvedRoot) ? resolvedRoot : rawTempRoot;
+        try
+        {
+            var streams = new LiveTaskStreamService();
+            await using var bgJobs = new BackgroundJobService(Log.Logger);
+            await using var shells = new AgentShellSessionService(Log.Logger, bgJobs, streams);
+            var scope = AgentShellSessionService.ConversationScopeKey("conv-live-1");
+
+            // 2) 未闭合引号命令绝不能卡死在 quote> 提示符，必须在数秒内以非零退出码返回且不破坏后续命令
+            var sw = Stopwatch.StartNew();
+            var badQuote = await shells.ExecuteAsync(new AgentShellCommandRequest(
+                scope, "printf 'unclosed_quote", null, tempRoot, true, 15, false, false, ToolCallId: "tc-bad"), CancellationToken.None);
+            sw.Stop();
+            AssertTrue(!badQuote.IsSuccess && !badQuote.TimedOut && sw.Elapsed < TimeSpan.FromSeconds(8),
+                $"unclosed quote must fail fast without hanging PTY (ok={badQuote.IsSuccess}, timedOut={badQuote.TimedOut}, elapsed={sw.Elapsed})");
+
+            var afterBad = await shells.ExecuteAsync(new AgentShellCommandRequest(
+                scope, "printf still_healthy", null, tempRoot, true, 15, false, false), CancellationToken.None);
+            AssertTrue(afterBad.IsSuccess && afterBad.Output == "still_healthy",
+                $"persistent shell must stay healthy after syntax error, got: {afterBad.Output}");
+
+            // 3) 前台流式输出实时到达 LiveTaskStreamService，并在 timeout -> backgroundOnTimeout 时保留同一 LiveRunId 继续流式写入
+            var seenChunks = new ConcurrentQueue<LiveTaskChunkEvent>();
+            streams.ChunkAppended += (_, e) => seenChunks.Enqueue(e);
+
+            var bgRes = await shells.ExecuteAsync(new AgentShellCommandRequest(
+                scope,
+                "printf 'STEP_1_FG\\n'; sleep 1.4; printf 'STEP_2_BG\\n'",
+                null,
+                tempRoot,
+                WaitForExit: true,
+                TimeoutSeconds: 1,
+                ResetSession: false,
+                BackgroundOnTimeout: true,
+                ToolCallId: "tc-handoff"), CancellationToken.None);
+
+            AssertTrue(bgRes.IsSuccess && bgRes.Backgrounded && !string.IsNullOrWhiteSpace(bgRes.JobId) && !string.IsNullOrWhiteSpace(bgRes.LiveRunId),
+                $"handoff command should background cleanly with LiveRunId: {bgRes.Message}");
+            AssertEqual(bgRes.LiveRunId, streams.GetRunByToolCallId("tc-handoff")?.RunId, "ToolCallId must map to same LiveRunId");
+            AssertEqual(bgRes.LiveRunId, streams.GetRunByJobId(bgRes.JobId!)?.RunId, "JobId must map to exact same LiveRunId after handoff");
+
+            var completedJob = await bgJobs.WaitForJobAsync(bgRes.JobId!, TimeSpan.FromSeconds(8), CancellationToken.None, "conv-live-1");
+            AssertTrue(completedJob is { State: BackgroundJobState.Succeeded }, $"backgrounded handoff job should finish cleanly, got {completedJob?.State}");
+
+            var finalRun = streams.GetRun(bgRes.LiveRunId!);
+            var finalBuf = streams.GetBufferedOutput(bgRes.LiveRunId!);
+            AssertTrue(finalRun is { State: LiveTaskRunState.Succeeded }
+                       && finalBuf.Contains("STEP_1_FG", StringComparison.Ordinal)
+                       && finalBuf.Contains("STEP_2_BG", StringComparison.Ordinal),
+                $"LiveTaskStream must capture both foreground and post-handoff background output under one RunId, got state={finalRun?.State}, buf='{finalBuf}'");
+            AssertTrue(seenChunks.Any(c => c.RunId == bgRes.LiveRunId), "ChunkAppended must have fired for live run");
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
     }
 }

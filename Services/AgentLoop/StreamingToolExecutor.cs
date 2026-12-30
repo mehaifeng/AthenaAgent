@@ -3,6 +3,7 @@ using Athena.UI.Models;
 using Athena.UI.Services.Context;
 using Athena.UI.Services.ExecutionTimeline;
 using Athena.UI.Services.Interfaces;
+using Athena.UI.Services.SubAgents;
 using Serilog;
 using System;
 using System.Collections.Concurrent;
@@ -608,6 +609,7 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
                     _executionTimeline,
                     timelineTool,
                     cancellationToken));
+                using var toolCallIdScope = ToolExecutionContext.EnterToolCallId(call.Id);
                 using var barrierScope = ToolApprovalContext.EnterPromptBarrier(barrier);
 
                 var registry = _request.FunctionRegistry;

@@ -65,7 +65,8 @@ public class CliFunctions
                 TimeoutSeconds: timeoutSeconds ?? DefaultTimeoutSeconds,
                 ResetSession: resetSession,
                 BackgroundOnTimeout: backgroundOnTimeout,
-                IsDaemon: isDaemon);
+                IsDaemon: isDaemon,
+                ToolCallId: ToolExecutionContext.CurrentToolCallId);
 
             var result = await _shellSessions.ExecuteAsync(req, cancellationToken);
             var maxChars = _configService.Load().MaxTerminalOutputChars;

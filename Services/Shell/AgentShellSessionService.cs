@@ -43,6 +43,7 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
     private static readonly byte[] CtrlCBytes = [0x03];
 
     private readonly IBackgroundJobService? _backgroundJobs;
+    private readonly ILiveTaskStreamService? _liveTaskStreams;
     private readonly ILogger _logger;
     private readonly AgentShellDialect _dialect;
     private readonly (string Executable, string[] Arguments, string DisplayName) _shellLaunch;
@@ -53,10 +54,12 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
 
     public AgentShellSessionService(
         ILogger logger,
-        IBackgroundJobService? backgroundJobs = null)
+        IBackgroundJobService? backgroundJobs = null,
+        ILiveTaskStreamService? liveTaskStreams = null)
     {
         _logger = logger.ForContext<AgentShellSessionService>();
         _backgroundJobs = backgroundJobs;
+        _liveTaskStreams = liveTaskStreams;
         (_dialect, _shellLaunch) = ResolveAgentShell();
         _idleTimer = new Timer(_ => _ = SweepIdleSessionsSafeAsync(), null, IdleSweepInterval, IdleSweepInterval);
     }
@@ -178,7 +181,19 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                 request.Command,
                 explicitCwd);
 
-            var parser = new ShellFrameParser(nonce);
+            var runConversationId = ExtractConversationId(slot.ScopeKey);
+            var initialRunCwd = explicitCwd ?? slot.CurrentWorkingDirectory ?? defaultCwd;
+            var liveRunId = _liveTaskStreams?.StartRun(
+                runConversationId,
+                request.Command,
+                initialRunCwd,
+                toolCallId: request.ToolCallId,
+                isDaemon: request.IsDaemon).RunId;
+
+            Action<string>? liveChunkSink = liveRunId != null
+                ? chunk => _liveTaskStreams!.AppendOutput(liveRunId, chunk)
+                : null;
+            var parser = new ShellFrameParser(nonce, onBodyChunk: liveChunkSink);
             var decoder = Encoding.UTF8.GetDecoder();
             var completedTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var parserLock = new object();
@@ -210,6 +225,8 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                     if (_backgroundJobs == null)
                     {
                         await SoftInterruptOrKillAsync(slot, session, completedTcs).ConfigureAwait(false);
+                        if (liveRunId != null)
+                            _liveTaskStreams!.CompleteRun(liveRunId, LiveTaskRunState.Failed, -1, slot.CurrentWorkingDirectory ?? defaultCwd);
                         return new AgentShellCommandResult(
                             IsSuccess: false,
                             ExitCode: -1,
@@ -220,17 +237,20 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                             SessionReset: sessionReset,
                             Backgrounded: false,
                             TimedOut: false,
-                            Message: "Background job service is not available for waitForExit=false.");
+                            Message: "Background job service is not available for waitForExit=false.",
+                            LiveRunId: liveRunId);
                     }
 
                     // 短暂等待 80ms 收集即时启动输出或瞬间结束的命令。
                     await Task.WhenAny(completedTcs.Task, Task.Delay(80, cancellationToken)).ConfigureAwait(false);
                     var bgStart = DetachToBackgroundJob(
-                        slot, session, request, parser, parserLock, completedTcs, OnOutput, OnExited, sw.Elapsed, sessionReset, timedOut: false);
+                        slot, session, request, parser, parserLock, completedTcs, OnOutput, OnExited, sw.Elapsed, sessionReset, timedOut: false, liveRunId);
                     detachedToBackground = bgStart.Backgrounded;
                     if (!detachedToBackground)
                     {
                         await SoftInterruptOrKillAsync(slot, session, completedTcs).ConfigureAwait(false);
+                        if (liveRunId != null)
+                            _liveTaskStreams!.CompleteRun(liveRunId, LiveTaskRunState.Failed, -1, slot.CurrentWorkingDirectory ?? defaultCwd);
                     }
                     return bgStart;
                 }
@@ -250,6 +270,8 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                     string cwd;
                     lock (parserLock)
                     {
+                        parser.FlushPartialLineToSink();
+                        parser.AttachBodySink(null);
                         output = parser.GetCurrentOutput();
                         exitCode = finishedBySentinel ? parser.ExitCode : -1;
                         cwd = parser.WorkingDirectory ?? slot.CurrentWorkingDirectory ?? defaultCwd;
@@ -260,6 +282,8 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                     {
                         // Shell 进程自身退出（例如执行了 exit）→ 清理句柄，下次自动重建。
                         await DisposeSlotSessionAsync(slot).ConfigureAwait(false);
+                        if (liveRunId != null)
+                            _liveTaskStreams!.CompleteRun(liveRunId, LiveTaskRunState.Failed, exitCode, cwd);
                         return new AgentShellCommandResult(
                             IsSuccess: false,
                             ExitCode: exitCode,
@@ -270,8 +294,12 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                             SessionReset: true,
                             Backgrounded: false,
                             TimedOut: false,
-                            Message: "Persistent shell exited during command execution; a fresh session will start on the next command.");
+                            Message: "Persistent shell exited during command execution; a fresh session will start on the next command.",
+                            LiveRunId: liveRunId);
                     }
+
+                    if (liveRunId != null)
+                        _liveTaskStreams!.CompleteRun(liveRunId, exitCode == 0 ? LiveTaskRunState.Succeeded : LiveTaskRunState.Failed, exitCode, cwd);
 
                     return new AgentShellCommandResult(
                         IsSuccess: exitCode == 0,
@@ -282,7 +310,8 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                         WorkingDirectory: cwd,
                         SessionReset: sessionReset,
                         Backgrounded: false,
-                        TimedOut: false);
+                        TimedOut: false,
+                        LiveRunId: liveRunId);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -295,6 +324,8 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                     int exitCode;
                     lock (parserLock)
                     {
+                        parser.FlushPartialLineToSink();
+                        parser.AttachBodySink(null);
                         partialOutput = parser.GetCurrentOutput();
                         cwd = parser.WorkingDirectory ?? slot.CurrentWorkingDirectory ?? defaultCwd;
                         exitCode = parser.IsCompleted ? parser.ExitCode : -1;
@@ -303,6 +334,9 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                     {
                         slot.CurrentWorkingDirectory = cwd;
                     }
+
+                    if (liveRunId != null)
+                        _liveTaskStreams!.CompleteRun(liveRunId, LiveTaskRunState.Cancelled, exitCode, cwd);
 
                     var partialResult = new AgentShellCommandResult(
                         IsSuccess: false,
@@ -314,7 +348,8 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                         SessionReset: sessionReset || killed,
                         Backgrounded: false,
                         TimedOut: false,
-                        Message: "Terminal command execution was interrupted by the user.");
+                        Message: "Terminal command execution was interrupted by the user.",
+                        LiveRunId: liveRunId);
                     throw new AgentShellCancelledException(partialResult, cancellationToken);
                 }
                 catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested)
@@ -323,7 +358,7 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                     if (request.BackgroundOnTimeout && _backgroundJobs != null)
                     {
                         var bgResult = DetachToBackgroundJob(
-                            slot, session, request, parser, parserLock, completedTcs, OnOutput, OnExited, sw.Elapsed, sessionReset, timedOut: true);
+                            slot, session, request, parser, parserLock, completedTcs, OnOutput, OnExited, sw.Elapsed, sessionReset, timedOut: true, liveRunId);
                         detachedToBackground = bgResult.Backgrounded;
                         if (detachedToBackground) return bgResult;
                     }
@@ -331,9 +366,13 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                     string partialOutput;
                     lock (parserLock)
                     {
+                        parser.FlushPartialLineToSink();
+                        parser.AttachBodySink(null);
                         partialOutput = parser.GetCurrentOutput();
                     }
                     var killed = await SoftInterruptOrKillAsync(slot, session, completedTcs).ConfigureAwait(false);
+                    if (liveRunId != null)
+                        _liveTaskStreams!.CompleteRun(liveRunId, LiveTaskRunState.TimedOut, -2, slot.CurrentWorkingDirectory ?? defaultCwd);
                     return new AgentShellCommandResult(
                         IsSuccess: false,
                         ExitCode: -2,
@@ -344,7 +383,8 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                         SessionReset: sessionReset || killed,
                         Backgrounded: false,
                         TimedOut: true,
-                        Message: $"Command timed out after {timeoutSecs}s and was terminated.");
+                        Message: $"Command timed out after {timeoutSecs}s and was terminated.",
+                        LiveRunId: liveRunId);
                 }
             }
             finally
@@ -375,7 +415,8 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
         EventHandler onExited,
         TimeSpan elapsed,
         bool sessionReset,
-        bool timedOut)
+        bool timedOut,
+        string? liveRunId)
     {
         var conversationId = ExtractConversationId(slot.ScopeKey);
         var title = FormatJobTitle(request.Command);
@@ -398,7 +439,12 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                             var already = parser.GetCurrentOutput();
                             if (!string.IsNullOrEmpty(already))
                                 sink.AppendOutput(already);
-                            parser.AttachBodySink(sink.AppendOutput);
+                            parser.AttachBodySink(chunk =>
+                            {
+                                sink.AppendOutput(chunk);
+                                if (liveRunId != null)
+                                    _liveTaskStreams!.AppendOutput(liveRunId, chunk);
+                            });
                         }
 
                         // 若在分离期间恰好有未换行交互提示（如 y/N），定期刷到输出槽。
@@ -410,11 +456,22 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                         var finishedBySentinel = await completedTcs.Task.WaitAsync(jobCt).ConfigureAwait(false);
                         int exitCode;
                         string tail;
+                        string? finalCwd;
                         lock (parserLock)
                         {
+                            parser.FlushPartialLineToSink();
                             parser.AttachBodySink(null);
                             exitCode = finishedBySentinel ? parser.ExitCode : -1;
                             tail = parser.GetCurrentOutput();
+                            finalCwd = parser.WorkingDirectory;
+                        }
+                        if (liveRunId != null)
+                        {
+                            _liveTaskStreams!.CompleteRun(
+                                liveRunId,
+                                finishedBySentinel && exitCode == 0 ? LiveTaskRunState.Succeeded : LiveTaskRunState.Failed,
+                                exitCode,
+                                finalCwd);
                         }
                         var summary = tail.Length <= 1500 ? tail : "…\n" + tail[^1500..];
                         return new BackgroundJobCompletion(
@@ -449,6 +506,8 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                             tail = parser.GetCurrentOutput();
                             exitCode = parser.IsCompleted ? parser.ExitCode : null;
                         }
+                        if (liveRunId != null)
+                            _liveTaskStreams!.CompleteRun(liveRunId, LiveTaskRunState.Cancelled, exitCode);
 
                         var summary = string.IsNullOrWhiteSpace(tail)
                             ? (detachWithoutKilling ? "Daemon process detached on host shutdown." : "Background shell command was cancelled.")
@@ -477,6 +536,8 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
 
             // 分离成功：把 slot.Session 置空，下次命令立即开启新持久 PTY（保留最后已知 cwd）。
             slot.Session = null;
+            if (liveRunId != null)
+                _liveTaskStreams!.AttachJob(liveRunId, jobSnap.JobId, isDaemon: request.IsDaemon);
             lock (parserLock) initialOutput = parser.GetCurrentOutput();
 
             var note = request.IsDaemon
@@ -495,7 +556,8 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                 Backgrounded: true,
                 TimedOut: timedOut,
                 JobId: jobSnap.JobId,
-                Message: note);
+                Message: note,
+                LiveRunId: liveRunId);
         }
         catch (InvalidOperationException ex)
         {
@@ -716,6 +778,14 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
         var initialOutput = ReadLogSnapshot(logFilePath, 0, out var initialOffset);
         var conversationId = ExtractConversationId(slot.ScopeKey);
         var title = FormatJobTitle(request.Command);
+        var daemonLiveRunId = _liveTaskStreams?.StartRun(
+            conversationId,
+            request.Command,
+            cwd,
+            toolCallId: request.ToolCallId,
+            isDaemon: true).RunId;
+        if (daemonLiveRunId != null && !string.IsNullOrEmpty(initialOutput))
+            _liveTaskStreams!.AppendOutput(daemonLiveRunId, initialOutput);
 
         try
         {
@@ -736,6 +806,8 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                         offset = nextOffset;
                         if (string.IsNullOrEmpty(chunk)) return;
                         sink.AppendOutput(chunk);
+                        if (daemonLiveRunId != null)
+                            _liveTaskStreams!.AppendOutput(daemonLiveRunId, chunk);
                         tailBuf.Append(chunk);
                         if (tailBuf.Length > 4096)
                             tailBuf.Remove(0, tailBuf.Length - 4096);
@@ -752,6 +824,8 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                                 await Task.Delay(50, CancellationToken.None).ConfigureAwait(false);
                                 DrainLog();
                                 TryDeleteFile(logFilePath);
+                                if (daemonLiveRunId != null)
+                                    _liveTaskStreams!.CompleteRun(daemonLiveRunId, LiveTaskRunState.Succeeded, 0, cwd);
                                 var summary = tailBuf.Length <= 1500 ? tailBuf.ToString() : "…\n" + tailBuf.ToString(tailBuf.Length - 1500, 1500);
                                 return new BackgroundJobCompletion(
                                     BackgroundJobState.Succeeded,
@@ -767,6 +841,8 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                     catch (OperationCanceledException) when (jobCt.IsCancellationRequested)
                     {
                         DrainLog();
+                        if (daemonLiveRunId != null)
+                            _liveTaskStreams!.CompleteRun(daemonLiveRunId, LiveTaskRunState.Cancelled, null, cwd);
                         if (sink.IsHostShutdownDetach)
                         {
                             // 宿主正常退出：保留已脱离的守护进程及其日志文件继续运行。
@@ -789,6 +865,9 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                 sendInput: null,
                 isDaemon: true);
 
+            if (daemonLiveRunId != null)
+                _liveTaskStreams!.AttachJob(daemonLiveRunId, jobSnap.JobId, isDaemon: true);
+
             sw.Stop();
             var note = $"Daemon process started (PID {daemonPid}, job '{jobSnap.JobId}', log: {logFilePath}). " +
                        "It is detached in its own process group and stays running after this turn and after host exit; " +
@@ -804,12 +883,15 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                 Backgrounded: true,
                 TimedOut: false,
                 JobId: jobSnap.JobId,
-                Message: note);
+                Message: note,
+                LiveRunId: daemonLiveRunId);
         }
         catch (InvalidOperationException ex)
         {
             await TerminateDaemonProcessGroupAsync(daemonPid).ConfigureAwait(false);
             TryDeleteFile(logFilePath);
+            if (daemonLiveRunId != null)
+                _liveTaskStreams!.CompleteRun(daemonLiveRunId, LiveTaskRunState.Failed, -1, cwd);
             sw.Stop();
             return new AgentShellCommandResult(
                 IsSuccess: false,
@@ -821,7 +903,8 @@ public sealed class AgentShellSessionService : IAgentShellSessionService
                 SessionReset: sessionReset,
                 Backgrounded: false,
                 TimedOut: false,
-                Message: $"Failed to register detached daemon job: {ex.Message}");
+                Message: $"Failed to register detached daemon job: {ex.Message}",
+                LiveRunId: daemonLiveRunId);
         }
     }
 

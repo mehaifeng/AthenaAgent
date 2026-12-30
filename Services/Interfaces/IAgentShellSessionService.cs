@@ -14,7 +14,8 @@ public sealed record AgentShellCommandRequest(
     int TimeoutSeconds,
     bool ResetSession,
     bool BackgroundOnTimeout,
-    bool IsDaemon = false);
+    bool IsDaemon = false,
+    string? ToolCallId = null);
 
 /// <summary>单次持久 PTY 终端命令执行结果。</summary>
 public sealed record AgentShellCommandResult(
@@ -28,7 +29,8 @@ public sealed record AgentShellCommandResult(
     bool Backgrounded,
     bool TimedOut,
     string? JobId = null,
-    string? Message = null);
+    string? Message = null,
+    string? LiveRunId = null);
 
 /// <summary>
 /// 面向 Agent 的持久 PTY Shell 会话池（复用 <see cref="TerminalSession"/> / Porta.Pty）。
