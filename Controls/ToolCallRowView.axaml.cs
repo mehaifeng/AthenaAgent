@@ -162,6 +162,7 @@ public partial class ToolCallRowView : UserControl
                     Height = 22,
                     MinWidth = 22,
                     MinHeight = 22,
+                    Margin = new Thickness(4, 0, 0, 0),
                     Padding = new Thickness(0),
                     CornerRadius = new CornerRadius(5),
                     BorderThickness = new Thickness(0),

@@ -11366,8 +11366,8 @@ partial class Program
                 || heavyRow.GetVisualDescendants().OfType<ReasoningRowView>().Count() != 10)
                 throw new InvalidOperationException("点击摘要行必须展开全部 40 行");
             var editor = heavyRow.GetVisualDescendants().OfType<Border>().First(border => border.Name == "ProcessRunEditor");
-            if (!editor.Classes.Contains("expanded") || editor.BorderThickness.Left <= 0 || editor.Background == null)
-                throw new InvalidOperationException("展开的过程列表必须有编辑器式外框");
+            if (!editor.Classes.Contains("expanded") || editor.BorderThickness != default || editor.Background != null)
+                throw new InvalidOperationException("展开的过程列表必须保持无边框、无底色的纯行排版，不得套可见控件容器");
             var failedRow = heavyRow.GetVisualDescendants().OfType<ToolCallRowView>()
                 .Single(row => (row.DataContext as ToolCallEntry)?.ToolCallId == "h4-3");
             if (!failedRow.GetVisualDescendants().OfType<PathIcon>().Any(icon => icon.Classes.Contains("tool-status") && icon.Classes.Contains("failed")))
@@ -11465,8 +11465,8 @@ partial class Program
             var row = window.GetVisualDescendants().OfType<ToolCallRowView>()
                 .Single(item => ReferenceEquals(item.DataContext, failed));
             var editor = row.GetVisualDescendants().OfType<Border>().Single(item => item.Name == "ToolDetailEditor");
-            if (editor.Background == null || editor.BorderThickness.Left <= 0)
-                throw new InvalidOperationException("工具详情必须使用带边框和背景的编辑器布局");
+            if (editor.Background != null || editor.BorderThickness != default)
+                throw new InvalidOperationException("工具详情必须保持无边框、无底色的纯文本排版，不得套可见控件容器");
             var name = row.GetVisualDescendants().OfType<SelectableTextBlock>().Single(item => item.Name == "ToolDetailName");
             var arguments = row.GetVisualDescendants().OfType<SelectableTextBlock>().Single(item => item.Name == "ToolDetailArguments");
             var result = row.GetVisualDescendants().OfType<SelectableTextBlock>().Single(item => item.Name == "ToolDetailResult");

@@ -6,7 +6,7 @@
              x:Class="Athena.UI.Controls.ToolCallRowView"
              x:DataType="models:ToolCallEntry">
     <StackPanel>
-        <Grid x:Name="HeaderRowGrid" ColumnDefinitions="*,Auto" ColumnSpacing="4">
+        <Grid x:Name="HeaderRowGrid" ColumnDefinitions="*,Auto">
             <Button Grid.Column="0"
                     Classes="process-row"
                     Theme="{StaticResource ProcessRowTheme}"
@@ -54,13 +54,12 @@
             <ContentControl.ContentTemplate>
                 <DataTemplate x:DataType="models:ToolCallEntry">
                     <StackPanel>
-                        <!-- 运行中终端命令的 1~2 行静默实时输出尾（完成后自动收起，不落盘） -->
+                        <!-- 运行中终端命令的 1~2 行静默实时输出尾（完成后自动收起，不落盘，无可见边框/容器） -->
                         <Border x:Name="ToolLiveTailBorder"
                                 IsVisible="{Binding ShowLiveTail}"
-                                Margin="20,1,4,4"
-                                Padding="8,4"
-                                BorderThickness="2,0,0,0"
-                                BorderBrush="{DynamicResource App.SurfaceBorder}"
+                                Margin="22,1,4,3"
+                                Padding="0"
+                                BorderThickness="0"
                                 Background="Transparent">
                             <StackPanel Spacing="2">
                                 <TextBlock x:Name="ToolLiveTailText"
@@ -86,7 +85,7 @@
                             <ContentControl.ContentTemplate>
                                 <DataTemplate x:DataType="models:ToolCallEntry">
                                     <Border Classes="tool-detail-editor" Name="ToolDetailEditor">
-                                        <StackPanel Spacing="8">
+                                        <StackPanel Spacing="6">
                                             <SelectableTextBlock Name="ToolDetailName"
                                                                  Text="{Binding Name}"
                                                                  FontFamily="{StaticResource MonospaceFontFamily}"

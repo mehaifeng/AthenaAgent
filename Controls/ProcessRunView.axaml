@@ -42,33 +42,27 @@
             </ContentControl.ContentTemplate>
         </ContentControl>
 
-        <!-- 只有 VisibleRows 里的行被实例化：被窗口挤出去、或已折叠的行不占任何控件 -->
+        <!-- 只有 VisibleRows 里的行被实例化：被窗口挤出去、或已折叠的行不占任何控件；展开后无可见外框/底色，仅按行整齐排列 -->
         <Border Name="ProcessRunEditor"
                 Classes="process-run-editor"
                 Classes.expanded="{Binding IsExpanded}">
-            <Grid ColumnDefinitions="Auto,*">
-                <!-- 一条缩进线提示编辑器结构，不为每个折叠行增加控件。 -->
-                <Border Grid.Column="0" Width="1" Margin="0,1,9,1"
-                        Background="{DynamicResource SemiGreyLowBrush}"
-                        IsVisible="{Binding IsExpanded}"/>
-                <ItemsControl Grid.Column="1" ItemsSource="{Binding VisibleRows}"
-                              FontFamily="{StaticResource MonospaceFontFamily}">
-                    <ItemsControl.ItemTemplate>
-                        <controls:ProcessRowTemplateSelector>
-                            <controls:ProcessRowTemplateSelector.ReasoningTemplate>
-                                <DataTemplate x:DataType="models:ChatMessageSegment">
-                                    <controls:ReasoningRowView HorizontalAlignment="Stretch"/>
-                                </DataTemplate>
-                            </controls:ProcessRowTemplateSelector.ReasoningTemplate>
-                            <controls:ProcessRowTemplateSelector.ToolCallTemplate>
-                                <DataTemplate x:DataType="models:ToolCallEntry">
-                                    <controls:ToolCallRowView HorizontalAlignment="Stretch"/>
-                                </DataTemplate>
-                            </controls:ProcessRowTemplateSelector.ToolCallTemplate>
-                        </controls:ProcessRowTemplateSelector>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-            </Grid>
+            <ItemsControl ItemsSource="{Binding VisibleRows}"
+                          FontFamily="{StaticResource MonospaceFontFamily}">
+                <ItemsControl.ItemTemplate>
+                    <controls:ProcessRowTemplateSelector>
+                        <controls:ProcessRowTemplateSelector.ReasoningTemplate>
+                            <DataTemplate x:DataType="models:ChatMessageSegment">
+                                <controls:ReasoningRowView HorizontalAlignment="Stretch"/>
+                            </DataTemplate>
+                        </controls:ProcessRowTemplateSelector.ReasoningTemplate>
+                        <controls:ProcessRowTemplateSelector.ToolCallTemplate>
+                            <DataTemplate x:DataType="models:ToolCallEntry">
+                                <controls:ToolCallRowView HorizontalAlignment="Stretch"/>
+                            </DataTemplate>
+                        </controls:ProcessRowTemplateSelector.ToolCallTemplate>
+                    </controls:ProcessRowTemplateSelector>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
         </Border>
     </StackPanel>
 </UserControl>
