@@ -1,0 +1,261 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:arc="using:TKCode.Arc"
+             xmlns:vm="using:Athena.UI.ViewModels"
+             xmlns:loc="using:Athena.UI.Markup"
+             x:Class="Athena.UI.Views.TerminalMonitorView"
+             x:DataType="vm:TerminalMonitorViewModel"
+             Focusable="True">
+    <UserControl.Styles>
+        <Style Selector="Ellipse.monitor-status-dot">
+            <Setter Property="Width" Value="7"/>
+            <Setter Property="Height" Value="7"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Fill" Value="{DynamicResource App.TextMuted}"/>
+        </Style>
+        <Style Selector="Ellipse.monitor-status-dot.running">
+            <Setter Property="Fill" Value="{DynamicResource App.IconAccentForeground}"/>
+        </Style>
+        <Style Selector="Ellipse.monitor-status-dot.success">
+            <Setter Property="Fill" Value="{DynamicResource SemiGreen5}"/>
+        </Style>
+        <Style Selector="Ellipse.monitor-status-dot.failed">
+            <Setter Property="Fill" Value="{DynamicResource SemiRed5}"/>
+        </Style>
+        <Style Selector="Button.monitor-tool-btn">
+            <Setter Property="Width" Value="26"/>
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="MinWidth" Value="26"/>
+            <Setter Property="MinHeight" Value="26"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style Selector="Button.monitor-tool-btn:pointerover">
+            <Setter Property="Background" Value="{DynamicResource App.HoverOverlay}"/>
+        </Style>
+        <Style Selector="Button.monitor-tool-btn.active">
+            <Setter Property="Background" Value="{DynamicResource App.SelectedBackground}"/>
+        </Style>
+    </UserControl.Styles>
+
+    <Grid RowDefinitions="Auto,Auto,Auto,*">
+        <!-- 顶部单行克制状态栏（纯只读观察，不提供停止按钮） -->
+        <Border Grid.Row="0"
+                Padding="12,6,8,6"
+                BorderThickness="0,0,0,1"
+                BorderBrush="{DynamicResource App.SurfaceBorder}"
+                Background="{DynamicResource App.SectionBg}">
+            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                    <Ellipse x:Name="MonitorStatusDot"
+                             Classes="monitor-status-dot"
+                             Classes.running="{Binding IsRunning}"
+                             Classes.success="{Binding IsSucceeded}"
+                             Classes.failed="{Binding IsFailed}"/>
+                    <TextBlock x:Name="MonitorTitleText"
+                               Text="{Binding DisplayTitle}"
+                               FontSize="{DynamicResource App.FontSize.Body}"
+                               FontWeight="SemiBold"
+                               VerticalAlignment="Center"/>
+                    <TextBlock x:Name="MonitorStatusText"
+                               Text="{Binding StatusText}"
+                               FontSize="{DynamicResource App.FontSize.Caption}"
+                               Foreground="{DynamicResource App.TextMuted}"
+                               VerticalAlignment="Center"/>
+                    <TextBlock x:Name="MonitorElapsedText"
+                               Text="{Binding ElapsedText}"
+                               FontFamily="{StaticResource MonospaceFontFamily}"
+                               FontSize="{DynamicResource App.FontSize.Caption}"
+                               Foreground="{DynamicResource App.TextMuted}"
+                               VerticalAlignment="Center"/>
+                </StackPanel>
+
+                <TextBlock Grid.Column="1"
+                           x:Name="MonitorSilenceHintText"
+                           Text="{Binding SilenceHintText}"
+                           IsVisible="{Binding HasSilenceHint}"
+                           FontSize="{DynamicResource App.FontSize.Caption}"
+                           Foreground="{DynamicResource App.TextMuted}"
+                           VerticalAlignment="Center"
+                           HorizontalAlignment="Right"
+                           TextTrimming="CharacterEllipsis"
+                           Margin="4,0"/>
+
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                    <Button x:Name="ToggleCommandDetailsButton"
+                            Classes="monitor-tool-btn"
+                            Classes.active="{Binding IsCommandExpanded}"
+                            Command="{Binding ToggleCommandExpandedCommand}"
+                            ToolTip.Tip="{loc:Loc RightPane.TerminalMonitor.ToggleCommand}"
+                            AutomationProperties.Name="{loc:Loc RightPane.TerminalMonitor.ToggleCommand}">
+                        <PathIcon Data="{StaticResource AthenaIconAbout}"
+                                  Width="13" Height="13"
+                                  Foreground="{DynamicResource App.IconForeground}"/>
+                    </Button>
+                    <Button x:Name="ToggleFilterButton"
+                            Classes="monitor-tool-btn"
+                            Classes.active="{Binding IsSearchVisible}"
+                            Command="{Binding ToggleSearchCommand}"
+                            ToolTip.Tip="{loc:Loc RightPane.TerminalMonitor.Search}"
+                            AutomationProperties.Name="{loc:Loc RightPane.TerminalMonitor.Search}">
+                        <PathIcon Data="{StaticResource AthenaIconSearch}"
+                                  Width="13" Height="13"
+                                  Foreground="{DynamicResource App.IconForeground}"/>
+                    </Button>
+                    <Button x:Name="ToggleWordWrapButton"
+                            Classes="monitor-tool-btn"
+                            Classes.active="{Binding WordWrap}"
+                            Command="{Binding ToggleWordWrapCommand}"
+                            ToolTip.Tip="{loc:Loc RightPane.TerminalMonitor.WordWrap}"
+                            AutomationProperties.Name="{loc:Loc RightPane.TerminalMonitor.WordWrap}">
+                        <PathIcon Data="{StaticResource AthenaIconFileText}"
+                                  Width="13" Height="13"
+                                  Foreground="{DynamicResource App.IconForeground}"/>
+                    </Button>
+                    <Button x:Name="CopyOutputButton"
+                            Classes="monitor-tool-btn"
+                            Command="{Binding CopyOutputCommand}"
+                            ToolTip.Tip="{loc:Loc RightPane.TerminalMonitor.CopyOutput}"
+                            AutomationProperties.Name="{loc:Loc RightPane.TerminalMonitor.CopyOutput}">
+                        <PathIcon Data="{StaticResource AthenaIconCopy}"
+                                  Width="13" Height="13"
+                                  Foreground="{DynamicResource App.IconForeground}"/>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- 按需展开的完整命令与工作目录信息 -->
+        <Border Grid.Row="1"
+                x:Name="CommandDetailsPanel"
+                IsVisible="{Binding IsCommandExpanded}"
+                Padding="12,8"
+                BorderThickness="0,0,0,1"
+                BorderBrush="{DynamicResource App.SurfaceBorder}"
+                Background="{DynamicResource App.SurfaceBackground}">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <StackPanel Grid.Column="0" Spacing="4">
+                    <SelectableTextBlock x:Name="FullCommandText"
+                                         Text="{Binding Command}"
+                                         FontFamily="{StaticResource MonospaceFontFamily}"
+                                         FontSize="{DynamicResource App.FontSize.Caption}"
+                                         Foreground="{DynamicResource App.TextPrimary}"
+                                         TextWrapping="Wrap"/>
+                    <SelectableTextBlock x:Name="WorkingDirectoryText"
+                                         Text="{Binding WorkingDirectory}"
+                                         IsVisible="{Binding HasWorkingDirectory}"
+                                         FontFamily="{StaticResource MonospaceFontFamily}"
+                                         FontSize="11"
+                                         Foreground="{DynamicResource App.TextMuted}"
+                                         TextWrapping="Wrap"/>
+                </StackPanel>
+                <Button Grid.Column="1"
+                        x:Name="CopyCommandButton"
+                        Classes="monitor-tool-btn"
+                        VerticalAlignment="Top"
+                        Command="{Binding CopyCommandCommand}"
+                        ToolTip.Tip="{loc:Loc RightPane.TerminalMonitor.CopyCommand}"
+                        AutomationProperties.Name="{loc:Loc RightPane.TerminalMonitor.CopyCommand}">
+                    <PathIcon Data="{StaticResource AthenaIconCopy}"
+                              Width="12" Height="12"
+                              Foreground="{DynamicResource App.IconForeground}"/>
+                </Button>
+            </Grid>
+        </Border>
+
+        <!-- 按需展开的输出过滤栏 -->
+        <Border Grid.Row="2"
+                x:Name="FilterBarPanel"
+                IsVisible="{Binding IsSearchVisible}"
+                Padding="10,6"
+                BorderThickness="0,0,0,1"
+                BorderBrush="{DynamicResource App.SurfaceBorder}"
+                Background="{DynamicResource App.SurfaceBackground}">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                <TextBox x:Name="MonitorFilterTextBox"
+                         Grid.Column="0"
+                         Text="{Binding FilterText, Mode=TwoWay}"
+                         PlaceholderText="{loc:Loc RightPane.TerminalMonitor.SearchPlaceholder}"
+                         FontSize="{DynamicResource App.FontSize.Caption}"
+                         Padding="8,4"
+                         MinHeight="26"/>
+                <TextBlock Grid.Column="1"
+                           Text="{Binding FilterMatchSummary}"
+                           IsVisible="{Binding FilterMatchSummary, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                           FontSize="{DynamicResource App.FontSize.Caption}"
+                           Foreground="{DynamicResource App.TextMuted}"
+                           VerticalAlignment="Center"/>
+                <Button Grid.Column="2"
+                        Classes="monitor-tool-btn"
+                        Command="{Binding ClearFilterCommand}"
+                        ToolTip.Tip="{loc:Loc RightPane.TerminalMonitor.ClearFilter}"
+                        AutomationProperties.Name="{loc:Loc RightPane.TerminalMonitor.ClearFilter}">
+                    <PathIcon Data="{StaticResource AthenaIconClose}"
+                              Width="11" Height="11"
+                              Foreground="{DynamicResource App.IconMutedForeground}"/>
+                </Button>
+            </Grid>
+        </Border>
+
+        <!-- 只读等宽输出视口（基于 TKCode.Arc.CodeEditor，原生自由选区复制与行号） -->
+        <Grid Grid.Row="3" Background="{DynamicResource Editor.Background}">
+            <arc:CodeEditor x:Name="MonitorOutputEditor"
+                            Text="{Binding DisplayedText, Mode=OneWay}"
+                            LanguageId="plaintext"
+                            IsReadOnly="True"
+                            ShowLineNumbers="True"
+                            WordWrap="{Binding WordWrap}"
+                            ShowMinimap="False"
+                            SmoothScrolling="False"
+                            StickyScroll="False"
+                            ShowIndentGuides="False"
+                            Folding="False"
+                            Foreground="{DynamicResource Editor.Foreground}"
+                            Background="{DynamicResource Editor.Background}"
+                            BorderThickness="0"
+                            CornerRadius="0"
+                            FontSize="{DynamicResource App.FontSize.Body}"
+                            VerticalAlignment="Stretch"
+                            HorizontalAlignment="Stretch"/>
+
+            <TextBlock x:Name="MonitorEmptyPlaceholder"
+                       Text="{Binding WaitingOutputPlaceholder}"
+                       IsVisible="{Binding IsEmptyOutput}"
+                       FontSize="{DynamicResource App.FontSize.Caption}"
+                       Foreground="{DynamicResource App.TextMuted}"
+                       Margin="16,14"
+                       VerticalAlignment="Top"
+                       HorizontalAlignment="Left"
+                       IsHitTestVisible="False"/>
+
+            <!-- 用户上翻回看后显示的回底悬浮按钮 -->
+            <Button x:Name="JumpToBottomButton"
+                    IsVisible="{Binding ShowJumpToBottom}"
+                    Command="{Binding JumpToBottomCommand}"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Bottom"
+                    Margin="0,0,16,14"
+                    Width="30"
+                    Height="30"
+                    CornerRadius="15"
+                    Padding="0"
+                    BorderThickness="1"
+                    BorderBrush="{DynamicResource App.SurfaceBorder}"
+                    Background="{DynamicResource App.SurfaceBackground}"
+                    HorizontalContentAlignment="Center"
+                    VerticalContentAlignment="Center"
+                    Cursor="Hand"
+                    ToolTip.Tip="{loc:Loc RightPane.TerminalMonitor.JumpToBottom}"
+                    AutomationProperties.Name="{loc:Loc RightPane.TerminalMonitor.JumpToBottom}">
+                <PathIcon Data="{StaticResource AthenaIconChevronDown}"
+                          Width="13" Height="13"
+                          Foreground="{DynamicResource App.IconForeground}"/>
+            </Button>
+        </Grid>
+    </Grid>
+</UserControl>

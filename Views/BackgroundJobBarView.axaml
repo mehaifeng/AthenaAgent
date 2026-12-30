@@ -89,7 +89,7 @@
                         <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="vm:BackgroundJobItemViewModel">
                                 <Border Classes="bgjob-row">
-                                    <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="8">
+                                    <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" ColumnSpacing="8">
                                         <Panel Grid.Column="0" VerticalAlignment="Center">
                                             <PathIcon Data="{StaticResource AthenaIconTerminal}"
                                                       IsVisible="{Binding IsShellCommand}"
@@ -101,7 +101,7 @@
                                                       Foreground="{DynamicResource App.IconAccentForeground}"/>
                                         </Panel>
                                         <TextBlock Grid.Column="1"
-                                                   Text="{Binding Title}"
+                                                   Text="{Binding DisplayTitle}"
                                                    ToolTip.Tip="{Binding Title}"
                                                    FontSize="{DynamicResource App.FontSize.Body}"
                                                    TextTrimming="CharacterEllipsis"
@@ -121,6 +121,17 @@
                                                    Foreground="{DynamicResource App.TextMuted}"
                                                    VerticalAlignment="Center"/>
                                         <Button Grid.Column="4"
+                                                x:Name="WatchBackgroundJobButton"
+                                                Classes="btn-icon compact"
+                                                IsVisible="{Binding CanWatchInRightPane}"
+                                                Command="{Binding WatchInRightPaneCommand}"
+                                                ToolTip.Tip="{loc:Loc Chat.BackgroundJobs.WatchInRightPane}"
+                                                AutomationProperties.Name="{loc:Loc Chat.BackgroundJobs.WatchInRightPane}">
+                                            <PathIcon Data="{StaticResource AthenaIconDetails}"
+                                                      Width="11" Height="11"
+                                                      Foreground="{DynamicResource App.IconForeground}"/>
+                                        </Button>
+                                        <Button Grid.Column="5"
                                                 Classes="btn-icon compact btn-danger"
                                                 IsEnabled="{Binding !IsStopping}"
                                                 Command="{Binding StopCommand}"

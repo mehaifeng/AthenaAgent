@@ -1858,6 +1858,27 @@
     <system:String x:Key="RightPane.Tab.CloseOthers">Close other tabs</system:String>
     <system:String x:Key="RightPane.Tab.CloseRight">Close tabs to the right</system:String>
     <system:String x:Key="RightPane.Tab.CloseAll">Close all tabs</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.StatusRunning">Running</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.StatusSucceeded">Done</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.StatusSucceededCode">Done (exit {0})</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.StatusFailed">Failed</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.StatusFailedCode">Failed (exit {0})</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.StatusTimedOut">Timed out</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.StatusCancelled">Stopped</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.WaitingOutput">Command started; waiting for output…</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.NoOutput">This command produced no output.</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.ToggleCommand">Show full command</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.Search">Filter output</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.SearchPlaceholder">Filter output lines…</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.ClearFilter">Clear filter</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.MatchCount">{0} matching lines</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.WordWrap">Word wrap</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.CopyOutput">Copy output</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.CopyCommand">Copy full command</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.JumpToBottom">Jump to bottom</system:String>
+    <system:String x:Key="Tool.PinToMonitor">Watch live output in right pane</system:String>
+    <system:String x:Key="Tool.PinToMonitorActive">Focus right-pane output monitor</system:String>
+    <system:String x:Key="Tool.LiveSilenceHint">No output for {0}</system:String>
     <system:String x:Key="RightPane.Review.BackToList">Back to changes</system:String>
     <system:String x:Key="RightPane.Review.OpenInTab">Open in tab</system:String>
     <system:String x:Key="RightPane.Review.SelectFileHint">Select a changed file on the left to inspect its diff</system:String>
@@ -2019,6 +2040,7 @@
     <system:String x:Key="Chat.BackgroundJobs.DaemonBadge">Service</system:String>
     <system:String x:Key="Chat.BackgroundJobs.StopJob">Stop this background task</system:String>
     <system:String x:Key="Chat.BackgroundJobs.StopAll">Stop all</system:String>
+    <system:String x:Key="Chat.BackgroundJobs.WatchInRightPane">Watch live output in right pane</system:String>
 
     <!-- Multi-step task plan bar (docked above composer) -->
     <system:String x:Key="Chat.TaskPlan.HeaderDefault">Task plan ({0}/{1})</system:String>

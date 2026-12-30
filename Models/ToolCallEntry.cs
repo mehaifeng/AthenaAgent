@@ -1,3 +1,4 @@
+using System;
 using System.Text.Json.Serialization;
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -29,6 +30,7 @@ public partial class ToolCallEntry : ObservableObject
     [NotifyPropertyChangedFor(nameof(HasArguments))]
     [NotifyPropertyChangedFor(nameof(HasDetails))]
     [NotifyPropertyChangedFor(nameof(ExpandedDetails))]
+    [NotifyPropertyChangedFor(nameof(BelowRowContent))]
     private string _arguments = string.Empty;
 
     /// <summary>工具结果预览</summary>
@@ -36,6 +38,7 @@ public partial class ToolCallEntry : ObservableObject
     [NotifyPropertyChangedFor(nameof(HasResult))]
     [NotifyPropertyChangedFor(nameof(HasDetails))]
     [NotifyPropertyChangedFor(nameof(ExpandedDetails))]
+    [NotifyPropertyChangedFor(nameof(BelowRowContent))]
     private string _result = string.Empty;
 
     /// <summary>执行状态</summary>
@@ -44,13 +47,90 @@ public partial class ToolCallEntry : ObservableObject
     [NotifyPropertyChangedFor(nameof(IsSuccess))]
     [NotifyPropertyChangedFor(nameof(IsFailed))]
     [NotifyPropertyChangedFor(nameof(StatusIconKey))]
+    [NotifyPropertyChangedFor(nameof(ShowLiveTail))]
+    [NotifyPropertyChangedFor(nameof(BelowRowContent))]
     private ToolCallStatus _status = ToolCallStatus.Running;
+
+    // ─── 纯内存实时过程状态（绝不落盘，严格遵守 Rule-2 归档白名单） ───
+
+    private Action<string>? _pinToMonitorAction;
+
+    [JsonIgnore]
+    public DateTimeOffset? StartedAtUtc { get; set; }
+
+    [JsonIgnore]
+    public DateTimeOffset? LastOutputAtUtc { get; set; }
+
+    [ObservableProperty]
+    [property: JsonIgnore]
+    [NotifyPropertyChangedFor(nameof(CanPinToMonitor))]
+    private string? _liveRunId;
+
+    [ObservableProperty]
+    [property: JsonIgnore]
+    [NotifyPropertyChangedFor(nameof(ShowElapsed))]
+    private string _elapsedText = string.Empty;
+
+    [ObservableProperty]
+    [property: JsonIgnore]
+    [NotifyPropertyChangedFor(nameof(HasLiveTailText))]
+    [NotifyPropertyChangedFor(nameof(ShowLiveTail))]
+    [NotifyPropertyChangedFor(nameof(BelowRowContent))]
+    private string _liveTailText = string.Empty;
+
+    [ObservableProperty]
+    [property: JsonIgnore]
+    [NotifyPropertyChangedFor(nameof(HasSilenceHint))]
+    [NotifyPropertyChangedFor(nameof(ShowLiveTail))]
+    [NotifyPropertyChangedFor(nameof(BelowRowContent))]
+    private string _silenceHintText = string.Empty;
+
+    [ObservableProperty]
+    [property: JsonIgnore]
+    private bool _isMonitorPinned;
+
+    [JsonIgnore]
+    public bool CanPinToMonitor => !string.IsNullOrWhiteSpace(LiveRunId) && _pinToMonitorAction != null;
+
+    [JsonIgnore]
+    public bool ShowElapsed => !string.IsNullOrEmpty(ElapsedText);
+
+    [JsonIgnore]
+    public bool HasLiveTailText => !string.IsNullOrEmpty(LiveTailText);
+
+    [JsonIgnore]
+    public bool HasSilenceHint => !string.IsNullOrEmpty(SilenceHintText);
+
+    [JsonIgnore]
+    public bool ShowLiveTail => IsRunning && (HasLiveTailText || HasSilenceHint);
+
+    /// <summary>
+    /// 行下区懒加载投影（实时输出尾或展开详情）：两项均关闭时返回 null，保持收起行最小视觉树预算。
+    /// </summary>
+    [JsonIgnore]
+    public ToolCallEntry? BelowRowContent => ShowLiveTail || ExpandedDetails != null ? this : null;
+
+    public void AttachLiveMonitorHandler(string runId, Action<string>? pinToMonitorAction)
+    {
+        _pinToMonitorAction = pinToMonitorAction;
+        LiveRunId = runId;
+        OnPropertyChanged(nameof(CanPinToMonitor));
+    }
+
+    [RelayCommand]
+    [property: JsonIgnore]
+    private void PinToMonitor()
+    {
+        if (!string.IsNullOrWhiteSpace(LiveRunId))
+            _pinToMonitorAction?.Invoke(LiveRunId);
+    }
 
     /// <summary>单行是否展开（显示参数与结果）。展开态是当下的浏览状态，不进归档。</summary>
     [ObservableProperty]
     [property: JsonIgnore]
     [NotifyPropertyChangedFor(nameof(ChevronIconKey))]
     [NotifyPropertyChangedFor(nameof(ExpandedDetails))]
+    [NotifyPropertyChangedFor(nameof(BelowRowContent))]
     private bool _isExpanded;
 
     /// <summary>
@@ -117,6 +197,7 @@ public partial class ToolCallEntry : ObservableObject
     {
         OnPropertyChanged(nameof(HasDetails));
         OnPropertyChanged(nameof(ExpandedDetails));
+        OnPropertyChanged(nameof(BelowRowContent));
     }
 
     /// <summary>

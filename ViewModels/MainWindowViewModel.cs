@@ -114,6 +114,15 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     private ConversationSessionItemViewModel? _lastSelectedPeripatosConversation;
     private ConversationSessionItemViewModel? _lastSelectedErgasterionConversation;
     private bool _workbenchHasActiveWorkspace;
+    private readonly ISessionUiStateStore? _sessionUiStateStore;
+    private readonly ILiveTaskStreamService? _liveTaskStreams;
+    private string? _activeUiStateConversationId;
+    private bool _isApplyingSessionUiState;
+    private SessionLayoutState? _ergasterionDefaultLayout;
+    private SessionLayoutState? _peripatosDefaultLayout;
+
+    /// <summary>会话级布局存档（宽/窄/折叠/展开）切换后通知主窗口重算列宽。</summary>
+    public event EventHandler? ShellLayoutRestoreRequested;
 
     [ObservableProperty]
     private bool _isRightPanelExpanded;
@@ -147,16 +156,34 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     {
         var layout = Config?.MainLayout;
         if (layout == null) return;
-        if (IsPeripatosMode) layout.PeripatosLeftWidth = width;
-        else layout.LeftWidth = width;
+        if (IsPeripatosMode)
+        {
+            layout.PeripatosLeftWidth = width;
+            if (_peripatosDefaultLayout != null) _peripatosDefaultLayout.LeftWidth = width;
+        }
+        else
+        {
+            layout.LeftWidth = width;
+            if (_ergasterionDefaultLayout != null) _ergasterionDefaultLayout.LeftWidth = width;
+        }
+        PersistActiveConversationUiState();
     }
 
     public void SetActiveRightWidth(double width)
     {
         var layout = Config?.MainLayout;
         if (layout == null) return;
-        if (IsPeripatosMode) layout.PeripatosRightWidth = width;
-        else layout.RightWidth = width;
+        if (IsPeripatosMode)
+        {
+            layout.PeripatosRightWidth = width;
+            if (_peripatosDefaultLayout != null) _peripatosDefaultLayout.RightWidth = width;
+        }
+        else
+        {
+            layout.RightWidth = width;
+            if (_ergasterionDefaultLayout != null) _ergasterionDefaultLayout.RightWidth = width;
+        }
+        PersistActiveConversationUiState();
     }
     public bool ShowRightPanelGrid => !IsRightPanelCollapsed;
     public bool ShowRightExpandButton => !IsRightPanelCollapsed;
@@ -280,6 +307,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             return;
         }
         RaiseShellLayoutPropertiesChanged();
+        if (!_isApplyingSessionUiState)
+            PersistActiveConversationUiState();
     }
 
     /// <summary>独立城邦游戏模式 ViewModel。</summary>
@@ -340,6 +369,11 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         else if (e.PropertyName is nameof(MainLayoutSettings.LeftPanelCollapsed)
                  or nameof(MainLayoutSettings.PeripatosLeftPanelCollapsed))
         {
+            if (!_isApplyingSessionUiState)
+            {
+                SyncModeDefaultLayoutFromConfig(e.PropertyName);
+                PersistActiveConversationUiState();
+            }
             RaiseShellLayoutPropertiesChanged();
         }
         else if (e.PropertyName is nameof(MainLayoutSettings.RightPanelCollapsed)
@@ -347,6 +381,11 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         {
             if (IsRightPanelCollapsed && IsRightPanelExpanded)
                 IsRightPanelExpanded = false;
+            if (!_isApplyingSessionUiState)
+            {
+                SyncModeDefaultLayoutFromConfig(e.PropertyName);
+                PersistActiveConversationUiState();
+            }
             RaiseShellLayoutPropertiesChanged();
         }
     }
@@ -586,8 +625,10 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
                 }
                 PinnedConversations.Remove(session);
                 OnPropertyChanged(nameof(HasPinnedConversations));
+                var retiringConvId = session.ConversationId;
                 session.Dispose();
                 if (_conversationStore != null) _ = _conversationStore.DeleteAsync(session.HistoryId);
+                CleanupDeletedConversationResources(retiringConvId);
                 continue;
             }
             // 静默生成/更新标题（无 UI 提示，仅日志）。已摘除的空会话不在树中，不会触发。
@@ -607,8 +648,11 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             OnPropertyChanged(nameof(ActiveConversationTitle));
     }
 
+    private static string ConversationTerminalScopeKey(string conversationId) => $"conv:{conversationId}";
+
     private void ActivateConversationScope(ConversationSessionItemViewModel session)
     {
+        var terminalScope = ConversationTerminalScopeKey(session.ConversationId);
         if (session.SessionMode == AppMode.Peripatos)
         {
             // 漫游模式零工作区监视开销：不挂 WorkspaceWorkbench，若此前挂着工坊工作区则显式释放以停止 Watcher 与 Git 轮询。
@@ -616,12 +660,10 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             if (Workbench != null && _workbenchHasActiveWorkspace)
             {
                 _workbenchHasActiveWorkspace = false;
-                _ = Workbench.SetWorkspaceAsync(null);
+                _ = Workbench.SetWorkspaceAsync(null, preserveEditorTabs: true);
             }
             var latestMountedDir = session.LoadedChat?.GetMountedDirectoryPaths().LastOrDefault();
-            TerminalPanelViewModel.ActivateScope(null, latestMountedDir);
-            if (RightPane.ShowTerminalContent)
-                _ = TerminalPanelViewModel.EnsureTerminalAsync();
+            TerminalPanelViewModel.ActivateScope(terminalScope, latestMountedDir);
             return;
         }
 
@@ -629,13 +671,141 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         if (Workbench != null)
         {
             // 工坊模式立即绑定工作区：保证中间输入框 Git 分支标志、启动器「工作区文件树 / 差异审查」状态立即可见，
-            // 并避免首次打开文件触发惰性 SetWorkspaceAsync 时同步清空刚创建的编辑器标签页。
+            // 并由会话级存档（RightPane.SwitchConversationSessionAsync）接管编辑器标签生命周期。
             _workbenchHasActiveWorkspace = session.Workspace != null;
-            _ = Workbench.SetWorkspaceAsync(session.Workspace);
+            _ = Workbench.SetWorkspaceAsync(session.Workspace, preserveEditorTabs: true);
         }
-        TerminalPanelViewModel.ActivateScope(session.Workspace?.Id, session.Workspace?.DirectoryPath);
-        if (RightPane.ShowTerminalContent)
-            _ = TerminalPanelViewModel.EnsureTerminalAsync();
+        TerminalPanelViewModel.ActivateScope(terminalScope, session.Workspace?.DirectoryPath);
+    }
+
+    private SessionLayoutState CaptureCurrentLayoutState() => new()
+    {
+        LeftPanelCollapsed = IsLeftPanelCollapsed,
+        RightPanelCollapsed = IsRightPanelCollapsed,
+        LeftWidth = GetActiveLeftWidth(),
+        RightWidth = GetActiveRightWidth(),
+        IsRightPanelExpanded = IsRightPanelExpanded
+    };
+
+    private void CaptureInitialModeDefaultLayouts(MainLayoutSettings? layout)
+    {
+        if (layout == null) return;
+        _ergasterionDefaultLayout = new SessionLayoutState
+        {
+            LeftPanelCollapsed = layout.LeftPanelCollapsed,
+            RightPanelCollapsed = layout.RightPanelCollapsed,
+            LeftWidth = layout.LeftWidth,
+            RightWidth = layout.RightWidth,
+            IsRightPanelExpanded = false
+        };
+        _peripatosDefaultLayout = new SessionLayoutState
+        {
+            LeftPanelCollapsed = layout.PeripatosLeftPanelCollapsed,
+            RightPanelCollapsed = layout.PeripatosRightPanelCollapsed,
+            LeftWidth = layout.PeripatosLeftWidth,
+            RightWidth = layout.PeripatosRightWidth,
+            IsRightPanelExpanded = false
+        };
+    }
+
+    private void SyncModeDefaultLayoutFromConfig(string? propertyName)
+    {
+        var layout = Config?.MainLayout;
+        if (layout == null) return;
+        switch (propertyName)
+        {
+            case nameof(MainLayoutSettings.LeftPanelCollapsed):
+                if (_ergasterionDefaultLayout != null) _ergasterionDefaultLayout.LeftPanelCollapsed = layout.LeftPanelCollapsed;
+                break;
+            case nameof(MainLayoutSettings.RightPanelCollapsed):
+                if (_ergasterionDefaultLayout != null) _ergasterionDefaultLayout.RightPanelCollapsed = layout.RightPanelCollapsed;
+                break;
+            case nameof(MainLayoutSettings.PeripatosLeftPanelCollapsed):
+                if (_peripatosDefaultLayout != null) _peripatosDefaultLayout.LeftPanelCollapsed = layout.PeripatosLeftPanelCollapsed;
+                break;
+            case nameof(MainLayoutSettings.PeripatosRightPanelCollapsed):
+                if (_peripatosDefaultLayout != null) _peripatosDefaultLayout.RightPanelCollapsed = layout.PeripatosRightPanelCollapsed;
+                break;
+        }
+    }
+
+    private void ApplyConversationLayout(AppMode sessionMode, SessionLayoutState? savedLayout)
+    {
+        var layout = Config?.MainLayout;
+        var target = savedLayout ?? (sessionMode == AppMode.Peripatos ? _peripatosDefaultLayout : _ergasterionDefaultLayout);
+        if (layout == null || target == null) return;
+
+        _isApplyingSessionUiState = true;
+        try
+        {
+            if (sessionMode == AppMode.Peripatos)
+            {
+                layout.PeripatosLeftPanelCollapsed = target.LeftPanelCollapsed;
+                layout.PeripatosRightPanelCollapsed = target.RightPanelCollapsed;
+                if (target.LeftWidth > 0) layout.PeripatosLeftWidth = target.LeftWidth;
+                if (target.RightWidth > 0) layout.PeripatosRightWidth = target.RightWidth;
+            }
+            else
+            {
+                layout.LeftPanelCollapsed = target.LeftPanelCollapsed;
+                layout.RightPanelCollapsed = target.RightPanelCollapsed;
+                if (target.LeftWidth > 0) layout.LeftWidth = target.LeftWidth;
+                if (target.RightWidth > 0) layout.RightWidth = target.RightWidth;
+            }
+            IsRightPanelExpanded = !target.RightPanelCollapsed && target.IsRightPanelExpanded;
+        }
+        finally
+        {
+            _isApplyingSessionUiState = false;
+        }
+
+        RaiseShellLayoutPropertiesChanged();
+        ShellLayoutRestoreRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void PersistActiveConversationUiState(bool synchronous = false)
+    {
+        if (_disposed || _isApplyingSessionUiState || _sessionUiStateStore == null) return;
+        var convId = _activeUiStateConversationId;
+        if (string.IsNullOrWhiteSpace(convId)) return;
+
+        var snapshot = RightPane.CaptureSessionState(convId);
+        snapshot.Layout = CaptureCurrentLayoutState();
+        if (synchronous)
+            _sessionUiStateStore.Save(snapshot);
+        else
+            _ = _sessionUiStateStore.SaveAsync(snapshot);
+    }
+
+    private async Task SwitchConversationUiArchiveAsync(ConversationSessionItemViewModel target)
+    {
+        var previousId = _activeUiStateConversationId;
+        var nextId = target.ConversationId;
+        if (!string.IsNullOrWhiteSpace(previousId)
+            && !string.Equals(previousId, nextId, StringComparison.Ordinal))
+        {
+            PersistActiveConversationUiState();
+        }
+
+        var saved = _sessionUiStateStore?.Load(nextId);
+        _activeUiStateConversationId = nextId;
+        ApplyConversationLayout(target.SessionMode, saved?.Layout);
+        ActivateConversationScope(target);
+
+        var hasWorkspace = target.SessionMode == AppMode.Ergasterion && target.Workspace != null;
+        await RightPane.SwitchConversationSessionAsync(previousId, target.Chat, saved, hasWorkspace);
+    }
+
+    private void CleanupDeletedConversationResources(string conversationId)
+    {
+        if (string.IsNullOrWhiteSpace(conversationId)) return;
+        if (string.Equals(_activeUiStateConversationId, conversationId, StringComparison.Ordinal))
+            _activeUiStateConversationId = null;
+        _sessionUiStateStore?.Delete(conversationId);
+        RightPane.DiscardConversationState(conversationId);
+        _ = TerminalPanelViewModel.CloseScopeAsync(ConversationTerminalScopeKey(conversationId));
+        if (Browser != null)
+            _ = Browser.CloseConversationTabsAsync(conversationId);
     }
 
 
@@ -654,14 +824,22 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     private bool _hasTriggeredEmptyLogoEntrance;
 
     /// <summary>会话行选中动效跑完之前不换绑，见 <see cref="ShellMaterial.RowSelectionSettle"/>。</summary>
-    private DispatcherTimer? _surfaceSwapTimer;
+    private CancellationTokenSource? _surfaceSwapCts;
     private DispatcherTimer? _relativeTimeRefreshTimer;
+
+    private void CancelPendingSurfaceSwapDelay()
+    {
+        var cts = Interlocked.Exchange(ref _surfaceSwapCts, null);
+        if (cts == null) return;
+        try { cts.Cancel(); } catch (ObjectDisposedException) { }
+        cts.Dispose();
+    }
 
     /// <summary>新建空白会话直接换绑（不显示加载幕布、不等待行选中延迟）；仅本次应用运行后的首次新建对话触发一次 5 秒 Logo 入场动效，其余均直接显示静态图。</summary>
     private void CommitImmediateEmptyConversationSwap(ConversationSessionItemViewModel target)
     {
         _conversationSurfaceGeneration++;
-        _surfaceSwapTimer?.Stop();
+        CancelPendingSurfaceSwapDelay();
         IsConversationSwitching = false;
         RetirePendingConversations(target);
         if (_disposed) return;
@@ -677,8 +855,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         {
             previousConversation.Dispose();
         }
-        ActivateConversationScope(target);
-        RightPane.AttachConversation(chat);
+        AsyncEventGuard.Run(() => SwitchConversationUiArchiveAsync(target), nameof(SwitchConversationUiArchiveAsync));
         if (!_hasTriggeredEmptyLogoEntrance && chat.Messages.Count == 0)
         {
             _hasTriggeredEmptyLogoEntrance = true;
@@ -690,20 +867,37 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
     private void BeginConversationSurfaceSwap(ConversationSessionItemViewModel target)
     {
         if (ReferenceEquals(DisplayedConversation, target.LoadedChat) && !IsConversationSwitching) return;
-        _conversationSurfaceGeneration++;
+        var generation = ++_conversationSurfaceGeneration;
         IsConversationSwitching = true;
-        _surfaceSwapTimer ??= new DispatcherTimer(
-            ShellMaterial.RowSelectionSettle,
-            DispatcherPriority.Background,
-            OnConversationSurfaceSwapDue);
-        _surfaceSwapTimer.Stop();
-        _surfaceSwapTimer.Start();
+        CancelPendingSurfaceSwapDelay();
+        var cts = new CancellationTokenSource();
+        _surfaceSwapCts = cts;
+        _ = ScheduleConversationSurfaceSwapAsync(generation, cts);
+    }
+
+    private async Task ScheduleConversationSurfaceSwapAsync(int generation, CancellationTokenSource cts)
+    {
+        try
+        {
+            await Task.Delay(ShellMaterial.RowSelectionSettle, cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (_disposed || cts.IsCancellationRequested) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_disposed || generation != _conversationSurfaceGeneration) return;
+            OnConversationSurfaceSwapDue();
+        }, DispatcherPriority.Background);
     }
 
     /// <summary>载入选中的归档与工作区，再将消息视口定位到末尾。</summary>
-    private void OnConversationSurfaceSwapDue(object? sender, EventArgs e)
+    private void OnConversationSurfaceSwapDue()
     {
-        _surfaceSwapTimer?.Stop();
+        CancelPendingSurfaceSwapDelay();
         AsyncEventGuard.Run(SwapSelectedAsync, nameof(SwapSelectedAsync));
     }
 
@@ -739,8 +933,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             {
                 previousConversation.Dispose();
             }
-            ActivateConversationScope(target);
-            RightPane.AttachConversation(target.Chat);
+            await SwitchConversationUiArchiveAsync(target);
         }
         // ContextIdle(3) 比 ScrollToBottom 用的 Loaded/Background 还低，
         // 保证落幕排在「布局 → 滚到底」之后，幕布不会比内容先掀开。
@@ -911,8 +1104,12 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         GlauxModalViewModel? glaux = null,
         IGlauxSessionOrchestrator? glauxOrchestrator = null,
         IGlauxProactiveEngine? glauxProactiveEngine = null,
-        IGlauxSystemObserver? glauxObserver = null)
+        IGlauxSystemObserver? glauxObserver = null,
+        ISessionUiStateStore? sessionUiStateStore = null,
+        ILiveTaskStreamService? liveTaskStreams = null)
     {
+        _sessionUiStateStore = sessionUiStateStore ?? (platformPathService != null ? new SessionUiStateStore(platformPathService, _logger) : null);
+        _liveTaskStreams = liveTaskStreams;
         _glaux = glaux;
         _glauxOrchestrator = glauxOrchestrator;
         _glauxProactiveEngine = glauxProactiveEngine;
@@ -977,6 +1174,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             _configurationSession.CurrentChanged += OnCurrentConfigChanged;
         // 跟踪初始配置里的 MainLayout，让面板透明度滑块第一次拖动就能即时反映到主窗口。
         TrackMainLayout(_configurationSession?.Current?.MainLayout);
+        CaptureInitialModeDefaultLayouts(_configurationSession?.Current?.MainLayout ?? initialConfig?.MainLayout);
         if (_approvalQueue != null) _approvalQueue.Pending.CollectionChanged += OnApprovalQueueChanged;
         if (_clarificationQueue != null) _clarificationQueue.Pending.CollectionChanged += OnClarificationQueueChanged;
         Orchestrator = subAgentOrchestrator;
@@ -986,7 +1184,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         // pipeline as sessions loaded into the tree. The factory is the composition root for that
         // per-session state; design-time and isolated tests may still use the lightweight fallback.
         _mainConversationViewModel = chatSessionFactory?.Create()
-            ?? new MainConversationViewModel(chatService, configService, promptService, functionRegistry, tokenService, localizationService, attachmentStoreService, systemAudioService, archiveService, imageGenerationSessionService, screenCaptureService, subAgentOrchestrator, workspaceService, conversationSessionAccessor, userInteractionService, executionCoordinator, contextPolicyProvider, browser: Browser);
+            ?? new MainConversationViewModel(chatService, configService, promptService, functionRegistry, tokenService, localizationService, attachmentStoreService, systemAudioService, archiveService, imageGenerationSessionService, screenCaptureService, subAgentOrchestrator, workspaceService, conversationSessionAccessor, userInteractionService, executionCoordinator, contextPolicyProvider, browser: Browser, liveTaskStreams: _liveTaskStreams);
         _initialChat = _mainConversationViewModel;
         // 中间面板的初始内容与 MainConversationViewModel 同源；此后由 BeginConversationSurfaceSwap 晚一帧跟进。
         _displayedConversation = _mainConversationViewModel;
@@ -1012,6 +1210,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         TerminalPanelViewModel.AllTerminalsClosed += OnAllTerminalsClosed;
         RightPane = CreateRightPaneViewModel();
         RightPane.SurfaceVisibilityChanged += OnRightPaneSurfaceVisibilityChanged;
+        RightPane.StateChanged += OnRightPaneStateChanged;
 
         if (archiveService != null)
         {
@@ -1062,7 +1261,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         reason => AsyncEventGuard.Run(() => ExpandRightPanelAsync(reason), nameof(ExpandRightPanelAsync)),
         _chatService,
         _configService,
-        _logger);
+        _logger,
+        _liveTaskStreams);
 
     private void OnRightPaneSurfaceVisibilityChanged(object? sender, EventArgs e)
     {
@@ -1071,6 +1271,11 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         OnPropertyChanged(nameof(IsRightPaneNativeOccludingBottomRight));
         SyncPolisHostSuppression();
         OnPropertyChanged(nameof(IsPetSuppressedByExpandedRight));
+    }
+
+    private void OnRightPaneStateChanged(object? sender, EventArgs e)
+    {
+        PersistActiveConversationUiState();
     }
 
     /// <summary>
@@ -1223,6 +1428,13 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             OnConversationSearchTextChanged(ConversationSearchText);
         }
 
+        if (modeChanged && targetMode != AppMode.Ergasterion)
+        {
+            // 切离工坊模式前先落盘并暂存原工坊会话的右侧工作栏与编辑标签，不丢弃其未保存缓冲与排版。
+            PersistActiveConversationUiState();
+            RightPane.StashActiveSessionState(_activeUiStateConversationId);
+        }
+
         if (targetMode.IsConversationMode())
         {
             EnsureSelectedConversationMatchesMode(targetMode);
@@ -1236,7 +1448,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             if (Workbench != null && (_workbenchHasActiveWorkspace || Workbench.HasWorkspace))
             {
                 _workbenchHasActiveWorkspace = false;
-                await Workbench.SetWorkspaceAsync(null);
+                await Workbench.SetWorkspaceAsync(null, preserveEditorTabs: true);
             }
         }
     }
@@ -1655,7 +1867,8 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
                 archiveService: _conversationArchiveService,
                 workspaceService: _workspaceService,
                 userInteractionService: _userInteractionService,
-                browser: Browser);
+                browser: Browser,
+                liveTaskStreams: _liveTaskStreams);
         chat.AssignSessionMode(sessionMode);
         chat.AssignWorkspace(sessionMode == AppMode.Peripatos ? null : workspace);
         return chat;
@@ -2008,7 +2221,9 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         {
             _logger.Warning("MainWindow conversation delete not persisted (no store): Id={Id}", session.HistoryId);
         }
+        var deletedConvId = session.ConversationId;
         session.Dispose();
+        CleanupDeletedConversationResources(deletedConvId);
         if (ReferenceEquals(SelectedConversation, session))
         {
             if (ActiveAppMode == AppMode.Peripatos)
@@ -2737,8 +2952,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             _conversationArchiveService.ArchiveCompleted -= OnArchiveCompleted;
             _conversationArchiveService.ArchiveFailed -= OnArchiveFailed;
         }
-        _surfaceSwapTimer?.Stop();
-        _surfaceSwapTimer = null;
+        CancelPendingSurfaceSwapDelay();
         _relativeTimeRefreshTimer?.Stop();
         _relativeTimeRefreshTimer = null;
         _cronSessionLauncher?.DetachHost(this);
@@ -2758,7 +2972,9 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             _observedSelectedConversation.PropertyChanged -= OnSelectedConversationPropertyChanged;
             _observedSelectedConversation = null;
         }
+        PersistActiveConversationUiState(synchronous: true);
         RightPane.SurfaceVisibilityChanged -= OnRightPaneSurfaceVisibilityChanged;
+        RightPane.StateChanged -= OnRightPaneStateChanged;
         RightPane.Dispose();
         if (_logService != null)
             _logService.LogsChanged -= OnLogsChanged;

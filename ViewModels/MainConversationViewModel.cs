@@ -65,9 +65,15 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     private readonly ToolApprovalModePickerViewModel? _approvalModePicker;
     private readonly IBackgroundJobService? _backgroundJobService;
     private readonly ITaskPlanService? _taskPlanService;
+    private readonly ILiveTaskStreamService? _liveTaskStreams;
     private readonly IUserProfileService? _userProfileService;
     private readonly IConversationReflectionService? _reflectionService;
     private readonly IMcpToolHost? _mcpToolHost;
+    private readonly List<ToolCallEntry> _runningToolEntries = new();
+    private DispatcherTimer? _runningToolElapsedTimer;
+
+    /// <summary>用户手动点击工具行或后台任务栏的监视图标，请求在右侧工作栏以只读终端监视器打开对应运行流。</summary>
+    public event EventHandler<string>? TerminalMonitorRequested;
 
     /// <summary>输入框快捷命令（/、$、@）与芯片条编排器。</summary>
     public ComposerCommandViewModel ComposerCommands { get; }
@@ -1376,7 +1382,8 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         IUserProfileService? userProfileService = null,
         IConversationReflectionService? reflectionService = null,
         IMcpToolHost? mcpToolHost = null,
-        ITaskPlanService? taskPlanService = null)
+        ITaskPlanService? taskPlanService = null,
+        ILiveTaskStreamService? liveTaskStreams = null)
     {
         _notifications = notifications;
         _foregroundProbe = foregroundProbe;
@@ -1387,6 +1394,9 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         _approvalModePicker = approvalModePicker;
         _backgroundJobService = backgroundJobService;
         _taskPlanService = taskPlanService;
+        _liveTaskStreams = liveTaskStreams;
+        if (_liveTaskStreams != null)
+            _liveTaskStreams.TailUpdated += OnLiveTaskTailUpdated;
         _userProfileService = userProfileService;
         _reflectionService = reflectionService;
         _mcpToolHost = mcpToolHost;
@@ -1421,7 +1431,11 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             onEditRequested: item => TryRecallQueuedPromptToComposer(item.Id),
             onResumeRequested: () => SchedulePromptQueueDrain(Volatile.Read(ref _conversationEpoch)),
             onSteerPromoted: _ => NotifySteerWaitingIfNeeded());
-        BackgroundJobs = new BackgroundJobBarViewModel(_backgroundJobService, GetString);
+        BackgroundJobs = new BackgroundJobBarViewModel(
+            _backgroundJobService,
+            GetString,
+            _liveTaskStreams,
+            RequestOpenTerminalMonitor);
         BackgroundJobs.SetConversationId(_conversationId);
         TaskPlan = new TaskPlanBarViewModel(_taskPlanService, GetString);
         TaskPlan.SetConversationId(_conversationId);
@@ -6429,14 +6443,30 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
                 firstToolName ??= name;
 
                 group ??= AppendToolCallGroup(message);
-                group.ToolCalls.Add(new ToolCallEntry
+                var nowUtc = DateTimeOffset.UtcNow;
+                var entry = new ToolCallEntry
                 {
                     ToolCallId = id,
                     Name = name,
                     Summary = ToolCallDisplay.Summarize(name, arguments, _localizationService),
                     Arguments = ToolCallDisplay.PrettyArguments(arguments),
-                    Status = ToolCallStatus.Running
-                });
+                    Status = ToolCallStatus.Running,
+                    StartedAtUtc = nowUtc,
+                    LastOutputAtUtc = nowUtc
+                };
+
+                if (_liveTaskStreams != null && !string.IsNullOrEmpty(id)
+                    && _liveTaskStreams.GetRunByToolCallId(id) is { } existingRun)
+                {
+                    entry.AttachLiveMonitorHandler(existingRun.RunId, RequestOpenTerminalMonitor);
+                    entry.StartedAtUtc = existingRun.StartedAtUtc;
+                    entry.LastOutputAtUtc = existingRun.LastOutputAtUtc;
+                    if (!existingRun.IsTerminal && !string.IsNullOrEmpty(existingRun.TailPreview))
+                        entry.LiveTailText = existingRun.TailPreview;
+                }
+
+                group.ToolCalls.Add(entry);
+                TrackRunningToolEntry(entry);
             }
 
             if (group != null)
@@ -6493,7 +6523,7 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     }
 
     // 工具结果回填到对应项：按 ToolCallId 匹配，标记成功/失败并填入结果预览。
-    private static bool? CompleteToolCallEntry(ChatMessage message, string? toolCallId, string toolName, string? resultJson)
+    private bool? CompleteToolCallEntry(ChatMessage message, string? toolCallId, string toolName, string? resultJson)
     {
         ToolCallEntry? entry = null;
         foreach (var seg in message.Segments)
@@ -6525,7 +6555,142 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
         var (success, preview) = ToolCallDisplay.ParseResult(entry.Name, resultJson);
         entry.Status = success ? ToolCallStatus.Success : ToolCallStatus.Failed;
         entry.Result = preview;
+        FinalizeToolEntryLiveState(entry);
         return success;
+    }
+
+    private void RequestOpenTerminalMonitor(string runId)
+    {
+        if (string.IsNullOrWhiteSpace(runId)) return;
+        TerminalMonitorRequested?.Invoke(this, runId);
+    }
+
+    private void TrackRunningToolEntry(ToolCallEntry entry)
+    {
+        if (!_runningToolEntries.Contains(entry))
+            _runningToolEntries.Add(entry);
+        EnsureRunningToolElapsedTimer();
+    }
+
+    private void FinalizeToolEntryLiveState(ToolCallEntry entry)
+    {
+        _runningToolEntries.Remove(entry);
+        entry.LiveTailText = string.Empty;
+        entry.SilenceHintText = string.Empty;
+        if (entry.StartedAtUtc is { } started)
+        {
+            var elapsed = DateTimeOffset.UtcNow - started;
+            entry.ElapsedText = elapsed.TotalSeconds >= 2
+                ? TerminalMonitorViewModel.FormatDuration(elapsed)
+                : string.Empty;
+        }
+        if (string.IsNullOrWhiteSpace(entry.LiveRunId)
+            && !string.IsNullOrEmpty(entry.ToolCallId)
+            && _liveTaskStreams?.GetRunByToolCallId(entry.ToolCallId) is { } snap)
+        {
+            entry.AttachLiveMonitorHandler(snap.RunId, RequestOpenTerminalMonitor);
+        }
+        if (_runningToolEntries.Count == 0)
+            _runningToolElapsedTimer?.Stop();
+    }
+
+    private void EnsureRunningToolElapsedTimer()
+    {
+        if (_disposed || _runningToolEntries.Count == 0) return;
+        if (_runningToolElapsedTimer == null)
+        {
+            _runningToolElapsedTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            _runningToolElapsedTimer.Tick += OnRunningToolElapsedTick;
+        }
+        if (!_runningToolElapsedTimer.IsEnabled)
+            _runningToolElapsedTimer.Start();
+    }
+
+    private void OnRunningToolElapsedTick(object? sender, EventArgs e)
+    {
+        if (_disposed)
+        {
+            _runningToolElapsedTimer?.Stop();
+            return;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        for (var i = _runningToolEntries.Count - 1; i >= 0; i--)
+        {
+            var entry = _runningToolEntries[i];
+            if (!entry.IsRunning)
+            {
+                _runningToolEntries.RemoveAt(i);
+                continue;
+            }
+
+            if (entry.StartedAtUtc is { } started)
+            {
+                var elapsed = now - started;
+                if (elapsed.TotalSeconds >= 2)
+                    entry.ElapsedText = TerminalMonitorViewModel.FormatDuration(elapsed);
+            }
+
+            if (!string.IsNullOrWhiteSpace(entry.LiveRunId) && entry.LastOutputAtUtc is { } lastOut)
+            {
+                var silent = now - lastOut;
+                entry.SilenceHintText = silent.TotalSeconds >= 30
+                    ? string.Format(GetString("Tool.LiveSilenceHint", "No output for {0}"), TerminalMonitorViewModel.FormatDuration(silent))
+                    : string.Empty;
+            }
+        }
+
+        if (_runningToolEntries.Count == 0)
+            _runningToolElapsedTimer?.Stop();
+    }
+
+    private void OnLiveTaskTailUpdated(object? sender, LiveTaskTailUpdate update)
+    {
+        if (_disposed) return;
+        if (!string.Equals(update.ConversationId, _conversationId, StringComparison.Ordinal))
+            return;
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_disposed || !string.Equals(update.ConversationId, _conversationId, StringComparison.Ordinal))
+                return;
+
+            ToolCallEntry? match = null;
+            if (!string.IsNullOrEmpty(update.ToolCallId))
+            {
+                match = _runningToolEntries.FirstOrDefault(e =>
+                    string.Equals(e.ToolCallId, update.ToolCallId, StringComparison.Ordinal));
+                if (match == null)
+                {
+                    for (var i = Messages.Count - 1; i >= 0 && match == null; i--)
+                    {
+                        var msg = Messages[i];
+                        if (!string.Equals(msg.Role, "assistant", StringComparison.OrdinalIgnoreCase)) continue;
+                        match = msg.Segments
+                            .Where(s => s.IsToolCallGroup)
+                            .SelectMany(s => s.ToolCalls)
+                            .FirstOrDefault(e => string.Equals(e.ToolCallId, update.ToolCallId, StringComparison.Ordinal));
+                    }
+                }
+            }
+
+            if (match != null)
+            {
+                if (!string.Equals(match.LiveRunId, update.RunId, StringComparison.Ordinal) || !match.CanPinToMonitor)
+                    match.AttachLiveMonitorHandler(update.RunId, RequestOpenTerminalMonitor);
+                match.LastOutputAtUtc = update.LastOutputAtUtc;
+                if (match.IsRunning && update.State == LiveTaskRunState.Running)
+                {
+                    match.LiveTailText = update.TailPreview;
+                    match.SilenceHintText = string.Empty;
+                }
+                else
+                {
+                    match.LiveTailText = string.Empty;
+                    match.SilenceHintText = string.Empty;
+                }
+            }
+        }, DispatcherPriority.Background);
     }
 
     // 结束思考流式态：必须先收起再关闭 IsAppending，避免先解除 MaxHeight 全展开、下一拍又被折叠的闪烁。
@@ -6627,6 +6792,15 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
             _executionTimelines.EnabledChanged -= OnExecutionTimelineEnabledChanged;
         if (_contextPolicyProvider != null)
             _contextPolicyProvider.EffectivePolicyChanged -= OnEffectivePolicyChanged;
+        if (_liveTaskStreams != null)
+            _liveTaskStreams.TailUpdated -= OnLiveTaskTailUpdated;
+        if (_runningToolElapsedTimer != null)
+        {
+            _runningToolElapsedTimer.Stop();
+            _runningToolElapsedTimer.Tick -= OnRunningToolElapsedTick;
+            _runningToolElapsedTimer = null;
+        }
+        _runningToolEntries.Clear();
         if (Orchestrator != null)
         {
             Orchestrator.ActiveAgents.CollectionChanged -= OnActiveSubAgentsChanged;

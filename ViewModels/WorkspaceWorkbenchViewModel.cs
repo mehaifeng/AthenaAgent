@@ -517,22 +517,33 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
         await OpenGitChangeTrackedAsync(change, selectionVersion, cts);
     }
 
-    public async Task SetWorkspaceAsync(WorkspaceProfile? workspace)
+    public async Task SetWorkspaceAsync(WorkspaceProfile? workspace) =>
+        await SetWorkspaceAsync(workspace, preserveEditorTabs: false);
+
+    internal async Task SetWorkspaceAsync(WorkspaceProfile? workspace, bool preserveEditorTabs)
     {
         if (_workspace?.Id == workspace?.Id
             && string.Equals(_workspaceRoot, workspace?.DirectoryPath, StringComparison.Ordinal)) return;
         var loadVersion = ++_workspaceLoadVersion;
-        await PersistStateAsync();
+        if (!preserveEditorTabs)
+            await PersistStateAsync();
         if (loadVersion != _workspaceLoadVersion || _disposed) return;
         _watcherService.Watch(null, null);
         CancelScheduledRefresh();
         CancelRenameFile(_renamingFile);
-        _previewHost?.ReleaseAll();
-        ReplaceReviewDiffTab(null);
-        foreach (var tab in EditorTabs) tab.Dispose();
-        EditorTabs.Clear();
-        SelectedEditorTab = null;
-        IsEditorVisible = false;
+        if (!preserveEditorTabs)
+        {
+            _previewHost?.ReleaseAll();
+            ReplaceReviewDiffTab(null);
+            foreach (var tab in EditorTabs) tab.Dispose();
+            EditorTabs.Clear();
+            SelectedEditorTab = null;
+            IsEditorVisible = false;
+        }
+        else
+        {
+            ReplaceReviewDiffTab(null);
+        }
         Files.Clear();
         GitChanges.Clear();
         _workspace = workspace;
@@ -573,7 +584,8 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
         if (loadVersion != _workspaceLoadVersion || _disposed) return;
         await RefreshRepositoryStateAsync();
         if (loadVersion != _workspaceLoadVersion || _disposed) return;
-        await RestoreStateAsync(loadVersion);
+        if (!preserveEditorTabs)
+            await RestoreStateAsync(loadVersion);
         if (loadVersion != _workspaceLoadVersion || _disposed) return;
         StartWatcher(workspace.DirectoryPath);
     }
@@ -1909,7 +1921,7 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>
-    /// 把共享监视器切到当前工作区。启动失败只降级、不抛出（警告由监视服务写）：<see cref="SetWorkspaceAsync"/>
+    /// 把共享监视器切到当前工作区。启动失败只降级、不抛出（警告由监视服务写）：<see cref="SetWorkspaceAsync(WorkspaceProfile?)"/>
     /// 被会话切换以 <c>_ = ...</c> 丢弃，漏出去的异常只会变成未观察的任务异常。走到这里时文件树和 Git 状态
     /// 已经加载完，工作台照常可用，只是不再跟随外部改动——状态栏要把这一点说出来。
     /// </summary>
@@ -2575,6 +2587,117 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
         return Path.Combine(directory, $"{stem}-{DateTime.Now:yyyyMMddHHmmssfff}{extension}");
     }
 
+    private readonly Dictionary<string, SavedConversationEditorState> _savedConversationEditorTabs = new(StringComparer.Ordinal);
+    private int _conversationEditorSwitchVersion;
+
+    internal void StashConversationEditorTabs(string? conversationId)
+    {
+        if (string.IsNullOrWhiteSpace(conversationId)) return;
+        var key = conversationId.Trim();
+        _savedConversationEditorTabs[key] = new SavedConversationEditorState(
+            EditorTabs.ToList(),
+            SelectedEditorTab,
+            IsEditorVisible);
+        EditorTabs.Clear();
+        SelectedEditorTab = null;
+        IsEditorVisible = false;
+        OnPropertyChanged(nameof(HasEditorTabs));
+    }
+
+    internal async Task RestoreConversationEditorTabsAsync(
+        string? conversationId,
+        IReadOnlyList<SessionRightPaneTabState>? persistedFileTabs,
+        string? selectedFilePath)
+    {
+        var switchVersion = ++_conversationEditorSwitchVersion;
+        EditorTabs.Clear();
+        SelectedEditorTab = null;
+        IsEditorVisible = false;
+        OnPropertyChanged(nameof(HasEditorTabs));
+
+        if (string.IsNullOrWhiteSpace(conversationId))
+            return;
+
+        var key = conversationId.Trim();
+        if (_savedConversationEditorTabs.TryGetValue(key, out var cached))
+        {
+            _savedConversationEditorTabs.Remove(key);
+            foreach (var tab in cached.Tabs)
+                EditorTabs.Add(tab);
+            SelectedEditorTab = cached.SelectedTab != null && EditorTabs.Contains(cached.SelectedTab)
+                ? cached.SelectedTab
+                : EditorTabs.FirstOrDefault();
+            IsEditorVisible = cached.IsEditorVisible && EditorTabs.Count > 0;
+            OnPropertyChanged(nameof(HasEditorTabs));
+            return;
+        }
+
+        if (persistedFileTabs is not { Count: > 0 })
+            return;
+
+        foreach (var tabState in persistedFileTabs)
+        {
+            if (switchVersion != _conversationEditorSwitchVersion || _disposed) return;
+            if (string.IsNullOrWhiteSpace(tabState.FilePath) || !File.Exists(tabState.FilePath))
+                continue;
+            var fullPath = tabState.FilePath;
+            var relPath = !string.IsNullOrWhiteSpace(_workspaceRoot)
+                ? Path.GetRelativePath(_workspaceRoot, fullPath)
+                : Path.GetFileName(fullPath);
+            var node = new WorkspaceFileNodeViewModel
+            {
+                Name = Path.GetFileName(fullPath),
+                FullPath = fullPath,
+                RelativePath = relPath
+            };
+            await OpenFileAsync(node, activate: false, persist: false);
+            if (switchVersion != _conversationEditorSwitchVersion || _disposed) return;
+            var opened = EditorTabs.FirstOrDefault(
+                candidate => string.Equals(candidate.FullPath, fullPath, PathComparison));
+            if (opened == null || string.IsNullOrWhiteSpace(tabState.EditorMode)) continue;
+            if (!Enum.TryParse<WorkspaceEditorMode>(tabState.EditorMode, ignoreCase: true, out var parsedMode))
+                continue;
+            var canRestoreMode = parsedMode switch
+            {
+                WorkspaceEditorMode.Edit => opened.CanEdit,
+                WorkspaceEditorMode.Preview => opened.CanPreview,
+                WorkspaceEditorMode.Diff => opened.CanDiff,
+                WorkspaceEditorMode.Image => opened.IsImage,
+                WorkspaceEditorMode.Binary => opened.IsBinary,
+                WorkspaceEditorMode.Office => opened.IsOffice,
+                _ => false
+            };
+            if (!canRestoreMode) continue;
+            if (parsedMode == WorkspaceEditorMode.Diff)
+                await RefreshDiffAsync(opened);
+            else
+                opened.Mode = parsedMode;
+        }
+
+        if (switchVersion != _conversationEditorSwitchVersion || _disposed) return;
+        if (!string.IsNullOrWhiteSpace(selectedFilePath))
+        {
+            var match = EditorTabs.FirstOrDefault(
+                t => string.Equals(t.FullPath, selectedFilePath, PathComparison));
+            if (match != null)
+                SelectedEditorTab = match;
+        }
+        SelectedEditorTab ??= EditorTabs.FirstOrDefault();
+        IsEditorVisible = EditorTabs.Count > 0;
+        OnPropertyChanged(nameof(HasEditorTabs));
+    }
+
+    internal void DiscardConversationEditorTabs(string? conversationId)
+    {
+        if (string.IsNullOrWhiteSpace(conversationId)) return;
+        var key = conversationId.Trim();
+        if (_savedConversationEditorTabs.Remove(key, out var cached))
+        {
+            foreach (var tab in cached.Tabs)
+                tab.Dispose();
+        }
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
@@ -2589,10 +2712,19 @@ public partial class WorkspaceWorkbenchViewModel : ViewModelBase, IDisposable
         _previewHost?.ReleaseAll();
         ReplaceReviewDiffTab(null);
         foreach (var tab in EditorTabs) tab.Dispose();
+        foreach (var cached in _savedConversationEditorTabs.Values)
+            foreach (var tab in cached.Tabs)
+                tab.Dispose();
+        _savedConversationEditorTabs.Clear();
         CancelScheduledRefresh();
         var gitChangeOpen = Interlocked.Exchange(ref _gitChangeOpenCts, null);
         gitChangeOpen?.Cancel();
     }
+
+    private sealed record SavedConversationEditorState(
+        List<WorkspaceEditorTabViewModel> Tabs,
+        WorkspaceEditorTabViewModel? SelectedTab,
+        bool IsEditorVisible);
 
     private sealed class WorkspaceEditorState
     {

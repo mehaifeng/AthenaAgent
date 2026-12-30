@@ -69,7 +69,20 @@ public sealed class WorkspaceWatcherService : IWorkspaceWatcherService
             _root = stop ? null : root;
             _state = WorkspaceWatchState.Idle;
         }
-        DisposeWatcher(previous);
+        if (previous != null)
+        {
+            DetachWatcherHandlers(previous);
+            if (OperatingSystem.IsMacOS())
+            {
+                // macOS FSEventStream 停止时需要等待 CFRunLoop 线程汇合（可能阻塞数秒）；
+                // 事件处理器已在上方同步摘除，后台释放旧监视器以避免卡死 UI 线程。
+                _ = Task.Run(() => DisposeDetachedWatcher(previous));
+            }
+            else
+            {
+                DisposeDetachedWatcher(previous);
+            }
+        }
 
         if (stop)
         {
@@ -204,11 +217,21 @@ public sealed class WorkspaceWatcherService : IWorkspaceWatcherService
     private void DisposeWatcher(FileSystemWatcher? watcher)
     {
         if (watcher == null) return;
+        DetachWatcherHandlers(watcher);
+        DisposeDetachedWatcher(watcher);
+    }
+
+    private void DetachWatcherHandlers(FileSystemWatcher watcher)
+    {
         watcher.Changed -= OnFileSystemEvent;
         watcher.Created -= OnFileSystemEvent;
         watcher.Deleted -= OnFileSystemEvent;
         watcher.Renamed -= OnFileSystemEvent;
         watcher.Error -= OnWatcherError;
+    }
+
+    private void DisposeDetachedWatcher(FileSystemWatcher watcher)
+    {
         try
         {
             watcher.EnableRaisingEvents = false;
@@ -218,7 +241,14 @@ public sealed class WorkspaceWatcherService : IWorkspaceWatcherService
             // 启动失败的监视器停用时还可能再抛一次同样的错；它已经被摘下，没有什么可做的。
             _logger.Debug(ex, "Stopping a workspace file watcher failed");
         }
-        watcher.Dispose();
+        try
+        {
+            watcher.Dispose();
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
+        {
+            _logger.Debug(ex, "Disposing a workspace file watcher failed");
+        }
     }
 
     public void Dispose()

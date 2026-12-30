@@ -1030,6 +1030,10 @@
                                                      DataContext="{Binding TerminalPanelViewModel}"
                                                      IsVisible="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RightPane.ShowTerminalContent}"/>
 
+                            <views:TerminalMonitorView x:Name="RightTerminalMonitorPane"
+                                                       DataContext="{Binding RightPane.ActiveTerminalMonitor}"
+                                                       IsVisible="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RightPane.ShowTerminalMonitorContent}"/>
+
                             <views:SideChatView x:Name="RightSideChatPane"
                                                 DataContext="{Binding RightPane.SideChat}"
                                                 IsVisible="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RightPane.ShowSideChatContent}"/>

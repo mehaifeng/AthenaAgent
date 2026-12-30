@@ -1,6 +1,7 @@
 using Avalonia.Threading;
 using Athena.UI.Models;
 using Athena.UI.Services.Interfaces;
+using Athena.UI.Services.Shell;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Serilog;
@@ -17,17 +18,25 @@ namespace Athena.UI.ViewModels;
 public sealed partial class BackgroundJobItemViewModel : ObservableObject
 {
     private readonly Func<string, Task> _stopHandler;
+    private readonly Action<string>? _watchMonitorHandler;
 
     public BackgroundJobItemViewModel(
         BackgroundJobSnapshot snapshot,
-        Func<string, Task> stopHandler)
+        Func<string, Task> stopHandler,
+        string? liveRunId = null,
+        Action<string>? watchMonitorHandler = null)
     {
         JobId = snapshot.JobId;
         Kind = snapshot.Kind;
         Title = snapshot.Title;
+        DisplayTitle = Kind == BackgroundJobKind.ShellCommand
+            ? TerminalCommandTitleParser.ExtractTitle(snapshot.Title)
+            : snapshot.Title;
         IsDaemon = snapshot.IsDaemon;
         StartedAtUtc = snapshot.StartedAtUtc;
+        LiveRunId = liveRunId;
         _stopHandler = stopHandler;
+        _watchMonitorHandler = watchMonitorHandler;
         UpdateElapsed(DateTimeOffset.UtcNow);
     }
 
@@ -36,8 +45,30 @@ public sealed partial class BackgroundJobItemViewModel : ObservableObject
     public bool IsShellCommand => Kind == BackgroundJobKind.ShellCommand;
     public bool IsSubAgentBatch => Kind == BackgroundJobKind.SubAgentBatch;
     public string Title { get; }
+    public string DisplayTitle { get; }
     public bool IsDaemon { get; }
     public DateTimeOffset StartedAtUtc { get; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanWatchInRightPane))]
+    private string? _liveRunId;
+
+    public bool CanWatchInRightPane => IsShellCommand && !string.IsNullOrWhiteSpace(LiveRunId) && _watchMonitorHandler != null;
+
+    internal void AttachLiveRunId(string runId)
+    {
+        if (!string.IsNullOrWhiteSpace(runId) && !string.Equals(LiveRunId, runId, StringComparison.Ordinal))
+        {
+            LiveRunId = runId;
+        }
+    }
+
+    [RelayCommand]
+    private void WatchInRightPane()
+    {
+        if (!string.IsNullOrWhiteSpace(LiveRunId))
+            _watchMonitorHandler?.Invoke(LiveRunId);
+    }
 
     [ObservableProperty]
     private string _elapsedText = "0s";
@@ -81,6 +112,8 @@ public sealed partial class BackgroundJobItemViewModel : ObservableObject
 public sealed partial class BackgroundJobBarViewModel : ObservableObject, IDisposable
 {
     private readonly IBackgroundJobService? _jobService;
+    private readonly ILiveTaskStreamService? _liveTaskStreams;
+    private readonly Action<string>? _openTerminalMonitor;
     private readonly Func<string, string, string> _localize;
     private DispatcherTimer? _elapsedTimer;
     private string _conversationId = string.Empty;
@@ -88,14 +121,52 @@ public sealed partial class BackgroundJobBarViewModel : ObservableObject, IDispo
 
     public BackgroundJobBarViewModel(
         IBackgroundJobService? jobService,
-        Func<string, string, string> localize)
+        Func<string, string, string> localize,
+        ILiveTaskStreamService? liveTaskStreams = null,
+        Action<string>? openTerminalMonitor = null)
     {
         _jobService = jobService;
         _localize = localize ?? ((_, fallback) => fallback);
+        _liveTaskStreams = liveTaskStreams;
+        _openTerminalMonitor = openTerminalMonitor;
         if (_jobService != null)
         {
             _jobService.JobUpdated += OnJobUpdated;
         }
+        if (_liveTaskStreams != null && _openTerminalMonitor != null)
+        {
+            _liveTaskStreams.TailUpdated += OnLiveTaskTailUpdated;
+        }
+    }
+
+    private void OnLiveTaskTailUpdated(object? sender, LiveTaskTailUpdate update)
+    {
+        if (_disposed
+            || string.IsNullOrWhiteSpace(update.JobId)
+            || string.IsNullOrWhiteSpace(update.RunId)
+            || string.IsNullOrWhiteSpace(_conversationId)
+            || !string.Equals(update.ConversationId, _conversationId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        RunOnUiThread(() =>
+        {
+            if (_disposed || !string.Equals(update.ConversationId, _conversationId, StringComparison.Ordinal))
+                return;
+
+            var match = ActiveJobs.FirstOrDefault(j =>
+                string.Equals(j.JobId, update.JobId, StringComparison.Ordinal));
+            match?.AttachLiveRunId(update.RunId);
+        });
+    }
+
+    private BackgroundJobItemViewModel CreateItem(BackgroundJobSnapshot snapshot)
+    {
+        var runId = snapshot.Kind == BackgroundJobKind.ShellCommand
+            ? _liveTaskStreams?.GetRunByJobId(snapshot.JobId)?.RunId
+            : null;
+        return new BackgroundJobItemViewModel(snapshot, StopSingleJobAsync, runId, _openTerminalMonitor);
     }
 
     public ObservableCollection<BackgroundJobItemViewModel> ActiveJobs { get; } = new();
@@ -223,7 +294,7 @@ public sealed partial class BackgroundJobBarViewModel : ObservableObject, IDispo
                 .ToList();
             foreach (var job in running)
             {
-                ActiveJobs.Add(new BackgroundJobItemViewModel(job, StopSingleJobAsync));
+                ActiveJobs.Add(CreateItem(job));
             }
         }
 
@@ -254,11 +325,18 @@ public sealed partial class BackgroundJobBarViewModel : ObservableObject, IDispo
 
         if (existingIndex < 0)
         {
-            ActiveJobs.Add(new BackgroundJobItemViewModel(snapshot, StopSingleJobAsync));
+            ActiveJobs.Add(CreateItem(snapshot));
             NotifyCollectionStateChanged();
         }
         else
         {
+            var existing = ActiveJobs[existingIndex];
+            if (existing.IsShellCommand && !existing.CanWatchInRightPane && _openTerminalMonitor != null)
+            {
+                var resolvedRunId = _liveTaskStreams?.GetRunByJobId(snapshot.JobId)?.RunId;
+                if (!string.IsNullOrWhiteSpace(resolvedRunId))
+                    ActiveJobs[existingIndex] = CreateItem(snapshot);
+            }
             ActiveJobs[existingIndex].UpdateElapsed(DateTimeOffset.UtcNow);
         }
     }
@@ -329,6 +407,10 @@ public sealed partial class BackgroundJobBarViewModel : ObservableObject, IDispo
         if (_jobService != null)
         {
             _jobService.JobUpdated -= OnJobUpdated;
+        }
+        if (_liveTaskStreams != null && _openTerminalMonitor != null)
+        {
+            _liveTaskStreams.TailUpdated -= OnLiveTaskTailUpdated;
         }
 
         if (_elapsedTimer != null)

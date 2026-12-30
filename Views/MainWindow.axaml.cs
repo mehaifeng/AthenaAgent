@@ -539,12 +539,14 @@ public partial class MainWindow : Window
         if (_viewModel != null)
         {
             _viewModel.PropertyChanged -= OnMainViewModelPropertyChanged;
+            _viewModel.ShellLayoutRestoreRequested -= OnShellLayoutRestoreRequested;
             _viewModel.RightPane.PropertyChanged -= OnRightPanePropertyChanged;
         }
         _viewModel = DataContext as MainWindowViewModel;
         if (_viewModel != null)
         {
             _viewModel.PropertyChanged += OnMainViewModelPropertyChanged;
+            _viewModel.ShellLayoutRestoreRequested += OnShellLayoutRestoreRequested;
             _viewModel.RightPane.PropertyChanged += OnRightPanePropertyChanged;
             SyncActiveWorkbenchSection();
             SyncTitleBarChromeState();
@@ -632,6 +634,13 @@ public partial class MainWindow : Window
 
     private void OnModalBackdropPointerWheelChanged(object? sender, PointerWheelEventArgs e)
         => e.Handled = true;
+
+    private void OnShellLayoutRestoreRequested(object? sender, EventArgs e)
+    {
+        ApplySavedLayout();
+        UpdateHeaderReservedMargins();
+        UpdatePromptCardPosition();
+    }
 
     private void OnMainViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
@@ -956,6 +965,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosing(WindowClosingEventArgs e)
     {
+        _viewModel?.PersistActiveConversationUiState(synchronous: true);
         if (Application.Current is App app && !app.IsQuitting)
         {
             e.Cancel = true;

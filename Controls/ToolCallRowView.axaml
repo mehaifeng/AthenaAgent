@@ -6,88 +6,131 @@
              x:Class="Athena.UI.Controls.ToolCallRowView"
              x:DataType="models:ToolCallEntry">
     <StackPanel>
-        <Button Classes="process-row"
-                Theme="{StaticResource ProcessRowTheme}"
-                Command="{Binding ToggleExpandedCommand}"
-                ToolTip.Tip="{Binding Summary}"
-                AutomationProperties.Name="{Binding Summary}">
-            <Grid ColumnDefinitions="Auto,Auto,*,Auto">
-                <!-- 状态标识：执行中/成功/失败共用一个图标，按 key 换几何、按类换颜色 -->
-                <PathIcon Grid.Column="0"
-                          Classes="tool-status"
-                          Classes.SlowSpin="{Binding IsRunning}"
-                          Classes.success="{Binding IsSuccess}"
-                          Classes.failed="{Binding IsFailed}"
-                          Data="{Binding StatusIconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"/>
+        <Grid x:Name="HeaderRowGrid" ColumnDefinitions="*,Auto" ColumnSpacing="4">
+            <Button Grid.Column="0"
+                    Classes="process-row"
+                    Theme="{StaticResource ProcessRowTheme}"
+                    Command="{Binding ToggleExpandedCommand}"
+                    ToolTip.Tip="{Binding Summary}"
+                    AutomationProperties.Name="{Binding Summary}">
+                <Grid x:Name="ButtonContentGrid" ColumnDefinitions="Auto,Auto,*,Auto,Auto">
+                    <!-- 状态标识：执行中/成功/失败共用一个图标，按 key 换几何、按类换颜色 -->
+                    <PathIcon Grid.Column="0"
+                              Classes="tool-status"
+                              Classes.SlowSpin="{Binding IsRunning}"
+                              Classes.success="{Binding IsSuccess}"
+                              Classes.failed="{Binding IsFailed}"
+                              Data="{Binding StatusIconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"/>
 
-                <PathIcon Grid.Column="1"
-                          Data="{Binding IconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"
-                          Margin="6,0,4,0"
-                          Width="11" Height="11"
-                          Opacity="0.8"
-                          VerticalAlignment="Center"/>
+                    <PathIcon Grid.Column="1"
+                              Data="{Binding IconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"
+                              Margin="6,0,4,0"
+                              Width="11" Height="11"
+                              Opacity="0.8"
+                              VerticalAlignment="Center"/>
 
-                <TextBlock Grid.Column="2"
-                           Text="{Binding Summary}"
-                           FontSize="{DynamicResource App.FontSize.Body}"
-                           MaxLines="1"
-                           TextWrapping="NoWrap"
-                           TextTrimming="CharacterEllipsis"
-                           VerticalAlignment="Center"/>
+                    <TextBlock Grid.Column="2"
+                               Text="{Binding Summary}"
+                               FontSize="{DynamicResource App.FontSize.Body}"
+                               MaxLines="1"
+                               TextWrapping="NoWrap"
+                               TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center"/>
 
-                <PathIcon Grid.Column="3"
-                          Classes="process-chevron"
-                          IsVisible="{Binding HasDetails}"
-                          Data="{Binding ChevronIconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"/>
-            </Grid>
-        </Button>
+                    <!-- Grid.Column="3" 按需挂载 ToolElapsedText（耗时 >= 2s 时由代码后台创建，零常驻视觉开销） -->
 
-        <!-- 收起时 ExpandedDetails 为 null，整棵详情子树不被实例化 -->
-        <ContentControl Content="{Binding ExpandedDetails}">
+                    <PathIcon Grid.Column="4"
+                              Classes="process-chevron"
+                              IsVisible="{Binding HasDetails}"
+                              Data="{Binding ChevronIconKey, Converter={StaticResource ToolIconKeyToGeometryConverter}}"/>
+                </Grid>
+            </Button>
+
+            <!-- Grid.Column="1" 按需挂载 PinToMonitorButton（仅 CanPinToMonitor 为真时由代码后台创建，保持收起行最小视觉预算） -->
+        </Grid>
+
+        <!-- 行下区懒加载容器：收起且无实时尾行时为 null，整棵尾行与详情子树均不被实例化 -->
+        <ContentControl Content="{Binding BelowRowContent}">
             <ContentControl.ContentTemplate>
                 <DataTemplate x:DataType="models:ToolCallEntry">
-                    <Border Classes="tool-detail-editor" Name="ToolDetailEditor">
-                        <StackPanel Spacing="8">
-                            <SelectableTextBlock Name="ToolDetailName"
-                                                 Text="{Binding Name}"
-                                                 FontFamily="{StaticResource MonospaceFontFamily}"
-                                                 FontSize="{DynamicResource App.FontSize.Body}"
-                                                 FontWeight="SemiBold"
-                                                 Foreground="{DynamicResource SemiColorText2}"
-                                                 TextWrapping="Wrap"/>
-
-                            <StackPanel Spacing="3" IsVisible="{Binding HasArguments}">
-                                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Tool.ArgumentsLabel}"
-                                           FontSize="{DynamicResource App.FontSize.Caption}" FontWeight="SemiBold"/>
-                                <SelectableTextBlock Name="ToolDetailArguments"
-                                                     Text="{Binding Arguments}"
-                                                     FontFamily="{StaticResource MonospaceFontFamily}"
-                                                     FontSize="{DynamicResource App.FontSize.Body}"
-                                                     Foreground="{DynamicResource SemiColorText2}"
-                                                     TextWrapping="Wrap"/>
+                    <StackPanel>
+                        <!-- 运行中终端命令的 1~2 行静默实时输出尾（完成后自动收起，不落盘） -->
+                        <Border x:Name="ToolLiveTailBorder"
+                                IsVisible="{Binding ShowLiveTail}"
+                                Margin="20,1,4,4"
+                                Padding="8,4"
+                                BorderThickness="2,0,0,0"
+                                BorderBrush="{DynamicResource App.SurfaceBorder}"
+                                Background="Transparent">
+                            <StackPanel Spacing="2">
+                                <TextBlock x:Name="ToolLiveTailText"
+                                           Text="{Binding LiveTailText}"
+                                           IsVisible="{Binding HasLiveTailText}"
+                                           FontFamily="{StaticResource MonospaceFontFamily}"
+                                           FontSize="11"
+                                           Foreground="{DynamicResource App.TextMuted}"
+                                           MaxLines="2"
+                                           TextWrapping="NoWrap"
+                                           TextTrimming="CharacterEllipsis"/>
+                                <TextBlock x:Name="ToolSilenceHintText"
+                                           Text="{Binding SilenceHintText}"
+                                           IsVisible="{Binding HasSilenceHint}"
+                                           FontSize="11"
+                                           Foreground="{DynamicResource App.TextMuted}"
+                                           Opacity="0.82"/>
                             </StackPanel>
+                        </Border>
 
-                            <!-- PTC 子调用仍按实际顺序嵌套显示，不产生额外的供应商调用或归档字段。 -->
-                            <ItemsControl ItemsSource="{Binding ProgramCalls}">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate x:DataType="models:ToolCallEntry">
-                                        <controls:ToolCallRowView/>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
+                        <!-- 收起时 ExpandedDetails 为 null，整棵参数/结果子树不被实例化 -->
+                        <ContentControl Content="{Binding ExpandedDetails}">
+                            <ContentControl.ContentTemplate>
+                                <DataTemplate x:DataType="models:ToolCallEntry">
+                                    <Border Classes="tool-detail-editor" Name="ToolDetailEditor">
+                                        <StackPanel Spacing="8">
+                                            <SelectableTextBlock Name="ToolDetailName"
+                                                                 Text="{Binding Name}"
+                                                                 FontFamily="{StaticResource MonospaceFontFamily}"
+                                                                 FontSize="{DynamicResource App.FontSize.Body}"
+                                                                 FontWeight="SemiBold"
+                                                                 Foreground="{DynamicResource SemiColorText2}"
+                                                                 TextWrapping="Wrap"/>
 
-                            <StackPanel Spacing="3" IsVisible="{Binding HasResult}">
-                                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Tool.ResultLabel}"
-                                           FontSize="{DynamicResource App.FontSize.Caption}" FontWeight="SemiBold"/>
-                                <SelectableTextBlock Name="ToolDetailResult"
-                                                     Text="{Binding Result}"
-                                                     FontFamily="{StaticResource MonospaceFontFamily}"
-                                                     FontSize="{DynamicResource App.FontSize.Body}"
-                                                     Foreground="{DynamicResource SemiColorText2}"
-                                                     TextWrapping="Wrap"/>
-                            </StackPanel>
-                        </StackPanel>
-                    </Border>
+                                            <StackPanel Spacing="3" IsVisible="{Binding HasArguments}">
+                                                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Tool.ArgumentsLabel}"
+                                                           FontSize="{DynamicResource App.FontSize.Caption}" FontWeight="SemiBold"/>
+                                                <SelectableTextBlock Name="ToolDetailArguments"
+                                                                     Text="{Binding Arguments}"
+                                                                     FontFamily="{StaticResource MonospaceFontFamily}"
+                                                                     FontSize="{DynamicResource App.FontSize.Body}"
+                                                                     Foreground="{DynamicResource SemiColorText2}"
+                                                                     TextWrapping="Wrap"/>
+                                            </StackPanel>
+
+                                            <!-- PTC 子调用仍按实际顺序嵌套显示，不产生额外的供应商调用或归档字段。 -->
+                                            <ItemsControl ItemsSource="{Binding ProgramCalls}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate x:DataType="models:ToolCallEntry">
+                                                        <controls:ToolCallRowView/>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+
+                                            <StackPanel Spacing="3" IsVisible="{Binding HasResult}">
+                                                <TextBlock Foreground="{DynamicResource App.TextMuted}" Text="{loc:Loc Tool.ResultLabel}"
+                                                           FontSize="{DynamicResource App.FontSize.Caption}" FontWeight="SemiBold"/>
+                                                <SelectableTextBlock Name="ToolDetailResult"
+                                                                     Text="{Binding Result}"
+                                                                     FontFamily="{StaticResource MonospaceFontFamily}"
+                                                                     FontSize="{DynamicResource App.FontSize.Body}"
+                                                                     Foreground="{DynamicResource SemiColorText2}"
+                                                                     TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ContentControl.ContentTemplate>
+                        </ContentControl>
+                    </StackPanel>
                 </DataTemplate>
             </ContentControl.ContentTemplate>
         </ContentControl>

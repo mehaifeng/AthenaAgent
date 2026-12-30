@@ -1859,6 +1859,27 @@
     <system:String x:Key="RightPane.Tab.CloseOthers">关闭其他标签页</system:String>
     <system:String x:Key="RightPane.Tab.CloseRight">关闭右侧标签页</system:String>
     <system:String x:Key="RightPane.Tab.CloseAll">关闭全部标签页</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.StatusRunning">运行中</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.StatusSucceeded">已完成</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.StatusSucceededCode">已完成（退出码 {0}）</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.StatusFailed">执行失败</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.StatusFailedCode">执行失败（退出码 {0}）</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.StatusTimedOut">已超时</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.StatusCancelled">已停止</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.WaitingOutput">命令已启动，等待输出…</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.NoOutput">该命令没有产生输出。</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.ToggleCommand">查看完整命令</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.Search">筛选输出</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.SearchPlaceholder">输入关键词筛选输出行</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.ClearFilter">清空筛选</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.MatchCount">{0} 行匹配</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.WordWrap">自动换行</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.CopyOutput">复制全部输出</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.CopyCommand">复制完整命令</system:String>
+    <system:String x:Key="RightPane.TerminalMonitor.JumpToBottom">回到底部</system:String>
+    <system:String x:Key="Tool.PinToMonitor">在右侧查看实时输出</system:String>
+    <system:String x:Key="Tool.PinToMonitorActive">切换到右侧输出监视器</system:String>
+    <system:String x:Key="Tool.LiveSilenceHint">已 {0} 无新输出</system:String>
     <system:String x:Key="RightPane.Review.BackToList">返回变更列表</system:String>
     <system:String x:Key="RightPane.Review.OpenInTab">新标签打开</system:String>
     <system:String x:Key="RightPane.Review.SelectFileHint">点击左侧变更文件即可查看差异对比</system:String>
@@ -2020,6 +2041,7 @@
     <system:String x:Key="Chat.BackgroundJobs.DaemonBadge">常驻服务</system:String>
     <system:String x:Key="Chat.BackgroundJobs.StopJob">停止此后台任务</system:String>
     <system:String x:Key="Chat.BackgroundJobs.StopAll">全部停止</system:String>
+    <system:String x:Key="Chat.BackgroundJobs.WatchInRightPane">在右侧查看实时输出</system:String>
 
     <!-- 多步任务步骤看板（输入框上方停靠） -->
     <system:String x:Key="Chat.TaskPlan.HeaderDefault">任务规划（{0}/{1}）</system:String>

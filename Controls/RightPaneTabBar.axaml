@@ -215,6 +215,25 @@
                                                       Foreground="{DynamicResource App.IconForeground}"/>
                                         </MenuItem.Icon>
                                     </MenuItem>
+                                    <Separator IsVisible="{Binding IsTerminalMonitorTab}"/>
+                                    <MenuItem Header="{loc:Loc RightPane.TerminalMonitor.CopyOutput}"
+                                              Command="{Binding CopyMonitorOutputCommand}"
+                                              IsVisible="{Binding IsTerminalMonitorTab}">
+                                        <MenuItem.Icon>
+                                            <PathIcon Width="13" Height="13"
+                                                      Data="{StaticResource AthenaIconCopy}"
+                                                      Foreground="{DynamicResource App.IconForeground}"/>
+                                        </MenuItem.Icon>
+                                    </MenuItem>
+                                    <MenuItem Header="{loc:Loc RightPane.TerminalMonitor.CopyCommand}"
+                                              Command="{Binding CopyMonitorCommandCommand}"
+                                              IsVisible="{Binding IsTerminalMonitorTab}">
+                                        <MenuItem.Icon>
+                                            <PathIcon Width="13" Height="13"
+                                                      Data="{StaticResource AthenaIconTerminal}"
+                                                      Foreground="{DynamicResource App.IconForeground}"/>
+                                        </MenuItem.Icon>
+                                    </MenuItem>
                                 </ContextMenu>
                             </Border.ContextMenu>
                             <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="5" VerticalAlignment="Center">
@@ -234,6 +253,18 @@
                                            TextTrimming="CharacterEllipsis"
                                            TextWrapping="NoWrap"/>
                                 <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                    <Ellipse Width="6" Height="6"
+                                             Fill="{DynamicResource App.IconAccentForeground}"
+                                             VerticalAlignment="Center"
+                                             IsVisible="{Binding IsMonitorRunning}"/>
+                                    <Ellipse Width="6" Height="6"
+                                             Fill="{DynamicResource SemiGreen5}"
+                                             VerticalAlignment="Center"
+                                             IsVisible="{Binding IsMonitorSucceeded}"/>
+                                    <Ellipse Width="6" Height="6"
+                                             Fill="{DynamicResource SemiRed5}"
+                                             VerticalAlignment="Center"
+                                             IsVisible="{Binding IsMonitorFailed}"/>
                                     <TextBlock Text="●"
                                                FontSize="9"
                                                Foreground="{DynamicResource SemiOrange5}"

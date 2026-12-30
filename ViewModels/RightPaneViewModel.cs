@@ -23,6 +23,7 @@ public enum RightPaneTabKind
     Review,
     FileEditor,
     Terminal,
+    TerminalMonitor,
     Logs,
     SideChat
 }
@@ -65,7 +66,8 @@ public sealed partial class RightPaneTabItemViewModel : ViewModelBase, IDisposab
         string iconKey,
         string toolTipText,
         BrowserTabItemViewModel? browserTab = null,
-        WorkspaceEditorTabViewModel? editorTab = null)
+        WorkspaceEditorTabViewModel? editorTab = null,
+        TerminalMonitorViewModel? terminalMonitor = null)
     {
         _owner = owner;
         Id = id;
@@ -75,6 +77,7 @@ public sealed partial class RightPaneTabItemViewModel : ViewModelBase, IDisposab
         _toolTipText = toolTipText;
         BrowserTab = browserTab;
         EditorTab = editorTab;
+        TerminalMonitor = terminalMonitor;
 
         if (BrowserTab != null)
         {
@@ -86,15 +89,22 @@ public sealed partial class RightPaneTabItemViewModel : ViewModelBase, IDisposab
             EditorTab.PropertyChanged += OnEditorTabPropertyChanged;
             SyncFromEditorTab();
         }
+        if (TerminalMonitor != null)
+        {
+            TerminalMonitor.StatusChanged += OnTerminalMonitorStatusChanged;
+            SyncFromTerminalMonitor();
+        }
     }
 
     public string Id { get; }
     public RightPaneTabKind Kind { get; }
     public BrowserTabItemViewModel? BrowserTab { get; }
     public WorkspaceEditorTabViewModel? EditorTab { get; }
+    public TerminalMonitorViewModel? TerminalMonitor { get; }
 
     public bool IsBrowserTab => Kind == RightPaneTabKind.Browser;
     public bool IsFileTab => Kind == RightPaneTabKind.FileEditor;
+    public bool IsTerminalMonitorTab => Kind == RightPaneTabKind.TerminalMonitor;
 
     [ObservableProperty] private string _title;
     [ObservableProperty] private string _iconKey;
@@ -103,6 +113,9 @@ public sealed partial class RightPaneTabItemViewModel : ViewModelBase, IDisposab
     [ObservableProperty] private bool _isDirty;
     [ObservableProperty] private bool _isMuted;
     [ObservableProperty] private bool _isTask;
+    [ObservableProperty] private bool _isMonitorRunning;
+    [ObservableProperty] private bool _isMonitorSucceeded;
+    [ObservableProperty] private bool _isMonitorFailed;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasBadge))] private string _badgeText = string.Empty;
     [ObservableProperty] private bool _isErrorBadge;
     [ObservableProperty] private bool _canCloseOthers;
@@ -151,9 +164,42 @@ public sealed partial class RightPaneTabItemViewModel : ViewModelBase, IDisposab
     [RelayCommand]
     private void SaveFile() => _owner.SaveEditorTab(EditorTab);
 
+    [RelayCommand]
+    private void CopyMonitorOutput() => TerminalMonitor?.CopyOutputCommand.Execute(null);
+
+    [RelayCommand]
+    private void CopyMonitorCommand() => TerminalMonitor?.CopyCommandCommand.Execute(null);
+
+    private void OnTerminalMonitorStatusChanged(object? sender, EventArgs e)
+    {
+        SyncFromTerminalMonitor();
+    }
+
+    private void SyncFromTerminalMonitor()
+    {
+        if (TerminalMonitor == null) return;
+        IsMonitorRunning = TerminalMonitor.IsRunning;
+        IsMonitorSucceeded = TerminalMonitor.IsSucceeded;
+        IsMonitorFailed = TerminalMonitor.IsFailed;
+        var cmd = string.IsNullOrWhiteSpace(TerminalMonitor.Command) ? Title : TerminalMonitor.Command;
+        ToolTipText = $"{Title} · {TerminalMonitor.StatusText}\n{cmd}";
+    }
+
+    private string? _lastTrackedBrowserUrl;
+
     private void OnBrowserTabPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        var prevTitle = Title;
+        var prevMuted = IsMuted;
         SyncFromBrowserTab();
+        var curUrl = BrowserTab?.Address.AbsoluteUri;
+        if (!string.Equals(prevTitle, Title, StringComparison.Ordinal)
+            || prevMuted != IsMuted
+            || !string.Equals(_lastTrackedBrowserUrl, curUrl, StringComparison.Ordinal))
+        {
+            _lastTrackedBrowserUrl = curUrl;
+            _owner.NotifyTabMetadataChanged();
+        }
     }
 
     private void SyncFromBrowserTab()
@@ -164,6 +210,7 @@ public sealed partial class RightPaneTabItemViewModel : ViewModelBase, IDisposab
         ToolTipText = BrowserTab.ToolTipText;
         IsMuted = BrowserTab.IsMuted;
         IsTask = BrowserTab.IsTask;
+        _lastTrackedBrowserUrl ??= BrowserTab.Address.AbsoluteUri;
         OnPropertyChanged(nameof(HasNavigableUrl));
         OnPropertyChanged(nameof(MuteMenuHeader));
         OnPropertyChanged(nameof(MuteIconKey));
@@ -190,6 +237,7 @@ public sealed partial class RightPaneTabItemViewModel : ViewModelBase, IDisposab
         _disposed = true;
         if (BrowserTab != null) BrowserTab.PropertyChanged -= OnBrowserTabPropertyChanged;
         if (EditorTab != null) EditorTab.PropertyChanged -= OnEditorTabPropertyChanged;
+        if (TerminalMonitor != null) TerminalMonitor.StatusChanged -= OnTerminalMonitorStatusChanged;
     }
 }
 
@@ -205,10 +253,12 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
     public const string LogsTabId = "builtin:logs";
     public const string SideChatTabId = "builtin:side-chat";
     private const int DefaultVisibleArtifactsLimit = 8;
+    private const int MaxMonitorTabsPerConversation = 8;
 
     private readonly WorkspaceWorkbenchViewModel? _workbench;
     private readonly EmbeddedBrowserViewModel? _browser;
     private readonly TerminalPanelViewModel _terminal;
+    private readonly ILiveTaskStreamService? _liveTaskStreams;
     private readonly Func<AppConfig?> _getConfig;
     private readonly Func<Task> _saveConfigAsync;
     private readonly Func<MainConversationViewModel?> _getActiveConversation;
@@ -219,7 +269,12 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
     private readonly SideChatViewModel _sideChat;
 
     private readonly List<SessionArtifactItem> _allArtifacts = new();
+    private readonly Dictionary<string, SessionUiStateSnapshot> _warmSnapshotsByConversation = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, SavedConversationMonitors> _inMemoryMonitorsByConversation = new(StringComparer.Ordinal);
     private MainConversationViewModel? _observedConversation;
+    private string? _activeSessionConversationId;
+    private int _sessionSwitchVersion;
+    private bool _isSwitchingConversationSession;
     private bool _syncing;
     private bool _pendingEditorSync;
     private bool _pendingEditorSyncActivate;
@@ -238,11 +293,13 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
         Action<string> requestExpandRightPanel,
         IChatService? chatService = null,
         IConfigService? configService = null,
-        Serilog.ILogger? logger = null)
+        Serilog.ILogger? logger = null,
+        ILiveTaskStreamService? liveTaskStreams = null)
     {
         _workbench = workbench;
         _browser = browser;
         _terminal = terminal;
+        _liveTaskStreams = liveTaskStreams;
         _getConfig = getConfig;
         _saveConfigAsync = saveConfigAsync;
         _getActiveConversation = getActiveConversation;
@@ -278,6 +335,7 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
 
     public event EventHandler? LauncherFocusRequested;
     public event EventHandler? SurfaceVisibilityChanged;
+    public event EventHandler? StateChanged;
 
     public ObservableCollection<RightPaneTabItemViewModel> Tabs { get; } = new();
     public ObservableCollection<SessionArtifactViewModel> VisibleArtifacts { get; } = new();
@@ -301,6 +359,8 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
     public bool ShowEditorContent => !ShowLauncherContent && ActiveTab?.Kind == RightPaneTabKind.FileEditor;
     public bool ShowWorkbenchContent => ShowFilesContent || ShowReviewContent || ShowEditorContent;
     public bool ShowTerminalContent => !ShowLauncherContent && ActiveTab?.Kind == RightPaneTabKind.Terminal;
+    public bool ShowTerminalMonitorContent => !ShowLauncherContent && ActiveTab?.Kind == RightPaneTabKind.TerminalMonitor;
+    public TerminalMonitorViewModel? ActiveTerminalMonitor => ShowTerminalMonitorContent ? ActiveTab?.TerminalMonitor : null;
     public bool ShowLogsContent => !ShowLauncherContent && ActiveTab?.Kind == RightPaneTabKind.Logs;
     public bool ShowSideChatContent => !ShowLauncherContent && ActiveTab?.Kind == RightPaneTabKind.SideChat;
     public bool IsOfficePreviewActive => ShowEditorContent && ActiveTab?.EditorTab?.Mode == WorkspaceEditorMode.Office;
@@ -341,6 +401,7 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
         if (oldValue?.EditorTab != null) oldValue.EditorTab.PropertyChanged -= OnActiveEditorTabPropertyChanged;
         if (newValue?.EditorTab != null) newValue.EditorTab.PropertyChanged += OnActiveEditorTabPropertyChanged;
         NotifyContentVisibilityChanged();
+        NotifyPersistentStateChanged();
     }
 
     partial void OnIsLauncherActiveChanged(bool value)
@@ -348,6 +409,7 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
         foreach (var tab in Tabs)
             tab.IsActive = !value && ReferenceEquals(tab, ActiveTab);
         NotifyContentVisibilityChanged();
+        NotifyPersistentStateChanged();
     }
 
     partial void OnShowAllArtifactsChanged(bool value)
@@ -359,7 +421,18 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
     private void OnActiveEditorTabPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(WorkspaceEditorTabViewModel.Mode))
+        {
             NotifyContentVisibilityChanged();
+            NotifyPersistentStateChanged();
+        }
+    }
+
+    internal void NotifyTabMetadataChanged() => NotifyPersistentStateChanged();
+
+    private void NotifyPersistentStateChanged()
+    {
+        if (_disposed || _isSwitchingConversationSession || _syncing) return;
+        StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void NotifyContentVisibilityChanged()
@@ -371,6 +444,8 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(ShowEditorContent));
         OnPropertyChanged(nameof(ShowWorkbenchContent));
         OnPropertyChanged(nameof(ShowTerminalContent));
+        OnPropertyChanged(nameof(ShowTerminalMonitorContent));
+        OnPropertyChanged(nameof(ActiveTerminalMonitor));
         OnPropertyChanged(nameof(ShowLogsContent));
         OnPropertyChanged(nameof(ShowSideChatContent));
         OnPropertyChanged(nameof(IsOfficePreviewActive));
@@ -522,6 +597,89 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
         _sideChat.RequestInputFocus();
     }
 
+    /// <summary>
+    /// 手动把一条运行中或近期执行过的终端命令挂载到右侧工作栏作为只读终端监视器：
+    /// - 已挂载同一 RunId 时直接聚焦该标签（幂等不重复）；
+    /// - 标签名取命令/脚本名，同名并发任务自动追加 #2/#3 区分；
+    /// - 若右侧栏收起（工坊或漫游模式均适用）自动展开。
+    /// </summary>
+    public TerminalMonitorViewModel? OpenTerminalMonitor(string runId)
+    {
+        if (string.IsNullOrWhiteSpace(runId) || _liveTaskStreams == null)
+            return null;
+
+        var id = TerminalMonitorTabId(runId);
+        var existing = Tabs.FirstOrDefault(t => string.Equals(t.Id, id, StringComparison.Ordinal));
+        if (existing?.TerminalMonitor != null)
+        {
+            _requestExpandRightPanel("focus terminal monitor");
+            SelectTab(existing);
+            return existing.TerminalMonitor;
+        }
+
+        var snap = _liveTaskStreams.GetRun(runId);
+        if (snap == null)
+            return null;
+
+        EnforceMonitorTabLimit();
+
+        var monitorVm = new TerminalMonitorViewModel(runId, _liveTaskStreams, _localization);
+        var tabTitle = DisambiguateMonitorTabTitle(snap.DisplayTitle);
+        var tabItem = new RightPaneTabItemViewModel(
+            this,
+            id,
+            RightPaneTabKind.TerminalMonitor,
+            tabTitle,
+            "AthenaIconTerminal",
+            $"{tabTitle} · {monitorVm.StatusText}\n{snap.Command}",
+            terminalMonitor: monitorVm);
+
+        LauncherNotice = null;
+        _requestExpandRightPanel("open terminal monitor");
+        Tabs.Add(tabItem);
+        SelectTab(tabItem);
+        return monitorVm;
+    }
+
+    private void EnforceMonitorTabLimit()
+    {
+        var monitors = Tabs.Where(t => t.Kind == RightPaneTabKind.TerminalMonitor).ToList();
+        if (monitors.Count < MaxMonitorTabsPerConversation)
+            return;
+
+        var victim = monitors.FirstOrDefault(t => t.TerminalMonitor is { IsRunning: false })
+                     ?? monitors[0];
+        var victimIndex = Tabs.IndexOf(victim);
+        var victimVm = victim.TerminalMonitor;
+        RemoveUnifiedTabIfPresent(victim, victimIndex);
+        victimVm?.Dispose();
+    }
+
+    private string DisambiguateMonitorTabTitle(string baseTitle)
+    {
+        var clean = string.IsNullOrWhiteSpace(baseTitle) ? "terminal" : baseTitle.Trim();
+        var existingTitles = new HashSet<string>(
+            Tabs.Where(t => t.Kind == RightPaneTabKind.TerminalMonitor).Select(t => t.Title),
+            StringComparer.OrdinalIgnoreCase);
+        if (!existingTitles.Contains(clean))
+            return clean;
+
+        for (var n = 2; n < 100; n++)
+        {
+            var candidate = $"{clean} #{n}";
+            if (!existingTitles.Contains(candidate))
+                return candidate;
+        }
+        return clean;
+    }
+
+    public bool IsRunPinnedInMonitor(string? runId)
+    {
+        if (string.IsNullOrWhiteSpace(runId)) return false;
+        var id = TerminalMonitorTabId(runId);
+        return Tabs.Any(t => string.Equals(t.Id, id, StringComparison.Ordinal));
+    }
+
     [RelayCommand]
     public void ToggleShowAllArtifacts()
     {
@@ -598,6 +756,7 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
             _browser.MoveTab(moved.BrowserTab.Id, browserTargetIndex);
         }
 
+        NotifyPersistentStateChanged();
         return true;
     }
 
@@ -636,7 +795,9 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
             _sideChat.OnTabClosed();
         }
 
+        var monitorToDispose = tab.Kind == RightPaneTabKind.TerminalMonitor ? tab.TerminalMonitor : null;
         RemoveUnifiedTabIfPresent(tab, index);
+        monitorToDispose?.Dispose();
     }
 
     public async Task CloseOtherTabsAsync(RightPaneTabItemViewModel? keep)
@@ -691,6 +852,7 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
         {
             _observedConversation.Messages.CollectionChanged -= OnConversationMessagesChanged;
             _observedConversation.PropertyChanged -= OnConversationPropertyChanged;
+            _observedConversation.TerminalMonitorRequested -= OnConversationTerminalMonitorRequested;
         }
 
         _observedConversation = conversation;
@@ -700,6 +862,7 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
         {
             _observedConversation.Messages.CollectionChanged += OnConversationMessagesChanged;
             _observedConversation.PropertyChanged += OnConversationPropertyChanged;
+            _observedConversation.TerminalMonitorRequested += OnConversationTerminalMonitorRequested;
         }
 
         _sideChat.AttachConversation(conversation);
@@ -752,6 +915,12 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
         SessionArtifactSource.ToolOutput => L("RightPane.Artifact.ToolOutput", "Created"),
         _ => L("RightPane.Artifact.Attachment", "Attachment")
     };
+
+    private void OnConversationTerminalMonitorRequested(object? sender, string runId)
+    {
+        if (_disposed) return;
+        OpenTerminalMonitor(runId);
+    }
 
     private void OnConversationMessagesChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
@@ -847,6 +1016,398 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
     private void OnUnifiedTabsChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
         UpdateTabContextMenuFlags();
+        NotifyPersistentStateChanged();
+    }
+
+    /// <summary>
+    /// 将当前右侧工作栏的标签顺序、激活标签与启动页状态打包为可持久化快照（不含纯内存瞬态监视器标签）。
+    /// </summary>
+    public SessionUiStateSnapshot CaptureSessionState(string conversationId)
+    {
+        var snapshot = new SessionUiStateSnapshot
+        {
+            ConversationId = conversationId,
+            IsLauncherActive = IsLauncherActive,
+            UpdatedAtUtc = DateTimeOffset.UtcNow
+        };
+
+        var browserOrdinal = 0;
+        foreach (var tab in Tabs)
+        {
+            SessionRightPaneTabState? item = tab.Kind switch
+            {
+                RightPaneTabKind.Files => new SessionRightPaneTabState { Kind = "Files", Id = FilesTabId },
+                RightPaneTabKind.Review => new SessionRightPaneTabState { Kind = "Review", Id = ReviewTabId },
+                RightPaneTabKind.Terminal => new SessionRightPaneTabState { Kind = "Terminal", Id = TerminalTabId },
+                RightPaneTabKind.Logs => new SessionRightPaneTabState { Kind = "Logs", Id = LogsTabId },
+                RightPaneTabKind.SideChat => new SessionRightPaneTabState { Kind = "SideChat", Id = SideChatTabId },
+                RightPaneTabKind.FileEditor when tab.EditorTab != null => new SessionRightPaneTabState
+                {
+                    Kind = "FileEditor",
+                    Id = tab.Id,
+                    FilePath = tab.EditorTab.FullPath,
+                    EditorMode = tab.EditorTab.Mode.ToString()
+                },
+                RightPaneTabKind.Browser when tab.BrowserTab != null => CaptureBrowserTabState(tab, ref browserOrdinal),
+                _ => null
+            };
+            if (item == null) continue;
+            snapshot.Tabs.Add(item);
+            if (!IsLauncherActive && ReferenceEquals(tab, ActiveTab))
+                snapshot.ActiveTabId = item.Id;
+        }
+
+        if (!IsLauncherActive && snapshot.ActiveTabId == null && ActiveTab != null)
+            snapshot.ActiveTabId = ActiveTab.Id;
+
+        return snapshot;
+    }
+
+    private static SessionRightPaneTabState? CaptureBrowserTabState(RightPaneTabItemViewModel tab, ref int ordinal)
+    {
+        var bt = tab.BrowserTab;
+        if (bt == null) return null;
+        var hasUrl = EmbeddedBrowser.IsPageUri(bt.Address);
+        var url = hasUrl ? bt.Address.AbsoluteUri : null;
+        var id = $"browser-slot:{ordinal++}";
+        return new SessionRightPaneTabState
+        {
+            Kind = "Browser",
+            Id = id,
+            BrowserUrl = url,
+            BrowserTitle = bt.Label,
+            BrowserIsMuted = bt.IsMuted
+        };
+    }
+
+    /// <summary>
+    /// 在切走旧会话前先暂存其工作栏与编辑器内存状态（保持后台网页、终端与未保存编辑器缓冲区存活）。
+    /// </summary>
+    public void StashActiveSessionState(string? conversationId)
+    {
+        if (string.IsNullOrWhiteSpace(conversationId)) return;
+        var key = conversationId.Trim();
+        _warmSnapshotsByConversation[key] = CaptureSessionState(key);
+
+        var activeMonitors = Tabs
+            .Where(t => t.Kind == RightPaneTabKind.TerminalMonitor && t.TerminalMonitor != null)
+            .Select(t => new SavedMonitorEntry(t.Title, t.TerminalMonitor!))
+            .ToList();
+        var activeMonitorRunId = !IsLauncherActive && ActiveTab?.Kind == RightPaneTabKind.TerminalMonitor
+            ? ActiveTab.TerminalMonitor?.RunId
+            : null;
+        if (activeMonitors.Count > 0)
+            _inMemoryMonitorsByConversation[key] = new SavedConversationMonitors(activeMonitors, activeMonitorRunId);
+        else
+            _inMemoryMonitorsByConversation.Remove(key);
+
+        _workbench?.StashConversationEditorTabs(key);
+    }
+
+    /// <summary>
+    /// 切换右侧工作栏到目标会话存档（热切复原活标签，冷启动按持久化存档恢复，不自动展开/干扰布局）。
+    /// </summary>
+    public async Task SwitchConversationSessionAsync(
+        string? previousConversationId,
+        MainConversationViewModel? nextConversation,
+        SessionUiStateSnapshot? persistedSnapshot,
+        bool hasWorkspace)
+    {
+        var nextId = nextConversation?.ConversationId;
+        if (!string.IsNullOrWhiteSpace(previousConversationId)
+            && !string.Equals(previousConversationId, nextId, StringComparison.Ordinal))
+        {
+            StashActiveSessionState(previousConversationId);
+        }
+
+        var version = ++_sessionSwitchVersion;
+        _activeSessionConversationId = nextId;
+        var effectiveSnapshot = (!string.IsNullOrWhiteSpace(nextId)
+                                 && _warmSnapshotsByConversation.TryGetValue(nextId, out var warm))
+            ? warm
+            : persistedSnapshot;
+
+        _isSwitchingConversationSession = true;
+        _syncing = true;
+        try
+        {
+            ClearCurrentTabWrappers();
+            _browser?.SetActiveConversation(nextId);
+            AttachConversation(nextConversation);
+
+            var persistedFileTabs = effectiveSnapshot?.Tabs
+                .Where(t => string.Equals(t.Kind, "FileEditor", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            string? selectedFilePath = null;
+            if (effectiveSnapshot?.ActiveTabId != null && persistedFileTabs != null)
+            {
+                selectedFilePath = persistedFileTabs
+                    .FirstOrDefault(t => string.Equals(t.Id, effectiveSnapshot.ActiveTabId, StringComparison.Ordinal))
+                    ?.FilePath;
+            }
+
+            if (_workbench != null)
+            {
+                await _workbench.RestoreConversationEditorTabsAsync(nextId, persistedFileTabs, selectedFilePath);
+                if (version != _sessionSwitchVersion || _disposed) return;
+            }
+
+            RebuildTabsForSession(nextId, effectiveSnapshot, hasWorkspace);
+        }
+        finally
+        {
+            if (version == _sessionSwitchVersion)
+            {
+                _syncing = false;
+                _isSwitchingConversationSession = false;
+                UpdateTabContextMenuFlags();
+                NotifyContentVisibilityChanged();
+            }
+        }
+    }
+
+    public void DiscardConversationState(string? conversationId)
+    {
+        if (string.IsNullOrWhiteSpace(conversationId)) return;
+        var key = conversationId.Trim();
+        _warmSnapshotsByConversation.Remove(key);
+        if (_inMemoryMonitorsByConversation.Remove(key, out var savedMonitors))
+        {
+            foreach (var entry in savedMonitors.Entries)
+                entry.Monitor.Dispose();
+        }
+        _workbench?.DiscardConversationEditorTabs(key);
+    }
+
+    private void ClearCurrentTabWrappers()
+    {
+        var oldTabs = Tabs.ToList();
+        Tabs.Clear();
+        ActiveTab = null;
+        foreach (var tab in oldTabs)
+            tab.Dispose();
+    }
+
+    private void RebuildTabsForSession(string? conversationId, SessionUiStateSnapshot? snapshot, bool hasWorkspace)
+    {
+        var liveBrowserTabs = _browser?.Tabs.ToList() ?? [];
+        var liveEditorTabs = _workbench?.EditorTabs.ToList() ?? [];
+        var usedBrowserIds = new HashSet<string>(StringComparer.Ordinal);
+        var usedEditorPaths = new HashSet<string>(StringComparer.Ordinal);
+        RightPaneTabItemViewModel? matchedActive = null;
+
+        if (snapshot != null)
+        {
+            var isColdBrowserRestore = liveBrowserTabs.Count == 0 && !string.IsNullOrWhiteSpace(conversationId);
+            foreach (var item in snapshot.Tabs)
+            {
+                RightPaneTabItemViewModel? created = null;
+                switch (item.Kind)
+                {
+                    case "Files":
+                        if (hasWorkspace)
+                            created = EnsureSingletonTab(FilesTabId, RightPaneTabKind.Files, ResolveFilesTabTitle(), "AthenaIconFolder", ResolveFilesTabTitle());
+                        break;
+                    case "Review":
+                        if (hasWorkspace)
+                        {
+                            created = EnsureSingletonTab(ReviewTabId, RightPaneTabKind.Review, L("RightPane.Launcher.Review", "Review"), "AthenaIconBranch", L("Git.Review.Title", "Review"));
+                            UpdateReviewTabBadge(created);
+                        }
+                        break;
+                    case "Terminal":
+                        created = EnsureSingletonTab(TerminalTabId, RightPaneTabKind.Terminal, L("RightPane.Launcher.Terminal", "Terminal"), "AthenaIconTerminal", L("Terminal.Header", "Terminal"));
+                        break;
+                    case "Logs":
+                        created = EnsureSingletonTab(LogsTabId, RightPaneTabKind.Logs, L("RightPane.Launcher.Logs", "System Logs"), "AthenaIconLogs", L("Logs.Header", "System Logs"));
+                        UpdateLogsTabBadge(created);
+                        break;
+                    case "SideChat":
+                        created = EnsureSingletonTab(SideChatTabId, RightPaneTabKind.SideChat, L("RightPane.Launcher.SideQuestion", "Side Question"), "AthenaIconConversationAdd", L("RightPane.SideChat.Header", "Side Question"));
+                        UpdateSideChatTabBadge(created);
+                        break;
+                    case "FileEditor":
+                        if (!string.IsNullOrWhiteSpace(item.FilePath))
+                        {
+                            var editorTab = liveEditorTabs.FirstOrDefault(e =>
+                                !usedEditorPaths.Contains(e.FullPath)
+                                && string.Equals(e.FullPath, item.FilePath, StringComparison.Ordinal));
+                            if (editorTab != null)
+                            {
+                                usedEditorPaths.Add(editorTab.FullPath);
+                                created = new RightPaneTabItemViewModel(
+                                    this,
+                                    EditorTabId(editorTab.FullPath),
+                                    RightPaneTabKind.FileEditor,
+                                    editorTab.FileName,
+                                    WorkspaceFileIcons.ForFileName(editorTab.FileName),
+                                    editorTab.RelativePath.Length > 0 ? editorTab.RelativePath : editorTab.FullPath,
+                                    editorTab: editorTab);
+                                Tabs.Add(created);
+                            }
+                        }
+                        break;
+                    case "Browser":
+                        if (_browser != null)
+                        {
+                            BrowserTabItemViewModel? matchedBrowser = null;
+                            if (!isColdBrowserRestore)
+                            {
+                                matchedBrowser = liveBrowserTabs.FirstOrDefault(b =>
+                                    !usedBrowserIds.Contains(b.Id)
+                                    && !string.IsNullOrWhiteSpace(item.BrowserUrl)
+                                    && string.Equals(b.Address.AbsoluteUri, item.BrowserUrl, StringComparison.Ordinal));
+                                matchedBrowser ??= liveBrowserTabs.FirstOrDefault(b => !usedBrowserIds.Contains(b.Id));
+                            }
+                            else if (!string.IsNullOrWhiteSpace(item.BrowserUrl)
+                                     && Uri.TryCreate(item.BrowserUrl, UriKind.Absolute, out var restoredUri)
+                                     && EmbeddedBrowser.IsPageUri(restoredUri))
+                            {
+                                var isTargetActive = !snapshot.IsLauncherActive
+                                    && string.Equals(snapshot.ActiveTabId, item.Id, StringComparison.Ordinal);
+                                var page = _browser.RestorePlaceholderTab(restoredUri, item.BrowserTitle, item.BrowserIsMuted, conversationId!, activate: isTargetActive);
+                                matchedBrowser = _browser.Tabs.FirstOrDefault(b => b.Id == page.Id);
+                            }
+
+                            if (matchedBrowser != null && usedBrowserIds.Add(matchedBrowser.Id))
+                            {
+                                created = new RightPaneTabItemViewModel(
+                                    this,
+                                    BrowserTabId(matchedBrowser.Id),
+                                    RightPaneTabKind.Browser,
+                                    matchedBrowser.Label,
+                                    matchedBrowser.TabIconKey,
+                                    matchedBrowser.ToolTipText,
+                                    browserTab: matchedBrowser);
+                                Tabs.Add(created);
+                            }
+                        }
+                        break;
+                }
+
+                if (created != null
+                    && !snapshot.IsLauncherActive
+                    && string.Equals(snapshot.ActiveTabId, item.Id, StringComparison.Ordinal))
+                {
+                    matchedActive = created;
+                }
+            }
+        }
+
+        // 附加后台运行中新产生的活网页标签或未列入存档的编辑标签
+        if (_browser != null)
+        {
+            foreach (var bt in _browser.Tabs)
+            {
+                if (!usedBrowserIds.Add(bt.Id)) continue;
+                Tabs.Add(new RightPaneTabItemViewModel(
+                    this,
+                    BrowserTabId(bt.Id),
+                    RightPaneTabKind.Browser,
+                    bt.Label,
+                    bt.TabIconKey,
+                    bt.ToolTipText,
+                    browserTab: bt));
+            }
+        }
+
+        foreach (var editorTab in liveEditorTabs)
+        {
+            if (!usedEditorPaths.Add(editorTab.FullPath)) continue;
+            Tabs.Add(new RightPaneTabItemViewModel(
+                this,
+                EditorTabId(editorTab.FullPath),
+                RightPaneTabKind.FileEditor,
+                editorTab.FileName,
+                WorkspaceFileIcons.ForFileName(editorTab.FileName),
+                editorTab.RelativePath.Length > 0 ? editorTab.RelativePath : editorTab.FullPath,
+                editorTab: editorTab));
+        }
+
+        // 恢复该会话纯内存态的只读终端监视器标签（切换会话期间后台流保持实时更新，重启后不复活失效监视器）
+        if (!string.IsNullOrWhiteSpace(conversationId)
+            && _inMemoryMonitorsByConversation.Remove(conversationId, out var restoredMonitors))
+        {
+            foreach (var entry in restoredMonitors.Entries)
+            {
+                var tabId = TerminalMonitorTabId(entry.Monitor.RunId);
+                var tab = new RightPaneTabItemViewModel(
+                    this,
+                    tabId,
+                    RightPaneTabKind.TerminalMonitor,
+                    entry.Title,
+                    "AthenaIconTerminal",
+                    $"{entry.Title} · {entry.Monitor.StatusText}\n{entry.Monitor.Command}",
+                    terminalMonitor: entry.Monitor);
+                Tabs.Add(tab);
+                if (string.Equals(entry.Monitor.RunId, restoredMonitors.ActiveRunId, StringComparison.Ordinal))
+                    matchedActive = tab;
+            }
+        }
+
+        if (snapshot == null)
+        {
+            if (hasWorkspace && Tabs.Count == 0)
+            {
+                var filesTab = EnsureSingletonTab(FilesTabId, RightPaneTabKind.Files, ResolveFilesTabTitle(), "AthenaIconFolder", ResolveFilesTabTitle());
+                ActiveTab = filesTab;
+                IsLauncherActive = false;
+            }
+            else if (Tabs.Count > 0)
+            {
+                ActiveTab = Tabs[0];
+                IsLauncherActive = false;
+            }
+            else
+            {
+                ActiveTab = null;
+                IsLauncherActive = true;
+            }
+            return;
+        }
+
+        if (snapshot.IsLauncherActive)
+        {
+            ActiveTab = matchedActive;
+            IsLauncherActive = true;
+            RefreshArtifacts();
+            return;
+        }
+
+        var targetActive = matchedActive ?? Tabs.FirstOrDefault();
+        if (targetActive == null)
+        {
+            ActiveTab = null;
+            IsLauncherActive = true;
+            RefreshArtifacts();
+            return;
+        }
+
+        IsLauncherActive = false;
+        ActiveTab = targetActive;
+        SyncActiveTabSurfaceOnRestore(targetActive);
+    }
+
+    private void SyncActiveTabSurfaceOnRestore(RightPaneTabItemViewModel tab)
+    {
+        if (tab.Kind == RightPaneTabKind.Browser && tab.BrowserTab != null && _browser != null)
+        {
+            _browser.IsOpen = true;
+            _browser.SelectTab(tab.BrowserTab);
+        }
+        else if (tab.Kind == RightPaneTabKind.FileEditor && tab.EditorTab != null && _workbench != null)
+        {
+            _workbench.SelectedEditorTab = tab.EditorTab;
+            _workbench.IsEditorVisible = true;
+        }
+        else if (tab.Kind == RightPaneTabKind.Review && _workbench != null)
+        {
+            _workbench.IsReviewVisible = true;
+        }
+        else if (tab.Kind == RightPaneTabKind.Terminal)
+        {
+            _ = _terminal.EnsureTerminalAsync();
+        }
     }
 
     private void UpdateTabContextMenuFlags()
@@ -1020,7 +1581,7 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
 
     private void HandleWorkspaceChanged()
     {
-        if (_workbench == null) return;
+        if (_workbench == null || _isSwitchingConversationSession) return;
         if (_workbench.HasWorkspace)
         {
             var filesTab = Tabs.FirstOrDefault(t => t.Id == FilesTabId);
@@ -1219,6 +1780,10 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
 
     private static string BrowserTabId(string pageId) => $"browser:{pageId}";
     private static string EditorTabId(string fullPath) => $"editor:{fullPath}";
+    private static string TerminalMonitorTabId(string runId) => $"monitor:{runId}";
+
+    private sealed record SavedMonitorEntry(string Title, TerminalMonitorViewModel Monitor);
+    private sealed record SavedConversationMonitors(List<SavedMonitorEntry> Entries, string? ActiveRunId);
 
     private string L(string key, string fallback) =>
         _localization?.GetString(key, fallback) ?? fallback;
@@ -1245,6 +1810,7 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
         {
             _observedConversation.Messages.CollectionChanged -= OnConversationMessagesChanged;
             _observedConversation.PropertyChanged -= OnConversationPropertyChanged;
+            _observedConversation.TerminalMonitorRequested -= OnConversationTerminalMonitorRequested;
             _observedConversation = null;
         }
         if (ActiveTab?.EditorTab != null)
@@ -1252,6 +1818,15 @@ public sealed partial class RightPaneViewModel : ViewModelBase, IDisposable
         Tabs.CollectionChanged -= OnUnifiedTabsChanged;
         _sideChat.StateChanged -= OnSideChatStateChanged;
         _sideChat.Dispose();
-        foreach (var tab in Tabs) tab.Dispose();
+        foreach (var tab in Tabs)
+        {
+            var monitor = tab.TerminalMonitor;
+            tab.Dispose();
+            monitor?.Dispose();
+        }
+        foreach (var saved in _inMemoryMonitorsByConversation.Values)
+            foreach (var entry in saved.Entries)
+                entry.Monitor.Dispose();
+        _inMemoryMonitorsByConversation.Clear();
     }
 }

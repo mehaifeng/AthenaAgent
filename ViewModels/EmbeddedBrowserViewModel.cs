@@ -73,7 +73,11 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
     internal byte[]? LatestTaskFrameImage => Volatile.Read(ref _latestTaskFrameImage);
     public ObservableCollection<BrowserTabItemViewModel> Tabs { get; } = [];
     public IReadOnlyList<BrowserTabItemViewModel> Pages => Tabs;
-    public bool IsTask => CurrentPage?.IsTask == true || (CurrentPage is null && _computerUse.HasBrowserTask);
+    public bool IsTask => CurrentPage?.IsTask == true
+        || (CurrentPage is null
+            && _computerUse.HasBrowserTask
+            && (_browser.ActiveConversationId == null
+                || string.Equals(_browser.TaskPage?.ConversationId, _browser.ActiveConversationId, StringComparison.Ordinal)));
     public bool IsBrowsing => !IsTask;
     public bool HasPage => CurrentPage is not null;
     public bool HasLivePage => CurrentPage is { IsPlaceholder: false };
@@ -132,10 +136,39 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
         if (!_disposed) RefreshPage();
     });
 
+    private bool _suppressAutoCloseOnEmpty;
+
+    internal void SetActiveConversation(string? conversationId)
+    {
+        _suppressAutoCloseOnEmpty = true;
+        try
+        {
+            _browser.SetActiveConversation(conversationId);
+            RefreshPage();
+        }
+        finally
+        {
+            _suppressAutoCloseOnEmpty = false;
+        }
+    }
+
+    internal ChromeBrowserPage RestorePlaceholderTab(Uri address, string? title, bool muted, string conversationId, bool activate = false)
+    {
+        var page = _browser.OpenRestoredPlaceholderTab(address, title, muted, conversationId, activate);
+        RefreshPage();
+        return page;
+    }
+
+    internal Task CloseConversationTabsAsync(string conversationId) =>
+        _browser.CloseConversationTabsAsync(conversationId, _lifetime.Token);
+
+    internal IReadOnlyList<ChromeBrowserPage> GetConversationTabs(string? conversationId) =>
+        _browser.TabsForConversation(conversationId);
+
     private void RefreshPage()
     {
         var selected = CurrentPage;
-        var all = _browser.AllTabs();
+        var all = _browser.TabsForActiveConversation();
         var previousCount = Tabs.Count;
         var existingById = new Dictionary<string, BrowserTabItemViewModel>(Tabs.Count, StringComparer.Ordinal);
         foreach (var item in Tabs)
@@ -213,7 +246,7 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
 
         // Closing the last remaining tab closes the browser pane (and exits full view if active),
         // restoring the right workbench/logs in split view without leaving an empty 0-tab shell.
-        if (previousCount > 0 && Tabs.Count == 0 && IsOpen && !_browser.HasPendingOpen)
+        if (previousCount > 0 && Tabs.Count == 0 && IsOpen && !_browser.HasPendingOpen && !_suppressAutoCloseOnEmpty)
             Close();
     }
 
@@ -263,7 +296,7 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
 
     internal void SelectTab(BrowserTabItemViewModel tab)
     {
-        if (_browser.AllTabs().FirstOrDefault(page => page.Id == tab.Id) is { } page)
+        if (_browser.TabsForActiveConversation().FirstOrDefault(page => page.Id == tab.Id) is { } page)
         {
             var switching = !ReferenceEquals(CurrentPage, page);
             if (switching)
@@ -276,6 +309,8 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
                 }
                 RefreshPage();
             }
+            if (page.IsPlaceholder && _browser.IsAvailable && EmbeddedBrowser.IsPageUri(page.Address))
+                _ = BrowseAsync(token => _browser.PromotePlaceholderIfNeededAsync(page, token), inTask: false);
         }
     }
 
@@ -363,14 +398,14 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
 
     internal Task CloseTabByIdAsync(string id)
     {
-        var target = _browser.AllTabs().FirstOrDefault(page => page.Id == id);
+        var target = _browser.TabsForActiveConversation().FirstOrDefault(page => page.Id == id);
         if (target is null) return Task.CompletedTask;
         return BrowseAsync(token => _browser.CloseTabAsync(target, token), target.IsTask);
     }
 
     internal Task CloseOtherTabsAsync(string id)
     {
-        var all = _browser.AllTabs();
+        var all = _browser.TabsForActiveConversation();
         var keep = all.FirstOrDefault(page => page.Id == id);
         if (keep is null) return Task.CompletedTask;
         var others = all.Where(page => page.Id != id).ToArray();
@@ -382,7 +417,7 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
 
     internal Task CloseTabsToRightAsync(string id)
     {
-        var all = _browser.AllTabs();
+        var all = _browser.TabsForActiveConversation();
         var index = -1;
         for (var i = 0; i < all.Count; i++)
         {
@@ -395,14 +430,14 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
 
     internal Task CloseAllTabsAsync()
     {
-        var all = _browser.AllTabs();
+        var all = _browser.TabsForActiveConversation();
         if (all.Count == 0) return Task.CompletedTask;
         return BrowseAsync(token => _browser.CloseTabsAsync(all, token), inTask: false);
     }
 
     internal Task ToggleMuteTabAsync(string id)
     {
-        var target = _browser.AllTabs().FirstOrDefault(page => page.Id == id);
+        var target = _browser.TabsForActiveConversation().FirstOrDefault(page => page.Id == id);
         if (target is null) return Task.CompletedTask;
         var nextMuted = !target.IsMuted;
         return BrowseAsync(async token =>
@@ -414,13 +449,13 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
 
     internal void OpenTabInSystemBrowser(string id)
     {
-        var target = _browser.AllTabs().FirstOrDefault(page => page.Id == id);
+        var target = _browser.TabsForActiveConversation().FirstOrDefault(page => page.Id == id);
         OpenLinkInSystemBrowser(target?.Address);
     }
 
     internal async Task CopyTabUrlAsync(string id)
     {
-        var target = _browser.AllTabs().FirstOrDefault(page => page.Id == id);
+        var target = _browser.TabsForActiveConversation().FirstOrDefault(page => page.Id == id);
         if (target is null || !EmbeddedBrowser.IsPageUri(target.Address)) return;
         var handler = _injectedClipboard ?? _viewClipboard;
         if (handler is null) return;
@@ -510,9 +545,13 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
         Dispatcher.UIThread.Post(() =>
         {
             if (_disposed) return;
-            if (progress is { Phase: ComputerUsePhase.Observing, Frame: null })
+            var taskPage = _browser.TaskPage;
+            var belongsToActiveConv = _browser.ActiveConversationId == null
+                || taskPage == null
+                || string.Equals(taskPage.ConversationId, _browser.ActiveConversationId, StringComparison.Ordinal);
+            if (progress is { Phase: ComputerUsePhase.Observing, Frame: null } && belongsToActiveConv)
             {
-                if (_browser.TaskPage is { } taskPage)
+                if (taskPage != null)
                     _browser.Select(taskPage);
                 ShowPane();
                 RefreshPage();
@@ -520,10 +559,13 @@ public sealed partial class EmbeddedBrowserViewModel : ViewModelBase, IDisposabl
             if (progress.Phase == ComputerUsePhase.Paused)
             {
                 TaskStatus = progress.Detail ?? T("Browser.Paused", "Paused for your input");
-                if (_browser.TaskPage is { } taskPage)
-                    _browser.Select(taskPage);
-                ShowPane();
-                RefreshPage();
+                if (belongsToActiveConv)
+                {
+                    if (taskPage != null)
+                        _browser.Select(taskPage);
+                    ShowPane();
+                    RefreshPage();
+                }
             }
             else if (!_computerUse.IsBrowserPaused || progress.Phase is ComputerUsePhase.Completed or ComputerUsePhase.Failed
                          or ComputerUsePhase.Stopped or ComputerUsePhase.TimedOut)

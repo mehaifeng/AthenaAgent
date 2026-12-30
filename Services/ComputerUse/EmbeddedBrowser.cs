@@ -24,12 +24,17 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
     private Task _pendingHistoryOp = Task.CompletedTask;
     private readonly Dictionary<string, ChromeBrowserPage> _pages = [];
     private readonly List<string> _tabOrder = [];
+    private readonly Dictionary<string, string> _activePageIdByConversation = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _browsingPageIdByConversation = new(StringComparer.Ordinal);
     private readonly BrowserRuntime _runtime;
     private readonly BrowserHistory _history;
     private readonly IConfigService? _config;
+    private readonly IConversationSessionAccessor? _sessionAccessor;
     private readonly string _directory;
     private FileStream? _profileLease;
     private CefNativeSession? _session;
+    private string? _activeConversationId;
+    private string? _pendingOpenOwnerConversationId;
     private ChromeBrowserPage? _browsingPage;
     private ChromeBrowserPage? _taskPage;
     private ChromeBrowserPage? _activePage;
@@ -42,15 +47,16 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
     private int _pendingOpens;
     private bool _disposed;
 
-    public EmbeddedBrowser(IConfigService? config = null)
-        : this(BrowserRuntime.DefaultDirectory, BrowserRuntime.DefaultDataDirectory, config) { }
+    public EmbeddedBrowser(IConfigService? config = null, IConversationSessionAccessor? sessionAccessor = null)
+        : this(BrowserRuntime.DefaultDirectory, BrowserRuntime.DefaultDataDirectory, config, sessionAccessor) { }
 
-    internal EmbeddedBrowser(string runtimeDirectory, string dataDirectory, IConfigService? config = null)
+    internal EmbeddedBrowser(string runtimeDirectory, string dataDirectory, IConfigService? config = null, IConversationSessionAccessor? sessionAccessor = null)
     {
         _runtime = new(runtimeDirectory, dataDirectory);
         _history = new(dataDirectory);
         _directory = dataDirectory;
         _config = config;
+        _sessionAccessor = sessionAccessor;
     }
 
     public bool IsAvailable => _runtime.IsBundled;
@@ -65,6 +71,7 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
     internal ChromeBrowserPage? BrowsingPage => Volatile.Read(ref _browsingPage);
     internal ChromeBrowserPage? TaskPage => Volatile.Read(ref _taskPage);
     internal ChromeBrowserPage? ActivePage => Volatile.Read(ref _activePage);
+    internal string? ActiveConversationId => Volatile.Read(ref _activeConversationId);
     internal bool HasPendingOpen => Volatile.Read(ref _pendingOpens) > 0;
 
     internal event Action? PagesChanged;
@@ -251,6 +258,128 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
         }
     }
 
+    internal IReadOnlyList<ChromeBrowserPage> TabsForActiveConversation()
+    {
+        lock (_pagesGate)
+        {
+            return TabsForConversationLocked(_activeConversationId);
+        }
+    }
+
+    internal IReadOnlyList<ChromeBrowserPage> TabsForConversation(string? conversationId)
+    {
+        lock (_pagesGate)
+        {
+            return TabsForConversationLocked(conversationId);
+        }
+    }
+
+    private List<ChromeBrowserPage> TabsForConversationLocked(string? conversationId)
+    {
+        var result = new List<ChromeBrowserPage>(_tabOrder.Count);
+        foreach (var id in _tabOrder)
+        {
+            if (!_pages.TryGetValue(id, out var page)) continue;
+            if (conversationId == null || string.Equals(page.ConversationId, conversationId, StringComparison.Ordinal))
+                result.Add(page);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// 切换浏览器前台可见作用域至指定会话：旧会话的所有标签页与运行中浏览器任务均保留在后台存活，
+    /// 仅收起其原生 CEF 子窗口并切出目标会话的标签视图。
+    /// </summary>
+    internal void SetActiveConversation(string? conversationId)
+    {
+        var normalized = string.IsNullOrWhiteSpace(conversationId) ? null : conversationId.Trim();
+        var changed = false;
+        ChromeBrowserPage? nextActive;
+        lock (_pagesGate)
+        {
+            var previous = _activeConversationId;
+            if (string.Equals(previous, normalized, StringComparison.Ordinal))
+                return;
+
+            changed = true;
+            if (previous == null && normalized != null)
+            {
+                // 首次从无会话启动态绑定到具体会话时，收编尚未归属的预建标签，兼容测试与首启流程。
+                foreach (var page in _pages.Values)
+                {
+                    if (page.ConversationId == null)
+                        page.SetConversationId(normalized);
+                }
+            }
+            else if (previous != null)
+            {
+                if (_activePage != null && string.Equals(_activePage.ConversationId, previous, StringComparison.Ordinal))
+                    _activePageIdByConversation[previous] = _activePage.Id;
+                else
+                    _activePageIdByConversation.Remove(previous);
+
+                if (_browsingPage != null && string.Equals(_browsingPage.ConversationId, previous, StringComparison.Ordinal))
+                    _browsingPageIdByConversation[previous] = _browsingPage.Id;
+                else
+                    _browsingPageIdByConversation.Remove(previous);
+            }
+
+            _activeConversationId = normalized;
+            _displayedPage = null;
+
+            if (normalized == null)
+            {
+                nextActive = _activePage;
+            }
+            else
+            {
+                var scoped = TabsForConversationLocked(normalized);
+                ChromeBrowserPage? restoredActive = null;
+                if (_activePageIdByConversation.TryGetValue(normalized, out var savedActiveId)
+                    && _pages.TryGetValue(savedActiveId, out var savedActive)
+                    && string.Equals(savedActive.ConversationId, normalized, StringComparison.Ordinal))
+                {
+                    restoredActive = savedActive;
+                }
+                restoredActive ??= scoped.LastOrDefault();
+                _activePage = restoredActive;
+                nextActive = restoredActive;
+
+                ChromeBrowserPage? restoredBrowsing = null;
+                if (_browsingPageIdByConversation.TryGetValue(normalized, out var savedBrowsingId)
+                    && _pages.TryGetValue(savedBrowsingId, out var savedBrowsing)
+                    && !savedBrowsing.IsTask
+                    && string.Equals(savedBrowsing.ConversationId, normalized, StringComparison.Ordinal))
+                {
+                    restoredBrowsing = savedBrowsing;
+                }
+                restoredBrowsing ??= scoped.LastOrDefault(p => !p.IsTask);
+                _browsingPage = restoredBrowsing;
+            }
+        }
+
+        if (!changed) return;
+        SyncSurfaceToPages();
+        if (nextActive is { IsPlaceholder: false } && _session is { IsOpen: true } session)
+            session.QueryZoom(nextActive.TabId);
+        PagesChanged?.Invoke();
+    }
+
+    internal async Task CloseConversationTabsAsync(string conversationId, CancellationToken token)
+    {
+        if (string.IsNullOrWhiteSpace(conversationId)) return;
+        var key = conversationId.Trim();
+        ChromeBrowserPage[] owned;
+        lock (_pagesGate)
+        {
+            _activePageIdByConversation.Remove(key);
+            _browsingPageIdByConversation.Remove(key);
+            owned = TabsForConversationLocked(key).Where(p => !p.IsTask).ToArray();
+        }
+        if (owned.Length > 0)
+            await CloseTabsAsync(owned, token).ConfigureAwait(false);
+    }
+
     internal IReadOnlyList<ChromeBrowserPage> Tabs(bool task)
     {
         lock (_pagesGate)
@@ -267,9 +396,21 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
         lock (_pagesGate)
         {
             if (!_pages.ContainsKey(page.Id)) return;
-            _activePage = page;
-            if (page.IsTask) _taskPage = page;
-            else _browsingPage = page;
+            if (page.ConversationId != null)
+            {
+                _activePageIdByConversation[page.ConversationId] = page.Id;
+                if (!page.IsTask) _browsingPageIdByConversation[page.ConversationId] = page.Id;
+            }
+            if (_activeConversationId == null || string.Equals(page.ConversationId, _activeConversationId, StringComparison.Ordinal))
+            {
+                _activePage = page;
+                if (page.IsTask) _taskPage = page;
+                else _browsingPage = page;
+            }
+            else if (page.IsTask)
+            {
+                _taskPage = page;
+            }
         }
         SyncSurfaceToPages();
         if (!page.IsPlaceholder && _session is { IsOpen: true } session)
@@ -283,10 +424,30 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
         {
             var current = _tabOrder.IndexOf(tabId);
             if (current < 0) return false;
-            var clamped = Math.Clamp(targetIndex, 0, _tabOrder.Count - 1);
-            if (current == clamped) return false;
-            _tabOrder.RemoveAt(current);
-            _tabOrder.Insert(clamped, tabId);
+            if (_activeConversationId == null)
+            {
+                var clamped = Math.Clamp(targetIndex, 0, _tabOrder.Count - 1);
+                if (current == clamped) return false;
+                _tabOrder.RemoveAt(current);
+                _tabOrder.Insert(clamped, tabId);
+            }
+            else
+            {
+                var scopedIndices = new List<int>();
+                for (var i = 0; i < _tabOrder.Count; i++)
+                {
+                    if (_pages.TryGetValue(_tabOrder[i], out var p)
+                        && string.Equals(p.ConversationId, _activeConversationId, StringComparison.Ordinal))
+                        scopedIndices.Add(i);
+                }
+                if (scopedIndices.Count <= 1) return false;
+                var clampedSlot = Math.Clamp(targetIndex, 0, scopedIndices.Count - 1);
+                var targetGlobal = scopedIndices[clampedSlot];
+                if (current == targetGlobal) return false;
+                _tabOrder.RemoveAt(current);
+                if (targetGlobal > current) targetGlobal--;
+                _tabOrder.Insert(Math.Clamp(targetGlobal, 0, _tabOrder.Count), tabId);
+            }
         }
         PagesChanged?.Invoke();
         return true;
@@ -443,24 +604,78 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
         }
     }
 
-    internal ChromeBrowserPage OpenBlankTab(Uri? initialAddress = null)
+    internal ChromeBrowserPage OpenBlankTab(Uri? initialAddress = null, string? conversationId = null)
     {
         ChromeBrowserPage page;
         lock (_pagesGate)
         {
+            var owner = string.IsNullOrWhiteSpace(conversationId) ? _activeConversationId : conversationId.Trim();
             var id = $"blank-{Interlocked.Increment(ref _nextBlankTabId)}";
             var driver = new ChromeDevTools((_, _, _) => Task.FromResult(JsonDocument.Parse("{}").RootElement.Clone()));
-            page = new ChromeBrowserPage(id, tabId: 0, task: false, opener: null, driver, session: null, isPlaceholder: true);
+            page = new ChromeBrowserPage(id, tabId: 0, task: false, opener: null, driver, session: null, isPlaceholder: true, conversationId: owner);
             if (initialAddress is not null && IsPageUri(initialAddress))
                 page.UpdateAddress(initialAddress);
             _pages[id] = page;
             _tabOrder.Add(id);
-            _browsingPage = page;
-            _activePage = page;
+            if (owner != null)
+            {
+                _browsingPageIdByConversation[owner] = id;
+                _activePageIdByConversation[owner] = id;
+            }
+            if (_activeConversationId == null || string.Equals(owner, _activeConversationId, StringComparison.Ordinal))
+            {
+                _browsingPage = page;
+                _activePage = page;
+            }
         }
         SyncSurfaceToPages();
         PagesChanged?.Invoke();
         return page;
+    }
+
+    /// <summary>冷启动按会话存档恢复网页标签占位（不立即拉起 CEF，待实际查看时再按需升级为活标签）。</summary>
+    internal ChromeBrowserPage OpenRestoredPlaceholderTab(
+        Uri address,
+        string? title,
+        bool muted,
+        string conversationId,
+        bool activate = false)
+    {
+        ChromeBrowserPage page;
+        var owner = conversationId.Trim();
+        lock (_pagesGate)
+        {
+            var id = $"blank-{Interlocked.Increment(ref _nextBlankTabId)}";
+            var driver = new ChromeDevTools((_, _, _) => Task.FromResult(JsonDocument.Parse("{}").RootElement.Clone()));
+            page = new ChromeBrowserPage(id, tabId: 0, task: false, opener: null, driver, session: null, isPlaceholder: true, conversationId: owner);
+            if (IsPageUri(address))
+                page.UpdateAddress(address);
+            if (!string.IsNullOrWhiteSpace(title))
+                page.UpdateTitle(title);
+            page.UpdateMuted(muted);
+            _pages[id] = page;
+            _tabOrder.Add(id);
+            if (activate)
+            {
+                _browsingPageIdByConversation[owner] = id;
+                _activePageIdByConversation[owner] = id;
+                if (string.Equals(owner, _activeConversationId, StringComparison.Ordinal))
+                {
+                    _browsingPage = page;
+                    _activePage = page;
+                }
+            }
+        }
+        PagesChanged?.Invoke();
+        return page;
+    }
+
+    internal async Task<ChromeBrowserPage?> PromotePlaceholderIfNeededAsync(ChromeBrowserPage page, CancellationToken token)
+    {
+        if (!page.IsPlaceholder || !IsAvailable || !IsPageUri(page.Address))
+            return null;
+        return await OpenPageAsync(page.Address, task: false, newTab: false, closePriorTaskTabs: false, token,
+            ownerConversationId: page.ConversationId, explicitPromotePlaceholderId: page.Id).ConfigureAwait(false);
     }
 
     internal Task<ChromeBrowserPage> OpenAsync(Uri address, CancellationToken token) => OpenPageAsync(address, false, false, true, token);
@@ -497,7 +712,14 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
     }
 
     [SuppressMessage("Reliability", "CA2000", Justification = "The scoped cancellation source bounds cleanup and is disposed after it.")]
-    private async Task<ChromeBrowserPage> OpenPageAsync(Uri address, bool task, bool newTab, bool closePriorTaskTabs, CancellationToken token)
+    private async Task<ChromeBrowserPage> OpenPageAsync(
+        Uri address,
+        bool task,
+        bool newTab,
+        bool closePriorTaskTabs,
+        CancellationToken token,
+        string? ownerConversationId = null,
+        string? explicitPromotePlaceholderId = null)
     {
         if (!IsPageUri(address) && (task || address != Blank))
             throw new InvalidOperationException("Enter an HTTP or HTTPS page address.");
@@ -506,16 +728,37 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            var owner = !string.IsNullOrWhiteSpace(ownerConversationId)
+                ? ownerConversationId.Trim()
+                : task
+                    ? (_sessionAccessor?.CurrentConversationId ?? ActiveConversationId)
+                    : ActiveConversationId;
             string? promoteId = null;
             var promoteMuted = false;
-            if (!task && !newTab && BrowsingPage is { IsPlaceholder: true } placeholder)
+            ChromeBrowserPage? scopedBrowsing;
+            lock (_pagesGate)
             {
-                promoteId = placeholder.Id;
-                promoteMuted = placeholder.IsMuted;
+                if (explicitPromotePlaceholderId != null
+                    && _pages.TryGetValue(explicitPromotePlaceholderId, out var explicitPlaceholder)
+                    && explicitPlaceholder.IsPlaceholder)
+                {
+                    promoteId = explicitPlaceholder.Id;
+                    promoteMuted = explicitPlaceholder.IsMuted;
+                }
+                scopedBrowsing = owner == null
+                    ? _browsingPage
+                    : (_browsingPage != null && string.Equals(_browsingPage.ConversationId, owner, StringComparison.Ordinal)
+                        ? _browsingPage
+                        : TabsForConversationLocked(owner).LastOrDefault(p => !p.IsTask));
+                if (promoteId == null && !task && !newTab && scopedBrowsing is { IsPlaceholder: true } placeholder)
+                {
+                    promoteId = placeholder.Id;
+                    promoteMuted = placeholder.IsMuted;
+                }
             }
 
             await EnsureHostAsync(token).ConfigureAwait(false);
-            if (!task && !newTab && BrowsingPage is { IsPlaceholder: false } existing)
+            if (promoteId == null && !task && !newTab && scopedBrowsing is { IsPlaceholder: false } existing)
             {
                 Select(existing);
                 await existing.NavigateAsync(address, token).ConfigureAwait(false);
@@ -539,19 +782,30 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
             var size = Volatile.Read(ref _preferredViewport);
             nint parent;
             bool visible;
+            bool isForegroundOwner;
             lock (_pagesGate)
             {
                 parent = _surfaceParent;
-                visible = _surfaceVisible;
+                isForegroundOwner = _activeConversationId == null || string.Equals(owner, _activeConversationId, StringComparison.Ordinal);
+                visible = _surfaceVisible && isForegroundOwner;
+                _pendingOpenOwnerConversationId = owner;
             }
 
-            var tabId = await _session!.CreateTabAsync(
-                CefNativeBridge.IsHeadlessRuntime ? 0 : parent,
-                size.Width, size.Height, size.Scale,
-                task ? "task" : "browse",
-                Blank.AbsoluteUri,
-                visible && !CefNativeBridge.IsHeadlessRuntime && parent != 0,
-                token).ConfigureAwait(false);
+            int tabId;
+            try
+            {
+                tabId = await _session!.CreateTabAsync(
+                    CefNativeBridge.IsHeadlessRuntime ? 0 : parent,
+                    size.Width, size.Height, size.Scale,
+                    task ? "task" : "browse",
+                    Blank.AbsoluteUri,
+                    visible && !CefNativeBridge.IsHeadlessRuntime && parent != 0,
+                    token).ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (_pagesGate) _pendingOpenOwnerConversationId = null;
+            }
 
             var id = tabId.ToString(CultureInfo.InvariantCulture);
             ChromeBrowserPage page;
@@ -559,6 +813,7 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
             lock (_pagesGate)
             {
                 page = _pages[id];
+                page.SetConversationId(owner);
                 if (promoteId is not null && _pages.Remove(promoteId))
                 {
                     var promoteIndex = _tabOrder.IndexOf(promoteId);
@@ -567,8 +822,16 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
                         _tabOrder.Remove(id);
                         _tabOrder[promoteIndex] = id;
                     }
-                    _browsingPage = page;
-                    _activePage = page;
+                    if (owner != null)
+                    {
+                        _browsingPageIdByConversation[owner] = id;
+                        _activePageIdByConversation[owner] = id;
+                    }
+                    if (_activeConversationId == null || string.Equals(owner, _activeConversationId, StringComparison.Ordinal))
+                    {
+                        _browsingPage = page;
+                        _activePage = page;
+                    }
                     promoted = true;
                 }
             }
@@ -637,16 +900,22 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
         string title,
         bool task = false,
         bool muted = false,
-        string? opener = null)
+        string? opener = null,
+        string? conversationId = null)
     {
         ChromeBrowserPage page;
         lock (_pagesGate)
         {
+            var owner = !string.IsNullOrWhiteSpace(conversationId)
+                ? conversationId.Trim()
+                : opener is not null && _pages.TryGetValue(opener, out var openerPage)
+                    ? openerPage.ConversationId
+                    : _activeConversationId;
             var tabNum = int.TryParse(id, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
                 ? parsed
                 : _pages.Count + 1;
             var driver = new ChromeDevTools((_, _, _) => Task.FromResult(JsonDocument.Parse("{}").RootElement.Clone()));
-            page = new ChromeBrowserPage(id, tabNum, task, opener, driver, session: null);
+            page = new ChromeBrowserPage(id, tabNum, task, opener, driver, session: null, conversationId: owner);
             if (IsPageUri(address) || address == Blank)
                 page.UpdateAddress(address);
             if (!string.IsNullOrEmpty(title))
@@ -658,14 +927,30 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
             if (openerIndex >= 0) _tabOrder.Insert(openerIndex + 1, id);
             else _tabOrder.Add(id);
 
-            var activeInGroup = task ? _taskPage : _browsingPage;
-            if (opener == null || activeInGroup?.Id == opener)
+            if (owner != null)
             {
-                if (task) _taskPage = page;
-                else _browsingPage = page;
+                if (opener == null)
+                    _activePageIdByConversation[owner] = id;
+                if (!task)
+                    _browsingPageIdByConversation[owner] = id;
             }
-            if (opener == null || _activePage?.Id == opener || _activePage is null)
-                _activePage = page;
+
+            var isForeground = _activeConversationId == null || string.Equals(owner, _activeConversationId, StringComparison.Ordinal);
+            if (isForeground)
+            {
+                var activeInGroup = task ? _taskPage : _browsingPage;
+                if (opener == null || activeInGroup?.Id == opener)
+                {
+                    if (task) _taskPage = page;
+                    else _browsingPage = page;
+                }
+                if (opener == null || _activePage?.Id == opener || _activePage is null)
+                    _activePage = page;
+            }
+            else if (task)
+            {
+                _taskPage = page;
+            }
         }
         PagesChanged?.Invoke();
         return page;
@@ -679,23 +964,46 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
             return false;
 
         var isTask = closed.IsTask;
+        var owner = closed.ConversationId;
         var activeInGroup = isTask ? _taskPage : _browsingPage;
         if (activeInGroup?.Id == id)
         {
             var fallback = closed.Opener is { } opener && _pages.TryGetValue(opener, out var parent) && parent.IsTask == isTask
                 ? parent
                 : _tabOrder.Select(tid => _pages.TryGetValue(tid, out var p) ? p : null)
-                    .LastOrDefault(candidate => candidate is not null && candidate.IsTask == isTask);
+                    .LastOrDefault(candidate => candidate is not null
+                        && candidate.IsTask == isTask
+                        && (isTask || _activeConversationId == null || string.Equals(candidate.ConversationId, _activeConversationId, StringComparison.Ordinal)));
             if (isTask) _taskPage = fallback;
             else _browsingPage = fallback;
         }
+        if (owner != null)
+        {
+            if (_activePageIdByConversation.TryGetValue(owner, out var savedActive) && savedActive == id)
+            {
+                var ownerFallback = TabsForConversationLocked(owner).LastOrDefault();
+                if (ownerFallback != null) _activePageIdByConversation[owner] = ownerFallback.Id;
+                else _activePageIdByConversation.Remove(owner);
+            }
+            if (_browsingPageIdByConversation.TryGetValue(owner, out var savedBrowse) && savedBrowse == id)
+            {
+                var ownerBrowse = TabsForConversationLocked(owner).LastOrDefault(p => !p.IsTask);
+                if (ownerBrowse != null) _browsingPageIdByConversation[owner] = ownerBrowse.Id;
+                else _browsingPageIdByConversation.Remove(owner);
+            }
+        }
         if (_activePage?.Id == id)
         {
-            _activePage = closed.Opener is { } opener && _pages.TryGetValue(opener, out var parent)
+            var scoped = TabsForConversationLocked(_activeConversationId);
+            _activePage = closed.Opener is { } opener
+                          && _pages.TryGetValue(opener, out var parent)
+                          && (_activeConversationId == null || string.Equals(parent.ConversationId, _activeConversationId, StringComparison.Ordinal))
                 ? parent
-                : _tabOrder.Count > 0 && closedIndex >= 0
-                    ? _pages[_tabOrder[Math.Min(closedIndex, _tabOrder.Count - 1)]]
-                    : _tabOrder.Count > 0 ? _pages[_tabOrder[^1]] : null;
+                : scoped.Count > 0
+                    ? (_activeConversationId == null && closedIndex >= 0
+                        ? scoped[Math.Min(closedIndex, scoped.Count - 1)]
+                        : scoped[^1])
+                    : null;
         }
         if (_displayedPage?.Id == id) _displayedPage = null;
         return true;
@@ -916,7 +1224,10 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
             {
                 var isTask = string.Equals(evt.Group, "task", StringComparison.Ordinal);
                 var opener = evt.OpenerId != 0 ? evt.OpenerId.ToString(CultureInfo.InvariantCulture) : null;
-                var page = new ChromeBrowserPage(id, evt.TabId, isTask, opener, new ChromeDevTools(_session!, evt.TabId), _session!);
+                var owner = opener is not null && _pages.TryGetValue(opener, out var openerPage)
+                    ? openerPage.ConversationId
+                    : (_pendingOpenOwnerConversationId ?? _activeConversationId);
+                var page = new ChromeBrowserPage(id, evt.TabId, isTask, opener, new ChromeDevTools(_session!, evt.TabId), _session!, conversationId: owner);
                 page.UpdateMuted(evt.Muted);
                 if (Uri.TryCreate(evt.Url, UriKind.Absolute, out var initialUri) && IsPageUri(initialUri))
                     page.UpdateAddress(initialUri);
@@ -928,14 +1239,30 @@ public sealed class EmbeddedBrowser : IAsyncDisposable
                 if (openerIndex >= 0) _tabOrder.Insert(openerIndex + 1, id);
                 else _tabOrder.Add(id);
 
-                var activeInGroup = isTask ? _taskPage : _browsingPage;
-                if (opener == null || activeInGroup?.Id == opener)
+                if (owner != null)
                 {
-                    if (isTask) _taskPage = page;
-                    else _browsingPage = page;
+                    if (opener == null || (_activePageIdByConversation.TryGetValue(owner, out var curActive) && curActive == opener))
+                        _activePageIdByConversation[owner] = id;
+                    if (!isTask)
+                        _browsingPageIdByConversation[owner] = id;
                 }
-                if (opener == null || _activePage?.Id == opener || _activePage is null)
-                    _activePage = page;
+
+                var isForeground = _activeConversationId == null || string.Equals(owner, _activeConversationId, StringComparison.Ordinal);
+                if (isForeground)
+                {
+                    var activeInGroup = isTask ? _taskPage : _browsingPage;
+                    if (opener == null || activeInGroup?.Id == opener)
+                    {
+                        if (isTask) _taskPage = page;
+                        else _browsingPage = page;
+                    }
+                    if (opener == null || _activePage?.Id == opener || _activePage is null)
+                        _activePage = page;
+                }
+                else if (isTask)
+                {
+                    _taskPage = page;
+                }
                 syncSurface = true;
             }
             else if (evt.Kind == CefBridgeEventKind.TabClosed)
@@ -1148,8 +1475,10 @@ internal sealed class ChromeBrowserPage
     private double _zoomLevel;
     private ComputerUseCursor? _cursor;
 
+    private string? _conversationId;
+
     public ChromeBrowserPage(string id, int tabId, bool task, string? opener, ChromeDevTools driver,
-        CefNativeSession? session = null, bool isPlaceholder = false)
+        CefNativeSession? session = null, bool isPlaceholder = false, string? conversationId = null)
     {
         Id = id;
         TabId = tabId;
@@ -1158,6 +1487,7 @@ internal sealed class ChromeBrowserPage
         Opener = opener;
         Driver = driver;
         _session = session;
+        _conversationId = conversationId;
     }
 
     public string Id { get; }
@@ -1165,6 +1495,8 @@ internal sealed class ChromeBrowserPage
     public bool IsTask { get; }
     public bool IsPlaceholder { get; }
     public string? Opener { get; }
+    public string? ConversationId => Volatile.Read(ref _conversationId);
+    internal void SetConversationId(string? conversationId) => Volatile.Write(ref _conversationId, conversationId);
     public ChromeDevTools Driver { get; }
     public Uri Address => Volatile.Read(ref _address);
     public string Title => Volatile.Read(ref _title);

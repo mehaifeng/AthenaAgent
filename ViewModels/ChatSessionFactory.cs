@@ -50,6 +50,7 @@ public sealed class ChatSessionFactory
     private readonly IUserProfileService? _userProfileService;
     private readonly IConversationReflectionService? _reflectionService;
     private readonly IMcpToolHost? _mcpToolHost;
+    private readonly ILiveTaskStreamService? _liveTaskStreams;
 
     public ChatSessionFactory(
         IChatService chatService,
@@ -86,7 +87,8 @@ public sealed class ChatSessionFactory
         ITaskPlanService taskPlanService,
         IUserProfileService? userProfileService = null,
         IConversationReflectionService? reflectionService = null,
-        IMcpToolHost? mcpToolHost = null)
+        IMcpToolHost? mcpToolHost = null,
+        ILiveTaskStreamService? liveTaskStreams = null)
     {
         _chatService = chatService;
         _configService = configService;
@@ -123,6 +125,7 @@ public sealed class ChatSessionFactory
         _userProfileService = userProfileService;
         _reflectionService = reflectionService;
         _mcpToolHost = mcpToolHost;
+        _liveTaskStreams = liveTaskStreams;
     }
 
     public MainConversationViewModel Create()
@@ -164,6 +167,7 @@ public sealed class ChatSessionFactory
             _userProfileService,
             _reflectionService,
             _mcpToolHost,
-            _taskPlanService);
+            _taskPlanService,
+            _liveTaskStreams);
     }
 }
