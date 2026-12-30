@@ -575,13 +575,16 @@ partial class Program
     {
         var shellConfigService = new HeadlessConfigService(new AppConfig());
         using var shellConfigurationSession = new AppConfigurationSession(shellConfigService);
+        // 会话菜单的置顶项文案来自 PinActionText（Session.Pin.Pin / Session.Pin.Unpin）。
+        // 不注入本地化服务时它会退回英文兜底（Pin / Unpin），断言就对不上真实界面。
+        var shellLocalization = new LocalizationService();
         var mainViewModel = new MainWindowViewModel(
             chatService: null,
             configService: null,
             promptService: null,
             logService: null,
             knowledgeBaseService: null,
-            localizationService: null,
+            localizationService: shellLocalization,
             fileSystemService: null,
             platformPathService: null,
             functionRegistry: null,
@@ -592,7 +595,7 @@ partial class Program
             imageGenerationSessionService: null,
             configurationSession: shellConfigurationSession);
         var globalConversationGroup = new WorkspaceConversationGroupViewModel(null);
-        globalConversationGroup.Conversations.Add(new ConversationSessionItemViewModel(new MainConversationViewModel(), null, null)
+        globalConversationGroup.Conversations.Add(new ConversationSessionItemViewModel(new MainConversationViewModel(), null, null, localizationService: shellLocalization)
         {
             Title = "全局产品讨论"
         });
@@ -603,12 +606,12 @@ partial class Program
             DirectoryPath = "/Users/example/AthenaAgent"
         };
         var conversationGroup = new WorkspaceConversationGroupViewModel(workspaceProfile);
-        var activeSession = new ConversationSessionItemViewModel(new MainConversationViewModel(), workspaceProfile, null)
+        var activeSession = new ConversationSessionItemViewModel(new MainConversationViewModel(), workspaceProfile, null, localizationService: shellLocalization)
         {
             Title = "正在整理发布说明"
         };
         conversationGroup.Conversations.Add(activeSession);
-        var pinnedSession = new ConversationSessionItemViewModel(new MainConversationViewModel(), workspaceProfile, null)
+        var pinnedSession = new ConversationSessionItemViewModel(new MainConversationViewModel(), workspaceProfile, null, localizationService: shellLocalization)
         {
             Title = "比较两套工作区方案",
             ForkedFromConversationId = "parent-conversation",
@@ -1598,7 +1601,7 @@ partial class Program
             throw new InvalidOperationException("Clicking the conversation overflow button did not open its menu.");
         var pinnedMenuItems = WaitForMenuItems(
             pinnedMenuFlyout,
-            ["重命名", "Unpin", "分支", "导出", "交给 Glaux 跟进", "删除"],
+            ["重命名", "取消置顶", "分支", "导出", "交给 Glaux 跟进", "删除"],
             "Pinned conversation menu commands or icons are incomplete.");
         pinnedMenuFlyout.Hide();
 
@@ -1607,7 +1610,7 @@ partial class Program
         activeMenuButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Dispatcher.UIThread.RunJobs();
         var activeMenu = (MenuFlyout)activeMenuButton.ContextFlyout!;
-        var reopenedItems = WaitForMenuItems(activeMenu, ["重命名", "Pin", "分支", "导出", "交给 Glaux 跟进", "删除"], "The menu must follow its current conversation.");
+        var reopenedItems = WaitForMenuItems(activeMenu, ["重命名", "置顶", "分支", "导出", "交给 Glaux 跟进", "删除"], "The menu must follow its current conversation.");
         if (!ReferenceEquals(reopenedItems[^1].Command, activeSession.RequestDeleteCommand))
             throw new InvalidOperationException("The reused conversation menu retained a command from its previous row.");
         activeMenu.Hide();
