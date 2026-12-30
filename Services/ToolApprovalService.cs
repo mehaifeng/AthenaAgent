@@ -101,8 +101,8 @@ public class ToolApprovalService : IToolApprovalService
             return interactionDecision;
         }
 
-        // 纯界面任务进度通道（update_steps）：仅更新当前主对话或 Glaux 用户对话的停靠步骤看板，无文件/终端/网络副作用。
-        // Interactive 与 Glaux UserChat 下免于审批弹窗与模型评审开销；后台静默探索、子代理、定时任务、侧边询问一律拒绝。
+        // 纯界面任务进度通道（update_steps）：仅更新当前主对话停靠步骤看板，无文件/终端/网络副作用。
+        // Interactive 下免于 Strict/Automatic 审批弹窗与模型评审开销，所有非交互路径（含 Off 模式与 GlauxAutonomous）一律拒绝。
         if (ToolRiskClassifier.IsUiProgressChannel(functionName))
         {
             barrier?.MarkNoPromptNeeded();
@@ -112,12 +112,9 @@ public class ToolApprovalService : IToolApprovalService
                 Audit(functionName, ToolRisk.ReadOnly, execMode, cancelled);
                 return cancelled;
             }
-            var allowProgress = execMode == ToolApprovalContext.ExecutionMode.Interactive
-                || (execMode == ToolApprovalContext.ExecutionMode.GlauxAutonomous
-                    && ToolApprovalContext.CurrentGlauxSource == GlauxTriggerSource.UserChat);
-            var progressDecision = allowProgress
+            var progressDecision = execMode == ToolApprovalContext.ExecutionMode.Interactive
                 ? ToolApprovalDecision.AllowOnce("界面任务进度通道：仅交互式对话直通，无副作用")
-                : ToolApprovalDecision.Deny($"'{functionName}' 仅限交互式对话与 Glaux 前台对话，非交互路径（{execMode}）一律拒绝");
+                : ToolApprovalDecision.Deny($"'{functionName}' 仅限交互式对话，非交互路径（{execMode}）一律拒绝");
             Audit(functionName, ToolRisk.ReadOnly, execMode, progressDecision);
             return progressDecision;
         }

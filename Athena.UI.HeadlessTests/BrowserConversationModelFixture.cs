@@ -145,9 +145,9 @@ internal sealed class BrowserConversationModelFixture : HttpMessageHandler
             "the browser planner exposes function tools for batch actions, handoff, and finish");
 
         var effort = request.GetProperty("reasoning").GetProperty("effort").GetString();
-        var retry = effort == "none";
-        Check(effort is "low" or "none" && request.GetProperty("max_output_tokens").GetInt32() == (retry ? 16384 : 8192),
-            "only the retry turns off reasoning and increases the output budget");
+        var retry = instructions.Contains("Previous response could not be executed:", StringComparison.Ordinal);
+        Check(request.GetProperty("max_output_tokens").GetInt32() == 16384,
+            "the browser planner uses the 16384 output token floor for ComputerUse");
 
         var observation = content[0].GetProperty("text").GetString()!;
         var imageUrl = content[1].GetProperty("image_url").GetString()!;
@@ -161,6 +161,9 @@ internal sealed class BrowserConversationModelFixture : HttpMessageHandler
         if (retry)
         {
             var retryNumber = Interlocked.Increment(ref _browserRetryRequests);
+            var expectedEffort = step == 1 && retryNumber == 2 ? "none" : "low";
+            Check(effort == expectedEffort,
+                $"only the second consecutive retry turns off DeepSeek reasoning (step {step}, retry #{retryNumber}, got '{effort}')");
             var correction = step switch
             {
                 1 when retryNumber == 1 => "reached its output limit",
@@ -174,19 +177,23 @@ internal sealed class BrowserConversationModelFixture : HttpMessageHandler
                 return CompletedText(" ");
             _retryObservation = null;
         }
-        else if (step is >= 1 and <= 3)
+        else
         {
-            _retryObservation = observation;
-            return step switch
+            Check(effort == "low", "initial browser turns keep low reasoning effort");
+            if (step is >= 1 and <= 3)
             {
-                1 => JsonSerializer.Serialize(new
+                _retryObservation = observation;
+                return step switch
                 {
-                    id = "resp_browser_truncated", @object = "response", created_at = 1785580000, status = "incomplete", model = "deepseek-flash",
-                    incomplete_details = new { reason = "max_output_tokens" }, output = Array.Empty<object>()
-                }),
-                2 => CompletedText(" "),
-                _ => CompletedToolCall("browser_act", """{"intention":"bad click","steps":[{"action":"click"}]}""")
-            };
+                    1 => JsonSerializer.Serialize(new
+                    {
+                        id = "resp_browser_truncated", @object = "response", created_at = 1785580000, status = "incomplete", model = "deepseek-flash",
+                        incomplete_details = new { reason = "max_output_tokens" }, output = Array.Empty<object>()
+                    }),
+                    2 => CompletedText(" "),
+                    _ => CompletedToolCall("browser_act", """{"intention":"bad click","steps":[{"action":"click"}]}""")
+                };
+            }
         }
 
         if (step == 1)

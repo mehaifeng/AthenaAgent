@@ -115,10 +115,11 @@ internal static class GlauxCoreTests
             "Companion owl personality traits must be present in Glaux System Prompt.");
         Assert(!chatPrompt.Contains("glaux_restore_recycled", StringComparison.Ordinal),
             "Removed tool glaux_restore_recycled must not appear in Glaux System Prompt.");
-        Assert(chatPrompt.Contains("update_steps", StringComparison.Ordinal)
-               && chatPrompt.Contains("# Progress Visibility & Long-Running Commands", StringComparison.Ordinal)
-               && chatPrompt.Contains("glaux_dispatch_sessions", StringComparison.Ordinal),
-            "Glaux user-chat static prompt must include TaskPlanPolicy, ProgressNarrationPolicy, and workspace delegation guidance.");
+        Assert(chatPrompt.Contains("glaux_dispatch_sessions", StringComparison.Ordinal),
+            "Glaux user-chat static prompt must retain workspace delegation guidance.");
+        Assert(!chatPrompt.Contains("update_steps", StringComparison.Ordinal)
+               && !chatPrompt.Contains("# Progress Visibility & Long-Running Commands", StringComparison.Ordinal),
+            "Glaux user-chat static prompt must omit workbench TaskPlanPolicy and ProgressNarrationPolicy.");
 
         var silentPrompt = GlauxAgentService.BuildStaticSystemPromptPrefix(isSilentExploration: true);
         Assert(silentPrompt.Contains("[NO_ACTION]", StringComparison.Ordinal),
@@ -126,6 +127,34 @@ internal static class GlauxCoreTests
         Assert(!silentPrompt.Contains("# Progress Visibility & Long-Running Commands", StringComparison.Ordinal)
                && !silentPrompt.Contains("update_steps", StringComparison.Ordinal),
             "Silent exploration prompt must omit interactive TaskPlanPolicy and ProgressNarrationPolicy.");
+
+        // 3b) 校验 GlauxActivityFormatter 人话动作 + 目标 + 实时计时（零英文 snake_case 函数名泄漏）
+        Assert(GlauxActivityFormatter.FormatRunningAction("execute_terminal_command", "{\"command\":\"bash Scripts/release.sh --version 1.14.0\"}", isEnglish: false) == "正在运行 release.sh",
+            "execute_terminal_command must format with script basename.");
+        Assert(GlauxActivityFormatter.FormatRunningAction("read_system_file", "{\"path\":\"/Users/demo/Views/GlauxModalView.axaml\"}", isEnglish: false) == "正在查看 GlauxModalView.axaml",
+            "read_system_file must format with file basename only.");
+        Assert(GlauxActivityFormatter.FormatRunningAction("search_in_directory", "{\"pattern\":\"GlauxAgentService\"}", isEnglish: false) == "正在搜索「GlauxAgentService」",
+            "search_in_directory must format with quoted pattern.");
+        Assert(GlauxActivityFormatter.FormatRunningAction("invoke_tool", "{\"name\":\"list_conversations\",\"arguments\":{}}", isEnglish: false) == "正在查看历史会话",
+            "invoke_tool must unwrap inner tool before formatting.");
+        Assert(GlauxActivityFormatter.FormatRunningAction("mcp__github__list_issues", "{}", isEnglish: false) == "正在调用 github 扩展",
+            "MCP tools must format cleanly by server name.");
+        var unknownAction = GlauxActivityFormatter.FormatRunningAction("some_future_internal_tool", "{}", isEnglish: false);
+        Assert(unknownAction == "正在处理相关操作" && !unknownAction.Contains("some_future_internal_tool", StringComparison.Ordinal),
+            $"Unknown tools must never leak raw snake_case (got: {unknownAction}).");
+        Assert(GlauxActivityFormatter.FormatWithElapsed("正在思考…", TimeSpan.FromMilliseconds(400)) == "正在思考…",
+            "Sub-second elapsed time must not flash 0s.");
+        Assert(GlauxActivityFormatter.FormatWithElapsed("正在思考…", TimeSpan.FromSeconds(4)) == "正在思考 · 4s",
+            "Elapsed >= 1s must trim ellipsis and append compact timer.");
+        Assert(GlauxActivityFormatter.FormatWithElapsed("正在运行 release.sh", TimeSpan.FromSeconds(68)) == "正在运行 release.sh · 1m 08s",
+            "Elapsed >= 60s must format as minutes and seconds.");
+        Assert(GlauxActivityFormatter.FormatWithElapsed("正在查看 Program.cs", TimeSpan.FromSeconds(5), parallelCount: 3) == "正在查看 Program.cs 等 3 项 · 5s",
+            "Parallel running tools must show concise count alongside live elapsed timer.");
+        var persistedSummary = GlauxActivityFormatter.FormatPersistedToolSummary(
+            "[{\"ToolName\":\"execute_terminal_command\"},{\"ToolName\":\"execute_terminal_command\"},{\"ToolName\":\"execute_terminal_command\"}]",
+            isEnglish: false);
+        Assert(persistedSummary == "已完成：运行命令（共 3 步）",
+            $"Persisted summary must translate to plain language with accurate count (got: {persistedSummary}).");
 
         // 4) 校验发送给模型的用户消息自动携带标准发送时间戳前缀（无需向存储注入人工分隔消息）
         var t1 = new DateTimeOffset(2026, 12, 29, 9, 15, 0, TimeSpan.FromHours(8));
@@ -229,8 +258,8 @@ internal static class GlauxCoreTests
             var chatAllow = await approval.EvaluateAsync("execute_terminal_command", "{\"command\":\"ls\"}", CancellationToken.None);
             Assert(chatAllow.Approved, "Confirmed GlauxAutonomous must allow UserChat tool calls.");
 
-            var chatPlanAllow = await approval.EvaluateAsync("update_steps", "{\"steps\":[{\"title\":\"发布检查\",\"status\":\"in_progress\"}]}", CancellationToken.None);
-            Assert(chatPlanAllow.Approved, "Confirmed GlauxAutonomous UserChat must allow update_steps.");
+            var chatPlanDenied = await approval.EvaluateAsync("update_steps", "{\"steps\":[{\"title\":\"发布检查\",\"status\":\"in_progress\"}]}", CancellationToken.None);
+            Assert(!chatPlanDenied.Approved, "update_steps must remain denied in GlauxAutonomous UserChat.");
 
             var chatAskDenied = await approval.EvaluateAsync("ask_user", "{}", CancellationToken.None);
             Assert(!chatAskDenied.Approved, "ask_user must remain denied in GlauxAutonomous UserChat.");

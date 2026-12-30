@@ -1757,7 +1757,6 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetService<Athena.UI.Services.Mcp.IMcpToolHost>(),
                 sp.GetService<IAgentShellSessionService>(),
                 sp.GetService<IPlatformPathService>(),
-                taskPlanService: sp.GetService<ITaskPlanService>(),
                 sessionAccessor: sp.GetService<IConversationSessionAccessor>(),
                 backgroundJobs: sp.GetService<IBackgroundJobService>()));
 
@@ -1809,9 +1808,6 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetService<IGlauxVoiceService>(),
                 sp.GetService<IAttachmentStoreService>(),
                 sp.GetService<IUserInteractionService>(),
-                taskPlanService: sp.GetService<ITaskPlanService>(),
-                backgroundJobService: sp.GetService<IBackgroundJobService>(),
-                liveTaskStreams: sp.GetService<ILiveTaskStreamService>(),
                 orchestrator: sp.GetService<IGlauxSessionOrchestrator>(),
                 localizationService: sp.GetService<ILocalizationService>());
 

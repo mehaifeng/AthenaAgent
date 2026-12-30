@@ -1146,12 +1146,51 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
     }
 
     /// <summary>
-    /// Atomically replaces the focused field's contents without passing through an empty intermediate state,
-    /// avoiding default/min-value clamping bugs in controlled numeric/color inputs (e.g. brush size, qty, hex).
+    /// Replaces the focused field's contents without passing through an empty intermediate state:
+    /// regular text/search/contenteditable controls receive genuine sequential trusted key events
+    /// (preserving keyup-driven autocomplete dropdowns such as station pickers) with an atomic fallback
+    /// if a controlled widget clamps intermediate characters, while native numeric/color/date controls
+    /// use direct atomic replacement.
     /// </summary>
     private async Task ReplaceFocusedEditableAsync(
         string text, double nx, double ny, string? statusText, NormalizedRect? highlight, CancellationToken token)
     {
+        var before = await EvaluateAsync("athenaPage.focusedTextValue()", token).ConfigureAwait(false);
+        var beforeOk = before.ValueKind == JsonValueKind.Object
+            && before.TryGetProperty("ok", out var bok) && bok.ValueKind == JsonValueKind.True;
+        var beforeIsInput = before.ValueKind == JsonValueKind.Object
+            && before.TryGetProperty("isInput", out var bii) && bii.ValueKind == JsonValueKind.True;
+        var beforeInputType = before.ValueKind == JsonValueKind.Object
+            && before.TryGetProperty("inputType", out var bit) && bit.ValueKind == JsonValueKind.String
+            ? bit.GetString() ?? "" : "";
+        var beforeVal = before.ValueKind == JsonValueKind.Object
+            && before.TryGetProperty("value", out var bv) && bv.ValueKind == JsonValueKind.String
+            ? bv.GetString() ?? "" : "";
+
+        var atomicOnlyInput = beforeIsInput && beforeInputType is
+            "number" or "color" or "range" or "date" or "time" or "datetime-local" or "month" or "week";
+
+        if (!atomicOnlyInput)
+        {
+            if (string.IsNullOrEmpty(text))
+            {
+                await ClearFocusedEditableAsync(token).ConfigureAwait(false);
+                return;
+            }
+            if (beforeOk && beforeVal.Length > 0)
+                await EvaluateAsync("athenaPage.selectFocusedAll()", token).ConfigureAwait(false);
+            await TypeAsync(text, nx, ny, statusText, highlight, token).ConfigureAwait(false);
+            if (!beforeOk)
+                return;
+
+            var typedCheck = await EvaluateAsync("athenaPage.focusedTextValue()", token).ConfigureAwait(false);
+            var typedVal = typedCheck.ValueKind == JsonValueKind.Object
+                && typedCheck.TryGetProperty("value", out var tv) && tv.ValueKind == JsonValueKind.String
+                ? tv.GetString() ?? "" : "";
+            if (string.Equals(typedVal.Trim(), text.Trim(), StringComparison.OrdinalIgnoreCase))
+                return;
+        }
+
         _page.Cursor = ComputerUseCursor.TypeAt(_page.Cursor, nx, ny, statusText, highlight);
         await EvaluateAsync("athenaPage.selectFocusedAll()", token).ConfigureAwait(false);
         await DevTools.CallAsync("Input.insertText", new { text }, token).ConfigureAwait(false);
@@ -1372,8 +1411,21 @@ internal sealed class BrowserComputerUseSession(EmbeddedBrowser browser, ChromeB
             _ => ("", 0, 0)
         };
         if (virtualKey == 0)
-            return driver.CallAsync("Input.insertText", new { text }, token);
+            return InsertTextWithKeyEventsAsync(driver, text, token);
         return DispatchKeyAsync(driver, text, code, virtualKey, text, token, modifiers);
+    }
+
+    private static async Task InsertTextWithKeyEventsAsync(ChromeDevTools driver, string text, CancellationToken token)
+    {
+        // Emit trusted keydown/keyup around Input.insertText so punctuation (e.g. '#' in contenteditable)
+        // and non-ASCII/CJK characters reliably insert text while still triggering keyup-driven autocomplete.
+        await driver.CallAsync("Input.dispatchKeyEvent",
+            new { type = "rawKeyDown", key = text, code = "", windowsVirtualKeyCode = 0, modifiers = 0 }, token)
+            .ConfigureAwait(false);
+        await driver.CallAsync("Input.insertText", new { text }, token).ConfigureAwait(false);
+        await driver.CallAsync("Input.dispatchKeyEvent",
+            new { type = "keyUp", key = text, code = "", windowsVirtualKeyCode = 0, modifiers = 0 }, token)
+            .ConfigureAwait(false);
     }
 
     internal static Task PressKeyAsync(ChromeDevTools driver, string key, CancellationToken token)

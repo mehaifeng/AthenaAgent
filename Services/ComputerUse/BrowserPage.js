@@ -1084,10 +1084,12 @@ globalThis.athenaPage ??= (() => {
 
     function focusedTextValue() {
         const active = getDeepActiveElement();
-        if (!active || isPasswordInput(active)) return { ok: false, isInput: false, value: '' };
-        if (active.localName === 'input' || active.localName === 'textarea')
-            return { ok: true, isInput: true, value: String(active.value || '') };
-        return { ok: true, isInput: false, value: String(active.textContent || '') };
+        if (!active || isPasswordInput(active)) return { ok: false, isInput: false, inputType: '', value: '' };
+        if (active.localName === 'input' || active.localName === 'textarea') {
+            const inputType = active.localName === 'input' ? String(active.type || 'text').toLowerCase() : 'textarea';
+            return { ok: true, isInput: true, inputType, value: String(active.value || '') };
+        }
+        return { ok: true, isInput: false, inputType: active.localName || '', value: String(active.textContent || '') };
     }
 
     function setFocusedValueAtomic(nextText) {

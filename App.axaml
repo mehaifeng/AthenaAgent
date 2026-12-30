@@ -268,22 +268,22 @@
             <Setter Property="BorderBrush" Value="{DynamicResource SemiGreyLowBrush}"/>
         </Style>
 
-        <!-- 仅手动展开的过程段使用编辑器式外框；流式窗口和收起态保持轻量。 -->
+        <!-- 展开的过程列表与工具调用详情均不使用可见控件容器（无底色、无边框、无圆角），仅靠整齐缩进与等宽排版呈现层次。 -->
         <Style Selector="Border.process-run-editor.expanded">
-            <Setter Property="Margin" Value="4,3,0,5"/>
-            <Setter Property="Padding" Value="10,7"/>
-            <Setter Property="Background" Value="{DynamicResource App.SectionBg}"/>
-            <Setter Property="BorderBrush" Value="{DynamicResource SemiGreyLowBrush}"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="5"/>
+            <Setter Property="Margin" Value="14,2,0,4"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Background" Value="{x:Null}"/>
+            <Setter Property="BorderBrush" Value="{x:Null}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="CornerRadius" Value="0"/>
         </Style>
         <Style Selector="Border.tool-detail-editor">
-            <Setter Property="Margin" Value="16,3,0,6"/>
-            <Setter Property="Padding" Value="10,8"/>
-            <Setter Property="Background" Value="{DynamicResource SemiColorBackground0}"/>
-            <Setter Property="BorderBrush" Value="{DynamicResource SemiGreyLowBrush}"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="4"/>
+            <Setter Property="Margin" Value="22,2,0,6"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Background" Value="{x:Null}"/>
+            <Setter Property="BorderBrush" Value="{x:Null}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="CornerRadius" Value="0"/>
         </Style>
 
         <!-- 展开态换几何而不是旋转：PathIcon 的 RenderTransform 已被 Semi 主题占用（TransformGroup），

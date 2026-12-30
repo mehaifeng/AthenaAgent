@@ -376,8 +376,10 @@ internal static class GlauxHeadlessTests
 
                 fakeAgent.EmitToolActivity("search_in_directory");
                 Dispatcher.UIThread.RunJobs();
-                Check(activeAssistant.IsProcessing && activeAssistant.ActiveActivityText.Contains("search_in_directory", StringComparison.Ordinal),
-                    "Tool execution must update inline loading activity text");
+                Check(activeAssistant.IsProcessing
+                      && activeAssistant.ActiveActivityText.Contains("正在搜索", StringComparison.Ordinal)
+                      && !activeAssistant.ActiveActivityText.Contains("search_in_directory", StringComparison.Ordinal),
+                    $"Tool execution must update inline loading activity text in plain language (got: '{activeAssistant.ActiveActivityText}')");
 
                 // Close modal while reply is still running, then release -> must increment unread count!
                 vm.Close();
