@@ -489,7 +489,8 @@ internal static class GlauxHeadlessTests
                     "Attachments must round-trip cleanly through GlauxThreadStore metadata_json");
 
                 // 7. Verify timeline divider on >=30min gap without adding synthetic messages
-                var baseTime = new DateTimeOffset(2026, 12, 29, 9, 0, 0, TimeSpan.FromHours(8));
+                // 用本机时区构造基时刻：分隔线按本地时间渲染，UTC runner 上 +08:00 会被显示成 01:52
+                var baseTime = new DateTimeOffset(new DateTime(2026, 12, 29, 9, 0, 0, DateTimeKind.Local));
                 using var visImgBmp = CreateSolidBitmap(120, 80, Color.Parse("#3D6FE8"));
                 using var pendImgBmp = CreateSolidBitmap(110, 70, Color.Parse("#2B8A6E"));
                 vm.Messages.Clear();
