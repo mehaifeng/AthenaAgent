@@ -1,15 +1,61 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using Athena.UI.Models;
+using Athena.UI.Services.Interfaces;
 
 namespace Athena.UI.Services;
 
 /// <summary>
+/// 进程级静态运行时存储路径快照（整个进程生命周期恒定，注入顶部 System Prompt 不破坏 KV 缓存）。
+/// </summary>
+public sealed record RuntimeStoragePaths(
+    string? AppDataDirectory,
+    string? ConfigFilePath = null,
+    string? ConversationsDatabasePath = null,
+    string? KnowledgeBaseDirectory = null,
+    string? GlauxDatabasePath = null)
+{
+    public static RuntimeStoragePaths? FromPlatformPaths(
+        IPlatformPathService? pathService,
+        string? fallbackConfigFilePath = null,
+        bool includeGlauxDatabase = false)
+    {
+        if (pathService != null)
+        {
+            var appData = pathService.GetAppDataDirectory();
+            return new RuntimeStoragePaths(
+                AppDataDirectory: appData,
+                ConfigFilePath: pathService.GetConfigFilePath(),
+                ConversationsDatabasePath: Path.Combine(appData, "conversations.db"),
+                KnowledgeBaseDirectory: pathService.GetKnowledgeBaseDirectory(),
+                GlauxDatabasePath: includeGlauxDatabase ? pathService.GetGlauxDatabaseFilePath() : null);
+        }
+
+        if (!string.IsNullOrWhiteSpace(fallbackConfigFilePath))
+        {
+            var appData = Path.GetDirectoryName(fallbackConfigFilePath);
+            if (!string.IsNullOrWhiteSpace(appData))
+            {
+                return new RuntimeStoragePaths(
+                    AppDataDirectory: appData,
+                    ConfigFilePath: fallbackConfigFilePath,
+                    ConversationsDatabasePath: Path.Combine(appData, "conversations.db"),
+                    KnowledgeBaseDirectory: Path.Combine(appData, "KnowledgeBase"),
+                    GlauxDatabasePath: includeGlauxDatabase ? Path.Combine(appData, "Glaux", "glaux.db") : null);
+            }
+        }
+
+        return null;
+    }
+}
+
+/// <summary>
 /// 构造 AthenaAgent 的运行时自我状态感知文本，严格区分：
-/// 1. 静态段（入顶部 SystemChatMessage）：当前会话模式与能力边界，跨轮恒定保护 KV 缓存；
+/// 1. 静态段（入顶部 SystemChatMessage）：当前会话模式、能力边界与恒定运行时存储路径，跨轮恒定保护 KV 缓存；
 /// 2. 易变段（经 TurnWireAppendices 尾部按变化增量投递）：当前审批模式、已挂载目录/资源、MCP 连接与后台任务状态。
 /// </summary>
 public static class RuntimeSelfStateBuilder
@@ -20,7 +66,8 @@ public static class RuntimeSelfStateBuilder
         bool enableMcp,
         bool enableSubAgents,
         bool ptcEnabled,
-        string? userProfilePath = null)
+        string? userProfilePath = null,
+        RuntimeStoragePaths? storagePaths = null)
     {
         var sb = new StringBuilder();
         sb.AppendLine("## AthenaAgent Runtime Self-Awareness");
@@ -46,7 +93,33 @@ public static class RuntimeSelfStateBuilder
         if (enableSubAgents) caps.Add("SubAgents");
         if (ptcEnabled) caps.Add("PTC");
         sb.Append("- Enabled Subsystems: ").AppendLine(string.Join(", ", caps));
+        AppendStoragePathBullets(sb, storagePaths);
         return sb.ToString().TrimEnd();
+    }
+
+    public static string BuildStaticRuntimePathsBlock(RuntimeStoragePaths? storagePaths)
+    {
+        if (storagePaths == null) return string.Empty;
+        var sb = new StringBuilder();
+        sb.AppendLine("## AthenaAgent Runtime Storage Paths");
+        AppendStoragePathBullets(sb, storagePaths);
+        var text = sb.ToString().TrimEnd();
+        return text.Equals("## AthenaAgent Runtime Storage Paths", StringComparison.Ordinal) ? string.Empty : text;
+    }
+
+    private static void AppendStoragePathBullets(StringBuilder sb, RuntimeStoragePaths? storagePaths)
+    {
+        if (storagePaths == null) return;
+        if (!string.IsNullOrWhiteSpace(storagePaths.AppDataDirectory))
+            sb.AppendLine($"- Runtime Data Root (`AthenaData`): `{storagePaths.AppDataDirectory}`");
+        if (!string.IsNullOrWhiteSpace(storagePaths.ConfigFilePath))
+            sb.AppendLine($"- Configuration File: `{storagePaths.ConfigFilePath}` (inspect via config tools or read-only inspection; never raw-write)");
+        if (!string.IsNullOrWhiteSpace(storagePaths.ConversationsDatabasePath))
+            sb.AppendLine($"- Conversation Archive SQLite: `{storagePaths.ConversationsDatabasePath}`");
+        if (!string.IsNullOrWhiteSpace(storagePaths.KnowledgeBaseDirectory))
+            sb.AppendLine($"- Knowledge Base Directory: `{storagePaths.KnowledgeBaseDirectory}`");
+        if (!string.IsNullOrWhiteSpace(storagePaths.GlauxDatabasePath))
+            sb.AppendLine($"- Glaux Eternal Thread & Notes SQLite: `{storagePaths.GlauxDatabasePath}`");
     }
 
     public static (string Payload, string Digest) BuildVolatileRuntimeState(

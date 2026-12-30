@@ -1717,7 +1717,8 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetRequiredService<ConversationExecutionCoordinator>(),
                 sp.GetService<IUserProfileService>(),
                 sp.GetService<IAgentShellSessionService>(),
-                sp.GetService<ITaskPlanService>());
+                sp.GetService<ITaskPlanService>(),
+                sp.GetService<IPlatformPathService>());
             return service;
         });
 
@@ -1747,7 +1748,8 @@ public partial class App : Application, IAsyncDisposable
                 sp.GetService<IUserProfileService>(),
                 sp.GetService<ISkillCatalogService>(),
                 sp.GetService<Athena.UI.Services.Mcp.IMcpToolHost>(),
-                sp.GetService<IAgentShellSessionService>()));
+                sp.GetService<IAgentShellSessionService>(),
+                sp.GetService<IPlatformPathService>()));
 
         services.AddSingleton<IGlauxSystemObserver>(sp =>
             new Athena.UI.Services.Glaux.GlauxSystemObserver(

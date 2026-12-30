@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Athena.UI.Models;
+using Athena.UI.Services.ExecutionTimeline;
 
 namespace Athena.UI.Services.Interfaces;
 
@@ -54,6 +55,15 @@ public interface IGlauxAgentService : IDisposable
         Action<GlauxAgentStreamEvent>? onEvent = null,
         IReadOnlyList<ChatAttachment>? attachments = null,
         CancellationToken cancellationToken = default);
+
+    /// <summary>附带可选 <see cref="ExecutionTimelineCollector"/> 观测口（零行为变更；默认退化到常规调用）。</summary>
+    Task<GlauxAgentTurnResult> SendUserMessageAsync(
+        string userText,
+        Action<GlauxAgentStreamEvent>? onEvent,
+        IReadOnlyList<ChatAttachment>? attachments,
+        ExecutionTimelineCollector? executionTimeline,
+        CancellationToken cancellationToken = default)
+        => SendUserMessageAsync(userText, onEvent, attachments, cancellationToken);
 
     void CancelCurrentUserTurn();
 

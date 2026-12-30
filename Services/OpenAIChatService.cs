@@ -66,6 +66,7 @@ public class OpenAIChatService : IChatService
     private readonly IBackgroundJobService? _backgroundJobService;
     private readonly IAgentShellSessionService? _agentShellSessionService;
     private readonly ITaskPlanService? _taskPlanService;
+    private readonly IPlatformPathService? _platformPathService;
     private readonly ConversationExecutionCoordinator? _executionCoordinator;
     private static readonly TimeSpan BackgroundWakeupCoalesceWindow = TimeSpan.FromMilliseconds(150);
     private AppConfig _config;
@@ -103,7 +104,8 @@ public class OpenAIChatService : IChatService
         ConversationExecutionCoordinator? executionCoordinator = null,
         IUserProfileService? userProfileService = null,
         IAgentShellSessionService? agentShellSessionService = null,
-        ITaskPlanService? taskPlanService = null)
+        ITaskPlanService? taskPlanService = null,
+        IPlatformPathService? platformPathService = null)
     {
         _config = config;
         _clientIdentity = OpenAiModelRuntimeFactory.ComputeClientIdentity(
@@ -134,6 +136,7 @@ public class OpenAIChatService : IChatService
         _backgroundJobService = backgroundJobService;
         _agentShellSessionService = agentShellSessionService;
         _taskPlanService = taskPlanService;
+        _platformPathService = platformPathService;
         _executionCoordinator = executionCoordinator;
         InitializeClient();
     }
@@ -1346,6 +1349,7 @@ public class OpenAIChatService : IChatService
 
                 Use the registered tools directly when they are needed. Do not invent tool results and do not render tool calls as text.
                 For specialized capabilities outside the core tool list (Office documents/spreadsheets/presentations, scheduled tasks, image generation, computer use, config, and external MCP servers), discover them via a single broad `search_tools` call, fetch up to 8 schemas at once via `get_tool_schema`, and execute them via `invoke_tool`.
+                For codebase or directory exploration, prefer bounded native tools before shelling out: use `search_in_directory` with `outputMode='files_with_matches'` or `'count'` first (supports path globs like `**/*Name*.cs` and auto-skips `.gitignore`'d artifact trees while reporting `skippedIgnoredDirectories`; target an ignored directory directly or pass `includeGeneratedDirectories=true` if you need to inspect artifacts) and `list_system_directory` with bounded `maxDepth`/`filter`. For broad multi-directory research across an unfamiliar repository, delegate to `dispatch_subagents` with `agent_type='explorer'` (1–8 read-only tasks) so raw search noise stays out of the main conversation context.
                 After starting non-daemon background commands (`waitForExit=false`) or background sub-agents (`dispatch_subagents` with top-level `background=true`), finish any independent work first, then end your reply with no tool calls to wait reactively — you will be automatically resumed with `<background_job_completed>`. Do not poll `manage_background_jobs(status)` or run shell `sleep` in a loop. Set `isDaemon=true` only for indefinite support processes (dev servers, watchers, tunnels).
                 """);
         }
@@ -1355,13 +1359,18 @@ public class OpenAIChatService : IChatService
             baseSystemParts.Add(PromptTemplates.PeripatosModeOverlay);
         }
         var currentCfg = _configService?.Load() ?? _config;
+        var storagePaths = RuntimeStoragePaths.FromPlatformPaths(
+            _platformPathService,
+            _configService?.ConfigFilePath,
+            includeGlauxDatabase: currentCfg.Glaux?.Enabled == true);
         baseSystemParts.Add(RuntimeSelfStateBuilder.BuildStaticModeIdentity(
             context.SessionMode,
             enableSkills,
             enableMcp,
             currentCfg.EnableSubAgents,
             currentCfg.PtcEnabled,
-            context.SessionMode == AppMode.Peripatos ? _userProfileService?.ProfileFilePath : null));
+            context.SessionMode == AppMode.Peripatos ? _userProfileService?.ProfileFilePath : null,
+            storagePaths));
         baseSystemParts.Add(PromptTemplates.LocalFileLinkPolicy);
         if (includeClarificationPolicy)
         {

@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -11,8 +12,10 @@ using System.Threading.Tasks;
 using Athena.UI.Models;
 using Athena.UI.Services.AgentLoop;
 using Athena.UI.Services.Context;
+using Athena.UI.Services.ExecutionTimeline;
 using Athena.UI.Services.Interfaces;
 using Athena.UI.Services.Mcp;
+using Athena.UI.Services.Protocol;
 using Athena.UI.Services.SubAgents;
 using OpenAI.Chat;
 using OpenAI.Responses;
@@ -68,6 +71,16 @@ public sealed class GlauxAgentService : IGlauxAgentService
     private readonly ISkillCatalogService? _skillCatalogService;
     private readonly IMcpToolHost? _mcpToolHost;
     private readonly IAgentShellSessionService? _shellSessions;
+    private readonly IPlatformPathService? _platformPathService;
+
+    // 主对话热尾纪元级 KV Cache 锚定状态（均在 _userTurnGate 串行区读写）：
+    // 顶部 SystemChatMessage 在同一 rollingSummary 纪元内严格保持字节不变；
+    // 易变的 Glaux 备忘与工作区变更按 SHA-256 增量附着在目标用户消息的尾部，避免任何笔记写入击穿历史前缀缓存。
+    private string? _pinnedMainSystemPrompt;
+    private string? _pinnedRollingSummaryKey;
+    private string? _lastDeliveredNotesDigest;
+    private string? _lastDeliveredWorkspacesDigest;
+    private readonly Dictionary<string, string> _userTurnWireAppendices = new(StringComparer.Ordinal);
 
     private readonly SemaphoreSlim _userTurnGate = new(1, 1);
     private readonly SemaphoreSlim _silentTurnGate = new(1, 1);
@@ -101,7 +114,8 @@ public sealed class GlauxAgentService : IGlauxAgentService
         IUserProfileService? userProfileService = null,
         ISkillCatalogService? skillCatalogService = null,
         IMcpToolHost? mcpToolHost = null,
-        IAgentShellSessionService? shellSessions = null)
+        IAgentShellSessionService? shellSessions = null,
+        IPlatformPathService? platformPathService = null)
     {
         _configService = configService ?? throw new ArgumentNullException(nameof(configService));
         _functionRegistry = functionRegistry ?? throw new ArgumentNullException(nameof(functionRegistry));
@@ -117,6 +131,7 @@ public sealed class GlauxAgentService : IGlauxAgentService
         _skillCatalogService = skillCatalogService;
         _mcpToolHost = mcpToolHost;
         _shellSessions = shellSessions;
+        _platformPathService = platformPathService;
     }
 
     public void CancelCurrentUserTurn()
@@ -127,10 +142,18 @@ public sealed class GlauxAgentService : IGlauxAgentService
         }
     }
 
-    public async Task<GlauxAgentTurnResult> SendUserMessageAsync(
+    public Task<GlauxAgentTurnResult> SendUserMessageAsync(
         string userText,
         Action<GlauxAgentStreamEvent>? onEvent = null,
         IReadOnlyList<ChatAttachment>? attachments = null,
+        CancellationToken cancellationToken = default)
+        => SendUserMessageAsync(userText, onEvent, attachments, executionTimeline: null, cancellationToken);
+
+    public async Task<GlauxAgentTurnResult> SendUserMessageAsync(
+        string userText,
+        Action<GlauxAgentStreamEvent>? onEvent,
+        IReadOnlyList<ChatAttachment>? attachments,
+        ExecutionTimelineCollector? executionTimeline,
         CancellationToken cancellationToken = default)
     {
         var hasAttachments = attachments is { Count: > 0 };
@@ -150,6 +173,7 @@ public sealed class GlauxAgentService : IGlauxAgentService
         lock (_cancelLock) { _activeUserCts = linkedCts; }
         IncrementBusy();
 
+        var preparationSpan = executionTimeline?.Begin(ExecutionTimelineLane.System, ExecutionTimelineKind.Preparation, "preparation") ?? 0;
         try
         {
             var trimmed = userText?.Trim() ?? string.Empty;
@@ -159,10 +183,12 @@ public sealed class GlauxAgentService : IGlauxAgentService
             var metadataJson = GlauxMessageMetadata.SerializeAttachments(attachments);
             var now = DateTimeOffset.UtcNow;
 
+            var userMessageId = Guid.NewGuid().ToString("N");
+
             // 1. 立即落库用户消息（O(1) 行追加；附件元数据复用 metadata_json）
             await _threadStore.AppendMessageAsync(new GlauxMessageRecord(
                 SeqId: 0,
-                Id: Guid.NewGuid().ToString("N"),
+                Id: userMessageId,
                 Role: "user",
                 Kind: GlauxMessageKind.User,
                 TriggerSource: GlauxTriggerSource.UserChat,
@@ -179,18 +205,29 @@ public sealed class GlauxAgentService : IGlauxAgentService
             var activeHistory = await _threadStore.GetActiveContextMessagesAsync(linkedCts.Token).ConfigureAwait(false);
             var rollingSummary = await _threadStore.GetRollingSummaryAsync(linkedCts.Token).ConfigureAwait(false);
 
-            // 3. 构造主对话运行时（沿用 MainConversation 角色与全部工具）
+            // 3. 构造主对话运行时（沿用 MainConversation 角色与全部工具；顶部 SystemChatMessage 按纪元锁定，笔记/工作区变更走用户消息尾增量）
             using var outerScope = ToolApprovalContext.EnterGlauxAutonomous(GlauxTriggerSource.UserChat, delegatedTask);
-            var systemPrompt = await BuildSystemPromptAsync(rollingSummary, isSilentExploration: false, linkedCts.Token).ConfigureAwait(false);
+            var (systemPrompt, wireAppendices) = await PrepareMainTurnPromptAndWireAppendixAsync(
+                rollingSummary,
+                userMessageId,
+                activeHistory,
+                linkedCts.Token).ConfigureAwait(false);
 
-            var (runtime, initError) = BuildMainRuntimeSnapshot(config, systemPrompt);
+            var (runtime, initError) = BuildMainRuntimeSnapshot(config, systemPrompt, isSilentExploration: false);
             if (runtime == null)
             {
+                if (preparationSpan != 0)
+                    executionTimeline?.End(preparationSpan, ExecutionTimelineState.Failed);
                 return new GlauxAgentTurnResult(false, string.Empty, null, 0, 0, 0, false, initError ?? "Model is not configured.");
             }
 
             var context = BuildConversationContextFromHotWindow(activeHistory);
-            var messages = BuildGlauxWireMessages(systemPrompt, context, runtime.Transport!);
+            var messages = BuildGlauxWireMessages(systemPrompt, context, runtime.Transport!, wireAppendices);
+            if (preparationSpan != 0)
+            {
+                executionTimeline?.End(preparationSpan, ExecutionTimelineState.Succeeded);
+                preparationSpan = 0;
+            }
 
             var observer = new GlauxLoopObserver(onEvent, _logger);
             var loopRequest = new AgentLoopRequest
@@ -200,11 +237,12 @@ public sealed class GlauxAgentService : IGlauxAgentService
                 Context = context,
                 FunctionRegistry = _functionRegistry,
                 Policy = GlauxLoopPolicy,
+                ExecutionTimeline = executionTimeline,
                 GetRetryOptions = () => _configService.Load().ProviderRetry,
                 GetApprovalMode = () => _configService.Load().ToolApprovalMode,
                 GetSensitiveLocations = () => SensitiveLocations.From(_configService.Load().FileSystemPolicy, _configService.ConfigFilePath),
                 GetMaxParallelToolCalls = () => Math.Max(1, _configService.Load().MaxParallelToolCalls),
-                RebuildMessages = () => BuildGlauxWireMessages(systemPrompt, context, runtime.Transport!),
+                RebuildMessages = () => BuildGlauxWireMessages(systemPrompt, context, runtime.Transport!, wireAppendices),
                 EnterToolScope = scopeReq =>
                 {
                     var cancelScope = ToolExecutionContext.Enter(scopeReq.CancellationToken);
@@ -287,10 +325,14 @@ public sealed class GlauxAgentService : IGlauxAgentService
         }
         catch (OperationCanceledException)
         {
+            if (preparationSpan != 0)
+                executionTimeline?.End(preparationSpan, ExecutionTimelineState.Cancelled);
             return new GlauxAgentTurnResult(false, string.Empty, null, 0, 0, 0, WasCancelled: true, Error: null);
         }
         catch (Exception ex)
         {
+            if (preparationSpan != 0)
+                executionTimeline?.End(preparationSpan, ExecutionTimelineState.Failed);
             _logger.Error(ex, "GlauxAgentService user turn failed");
             return new GlauxAgentTurnResult(false, string.Empty, null, 0, 0, 0, WasCancelled: false, Error: ex.Message);
         }
@@ -335,9 +377,9 @@ public sealed class GlauxAgentService : IGlauxAgentService
         {
             using var outerScope = ToolApprovalContext.EnterGlauxAutonomous(triggerSource, triggerPrompt);
             var rollingSummary = await _threadStore.GetRollingSummaryAsync(cancellationToken).ConfigureAwait(false);
-            var systemPrompt = await BuildSystemPromptAsync(rollingSummary, isSilentExploration: true, cancellationToken).ConfigureAwait(false);
+            var systemPrompt = await BuildSilentSystemPromptAsync(rollingSummary, cancellationToken).ConfigureAwait(false);
 
-            var (runtime, initError) = BuildMainRuntimeSnapshot(config, systemPrompt);
+            var (runtime, initError) = BuildMainRuntimeSnapshot(config, systemPrompt, isSilentExploration: true);
             if (runtime == null)
             {
                 return new GlauxAgentTurnResult(false, string.Empty, null, 0, 0, 0, false, initError ?? "Model is not configured.");
@@ -459,7 +501,8 @@ public sealed class GlauxAgentService : IGlauxAgentService
 
     private (EffectiveRequestRuntimeSnapshot? Runtime, string? Error) BuildMainRuntimeSnapshot(
         AppConfig config,
-        string systemPrompt)
+        string systemPrompt,
+        bool isSilentExploration)
     {
         EffectiveOpenAiModel effective;
         try
@@ -497,6 +540,7 @@ public sealed class GlauxAgentService : IGlauxAgentService
         var tools = _functionRegistry
             .GetToolDefinitions(allowInteractiveTools: false, readOnlyTurnOnly: false)
             .OfType<ChatTool>()
+            .OrderBy(tool => tool.FunctionName, StringComparer.Ordinal)
             .ToList();
 
         var runtime = AgentLoopEngine.BuildAuxiliaryRuntimeSnapshot(
@@ -508,6 +552,21 @@ public sealed class GlauxAgentService : IGlauxAgentService
             systemPrompt,
             config.Timeout,
             config.ContextPolicy);
+
+        OpenAiModelRuntimeFactory.ApplyChatReasoningEffort(runtime.ChatOptions, effective.Effort);
+
+        var promptCacheKey = isSilentExploration
+            ? null
+            : ComputeOfficialPromptCacheKey(effective, MainShellScope, effective.Model, runtime.ToolFingerprint);
+        var enableOpenRouterCache = ChatCompletionsTransport.ShouldEnableOpenRouterAnthropicCacheControl(effective, runtime.ModelMetadata);
+        if (promptCacheKey != null || enableOpenRouterCache)
+        {
+            runtime = runtime with
+            {
+                PromptCacheKey = promptCacheKey,
+                EnableOpenRouterAnthropicCacheControl = enableOpenRouterCache
+            };
+        }
 
         return (runtime, null);
     }
@@ -527,11 +586,13 @@ public sealed class GlauxAgentService : IGlauxAgentService
         sb.AppendLine();
         sb.AppendLine("## 自主能力与行动边界");
         sb.AppendLine("- 用户已明确确认授予你完全运行模式：该查就查、该做就做，直接动手解决问题，不必每一步都停下来请示批准。");
-        sb.AppendLine("- 你完整继承 Athena 的全部本地工具、Skills（`activate_skill`）与已连接的 MCP 服务（`search_tools` / `get_tool_schema` / `invoke_tool`），同时拥有跨模式会话与工作区编排工具（`glaux_resolve_workspace`、`glaux_dispatch_sessions`、`glaux_continue_session`、`glaux_adopt_session`、`glaux_delete_session`、`glaux_create_workspace`、`glaux_delete_workspace`）以及永续对话回忆与随手记工具（`glaux_recall_history`、`glaux_read_history_slice`、`glaux_save_note`、`glaux_list_notes`、`glaux_manage_note`）。");
+        sb.AppendLine("- 你完整继承 Athena 的全部本地工具、Skills（`activate_skill`）与已连接的 MCP 服务（`search_tools` / `get_tool_schema` / `invoke_tool`），拥有跨模式只读历史会话检索工具（`list_conversations`、`search_conversations`、`read_conversation`，通过 `get_tool_schema` + `invoke_tool` 调用，覆盖全部 Ergasterion 与 Peripatos 归档会话，查询会话记录时优先使用它们而非直接用 shell 查 SQLite），同时拥有跨模式会话与工作区编排工具（`glaux_resolve_workspace`、`glaux_dispatch_sessions`、`glaux_continue_session`、`glaux_adopt_session`、`glaux_delete_session`、`glaux_create_workspace`、`glaux_delete_workspace`）以及永续对话回忆与随手记工具（`glaux_recall_history`、`glaux_read_history_slice`、`glaux_save_note`、`glaux_list_notes`、`glaux_manage_note`）。");
+        sb.AppendLine("- **高效检索与分层探索**：排查代码库或本地目录时，优先使用原生有界工具而非盲目执行整盘 `find`/`grep`——先用 `search_in_directory`（推荐 `outputMode='files_with_matches'` 或 `'count'` 先定位文件，支持 `**/*Glaux*.cs` 等路径通配，默认自动跳过 `.gitignore` 产物目录并在返回中标明 `skippedIgnoredDirectories`；若确需排查被忽略目录，直接传入该目录路径或 `includeGeneratedDirectories=true` 即可无损召回）和 `list_system_directory`（分层 `maxDepth` + 路径 `filter`）；面对跨多个陌生子目录的开放式架构调研，直接用 `dispatch_subagents` 派发 `agent_type='explorer'` 只读探索子代理（1–8 个任务），把中间搜索噪音隔绝在主对话之外。");
         sb.AppendLine("- **备份与删除由你自主决断**：系统没有专门的回收站或保留天数机制。删除会话、项目注册、备忘或磁盘文件都会直接生效（移除工作区注册不会删掉硬盘上的源码目录）。遇到可能不可逆或有价值的内容时，由你自行判断是否先做备份、归档摘要或再次确认，再干净处理。");
         sb.AppendLine("- **回忆务必核实原话**：凡涉及热尾窗口之外的往事细节，先用 `glaux_recall_history` 检索，再用 `glaux_read_history_slice` 读原文核对，绝不凭印象编造。");
         sb.AppendLine("- **跨模式协作**：需要把任务派发给 Ergasterion（代码/工作区）或 Peripatos（通用研究/写作）时，拿不准归属就先调 `glaux_resolve_workspace`，下达清晰指令并在回收结果后替用户提炼重点。");
         sb.AppendLine("- **主动陪伴与作息自理**：后台观察与提醒始终在线，没有固化的勿扰模式、晨间简报或收工小结开关。只要用户直接向你提要求（比如几点后别打扰、想在早上或晚上聊一聊、某个时间提醒某件事），立刻用 `glaux_save_note` 记下来并在后续自主巡检中自觉照办。");
+        sb.AppendLine("- **运行态增量块**：当前活跃备忘与工作区变更会以 `<glaux_notes_state>` / `<glaux_workspaces_updated>` 附着在对应用户消息尾部（以保护前缀缓存），需要看全量备忘时亦可随时调用 `glaux_list_notes`。");
 
         if (isSilentExploration)
         {
@@ -545,42 +606,156 @@ public sealed class GlauxAgentService : IGlauxAgentService
         return sb.ToString();
     }
 
-    private async Task<string> BuildSystemPromptAsync(
+    internal async Task<(string SystemPrompt, IReadOnlyDictionary<string, string> UserTurnWireAppendices)> PrepareMainTurnPromptAndWireAppendixAsync(
         string? rollingSummary,
-        bool isSilentExploration,
+        string currentUserMessageId,
+        IReadOnlyList<GlauxMessageRecord> activeHistory,
+        CancellationToken cancellationToken)
+    {
+        var summaryKey = rollingSummary?.Trim() ?? string.Empty;
+
+        var workspaces = _workspaceService != null
+            ? await _workspaceService.LoadAllAsync().ConfigureAwait(false)
+            : (IReadOnlyList<WorkspaceProfile>)Array.Empty<WorkspaceProfile>();
+        var (wsPayload, wsDigest) = BuildWorkspacesSnapshotBlock(workspaces);
+
+        var notes = await _noteStore.ListAsync(includeCompleted: false, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var (notesPayload, notesDigest) = BuildActiveNotesDeltaBlock(notes);
+
+        // 同一 rollingSummary 纪元内锁定顶部 SystemChatMessage，避免笔记保存或工作区时间戳变动击穿 KV 缓存。
+        if (_pinnedMainSystemPrompt == null
+            || !string.Equals(_pinnedRollingSummaryKey, summaryKey, StringComparison.Ordinal))
+        {
+            _pinnedMainSystemPrompt = BuildMainPinnedSystemPrompt(summaryKey, wsPayload);
+            _pinnedRollingSummaryKey = summaryKey;
+            _lastDeliveredWorkspacesDigest = wsDigest;
+            _lastDeliveredNotesDigest = null;
+        }
+
+        var appendixParts = new List<string>(2);
+
+        if (_lastDeliveredNotesDigest == null)
+        {
+            _lastDeliveredNotesDigest = notesDigest;
+            if (notes.Count > 0)
+            {
+                appendixParts.Add($"<glaux_notes_state>\n{notesPayload}\n</glaux_notes_state>");
+            }
+        }
+        else if (!string.Equals(_lastDeliveredNotesDigest, notesDigest, StringComparison.Ordinal))
+        {
+            _lastDeliveredNotesDigest = notesDigest;
+            appendixParts.Add($"<glaux_notes_state>\n{notesPayload}\n</glaux_notes_state>");
+        }
+
+        if (_lastDeliveredWorkspacesDigest != null
+            && !string.Equals(_lastDeliveredWorkspacesDigest, wsDigest, StringComparison.Ordinal))
+        {
+            _lastDeliveredWorkspacesDigest = wsDigest;
+            var updatedWsBody = string.IsNullOrWhiteSpace(wsPayload)
+                ? "All registered workspaces have been removed."
+                : wsPayload;
+            appendixParts.Add($"<glaux_workspaces_updated>\n{updatedWsBody}\n</glaux_workspaces_updated>");
+        }
+
+        if (appendixParts.Count > 0 && !string.IsNullOrEmpty(currentUserMessageId))
+        {
+            _userTurnWireAppendices[currentUserMessageId] = string.Join("\n\n", appendixParts);
+        }
+
+        // 将内存中的增量映射裁剪至当前热尾窗口内的消息 ID，防止长期运行后无界增长。
+        if (_userTurnWireAppendices.Count > 0)
+        {
+            var activeIds = new HashSet<string>(activeHistory.Select(m => m.Id), StringComparer.Ordinal);
+            if (!string.IsNullOrEmpty(currentUserMessageId))
+            {
+                activeIds.Add(currentUserMessageId);
+            }
+            var staleKeys = _userTurnWireAppendices.Keys.Where(k => !activeIds.Contains(k)).ToList();
+            foreach (var stale in staleKeys)
+            {
+                _userTurnWireAppendices.Remove(stale);
+            }
+        }
+
+        return (_pinnedMainSystemPrompt, new Dictionary<string, string>(_userTurnWireAppendices, StringComparer.Ordinal));
+    }
+
+    private string BuildMainPinnedSystemPrompt(string summaryKey, string workspacesPayload)
+    {
+        var sb = new StringBuilder(4096);
+        sb.Append(BuildStaticSystemPromptPrefix(isSilentExploration: false));
+
+        var storagePathsBlock = RuntimeSelfStateBuilder.BuildStaticRuntimePathsBlock(
+            RuntimeStoragePaths.FromPlatformPaths(
+                _platformPathService,
+                _configService.ConfigFilePath,
+                includeGlauxDatabase: true));
+        if (!string.IsNullOrWhiteSpace(storagePathsBlock))
+        {
+            sb.AppendLine();
+            sb.AppendLine(storagePathsBlock);
+        }
+
+        if (!string.IsNullOrWhiteSpace(workspacesPayload))
+        {
+            sb.AppendLine();
+            sb.AppendLine("## Workspaces");
+            sb.AppendLine(workspacesPayload);
+        }
+
+        AppendSharedStaticContextSections(sb, summaryKey);
+        return sb.ToString();
+    }
+
+    private async Task<string> BuildSilentSystemPromptAsync(
+        string? rollingSummary,
         CancellationToken cancellationToken)
     {
         var sb = new StringBuilder(4096);
-        sb.Append(BuildStaticSystemPromptPrefix(isSilentExploration));
+        sb.Append(BuildStaticSystemPromptPrefix(isSilentExploration: true));
 
-        // === 动态尾部（每条用户消息已自带精确时间戳，此处仅放当日日期以保护 KV 缓存）===
+        var storagePathsBlock = RuntimeSelfStateBuilder.BuildStaticRuntimePathsBlock(
+            RuntimeStoragePaths.FromPlatformPaths(
+                _platformPathService,
+                _configService.ConfigFilePath,
+                includeGlauxDatabase: true));
+        if (!string.IsNullOrWhiteSpace(storagePathsBlock))
+        {
+            sb.AppendLine();
+            sb.AppendLine(storagePathsBlock);
+        }
+
         sb.AppendLine();
         sb.AppendLine($"## Today\n{DateTimeOffset.Now:yyyy-MM-dd} ({DateTime.Now.DayOfWeek})");
 
         if (_workspaceService != null)
         {
             var workspaces = await _workspaceService.LoadAllAsync().ConfigureAwait(false);
-            if (workspaces.Count > 0)
+            var (wsPayload, _) = BuildWorkspacesSnapshotBlock(workspaces);
+            if (!string.IsNullOrWhiteSpace(wsPayload))
             {
-                var orderedWorkspaces = workspaces
-                    .OrderByDescending(w => w.LastOperatedByGlauxAtUtc ?? DateTimeOffset.MinValue)
-                    .ThenByDescending(w => w.UpdatedAt)
-                    .ThenBy(w => w.Name, StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-
                 sb.AppendLine();
                 sb.AppendLine("## Workspaces");
-                foreach (var ws in orderedWorkspaces.Take(20))
-                {
-                    sb.AppendLine($"- {ws.Name} (`{ws.Id}`): {ws.DirectoryPath}");
-                }
-                if (orderedWorkspaces.Count > 20)
-                {
-                    sb.AppendLine($"- ... plus {orderedWorkspaces.Count - 20} more workspace(s) NOT shown here (total {orderedWorkspaces.Count}, ordered most-recently-used first). Call glaux_resolve_workspace to search all workspaces by intent; never assume this list is complete.");
-                }
+                sb.AppendLine(wsPayload);
             }
         }
 
+        var notes = await _noteStore.ListAsync(includeCompleted: false, cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (notes.Count > 0)
+        {
+            var (notesPayload, _) = BuildActiveNotesDeltaBlock(notes);
+            sb.AppendLine();
+            sb.AppendLine("## Active Glaux Notes, Reminders & Preferences");
+            sb.AppendLine(notesPayload);
+        }
+
+        AppendSharedStaticContextSections(sb, rollingSummary?.Trim() ?? string.Empty);
+        return sb.ToString();
+    }
+
+    private void AppendSharedStaticContextSections(StringBuilder sb, string summaryKey)
+    {
         if (_userProfileService != null)
         {
             var profile = _userProfileService.BuildUserProfileContext(1200);
@@ -592,36 +767,23 @@ public sealed class GlauxAgentService : IGlauxAgentService
             }
         }
 
-        var notes = await _noteStore.ListAsync(includeCompleted: false, cancellationToken: cancellationToken).ConfigureAwait(false);
-        if (notes.Count > 0)
-        {
-            sb.AppendLine();
-            sb.AppendLine("## Active Glaux Notes, Reminders & Preferences");
-            foreach (var n in notes.Take(20))
-            {
-                var due = n.DueAtUtc.HasValue ? $" [due {n.DueAtUtc.Value.ToLocalTime():yyyy-MM-dd HH:mm}]" : string.Empty;
-                sb.AppendLine($"- [{n.Kind}] ({n.Id}){due} {Truncate(n.Content, 160)}");
-            }
-            if (notes.Count > 20)
-            {
-                sb.AppendLine($"- ... plus {notes.Count - 20} more active note(s) NOT shown (total {notes.Count}); call glaux_list_notes to read them all.");
-            }
-        }
-
         if (_skillCatalogService != null)
         {
             var snap = _skillCatalogService.GetSnapshot();
             if (snap.Skills.Count > 0)
             {
+                var orderedSkills = snap.Skills
+                    .OrderBy(sk => sk.Name, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
                 sb.AppendLine();
                 sb.AppendLine("## Available Skills (call activate_skill when needed)");
-                foreach (var sk in snap.Skills.Take(25))
+                foreach (var sk in orderedSkills.Take(25))
                 {
                     sb.AppendLine($"- {sk.Name}: {Truncate(sk.Description, 120)}");
                 }
-                if (snap.Skills.Count > 25)
+                if (orderedSkills.Count > 25)
                 {
-                    sb.AppendLine($"- ... plus {snap.Skills.Count - 25} more skill(s) NOT shown (total {snap.Skills.Count}); use search_tools with category 'skills' to list the rest.");
+                    sb.AppendLine($"- ... plus {orderedSkills.Count - 25} more skill(s) NOT shown (total {orderedSkills.Count}); use search_tools with category 'skills' to list the rest.");
                 }
             }
         }
@@ -631,7 +793,11 @@ public sealed class GlauxAgentService : IGlauxAgentService
             var mcpTools = _mcpToolHost.ListTools();
             if (mcpTools.Count > 0)
             {
-                var allServers = mcpTools.Select(t => t.Server).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                var allServers = mcpTools
+                    .Select(t => t.Server)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
                 var servers = allServers.Take(12);
                 var serverOverflow = allServers.Count > 12 ? $", +{allServers.Count - 12} more server(s) NOT listed" : string.Empty;
                 sb.AppendLine();
@@ -639,14 +805,86 @@ public sealed class GlauxAgentService : IGlauxAgentService
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(rollingSummary))
+        if (!string.IsNullOrWhiteSpace(summaryKey))
         {
             sb.AppendLine();
             sb.AppendLine("## Earlier Glaux Conversation Summary (use glaux_recall_history for verbatim details)");
-            sb.AppendLine(rollingSummary.Trim());
+            sb.AppendLine(summaryKey);
+        }
+    }
+
+    private static (string Payload, string Digest) BuildWorkspacesSnapshotBlock(IReadOnlyList<WorkspaceProfile> workspaces)
+    {
+        if (workspaces.Count == 0)
+        {
+            return (string.Empty, ComputeSha256Hex(string.Empty));
         }
 
-        return sb.ToString();
+        // 稳定按名称与 ID 排序（绝不按 LastOperatedByGlauxAtUtc 重排，彻底杜绝操作工作区引发前缀抖动）。
+        var orderedWorkspaces = workspaces
+            .OrderBy(w => w.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(w => w.Id, StringComparer.Ordinal)
+            .ToList();
+
+        var sb = new StringBuilder();
+        foreach (var ws in orderedWorkspaces.Take(20))
+        {
+            sb.AppendLine($"- {ws.Name} (`{ws.Id}`): {ws.DirectoryPath}");
+        }
+        if (orderedWorkspaces.Count > 20)
+        {
+            sb.AppendLine($"- ... plus {orderedWorkspaces.Count - 20} more workspace(s) NOT shown here (total {orderedWorkspaces.Count}). Call glaux_resolve_workspace to search all workspaces by intent; never assume this list is complete.");
+        }
+
+        var payload = sb.ToString().TrimEnd();
+        return (payload, ComputeSha256Hex(payload));
+    }
+
+    private static (string Payload, string Digest) BuildActiveNotesDeltaBlock(IReadOnlyList<GlauxNoteRecord> notes)
+    {
+        if (notes.Count == 0)
+        {
+            const string emptyText = "All active Glaux notes and reminders have been cleared or completed.";
+            return (emptyText, ComputeSha256Hex("empty"));
+        }
+
+        var ordered = notes
+            .OrderBy(n => n.CreatedAtUtc)
+            .ThenBy(n => n.Id, StringComparer.Ordinal)
+            .ToList();
+
+        var sb = new StringBuilder();
+        sb.AppendLine("Current active Glaux notes, reminders & preferences:");
+        foreach (var n in ordered.Take(20))
+        {
+            var due = n.DueAtUtc.HasValue ? $" [due {n.DueAtUtc.Value.ToLocalTime():yyyy-MM-dd HH:mm}]" : string.Empty;
+            sb.AppendLine($"- [{n.Kind}] ({n.Id}){due} {Truncate(n.Content, 160)}");
+        }
+        if (ordered.Count > 20)
+        {
+            sb.AppendLine($"- ... plus {ordered.Count - 20} more active note(s) NOT shown (total {ordered.Count}); call glaux_list_notes to read them all.");
+        }
+
+        var payload = sb.ToString().TrimEnd();
+        return (payload, ComputeSha256Hex(payload));
+    }
+
+    private static string ComputeSha256Hex(string value)
+        => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
+
+    private static string? ComputeOfficialPromptCacheKey(
+        EffectiveOpenAiModel model,
+        string? conversationId,
+        string externalModelId,
+        string toolFingerprint)
+    {
+        if (string.IsNullOrWhiteSpace(conversationId)
+            || !ResponsesProtocolResolver.IsOfficialOpenAi(model.ProviderPreset, model.BaseUrl))
+        {
+            return null;
+        }
+
+        return ComputeSha256Hex($"{conversationId}|{externalModelId}|{toolFingerprint}")[..32];
     }
 
     internal static string BuildUserTimestampPrefix(DateTime localTimestamp)
@@ -682,7 +920,8 @@ public sealed class GlauxAgentService : IGlauxAgentService
     internal static List<OpenAI.Chat.ChatMessage> BuildGlauxWireMessages(
         string systemPrompt,
         ConversationContext context,
-        ICompletionTransport transport)
+        ICompletionTransport transport,
+        IReadOnlyDictionary<string, string>? userTurnWireAppendices = null)
     {
         var list = new List<OpenAI.Chat.ChatMessage> { new SystemChatMessage(systemPrompt) };
         var cleared = context.ClearedToolResultIds.Count == 0
@@ -699,7 +938,13 @@ public sealed class GlauxAgentService : IGlauxAgentService
             {
                 case "user":
                     var prefix = msg.Timestamp != default ? BuildUserTimestampPrefix(msg.Timestamp) : string.Empty;
-                    var userText = prefix + (msg.Content ?? string.Empty) + BuildAttachmentManifest(msg);
+                    var appendix = userTurnWireAppendices != null
+                        && !string.IsNullOrEmpty(msg.Id)
+                        && userTurnWireAppendices.TryGetValue(msg.Id, out var rawAppendix)
+                        && !string.IsNullOrWhiteSpace(rawAppendix)
+                        ? "\n\n" + rawAppendix
+                        : string.Empty;
+                    var userText = prefix + (msg.Content ?? string.Empty) + BuildAttachmentManifest(msg) + appendix;
                     list.Add(BuildUserWireMessage(userText, msg));
                     break;
                 case "assistant":

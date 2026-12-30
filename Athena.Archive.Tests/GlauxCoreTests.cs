@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Athena.UI.Models;
 using Athena.UI.Services;
+using Athena.UI.Services.AgentLoop;
 using Athena.UI.Services.Context;
 using Athena.UI.Services.Glaux;
 using Athena.UI.Services.Interfaces;
@@ -229,9 +230,146 @@ internal static class GlauxCoreTests
         Assert(configWriteBlocked, "FileSystemService self-preservation for config.json must hold under Glaux.");
     }
 
+    public static async Task TestGlauxKvCachePinningAndRuntimePathsAsync()
+    {
+        using var env = new TempGlauxEnv();
+
+        // 1) RuntimeSelfStateBuilder 静态运行时路径块：三模式自知且保持 Ergasterion 隔离边界
+        var storage = RuntimeStoragePaths.FromPlatformPaths(env.Paths, includeGlauxDatabase: true);
+        Assert(storage != null && storage.ConversationsDatabasePath!.EndsWith("conversations.db", StringComparison.Ordinal)
+               && storage.GlauxDatabasePath!.EndsWith("glaux.db", StringComparison.Ordinal),
+            "RuntimeStoragePaths.FromPlatformPaths must populate AthenaData, conversations.db, and glaux.db.");
+
+        var ergIdentity = RuntimeSelfStateBuilder.BuildStaticModeIdentity(
+            AppMode.Ergasterion, true, false, true, false, userProfilePath: null, storagePaths: storage);
+        Assert(ergIdentity.Contains(env.TempRoot, StringComparison.Ordinal)
+               && ergIdentity.Contains("conversations.db", StringComparison.Ordinal)
+               && !ergIdentity.Contains("list_conversations", StringComparison.Ordinal),
+            "Ergasterion static identity must include runtime paths while preserving session-isolation text.");
+
+        var periIdentity = RuntimeSelfStateBuilder.BuildStaticModeIdentity(
+            AppMode.Peripatos, true, true, true, false, userProfilePath: Path.Combine(env.TempRoot, "user_profile.md"), storagePaths: storage);
+        Assert(periIdentity.Contains("list_conversations", StringComparison.Ordinal)
+               && periIdentity.Contains("conversations.db", StringComparison.Ordinal)
+               && periIdentity.Contains("user_profile.md", StringComparison.Ordinal),
+            "Peripatos static identity must include archive tools, user_profile.md, and runtime paths.");
+
+        // 2) GlauxAgentService 主对话 SystemChatMessage 按纪元锁定，保存笔记与更新工作区时间戳绝不击穿顶部前缀缓存
+        var threadStore = new GlauxThreadStore(env.Db);
+        var auditLedger = new GlauxAuditLedger(env.Db);
+        var noteStore = new GlauxNoteStore(env.Db);
+        using var memIndex = new GlauxMemoryIndexService(env.Db, threadStore, env.Logger, embeddingService: null);
+        var compaction = new GlauxCompactionCoordinator(threadStore, memIndex, env.ConfigService, env.Logger);
+        var wsService = new WorkspaceService(env.Paths, env.Logger);
+        var wsBetaDir = Path.Combine(env.TempRoot, "beta");
+        var wsAlphaDir = Path.Combine(env.TempRoot, "alpha");
+        Directory.CreateDirectory(wsBetaDir);
+        Directory.CreateDirectory(wsAlphaDir);
+        var wsBeta = new WorkspaceProfile { Id = Guid.NewGuid().ToString(), Name = "BetaProj", DirectoryPath = wsBetaDir };
+        var wsAlpha = new WorkspaceProfile { Id = Guid.NewGuid().ToString(), Name = "AlphaProj", DirectoryPath = wsAlphaDir };
+        await wsService.SaveAsync(wsBeta);
+        await wsService.SaveAsync(wsAlpha);
+
+        var registry = new StubFunctionRegistry();
+        using var glaux = new GlauxAgentService(
+            env.ConfigService,
+            registry,
+            threadStore,
+            auditLedger,
+            noteStore,
+            compaction,
+            memIndex,
+            new AgentLoopEngine(),
+            env.Logger,
+            workspaceService: wsService,
+            platformPathService: env.Paths);
+
+        var t0 = DateTimeOffset.UtcNow;
+        var u1 = new GlauxMessageRecord(1, "u1", "user", GlauxMessageKind.User, GlauxTriggerSource.UserChat, "Turn 1", null, null, null, null, t0, null, false);
+        var (sys1, app1) = await glaux.PrepareMainTurnPromptAndWireAppendixAsync(null, u1.Id, [u1], CancellationToken.None);
+        Assert(sys1.Contains(env.TempRoot, StringComparison.Ordinal)
+               && sys1.Contains("glaux.db", StringComparison.Ordinal)
+               && sys1.Contains("conversations.db", StringComparison.Ordinal)
+               && sys1.Contains("list_conversations", StringComparison.Ordinal)
+               && sys1.Contains("explorer", StringComparison.Ordinal),
+            "Glaux pinned system prompt must expose static runtime paths, archive tools, and explorer guidance.");
+        Assert(!sys1.Contains("## Today", StringComparison.Ordinal)
+               && !sys1.Contains("## Active Glaux Notes", StringComparison.Ordinal),
+            "Glaux pinned main system prompt must omit volatile ## Today and ## Active Glaux Notes.");
+        var alphaIdx = sys1.IndexOf("AlphaProj", StringComparison.Ordinal);
+        var betaIdx = sys1.IndexOf("BetaProj", StringComparison.Ordinal);
+        Assert(alphaIdx > 0 && betaIdx > alphaIdx, "Workspaces in Glaux pinned prompt must be deterministically sorted by name.");
+        Assert(app1.Count == 0, "Turn 1 with zero active notes must attach no wire appendix.");
+
+        // 模拟 Turn 2 中途调用 glaux_save_note 且触碰 Beta 工作区时间戳
+        var savedNote = await noteStore.UpsertAsync(new GlauxNoteRecord(
+            Id: "note-1",
+            Kind: GlauxNoteKind.Reminder,
+            Content: "明天九点复核发布日志",
+            WorkspaceId: null,
+            DueAtUtc: t0.AddHours(12),
+            Source: "user",
+            CreatedAtUtc: t0.AddMinutes(4),
+            UpdatedAtUtc: t0.AddMinutes(4),
+            CompletedAtUtc: null,
+            IsFired: false));
+        wsBeta.LastOperatedByGlauxAtUtc = t0.AddMinutes(5);
+        await wsService.SaveAsync(wsBeta);
+
+        var a1 = new GlauxMessageRecord(2, "a1", "assistant", GlauxMessageKind.Assistant, GlauxTriggerSource.UserChat, "好的", null, null, null, null, t0.AddSeconds(3), null, false);
+        var u2 = new GlauxMessageRecord(3, "u2", "user", GlauxMessageKind.User, GlauxTriggerSource.UserChat, "Turn 2", null, null, null, null, t0.AddMinutes(6), null, false);
+        var (sys2, app2) = await glaux.PrepareMainTurnPromptAndWireAppendixAsync(null, u2.Id, [u1, a1, u2], CancellationToken.None);
+        Assert(string.Equals(sys1, sys2, StringComparison.Ordinal),
+            "Saving a Glaux note and touching workspace LastOperatedByGlauxAtUtc must NOT mutate a single byte of SystemChatMessage.");
+        Assert(!app2.ContainsKey(u1.Id) && app2.TryGetValue(u2.Id, out var u2App)
+               && u2App.Contains("<glaux_notes_state>", StringComparison.Ordinal)
+               && u2App.Contains("明天九点复核发布日志", StringComparison.Ordinal),
+            "Turn 2 wire appendix must deliver the new note delta on u2 while keeping u1 byte-identical.");
+
+        // Turn 3 无新增笔记：System 仍恒定，u2 保留原增量块，u3 不重复投递
+        var u3 = new GlauxMessageRecord(4, "u3", "user", GlauxMessageKind.User, GlauxTriggerSource.UserChat, "Turn 3", null, null, null, null, t0.AddMinutes(7), null, false);
+        var (sys3, app3) = await glaux.PrepareMainTurnPromptAndWireAppendixAsync(null, u3.Id, [u1, a1, u2, u3], CancellationToken.None);
+        Assert(string.Equals(sys1, sys3, StringComparison.Ordinal), "Turn 3 SystemChatMessage must stay byte-identical.");
+        Assert(app3.ContainsKey(u2.Id) && !app3.ContainsKey(u3.Id), "Turn 3 with unchanged notes must keep u2 appendix intact and avoid duplicate injection on u3.");
+
+        // 校验 BuildGlauxWireMessages 把增量正确附着在对应用户消息尾部
+        var wireCtx = GlauxAgentService.BuildConversationContextFromHotWindow([u1, a1, u2, u3]);
+        var wireMsgs = GlauxAgentService.BuildGlauxWireMessages(sys3, wireCtx, new ChatCompletionsTransport(), app3);
+        var wireU1 = string.Concat(((UserChatMessage)wireMsgs[1]).Content.Select(p => p.Text));
+        var wireU2 = string.Concat(((UserChatMessage)wireMsgs[3]).Content.Select(p => p.Text));
+        var wireU3 = string.Concat(((UserChatMessage)wireMsgs[4]).Content.Select(p => p.Text));
+        Assert(!wireU1.Contains("<glaux_notes_state>", StringComparison.Ordinal)
+               && wireU2.Contains("<glaux_notes_state>", StringComparison.Ordinal)
+               && !wireU3.Contains("<glaux_notes_state>", StringComparison.Ordinal),
+            "BuildGlauxWireMessages must attach wire appendices strictly to their recorded user turn IDs.");
+
+        // 删除笔记后 Turn 4 收到清空增量，且 SystemChatMessage 依然纹丝不动
+        await noteStore.DeleteAsync(savedNote.Id);
+        var u4 = new GlauxMessageRecord(5, "u4", "user", GlauxMessageKind.User, GlauxTriggerSource.UserChat, "Turn 4", null, null, null, null, t0.AddMinutes(8), null, false);
+        var (sys4, app4) = await glaux.PrepareMainTurnPromptAndWireAppendixAsync(null, u4.Id, [u1, a1, u2, u3, u4], CancellationToken.None);
+        Assert(string.Equals(sys1, sys4, StringComparison.Ordinal), "Completing/deleting notes must still keep SystemChatMessage byte-identical.");
+        Assert(app4.TryGetValue(u4.Id, out var u4App) && u4App.Contains("cleared or completed", StringComparison.Ordinal),
+            "Clearing all active notes must emit a cleared delta on the next user turn.");
+
+        // 滚动摘要纪元切换后刷新 SystemChatMessage
+        var u5 = new GlauxMessageRecord(6, "u5", "user", GlauxMessageKind.User, GlauxTriggerSource.UserChat, "Turn 5", null, null, null, null, t0.AddMinutes(9), null, false);
+        var (sys5, _) = await glaux.PrepareMainTurnPromptAndWireAppendixAsync("Epoch 2 rolling summary", u5.Id, [u5], CancellationToken.None);
+        Assert(!string.Equals(sys1, sys5, StringComparison.Ordinal) && sys5.Contains("Epoch 2 rolling summary", StringComparison.Ordinal),
+            "Rolling summary change must start a fresh epoch with updated summary.");
+    }
+
     private static void Assert(bool condition, string message)
     {
         if (!condition) throw new InvalidOperationException($"GlauxCoreTests assertion failed: {message}");
+    }
+
+    private sealed class StubFunctionRegistry : IFunctionRegistry
+    {
+        public bool HasFunctions => false;
+        public IEnumerable<object> GetToolDefinitions() => Array.Empty<object>();
+        public IEnumerable<object> GetToolDefinitions(IEnumerable<string> toolNames) => Array.Empty<object>();
+        public Task<FunctionResult> ExecuteAsync(string functionName, string argumentsJson)
+            => Task.FromResult(FunctionResult.FailureResult("stub"));
     }
 
     internal sealed class TempGlauxEnv : IDisposable
