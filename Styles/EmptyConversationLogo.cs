@@ -9,14 +9,24 @@ namespace Athena.UI.Styles;
 internal static class EmptyConversationLogo
 {
     public const string ResourceKey = "App.EmptyConversationLogo";
+    public const string TintAccentResourceKey = "App.EmptyConversationLogoTintAccent";
 
     private const int BitmapWidth = 512;
-    private const double TintStrength = 0.58;
+    internal const double TintStrength = 0.58;
     private static readonly Lazy<WriteableBitmap> Original = new(() =>
     {
         using var stream = AssetLoader.Open(new Uri("avares://Athena.Assets/Assets/EmptyConversationLogo.png"));
         return WriteableBitmap.DecodeToWidth(stream, BitmapWidth, BitmapInterpolationMode.HighQuality);
     });
+
+    internal static (double Red, double Green, double Blue) ComputeTintShift(Color accent)
+    {
+        var brightness = Brightness(accent.R, accent.G, accent.B);
+        return (
+            (accent.R - brightness) * TintStrength,
+            (accent.G - brightness) * TintStrength,
+            (accent.B - brightness) * TintStrength);
+    }
 
     public static Bitmap Create(Color? accent)
     {
@@ -42,10 +52,7 @@ internal static class EmptyConversationLogo
     {
         // Use the accent's hue while keeping the original weighted RGB brightness.
         // The tint peaks in the midtones and tapers to zero at black and white.
-        var brightness = Brightness(accent.R, accent.G, accent.B);
-        var red = (accent.R - brightness) * TintStrength;
-        var green = (accent.G - brightness) * TintStrength;
-        var blue = (accent.B - brightness) * TintStrength;
+        var (red, green, blue) = ComputeTintShift(accent);
         var row = new byte[frame.Size.Width * 4];
         for (var y = 0; y < frame.Size.Height; y++)
         {

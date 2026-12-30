@@ -326,6 +326,8 @@ internal static class ThemeResources
         result.AddDeferred("App.BackgroundImage", _ => Image(mode + ".webp"));
         result.AddDeferred(EmptyConversationLogo.ResourceKey,
             _ => EmptyConversationLogo.Create(scheme.Name == "Default" ? null : accent));
+        result[EmptyConversationLogo.TintAccentResourceKey] =
+            scheme.Name == "Default" ? Colors.Transparent : accent;
         return result;
     }
 

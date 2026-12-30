@@ -270,8 +270,16 @@ public partial class MainConversationView : UserControl
             return;
         }
         if (change.Property != IsVeilVisibleProperty) return;
-        if (change.GetNewValue<bool>()) StartVeilAnimations();
-        else StopVeilAnimations();
+        if (change.GetNewValue<bool>())
+        {
+            StopEmptyLogoEntrance();
+            StartVeilAnimations();
+        }
+        else
+        {
+            StopVeilAnimations();
+            TryStartEmptyLogoEntrance();
+        }
     }
 
     private void UpdateVeil() => IsVeilVisible = IsSwitching;
@@ -371,6 +379,8 @@ public partial class MainConversationView : UserControl
 
     private ScrollViewer? _chatScrollViewer;
     private TextBox? _messageInputTextBox;
+    private Image? _emptyConversationLogo;
+    private EmptyConversationLogoEntranceControl? _emptyLogoEntrance;
     private MainConversationViewModel? _viewModel;
     private readonly BulkObservableCollection<ChatMessage> _bubbleMessages = new();
     private readonly HashSet<ChatMessage> _observedMessages = new();
@@ -410,6 +420,10 @@ public partial class MainConversationView : UserControl
         AddHandler(PointerMovedEvent, TrackLinkPointer, RoutingStrategies.Tunnel);
         AddHandler(PointerPressedEvent, OnViewPointerPressedTunnel, RoutingStrategies.Tunnel);
         AddHandler(ContextRequestedEvent, OnBubbleContextRequested, RoutingStrategies.Bubble);
+        _emptyConversationLogo = this.FindControl<Image>("EmptyConversationLogo");
+        _emptyLogoEntrance = this.FindControl<EmptyConversationLogoEntranceControl>("EmptyConversationLogoEntrance");
+        if (_emptyLogoEntrance != null)
+            _emptyLogoEntrance.StaticLogoOpacityChanged += OnEmptyLogoStaticOpacityChanged;
         DataContextChanged += OnDataContextChanged;
     }
 
@@ -530,6 +544,7 @@ public partial class MainConversationView : UserControl
 
     private void OnDataContextChanged(object? sender, System.EventArgs e)
     {
+        StopEmptyLogoEntrance();
         CloseLinkPreview();
         ClearPendingBubbleSelectionMenuState();
         if (_viewModel != null)
@@ -541,6 +556,7 @@ public partial class MainConversationView : UserControl
             _viewModel.InputEditRequested -= OnInputEditRequested;
             _viewModel.CompressionBoundaryChanging -= OnCompressionBoundaryChanging;
             _viewModel.CompressionBoundaryChanged -= OnCompressionBoundaryChanged;
+            _viewModel.EmptyLogoEntranceRequested -= OnEmptyLogoEntranceRequested;
         }
         if (_subAgentsCollection != null)
         {
@@ -557,6 +573,7 @@ public partial class MainConversationView : UserControl
             viewModel.InputEditRequested += OnInputEditRequested;
             viewModel.CompressionBoundaryChanging += OnCompressionBoundaryChanging;
             viewModel.CompressionBoundaryChanged += OnCompressionBoundaryChanged;
+            viewModel.EmptyLogoEntranceRequested += OnEmptyLogoEntranceRequested;
 
             _subAgentsCollection = viewModel.Orchestrator?.ActiveAgents;
             if (_subAgentsCollection != null)
@@ -572,6 +589,7 @@ public partial class MainConversationView : UserControl
             // ScrollViewer 只会把旧 offset 夹到新内容的范围内。结果是切到更长的会话时
             // 停在中间某处，而这恰好被切换幕布盖着，看不出是怎么来的。
             ScrollToBottomIfHasMessages();
+            TryStartEmptyLogoEntrance();
         }
         else
         {
@@ -579,6 +597,31 @@ public partial class MainConversationView : UserControl
             UpdateMessagesSource();
             UpdateOwlVillage();
         }
+    }
+
+    private void OnEmptyLogoEntranceRequested(object? sender, EventArgs e)
+        => TryStartEmptyLogoEntrance();
+
+    private void OnEmptyLogoStaticOpacityChanged(double opacity)
+    {
+        if (_emptyConversationLogo != null)
+            _emptyConversationLogo.Opacity = opacity;
+    }
+
+    private void TryStartEmptyLogoEntrance()
+    {
+        if (!this.IsAttachedToVisualTree() || IsVeilVisible || _viewModel == null || _viewModel.Messages.Count > 0)
+            return;
+        if (_emptyLogoEntrance == null || !_viewModel.TryConsumeEmptyLogoEntrance())
+            return;
+        _emptyLogoEntrance.StartPlayback();
+    }
+
+    private void StopEmptyLogoEntrance()
+    {
+        _emptyLogoEntrance?.StopAndRelease(notifyStopped: false);
+        if (_emptyConversationLogo != null)
+            _emptyConversationLogo.Opacity = 1.0;
     }
 
     private void OnInputFocusRequested(object? sender, System.EventArgs e)
@@ -766,6 +809,8 @@ public partial class MainConversationView : UserControl
     private void OnMessagesCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
         if (_viewModel == null) return;
+        if (_viewModel.Messages.Count > 0)
+            StopEmptyLogoEntrance();
         if (e.Action == NotifyCollectionChangedAction.Add && e.NewItems != null)
         {
             foreach (ChatMessage message in e.NewItems)
@@ -822,10 +867,12 @@ public partial class MainConversationView : UserControl
         }
 
         ScrollToBottomIfHasMessages();
+        TryStartEmptyLogoEntrance();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        StopEmptyLogoEntrance();
         CloseLinkPreview();
         ClearPendingBubbleSelectionMenuState();
         foreach (var previews in _visiblePreviews.Values) previews.Dispose();

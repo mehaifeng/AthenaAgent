@@ -535,6 +535,12 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             _lastSelectedErgasterionConversation = newValue;
         // 连切时会攒下多个待退场会话（A→B→C 要各自结算 A 和 B），所以是队列而不是单个字段。
         if (oldValue != null && !ReferenceEquals(oldValue, newValue)) _pendingRetirement.Add(oldValue);
+        if (newValue.ConsumeSkipInitialSwitchVeil())
+        {
+            // 新建空白会话已在内存中就绪且无消息气泡树，无需弹出切换加载幕布，直接切入并启动一次性 Logo 入场动效。
+            CommitImmediateEmptyConversationSwap(newValue);
+            return;
+        }
         if (oldValue == null && IsConversationTreeLoading && !IsGameModeActive &&
             (newValue.LoadedChat == null || ReferenceEquals(newValue.LoadedChat, DisplayedConversation)))
         {
@@ -644,10 +650,39 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
 
     /// <summary>选中的归档读取完成时，用代次检查它是否仍是用户选中的会话。</summary>
     private int _conversationSurfaceGeneration;
+    /// <summary>首次启动落定到初始会话后置位，避免此后切到历史空会话时误触发首启入场动效。</summary>
+    private bool _startupEmptyLogoEntranceResolved;
 
     /// <summary>会话行选中动效跑完之前不换绑，见 <see cref="ShellMaterial.RowSelectionSettle"/>。</summary>
     private DispatcherTimer? _surfaceSwapTimer;
     private DispatcherTimer? _relativeTimeRefreshTimer;
+
+    /// <summary>新建空白会话直接换绑（不显示加载幕布、不等待行选中延迟），切入后立即触发一次性 Logo 入场动效。</summary>
+    private void CommitImmediateEmptyConversationSwap(ConversationSessionItemViewModel target)
+    {
+        _conversationSurfaceGeneration++;
+        _surfaceSwapTimer?.Stop();
+        IsConversationSwitching = false;
+        RetirePendingConversations(target);
+        if (_disposed) return;
+
+        var previousConversation = MainConversationViewModel;
+        _startupEmptyLogoEntranceResolved = true;
+        var chat = target.Chat;
+        MainConversationViewModel = chat;
+        DisplayedConversation = chat;
+        _approvalQueue?.ShowConversation(target.ConversationId);
+        _clarificationQueue?.ShowConversation(target.ConversationId);
+        if (!ReferenceEquals(previousConversation, chat)
+            && AllConversations.All(session => !ReferenceEquals(session.LoadedChat, previousConversation)))
+        {
+            previousConversation.Dispose();
+        }
+        ActivateConversationScope(target);
+        RightPane.AttachConversation(chat);
+        if (chat.Messages.Count == 0)
+            chat.RequestEmptyLogoEntrance();
+    }
 
     /// <summary>先更新会话行并让选中动画完成。连续选择会重置计时器。</summary>
     private void BeginConversationSurfaceSwap(ConversationSessionItemViewModel target)
@@ -693,6 +728,14 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             }
             if (_disposed || generation != _conversationSurfaceGeneration || !ReferenceEquals(SelectedConversation, target)) return;
             var previousConversation = MainConversationViewModel;
+            if (!_startupEmptyLogoEntranceResolved)
+            {
+                _startupEmptyLogoEntranceResolved = true;
+                if (target.Chat.Messages.Count == 0)
+                {
+                    target.Chat.RequestEmptyLogoEntrance();
+                }
+            }
             MainConversationViewModel = target.Chat;
             DisplayedConversation = target.Chat;
             _approvalQueue?.ShowConversation(target.ConversationId);
@@ -1853,6 +1896,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
             useInitial: IsConversationTreeLoading && SelectedConversation == null && !IsGameModeActive,
             sessionMode: AppMode.Peripatos);
         var session = new ConversationSessionItemViewModel(chat, workspace: null, _conversationStore, null, _localizationService, AppMode.Peripatos);
+        session.MarkSkipInitialSwitchVeil();
         WireSession(session);
         PeripatosConversations.Insert(0, session);
         return session;
@@ -1876,6 +1920,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable, ICronSess
         // A newly created chat keeps anything typed into the startup surface.
         var chat = CreateChatSession(group.Workspace, IsConversationTreeLoading && SelectedConversation == null && !IsGameModeActive, AppMode.Ergasterion);
         var session = new ConversationSessionItemViewModel(chat, group.Workspace, _conversationStore, null, _localizationService, AppMode.Ergasterion);
+        session.MarkSkipInitialSwitchVeil();
         WireSession(session);
         group.Conversations.Insert(0, session);
         return session;

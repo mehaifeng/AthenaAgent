@@ -959,6 +959,12 @@
                AutomationProperties.Name="AthenaAgent" IsHitTestVisible="False"
                IsVisible="{Binding Messages.Count, Converter={StaticResource EmptyCountToBoolConverter}}"/>
 
+        <controls:EmptyConversationLogoEntranceControl x:Name="EmptyConversationLogoEntrance"
+               Grid.Row="1" ZIndex="41"
+               Width="208" Height="208" HorizontalAlignment="Center" VerticalAlignment="Center"
+               TintAccent="{DynamicResource App.EmptyConversationLogoTintAccent}"
+               IsHitTestVisible="False" IsVisible="False"/>
+
         <!-- 幕布只覆盖消息区。标志和加载点的动效由 StartVeilAnimations 在合成器上驱动。 -->
         <Border x:Name="ConversationSwitchVeil"
                 Grid.Row="1"

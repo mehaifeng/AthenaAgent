@@ -30,6 +30,18 @@ public partial class ConversationSessionItemViewModel : ViewModelBase, IDisposab
     /// <summary>手动重命名/分支等显式指定标题后，不再静默覆盖（粘性）。</summary>
     private bool _autoTitleDisabled;
 
+    /// <summary>新建空白会话无需加载历史或重排气泡树，首次选中时跳过加载幕布直接呈现。</summary>
+    private bool _skipInitialSwitchVeil;
+
+    internal void MarkSkipInitialSwitchVeil() => _skipInitialSwitchVeil = true;
+
+    internal bool ConsumeSkipInitialSwitchVeil()
+    {
+        if (!_skipInitialSwitchVeil) return false;
+        _skipInitialSwitchVeil = false;
+        return true;
+    }
+
     /// <summary>当前消息内容已生成过静默标题；消息一旦变更即失效，下次切换会话时重新生成。</summary>
     private bool _titleGeneratedForContent;
 

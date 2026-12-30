@@ -1,4 +1,5 @@
 using Athena.UI;
+using Athena.UI.Controls;
 using Athena.UI.Models;
 using Athena.UI.Services;
 using Athena.UI.Styles;
@@ -31,6 +32,7 @@ internal static class ThemeContrastTests
             VerifyPalettes();
             VerifyLiveControls();
             VerifyEmptyConversationLogo(artifactDirectory);
+            VerifyEmptyConversationLogoEntrance(artifactDirectory);
             VerifySettingsGallery(artifactDirectory);
             VerifyShellLayouts(artifactDirectory);
             CaptureGallery(artifactDirectory);
@@ -255,6 +257,167 @@ internal static class ThemeContrastTests
         Console.WriteLine("[PASS] the shared conversation logo follows all 18 palette variants, keeps alpha, and preserves brightness");
     }
 
+    private static void VerifyEmptyConversationLogoEntrance(string directory)
+    {
+        // 1. Validate the preprocessed 5s transparent WebP asset via SKCodec & midtone tint across palettes.
+        var (w, h, frameCount, totalMs, neutralMid) =
+            EmptyConversationLogoEntranceControl.DecodeAndTintFrameForTesting(40, null);
+        Check(w == 416 && h == 416, $"entrance WebP must be 416x416, got {w}x{h}");
+        Check(frameCount == 100, $"entrance WebP must have 100 frames (5s @ 20fps), got {frameCount}");
+        Check(Math.Abs(totalMs - 5000.0) <= 50.0, $"entrance WebP duration must be ~5000ms, got {totalMs}ms");
+        // Corners and bottom feathered edge of mid-turn frame must be cleanly transparent; owl interior must be opaque.
+        Check(neutralMid[3] == 0, "entrance WebP top-left corner must be transparent");
+        var bottomRowCenterAlpha = neutralMid[((h - 2) * w + w / 2) * 4 + 3];
+        var centerOwlAlpha = neutralMid[((h / 2) * w + w / 2) * 4 + 3];
+        Check(bottomRowCenterAlpha == 0, $"mid-turn frame must have soft bottom feather reaching alpha 0 at bottom edge (got {bottomRowCenterAlpha})");
+        Check(centerOwlAlpha >= 245, $"mid-turn frame owl interior must be solid opaque (got {centerOwlAlpha})");
+
+        foreach (var scheme in new[] { "Solarized", "Cyberpunk", "Forest", "Rose", "Sandstone" })
+        foreach (var dark in new[] { true, false })
+        {
+            var pair = App.GetColorSchemeDictionaries(scheme);
+            var dict = dark ? pair.Dark : pair.Light;
+            var accent = (Color)dict[EmptyConversationLogo.TintAccentResourceKey]!;
+            Check(accent.A == 255 && accent == Colour(dict["App.EmphasisForeground"]),
+                $"{scheme}/{(dark ? "Dark" : "Light")}: tint accent resource must match App.EmphasisForeground");
+            var (_, _, _, _, tinted) = EmptyConversationLogoEntranceControl.DecodeAndTintFrameForTesting(40, accent);
+            CheckLogoTint(neutralMid, tinted, accent, $"entrance-{scheme}-{(dark ? "Dark" : "Light")}");
+        }
+        Check(((Color)App.GetColorSchemeDictionaries("Default").Dark[EmptyConversationLogo.TintAccentResourceKey]!).A == 0,
+            "Default dark tint accent must be transparent (no tint)");
+        Check(((Color)App.GetColorSchemeDictionaries("Default").Light[EmptyConversationLogo.TintAccentResourceKey]!).A == 0,
+            "Default light tint accent must be transparent (no tint)");
+
+        // Verify final frame (99) is pixel-locked to the resting static EmptyConversationLogo.png at 176pt vs 208pt (352px inside 416px).
+        var (_, _, _, _, endFrameRgba) = EmptyConversationLogoEntranceControl.DecodeAndTintFrameForTesting(frameCount - 1, null);
+        using (var pngStream = AssetLoader.Open(new Uri("avares://Athena.Assets/Assets/EmptyConversationLogo.png")))
+        using (var staticScaled = WriteableBitmap.DecodeToWidth(pngStream, 352, BitmapInterpolationMode.HighQuality))
+        {
+            var staticPixels = ReadLogoPixels(staticScaled);
+            var pad = (w - 352) / 2; // 32
+            double premulDiffSum = 0, alphaDiffSum = 0;
+            for (var y = 0; y < 352; y++)
+            for (var x = 0; x < 352; x++)
+            {
+                var si = (y * 352 + x) * 4;
+                var ei = ((y + pad) * w + (x + pad)) * 4;
+                var sa = staticPixels[si + 3];
+                var ea = endFrameRgba[ei + 3];
+                alphaDiffSum += Math.Abs(ea - sa);
+                premulDiffSum += Math.Abs(endFrameRgba[ei] * ea - staticPixels[si] * sa) / 255.0;
+            }
+            var avgPremulDiff = premulDiffSum / (352 * 352);
+            var avgAlphaDiff = alphaDiffSum / (352 * 352);
+            Check(avgPremulDiff < 2.5 && avgAlphaDiff < 1.5,
+                $"WebP final frame must be pixel-locked to resting EmptyConversationLogo.png (premulDiff={avgPremulDiff:F2}, alphaDiff={avgAlphaDiff:F2})");
+        }
+
+        // 2. Validate live playback, veil gating, live theme switching, zero-dip atomic handoff, decoder release,
+        //    no replay on revisit, and instant abort when a message is added.
+        using var launchChat = new MainConversationViewModel();
+        launchChat.RequestEmptyLogoEntrance();
+        var view = new MainConversationView { DataContext = launchChat, IsSwitching = true };
+        var window = new Window { Content = view, Width = 480, Height = 420 };
+        window.Show();
+        try
+        {
+            Dispatcher.UIThread.RunJobs();
+            var staticLogo = view.FindControl<Image>("EmptyConversationLogo")
+                ?? throw new InvalidOperationException("Missing EmptyConversationLogo.");
+            var entrance = view.FindControl<EmptyConversationLogoEntranceControl>("EmptyConversationLogoEntrance")
+                ?? throw new InvalidOperationException("Missing EmptyConversationLogoEntrance.");
+
+            // While switch veil is up, entrance stays queued without prematurely consuming its one-shot trigger.
+            Check(!entrance.IsPlaying && !entrance.HasActiveDecoder && launchChat.HasPendingEmptyLogoEntrance,
+                "entrance must wait until the switch veil lowers before consuming its one-shot trigger");
+
+            // Veil lowers -> entrance starts playing once.
+            App.SetColorScheme("Cyberpunk");
+            Application.Current!.RequestedThemeVariant = ThemeVariant.Dark;
+            view.IsSwitching = false;
+            Dispatcher.UIThread.RunJobs();
+
+            Check(entrance.IsPlaying && entrance.IsVisible && entrance.HasActiveDecoder && entrance.IsTimerRunning,
+                "lowering the veil on a newly requested empty conversation must start the 5s logo entrance");
+            Check(staticLogo.IsEffectivelyVisible && Math.Abs(staticLogo.Opacity) < 0.01,
+                "static logo stays in the layout while hidden at opacity 0 during entrance playback");
+            Check(entrance.TintAccent == Colour(App.GetColorSchemeDictionaries("Cyberpunk").Dark["App.EmphasisForeground"]),
+                "entrance control must pick up the active theme accent immediately");
+
+            // Advance mid-playback and switch theme live -> TintAccent updates live without interrupting playback.
+            entrance.AdvanceForElapsedMs(2000.0);
+            App.SetColorScheme("Forest");
+            Application.Current!.RequestedThemeVariant = ThemeVariant.Light;
+            Dispatcher.UIThread.RunJobs();
+            Check(entrance.IsPlaying && entrance.CurrentFrameIndex == 40,
+                $"expected frame 40 at 2000ms, got {entrance.CurrentFrameIndex}");
+            Check(entrance.TintAccent == Colour(App.GetColorSchemeDictionaries("Forest").Light["App.EmphasisForeground"]),
+                "switching themes mid-playback must update the entrance control accent live");
+            using (var midFrame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Missing entrance mid capture"))
+            using (var midOut = File.Create(Path.Combine(directory, "empty-conversation-logo-entrance-Forest-Light.png")))
+                midFrame.Save(midOut, PngBitmapEncoderOptions.Default);
+
+            // Right before completion (4960ms -> final frame 99), no dual-layer opacity dip occurs.
+            entrance.AdvanceForElapsedMs(4960.0);
+            Dispatcher.UIThread.RunJobs();
+            Check(entrance.IsPlaying && entrance.CurrentFrameIndex == 99
+                && Math.Abs(staticLogo.Opacity) < 0.001 && Math.Abs(entrance.AnimationOpacity - 1.0) < 0.001,
+                $"expected locked final frame without opacity dip at 4960ms, got frame={entrance.CurrentFrameIndex}, static={staticLogo.Opacity:F2}, anim={entrance.AnimationOpacity:F2}");
+            using var beforeHandoff = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Missing before-handoff capture");
+            using (var outBefore = File.Create(Path.Combine(directory, "empty-logo-handoff-before-Forest-Light.png")))
+                beforeHandoff.Save(outBefore, PngBitmapEncoderOptions.Default);
+
+            // Completion at >= 5000ms atomically hands off to the identical static logo and releases all decoder resources.
+            entrance.AdvanceForElapsedMs(5020.0);
+            Dispatcher.UIThread.RunJobs();
+            Check(!entrance.IsPlaying && !entrance.IsVisible && !entrance.IsTimerRunning && !entrance.HasActiveDecoder,
+                "finished entrance must stop timer, hide, and release all SKCodec/bitmap resources");
+            Check(Math.Abs(staticLogo.Opacity - 1.0) < 0.001,
+                "finished entrance must restore static logo opacity to 1");
+            using var afterHandoff = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Missing after-handoff capture");
+            using (var outAfter = File.Create(Path.Combine(directory, "empty-logo-handoff-after-Forest-Light.png")))
+                afterHandoff.Save(outAfter, PngBitmapEncoderOptions.Default);
+            var beforePx = ReadLogoPixels(beforeHandoff);
+            var afterPx = ReadLogoPixels(afterHandoff);
+            Check(beforePx.Length == afterPx.Length, "handoff captures must have equal dimensions");
+            double handoffDiffSum = 0;
+            for (var i = 0; i < beforePx.Length; i += 4)
+            {
+                handoffDiffSum += (Math.Abs(beforePx[i] - afterPx[i])
+                    + Math.Abs(beforePx[i + 1] - afterPx[i + 1])
+                    + Math.Abs(beforePx[i + 2] - afterPx[i + 2])) / 3.0;
+            }
+            var avgHandoffDiff = handoffDiffSum / (beforePx.Length / 4);
+            Check(avgHandoffDiff < 1.5,
+                $"atomic handoff on Forest/Light must be seamless (rendered frame mean RGB diff={avgHandoffDiff:F3}/255, expected < 1.5)");
+
+            // Switching away and back to the same empty conversation must NOT replay the entrance.
+            using var otherEmpty = new MainConversationViewModel();
+            view.DataContext = otherEmpty;
+            Dispatcher.UIThread.RunJobs();
+            Check(!entrance.IsPlaying && !entrance.HasActiveDecoder,
+                "an existing empty conversation without a launch/new request must show static logo immediately");
+            view.DataContext = launchChat;
+            Dispatcher.UIThread.RunJobs();
+            Check(!entrance.IsPlaying && !entrance.HasActiveDecoder && Math.Abs(staticLogo.Opacity - 1.0) < 0.001,
+                "revisiting an already-played empty conversation must not replay the entrance");
+
+            // Creating another new conversation plays once, and sending a message immediately aborts & releases.
+            using var newChat = new MainConversationViewModel();
+            newChat.RequestEmptyLogoEntrance();
+            view.DataContext = newChat;
+            Dispatcher.UIThread.RunJobs();
+            Check(entrance.IsPlaying && entrance.HasActiveDecoder,
+                "a freshly created empty conversation must play the entrance once");
+            newChat.Messages.Add(new ChatMessage { Role = "user", Content = "打断入场动效" });
+            Dispatcher.UIThread.RunJobs();
+            Check(!entrance.IsPlaying && !entrance.IsVisible && !entrance.HasActiveDecoder && !staticLogo.IsEffectivelyVisible,
+                "adding a message mid-entrance must stop playback, release decoder, and hide the empty-state logo");
+        }
+        finally { window.Close(); }
+        Console.WriteLine("[PASS] empty conversation logo 5s transparent entrance decodes, tints live across palettes, crossfades, and plays once per launch/new chat");
+    }
+
     private static byte[] ReadLogoPixels(Bitmap bitmap)
     {
         using var copy = new WriteableBitmap(bitmap.PixelSize, bitmap.Dpi, PixelFormat.Rgba8888, AlphaFormat.Unpremul);
@@ -389,21 +552,24 @@ internal static class ThemeContrastTests
             vm.SelectConversationCommand.Execute(existing);
             Check(veilLogo.IsEffectivelyVisible && ReferenceEquals(veilLogo.Source, emptyLogo.Source),
                 "selecting an existing conversation must show the shared theme logo while loading");
+            using var veilFrame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Missing switch veil capture");
+            Check(chatView.TryStartVeilAnimations(), "the logo must support the compositor loading animation while switching existing chats");
+            using var veilOutput = File.Create(Path.Combine(directory, "conversation-loading-Forest-Dark.png"));
+            veilFrame.Save(veilOutput, PngBitmapEncoderOptions.Default);
             Settle();
             Check(!veilLogo.IsEffectivelyVisible && ReferenceEquals(vm.DisplayedConversation, existing.Chat),
                 "the existing conversation must finish switching before creating a new one");
 
             vm.CreateConversationCommand.Execute(group);
-            Check(veilLogo.IsEffectivelyVisible && ReferenceEquals(veilLogo.Source, emptyLogo.Source),
-                "creating a conversation must show the shared theme logo while loading");
-            using var veilFrame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Missing switch veil capture");
-            Check(chatView.TryStartVeilAnimations(), "the new logo must support the compositor loading animation");
-            using var veilOutput = File.Create(Path.Combine(directory, "conversation-loading-Forest-Dark.png"));
-            veilFrame.Save(veilOutput, PngBitmapEncoderOptions.Default);
-            Settle();
-            Check(!veilLogo.IsEffectivelyVisible && emptyLogo.IsEffectivelyVisible,
-                "the new conversation must display its logo once the switch veil lowers");
-            Console.WriteLine("[PASS] selecting and creating conversations show the shared theme logo while loading");
+            Dispatcher.UIThread.RunJobs();
+            var emptyEntrance = chatView.FindControl<EmptyConversationLogoEntranceControl>("EmptyConversationLogoEntrance")!;
+            Check(!vm.IsConversationSwitching && !veilLogo.IsEffectivelyVisible,
+                "creating a new empty conversation must NOT display the loading veil or logo spinner");
+            Check(ReferenceEquals(vm.DisplayedConversation, vm.SelectedConversation?.Chat) && emptyLogo.IsEffectivelyVisible,
+                "the new conversation must land on the surface immediately");
+            Check(emptyEntrance.IsPlaying && emptyEntrance.HasActiveDecoder,
+                "creating a new conversation via MainWindowViewModel must immediately start the one-shot 5s logo entrance");
+            Console.WriteLine("[PASS] switching existing chats shows the veil; creating a new chat skips the veil and plays the 5s logo entrance immediately");
         }
         finally { window.Close(); }
     }

@@ -126,8 +126,33 @@ public partial class MainConversationViewModel : ViewModelBase, IDisposable
     private string _requestContentIdentity = string.Empty;
     private readonly ILogger _logger = Log.ForContext<MainConversationViewModel>();
     private bool _disposed;
+    private bool _pendingEmptyLogoEntrance;
+    private bool _emptyLogoEntranceConsumed;
 
     public bool IsDisposed => _disposed;
+
+    /// <summary>请求空白会话播放一次性 Logo 入场动效时通知已挂载视图。</summary>
+    internal event EventHandler? EmptyLogoEntranceRequested;
+
+    /// <summary>标记本空白会话下次呈现时播放一次 5 秒 Logo 入场动效（纯内存一次性，不持久化）。</summary>
+    internal void RequestEmptyLogoEntrance()
+    {
+        if (_emptyLogoEntranceConsumed || Messages.Count > 0) return;
+        _pendingEmptyLogoEntrance = true;
+        EmptyLogoEntranceRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>消费一次性入场动效标记；仅首次启动或新建空白会话返回 true，切回旧空会话不再重播。</summary>
+    internal bool TryConsumeEmptyLogoEntrance()
+    {
+        if (!_pendingEmptyLogoEntrance || _emptyLogoEntranceConsumed || Messages.Count > 0)
+            return false;
+        _pendingEmptyLogoEntrance = false;
+        _emptyLogoEntranceConsumed = true;
+        return true;
+    }
+
+    internal bool HasPendingEmptyLogoEntrance => _pendingEmptyLogoEntrance && !_emptyLogoEntranceConsumed && Messages.Count == 0;
 
     /// <summary>响应封口、压缩和撤销等需要立即持久化的语义状态变化。</summary>
     public event EventHandler? PersistenceStateChanged;
