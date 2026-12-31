@@ -399,6 +399,13 @@ public sealed class AgentLoopRequest
     /// 返回非空文本时以瞬态尾部提醒追加到请求末尾（不硬掐断、不落盘、不污染审批上下文）。
     /// </summary>
     public Func<int, int, string?>? BuildSoftBudgetReminder { get; init; }
+    /// <summary>当前回合是否已处于无图降级模式（例如主模型不支持图像或首轮已被拒收）。</summary>
+    public bool IsImageFallbackMode { get; init; }
+    /// <summary>
+    /// 当主模型不支持图像输入（预判或运行时拒收）时，调用独立视觉模型为工具读取的图片生成事实描述的回调；
+    /// 未设置时默认走 <see cref="VisionFallbackHelper.DescribeToolVisualOutputsAsync"/>。
+    /// </summary>
+    public Func<EffectiveRequestRuntimeSnapshot, IReadOnlyList<ToolVisualOutput>, CancellationToken, Task<string?>>? DescribeToolImagesAsync { get; init; }
     public System.Text.StringBuilder? AccumulatedContentBuilder { get; init; }
 }
 

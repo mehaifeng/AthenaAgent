@@ -988,6 +988,7 @@ public class OpenAIChatService : IChatService
             BuildMidTurnTaskPlanReminder = !isSideChat && _taskPlanService != null && !string.IsNullOrWhiteSpace(context.ConversationId)
                 ? (hadFailure, roundsSinceUpdate) => BuildMidTurnTaskPlanReminder(context.ConversationId, hadFailure, roundsSinceUpdate)
                 : null,
+            IsImageFallbackMode = imageProjection.IsFallback,
             AccumulatedContentBuilder = contentBuilder,
             EnterToolScope = isSideChat
                 ? scopeReq => EnterSideChatToolScope(scopeReq, context)
@@ -2048,11 +2049,28 @@ public class OpenAIChatService : IChatService
                 throw new FileNotFoundException($"Attachment file not found: {attachment.FileName}", attachment.StoredPath);
             }
 
-            var bytes = File.ReadAllBytes(attachment.StoredPath);
-            parts.Add(ChatMessageContentPart.CreateImagePart(
-                BinaryData.FromBytes(bytes),
-                attachment.MimeType,
-                ChatImageDetailLevel.Auto));
+            if (Athena.UI.Services.Media.ImageMediaNormalizer.TryNormalizeFileForModel(
+                    attachment.StoredPath,
+                    out var normalized,
+                    out _,
+                    maxDimension: Athena.UI.Services.Media.ImageMediaNormalizer.DefaultAttachmentModelMaxDimension,
+                    label: attachment.FileName,
+                    allowWebpAndGifPassthrough: true)
+                && normalized != null)
+            {
+                parts.Add(ChatMessageContentPart.CreateImagePart(
+                    BinaryData.FromBytes(normalized.ImageBytes),
+                    normalized.MimeType,
+                    ChatImageDetailLevel.Auto));
+            }
+            else
+            {
+                var bytes = File.ReadAllBytes(attachment.StoredPath);
+                parts.Add(ChatMessageContentPart.CreateImagePart(
+                    BinaryData.FromBytes(bytes),
+                    attachment.MimeType,
+                    ChatImageDetailLevel.Auto));
+            }
         }
 
         return new UserChatMessage(parts);
@@ -2105,11 +2123,7 @@ public class OpenAIChatService : IChatService
     }
 
     private static bool IsImageInputExplicitlyUnsupported(ResolvedModelMetadata metadata)
-    {
-        // 空集合代表未知，仍保留一次正常请求以兼容没有模型目录记录的自定义供应商。
-        return metadata.InputModalities.Count > 0
-               && !metadata.InputModalities.Contains("image");
-    }
+        => VisionFallbackHelper.IsImageInputExplicitlyUnsupported(metadata);
 
     private string GetImageRecognitionUnavailableMessage() =>
         _localizationService?.GetString(
@@ -2122,72 +2136,36 @@ public class OpenAIChatService : IChatService
         EffectiveRequestRuntimeSnapshot runtime,
         CancellationToken cancellationToken)
     {
-        if (runtime.ImageRecognitionModel is not { } effective)
+        var inputs = new List<VisionFallbackHelper.FallbackImageInput>();
+        foreach (var attachment in context.Messages.SelectMany(message => message.Attachments).Where(attachment => attachment.Kind == AttachmentKind.Image))
         {
-            Log.Information("No image-recognition model available in the request snapshot; continuing with a sanitized image-unavailable instruction");
-            return null;
-        }
-
-        try
-        {
-            var parts = new List<ChatMessageContentPart>
+            if (string.IsNullOrWhiteSpace(attachment.StoredPath) || !File.Exists(attachment.StoredPath)) continue;
+            if (Athena.UI.Services.Media.ImageMediaNormalizer.TryNormalizeFileForModel(
+                    attachment.StoredPath,
+                    out var normalized,
+                    out _,
+                    maxDimension: Athena.UI.Services.Media.ImageMediaNormalizer.DefaultAttachmentModelMaxDimension,
+                    label: attachment.FileName,
+                    allowWebpAndGifPassthrough: true)
+                && normalized != null)
             {
-                ChatMessageContentPart.CreateTextPart("Describe every attached image accurately and concisely for another assistant. Include visible text, layout, objects, and details relevant to the user's request.")
-            };
-            foreach (var attachment in context.Messages.SelectMany(message => message.Attachments).Where(attachment => attachment.Kind == AttachmentKind.Image))
-            {
-                if (string.IsNullOrWhiteSpace(attachment.StoredPath) || !File.Exists(attachment.StoredPath)) continue;
-                parts.Add(ChatMessageContentPart.CreateImagePart(
-                    BinaryData.FromBytes(await File.ReadAllBytesAsync(attachment.StoredPath, cancellationToken)),
-                    attachment.MimeType,
-                    ChatImageDetailLevel.Auto));
-            }
-            if (parts.Count == 1) return null;
-
-            string description;
-            if (ResponsesCallHelpers.ShouldUseResponses(effective))
-            {
-#pragma warning disable OPENAI001
-                var responses = ResponsesCallHelpers.CreateResponsesClient(effective, runtime.TimeoutSeconds);
-                var responsesOptions = ResponsesCallHelpers.CreateOptions(
-                    effective,
-                    "You are an image recognition fallback. Return factual visual observations only.",
-                    (float?)effective.Temperature,
-                    effective.MaxOutputTokens);
-                responsesOptions.InputItems.Add(ResponseItem.CreateUserMessageItem(ResponsesCallHelpers.BuildContentParts(parts)));
-                var result = await responses.CreateResponseAsync(responsesOptions, cancellationToken);
-                description = ResponsesCallHelpers.GetConcatenatedOutputText(result.Value);
-#pragma warning restore OPENAI001
+                inputs.Add(new VisionFallbackHelper.FallbackImageInput(normalized.Label, normalized.ImageBytes, normalized.MimeType));
             }
             else
             {
-                var options = OpenAiClientOptionsFactory.Create(effective.BaseUrl, runtime.TimeoutSeconds);
-                var client = new OpenAIClient(new ApiKeyCredential(effective.ApiKey), options).GetChatClient(effective.Model);
-                var completion = await client.CompleteChatAsync(
-                    new OpenAI.Chat.ChatMessage[]
-                    {
-                        new SystemChatMessage("You are an image recognition fallback. Return factual visual observations only."),
-                        new UserChatMessage(parts)
-                    },
-                    new ChatCompletionOptions
-                    {
-                        Temperature = (float?)effective.Temperature,
-                        MaxOutputTokenCount = effective.MaxOutputTokens
-                    },
-                    cancellationToken);
-                description = string.Concat(completion.Value.Content.Select(part => part.Text));
+                var bytes = await File.ReadAllBytesAsync(attachment.StoredPath, cancellationToken).ConfigureAwait(false);
+                inputs.Add(new VisionFallbackHelper.FallbackImageInput(attachment.FileName, bytes, attachment.MimeType));
             }
-            return string.IsNullOrWhiteSpace(description) ? null : description.Trim();
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "Image-recognition model fallback failed; continuing with a sanitized image-unavailable instruction");
-            return null;
-        }
+
+        if (inputs.Count == 0) return null;
+
+        return await VisionFallbackHelper.DescribeImagesAsync(
+            runtime.ImageRecognitionModel,
+            runtime.TimeoutSeconds,
+            inputs,
+            "Describe every attached image accurately and concisely for another assistant. Include visible text, layout, objects, and details relevant to the user's request.",
+            cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -2196,19 +2174,7 @@ public class OpenAIChatService : IChatService
     /// 这类错误不应直接冒泡成气泡，而应移除图片字节和路径后安全重发。
     /// </summary>
     private static bool IsLikelyImageInputFailure(Exception ex)
-    {
-        if (ex is ClientResultException clientException
-            && clientException.Status is 400 or 415 or 422)
-        {
-            return true;
-        }
-
-        var normalized = ex.Message.ToLowerInvariant();
-        return normalized.Contains("image", StringComparison.Ordinal)
-               || normalized.Contains("vision", StringComparison.Ordinal)
-               || normalized.Contains("modal", StringComparison.Ordinal)
-               || normalized.Contains("unsupported", StringComparison.Ordinal);
-    }
+        => VisionFallbackHelper.IsLikelyImageInputFailure(ex);
 
     /// <summary>
     /// 将独立视觉模型的事实描述转交主模型。图片字节和本地路径均不再提供，避免主模型

@@ -1,5 +1,7 @@
 using Athena.UI.Models;
 using Athena.UI.Services.Interfaces;
+using Athena.UI.Services.Media;
+using Athena.UI.Services.SubAgents;
 using Serilog;
 using System;
 using System.Collections.Generic;
@@ -334,7 +336,7 @@ public class FileSystemFunctions
         {
             if (string.IsNullOrWhiteSpace(path)) return FunctionResult.FailureResult("Error: the 'path' parameter is required.");
             if (IsBinaryDocument(path))
-                return FunctionResult.FailureResult("read_system_file only supports text files; use get_document_outline or parse_office_document for Office/PDF files.");
+                return FunctionResult.FailureResult("read_system_file only supports text files and images; use get_document_outline or parse_office_document for Office/PDF files.");
             if (startLine is < 1 || endLine is < 1)
                 return FunctionResult.FailureResult("startLine and endLine are 1-based and must be positive.");
             if (chunkIndex is < 0)
@@ -347,6 +349,22 @@ public class FileSystemFunctions
                 startLine = 1;
             if (startLine.HasValue && endLine.HasValue && endLine < startLine)
                 return FunctionResult.FailureResult("endLine must be greater than or equal to startLine.");
+
+            // 图片文件分支：先走完整的安全路径校验与常规文件检查，再按后缀/魔数识别为图片。
+            var securePath = _fileSystemService.GetAbsoluteSecurePath(path, enforceReadSizeLimit: false);
+            if (!File.Exists(securePath))
+                return FunctionResult.FailureResult($"Error: file not found ({path})");
+            if (PosixFileTypeProbe.IsNonRegularSpecialFile(securePath, out var specialKind))
+                return FunctionResult.FailureResult($"Operation denied: Cannot read non-regular file ({PosixFileTypeProbe.DescribeKind(specialKind)}): '{securePath}'. Only regular files are supported.");
+
+            if (ImageMediaNormalizer.IsImageFile(securePath, out _))
+            {
+                if (selectors > 0)
+                    return FunctionResult.FailureResult("read_system_file does not accept startLine, endLine, sectionTitle, or chunkIndex for image files; call read_system_file with only 'path' to inspect an image.");
+
+                return await ReadImageFileAsync(securePath).ConfigureAwait(false);
+            }
+
             var content = await _fileSystemService.ReadFileAsync(path, startLine, endLine, sectionTitle, chunkIndex, includeLineNumbers: true);
             if (content == null) return FunctionResult.FailureResult($"Error: file not found ({path})");
 
@@ -384,6 +402,71 @@ public class FileSystemFunctions
             _logger.Warning(ex, "Function ReadSystemFile failed: {Stage}", "read file");
             return FunctionResult.FailureResult($"Failed to read file: {ex.Message}");
         }
+    }
+
+    private async Task<FunctionResult> ReadImageFileAsync(string fullPath)
+    {
+        if (ToolExecutionContext.CurrentMediaContext is { AllowImageAccess: false })
+        {
+            return FunctionResult.FailureResult(
+                "Image inspection is unavailable because the current request is running in degraded no-image mode.");
+        }
+
+        var cancellationToken = ToolExecutionContext.CurrentCancellationToken;
+        var (ok, normalized, error, sourceFileBytes) = await Task.Run(() =>
+        {
+            long fileSize = 0;
+            try { fileSize = new FileInfo(fullPath).Length; } catch { }
+            var success = ImageMediaNormalizer.TryNormalizeFileForModel(
+                fullPath,
+                out var payload,
+                out var err,
+                maxDimension: ImageMediaNormalizer.DefaultToolInspectionMaxDimension);
+            return (success, payload, err, fileSize);
+        }, cancellationToken).ConfigureAwait(false);
+
+        if (!ok || normalized is null)
+        {
+            return FunctionResult.FailureResult(error ?? $"Failed to decode image file: {Path.GetFileName(fullPath)}");
+        }
+
+        var metadata = new
+        {
+            path = fullPath,
+            fileName = Path.GetFileName(fullPath),
+            kind = "image",
+            originalFormat = normalized.OriginalFormat,
+            sentMimeType = normalized.MimeType,
+            originalWidth = normalized.OriginalWidth,
+            originalHeight = normalized.OriginalHeight,
+            sentWidth = normalized.Width,
+            sentHeight = normalized.Height,
+            sizeBytes = sourceFileBytes,
+            wasTranscoded = normalized.WasTranscoded,
+            wasResized = normalized.WasResized
+        };
+
+        if (ToolExecutionContext.AreVisualToolOutputsSuppressed)
+        {
+            return FunctionResult.SuccessResult(
+                "Image metadata retrieved. Visual pixel inspection is unavailable inside execute_program; call read_system_file directly in the conversation to inspect this image.",
+                metadata);
+        }
+
+        var visualOutput = new ToolVisualOutput(
+            Path: fullPath,
+            Label: normalized.Label,
+            MimeType: normalized.MimeType,
+            ImageBytes: normalized.ImageBytes,
+            Width: normalized.Width,
+            Height: normalized.Height,
+            OriginalWidth: normalized.OriginalWidth,
+            OriginalHeight: normalized.OriginalHeight);
+
+        return FunctionResult.SuccessResult(
+            "Image loaded for visual inspection.",
+            metadata,
+            visualOutputs: [visualOutput]);
     }
     public async Task<FunctionResult> WriteSystemFileAsync(string path, string content)
     {

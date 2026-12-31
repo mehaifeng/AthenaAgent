@@ -116,6 +116,16 @@ public sealed class SubAgentRunner
             preset.SystemPrompt,
             config.Timeout,
             config.ContextPolicy);
+        try
+        {
+            var resolvedIr = OpenAiModelRuntimeFactory.Resolve(config, AiModelRole.ImageRecognition);
+            resolvedIr.ValidateChatRole(AiModelRole.ImageRecognition);
+            runtime = runtime with { ImageRecognitionModel = resolvedIr };
+        }
+        catch
+        {
+            // 未配置独立图像识别模型时保持为 null。
+        }
         OpenAiModelRuntimeFactory.ApplyChatReasoningEffort(runtime.ChatOptions, effective.Effort);
 
         var subContext = new ConversationContext();

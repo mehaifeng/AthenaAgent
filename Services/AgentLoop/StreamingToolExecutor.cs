@@ -29,12 +29,15 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
 {
     private static readonly TimeSpan SpeculativeDrainTimeout = TimeSpan.FromSeconds(2);
 
+    public const int MaxVisualOutputsPerRound = 8;
+
     private readonly AgentLoopRequest _request;
     private readonly int _iteration;
     private readonly string? _delegatedTask;
     private readonly RepeatedToolFailureGuard _repeatedToolFailures;
     private readonly ExecutionTimelineCollector? _executionTimeline;
     private readonly IAgentLoopObserver _observer;
+    private readonly bool _visualFallbackActive;
     private readonly CancellationTokenSource _speculativeCts;
     private readonly OrderedApprovalPromptGate _promptGate;
     private readonly bool _earlyDispatchEnabled;
@@ -42,6 +45,7 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
     private readonly Dictionary<int, ToolCallInfo> _pendingReady = new();
     private readonly Dictionary<int, EarlySlot> _earlySlots = new();
     private readonly ConcurrentDictionary<string, FunctionResult> _finishedPreserved = new(StringComparer.Ordinal);
+    private readonly List<ToolVisualOutput> _roundVisualOutputs = new();
     private int _nextExpectedEarlyIndex;
     private bool _barrierHit;
     private bool _aborted;
@@ -54,7 +58,8 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
         RepeatedToolFailureGuard repeatedToolFailures,
         ExecutionTimelineCollector? executionTimeline,
         IAgentLoopObserver observer,
-        CancellationToken turnCancellationToken)
+        CancellationToken turnCancellationToken,
+        bool visualFallbackActive = false)
     {
         _request = request;
         _iteration = iteration;
@@ -62,6 +67,7 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
         _repeatedToolFailures = repeatedToolFailures;
         _executionTimeline = executionTimeline;
         _observer = observer;
+        _visualFallbackActive = visualFallbackActive;
         _maxParallel = Math.Max(1, request.GetMaxParallelToolCalls());
         _earlyDispatchEnabled = request.Policy.EnableStreamingEarlyDispatch
                                 && request.Runtime.FunctionCallingEnabled
@@ -81,6 +87,12 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
 
     /// <summary>本工具轮是否存在非 Steer 跳过的失败工具调用。</summary>
     public bool HadToolFailure { get; private set; }
+
+    /// <summary>本工具轮由只读/图片工具产出的纯内存视觉载荷（最多 <see cref="MaxVisualOutputsPerRound"/> 张）。</summary>
+    public IReadOnlyList<ToolVisualOutput> RoundVisualOutputs => _roundVisualOutputs;
+
+    /// <summary>本工具轮超过单轮视觉上限而未注入的图片数量。</summary>
+    public int TruncatedVisualOutputCount { get; private set; }
 
     /// <summary>在 SSE 流解析期间，某个工具调用参数已完整到达时调用。</summary>
     public void OnToolCallReady(int index, ToolCallInfo call, long modelSpanId)
@@ -201,7 +213,12 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
         // 此时流已完整校验通过，可放行任何正在等待人工确认的 Automatic 预裁决调用（仍严格按 0..N-1 顺序弹窗）。
         _promptGate.ReleaseStreamGate();
 
-        void EmitToolResult(ToolCallInfo toolCall, int callIndex, FunctionResult result, bool recordObserver)
+        async Task EmitToolResultAsync(
+            ToolCallInfo toolCall,
+            int callIndex,
+            FunctionResult result,
+            bool recordObserver,
+            bool skipVisualProcessing = false)
         {
             if (ToolRiskClassifier.IsUiProgressChannel(toolCall.FunctionName) && result.Success)
             {
@@ -210,6 +227,47 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
             else if (!result.Success && !string.Equals(result.ErrorCode, "tool_skipped_by_steer", StringComparison.Ordinal))
             {
                 HadToolFailure = true;
+            }
+
+            // 工具产出本地图片视觉载荷时的路由：
+            // - 若主模型已明确不支持图像（或本回合已触发降级），立即在工具结果里调用 ImageRecognition 角色生成文本观察；
+            // - 否则留给 AgentLoopEngine 在本轮全部 ToolChatMessage 回填完成后，以双协议兼容的瞬态视觉消息送给主模型。
+            if (!skipVisualProcessing && result.Success && result.VisualOutputs.Count > 0)
+            {
+                if (_visualFallbackActive)
+                {
+                    var describe = _request.DescribeToolImagesAsync ?? VisionFallbackHelper.DescribeToolVisualOutputsAsync;
+                    var description = await describe(_request.Runtime, result.VisualOutputs, cancellationToken).ConfigureAwait(false);
+                    var fallbackPayload = string.IsNullOrWhiteSpace(description)
+                        ? (object)new
+                        {
+                            metadata = result.Data,
+                            visualInspectionMode = "unavailable",
+                            visualFallbackNote = "The main conversation model cannot inspect images directly, and no usable Image Recognition model description was returned. Configure a vision-capable Image recognition model or switch the main model to inspect this image."
+                        }
+                        : new
+                        {
+                            metadata = result.Data,
+                            visualInspectionMode = "image_recognition_fallback",
+                            visualDescription = description
+                        };
+                    result = FunctionResult.SuccessResult(
+                        string.IsNullOrWhiteSpace(description)
+                            ? "Image metadata loaded, but visual inspection is unavailable for the current model configuration."
+                            : "Image inspected via configured Image Recognition fallback model.",
+                        fallbackPayload,
+                        result.GeneratedAttachments);
+                }
+                else
+                {
+                    foreach (var visual in result.VisualOutputs)
+                    {
+                        if (_roundVisualOutputs.Count < MaxVisualOutputsPerRound)
+                            _roundVisualOutputs.Add(visual);
+                        else
+                            TruncatedVisualOutputCount++;
+                    }
+                }
             }
 
             var resultJson = result.ToJson();
@@ -324,7 +382,7 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
                                 laterOutcome.Result.Message,
                                 laterOutcome.Result.ErrorCode,
                                 mutatedEnvironment: laterMutated);
-                            EmitToolResult(toolCalls[rest], rest, laterOutcome.Result!, recordObserver: true);
+                            await EmitToolResultAsync(toolCalls[rest], rest, laterOutcome.Result!, recordObserver: true);
                         }
                         else
                         {
@@ -342,7 +400,7 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
                     result.Message,
                     result.ErrorCode,
                     mutatedEnvironment: false);
-                EmitToolResult(toolCalls[firstUnstarted], firstUnstarted, result, recordObserver: true);
+                await EmitToolResultAsync(toolCalls[firstUnstarted], firstUnstarted, result, recordObserver: true);
                 firstUnstarted++;
             }
 
@@ -438,7 +496,7 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
                                 result.ErrorCode,
                                 mutatedEnvironment: mutated);
                         }
-                        EmitToolResult(toolCall, callIndex, result, recordObserver: true);
+                        await EmitToolResultAsync(toolCall, callIndex, result, recordObserver: true);
                     }
                 }
             }
@@ -494,7 +552,7 @@ public sealed class StreamingToolExecutor : IAsyncDisposable
                     var interruptedResult = _finishedPreserved.TryGetValue(toolCall.Id, out var preserved)
                         ? preserved
                         : FunctionResult.FailureResult("Tool execution was interrupted (Stop requested by user).");
-                    EmitToolResult(toolCall, -1, interruptedResult, recordObserver: false);
+                    await EmitToolResultAsync(toolCall, -1, interruptedResult, recordObserver: false, skipVisualProcessing: true);
                 }
             }
             catch (Exception repairEx)

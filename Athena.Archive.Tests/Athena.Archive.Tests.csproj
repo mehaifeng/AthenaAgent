@@ -17,12 +17,19 @@
     <PackageReference Include="PdfPig" Version="0.1.15" />
     <PackageReference Include="Porta.Pty" Version="1.0.7" />
     <PackageReference Include="Serilog" Version="4.4.0" />
+    <PackageReference Include="SkiaSharp" Version="3.119.4" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="3.119.4" />
+    <PackageReference Include="SkiaSharp.NativeAssets.macOS" Version="3.119.4" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Win32" Version="3.119.4" />
+    <PackageReference Include="LibHeifSharp" Version="3.2.0" />
+    <PackageReference Include="DeLiSix.LibHeif" Version="1.23.5.2" />
     <PackageReference Include="System.Numerics.Tensors" Version="11.0.0-preview.6.26359.118" />
     <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 
   <ItemGroup>
     <Compile Include="../Models/AttachmentKind.cs" Link="Source/Models/AttachmentKind.cs" />
+    <Compile Include="../Models/ToolVisualOutput.cs" Link="Source/Models/ToolVisualOutput.cs" />
     <Compile Include="../Models/DocumentParserMode.cs" Link="Source/Models/DocumentParserMode.cs" />
     <Compile Include="../Models/OfficeToolsMode.cs" Link="Source/Models/OfficeToolsMode.cs" />
     <Compile Include="../Models/AudioOutputTestResult.cs" Link="Source/Models/AudioOutputTestResult.cs" />
@@ -63,6 +70,12 @@
     <Compile Include="../Services/Context/TokenFingerprintService.cs" Link="Source/Services/Context/TokenFingerprintService.cs" />
     <Compile Include="../Services/Context/ContextRequestPreparer.cs" Link="Source/Services/Context/ContextRequestPreparer.cs" />
     <Compile Include="../Services/Context/ToolResultClearing.cs" Link="Source/Services/Context/ToolResultClearing.cs" />
+    <Compile Include="../Services/Context/VisionFallbackHelper.cs" Link="Source/Services/Context/VisionFallbackHelper.cs" />
+    <Compile Include="../Services/Media/*.cs" Link="Source/Services/Media/%(Filename)%(Extension)" />
+    <Compile Include="../Services/AttachmentStoreService.cs" Link="Source/Services/AttachmentStoreService.cs" />
+    <Compile Include="../Models/DocumentParseResult.cs" Link="Source/Models/DocumentParseResult.cs" />
+    <Compile Include="../Services/Interfaces/IDocumentParserService.cs" Link="Source/Services/Interfaces/IDocumentParserService.cs" />
+    <Compile Include="../Services/Functions/FileSystemFunctions.cs" Link="Source/Services/Functions/FileSystemFunctions.cs" />
     <Compile Include="../Services/Context/CompressionAppendix.cs" Link="Source/Services/Context/CompressionAppendix.cs" />
     <Compile Include="../Services/Context/CompressionPlanner.cs" Link="Source/Services/Context/CompressionPlanner.cs" />
     <Compile Include="../Services/Context/CompressionCandidateGenerator.cs" Link="Source/Services/Context/CompressionCandidateGenerator.cs" />

@@ -19,6 +19,7 @@ namespace Athena.UI.Services.AgentLoop;
 public sealed class ModelRoundResult
 {
     public bool OverflowRecoveryRequested { get; init; }
+    public bool ImageInputRejectionRecoveryRequested { get; init; }
     public Exception? OverflowFailure { get; init; }
     public ProviderErrorClassification? OverflowClassification { get; init; }
     public bool TerminalFailure { get; init; }
@@ -62,7 +63,8 @@ public sealed class ModelStreamExecutor
         ExecutionTimelineCollector? executionTimeline,
         IAgentLoopObserver observer,
         CancellationToken cancellationToken,
-        StreamingToolExecutor? streamingExecutor = null)
+        StreamingToolExecutor? streamingExecutor = null,
+        bool canAttemptToolImageFallback = false)
     {
         var runtime = request.Runtime;
         var policy = request.Policy;
@@ -309,6 +311,19 @@ public sealed class ModelStreamExecutor
                 return new ModelRoundResult
                 {
                     OverflowRecoveryRequested = true,
+                    OverflowFailure = attemptFailure,
+                    OverflowClassification = classification
+                };
+            }
+
+            if (canAttemptToolImageFallback
+                && !visibleTextEmitted
+                && (classification.Category == ProviderErrorCategory.UnsupportedModality
+                    || VisionFallbackHelper.IsLikelyImageInputFailure(attemptFailure)))
+            {
+                return new ModelRoundResult
+                {
+                    ImageInputRejectionRecoveryRequested = true,
                     OverflowFailure = attemptFailure,
                     OverflowClassification = classification
                 };

@@ -54,6 +54,12 @@ public sealed class ContextBudgetOrchestrator
         public bool CompressionWarningRaised { get; set; }
         public long NextClearingFloorTokens { get; set; }
         public int LastCompactionIteration { get; set; }
+        /// <summary>用户在本回合已点击「跳过压缩」：抑制后续主动自动压缩空转，仍允许真正的 ContextOverflow 反应式自救。</summary>
+        public bool CompressionSkippedByUserInTurn { get; set; }
+        /// <summary>软清理发现 0 条可清结果时的工具结果字符水位下界（未达标前免重复扫描与日志刷屏）。</summary>
+        public long SoftClearingBackoffUntilToolResultChars { get; set; }
+        /// <summary>软清理因净收益不足跳过时的工具载荷字符水位下界（未达标前免重复扫描与日志刷屏）。</summary>
+        public long SoftClearingBackoffUntilToolPayloadChars { get; set; }
     }
 
     internal static long ResolveMinClearingSavingsChars(long compressionThresholdTokens)
@@ -133,10 +139,21 @@ public sealed class ContextBudgetOrchestrator
             : (policy.EnableToolResultClearing && runtime.ContextPolicy.ToolResultClearingEnabled);
 
         var hasMeasured = state.MeasuredTokens != null;
+        var proactiveCompactionSuppressedByUserSkip = !forcedByOverflow
+            && (state.CompressionSkippedByUserInTurn || request.SkipCompressionToken.IsCancellationRequested);
+        if (proactiveCompactionSuppressedByUserSkip && !state.CompressionSkippedByUserInTurn)
+        {
+            state.CompressionSkippedByUserInTurn = true;
+            state.LastCompactionIteration = iteration;
+            observer.OnCompressionProgress(CompressionProgress.Skipped());
+            Log.Information("Tool-loop compression skipped by the user; suppressing further proactive auto-compaction for this turn");
+        }
+
         var hardTrigger = forcedByOverflow || (hasMeasured && currentTokens > hardThreshold);
         var longHorizonFloor = ResolveLongHorizonTokenFloor(hardThreshold);
         var longHorizonTrigger = policy.EnableCompaction
                                  && runtime.ContextPolicy.AutoCompress
+                                 && !proactiveCompactionSuppressedByUserSkip
                                  && hasMeasured
                                  && iteration >= LongHorizonRoundThreshold
                                  && (iteration - state.LastCompactionIteration) >= LongHorizonCooldownRounds
@@ -147,6 +164,20 @@ public sealed class ContextBudgetOrchestrator
                           && !longHorizonTrigger
                           && currentTokens > softThreshold
                           && currentTokens >= state.NextClearingFloorTokens;
+
+        // 软清理退避：若前一次软触发已证明当前工具结果不足以跨过保留区或最低净收益门槛，
+        // 在工具载荷字符真正累积到理论可能达标的水位前不再空转扫描与刷日志。
+        long activeToolResultChars = 0;
+        long activeToolPayloadChars = 0;
+        if (softTrigger && (state.SoftClearingBackoffUntilToolResultChars > 0 || state.SoftClearingBackoffUntilToolPayloadChars > 0))
+        {
+            (activeToolResultChars, activeToolPayloadChars) = MeasureActiveToolChars(context.Messages, context.ClearedToolResultIds);
+            if ((state.SoftClearingBackoffUntilToolResultChars > 0 && activeToolResultChars < state.SoftClearingBackoffUntilToolResultChars)
+                || (state.SoftClearingBackoffUntilToolPayloadChars > 0 && activeToolPayloadChars < state.SoftClearingBackoffUntilToolPayloadChars))
+            {
+                softTrigger = false;
+            }
+        }
 
         if (canReduce && (hardTrigger || longHorizonTrigger || softTrigger))
         {
@@ -159,7 +190,7 @@ public sealed class ContextBudgetOrchestrator
                 Log.Information("Long-horizon round-depth convergence triggered (iteration={Iteration}, tokens={Tokens} >= {Floor})",
                     iteration, currentTokens, longHorizonFloor);
             else
-                Log.Information("Tool-loop token budget exceeded soft clearing threshold ({Tokens} > {SoftThreshold}, measured)",
+                Log.Debug("Tool-loop token budget exceeded soft clearing threshold ({Tokens} > {SoftThreshold}, measured)",
                     currentTokens, softThreshold);
 
             // 第 1 层：工具结果清理 + 历史大入参折叠（零模型成本，受最低净收益闸门保护，避免高代价击穿 KV 缓存）。
@@ -174,6 +205,7 @@ public sealed class ContextBudgetOrchestrator
             var minSavingsChars = ResolveMinClearingSavingsChars(hardThreshold);
             var canCompact = policy.EnableCompaction && runtime.ContextPolicy.AutoCompress;
             var skipClearingForDirectCompaction = canCompact
+                                                  && !proactiveCompactionSuppressedByUserSkip
                                                   && (hardTrigger || longHorizonTrigger)
                                                   && !forcedByOverflow
                                                   && reclaimableChars < minSavingsChars;
@@ -187,6 +219,8 @@ public sealed class ContextBudgetOrchestrator
             var clearedThisPass = newlyCleared.Count > 0;
             if (clearedThisPass)
             {
+                state.SoftClearingBackoffUntilToolResultChars = 0;
+                state.SoftClearingBackoffUntilToolPayloadChars = 0;
                 context.ClearedToolResultIds = ToolResultClearing.Merge(context.ClearedToolResultIds, newlyCleared);
                 if (request.HasToolResultsClearedListener)
                     observer.OnToolResultsCleared(newlyCleared);
@@ -197,14 +231,30 @@ public sealed class ContextBudgetOrchestrator
                     context.ConversationId, newlyCleared.Count, context.ClearedToolResultIds.Count,
                     reclaimableChars, runtime.ContextPolicy.KeepRecentToolResultChars);
             }
-            else if (candidateCleared.Count > 0 && softTrigger)
+            else if (softTrigger)
             {
-                Log.Debug(
-                    "Soft Layer-1 clearing skipped to preserve KV cache: ReclaimableChars={ReclaimableChars} < MinSavingsChars={MinSavings}",
-                    reclaimableChars, minSavingsChars);
+                if (activeToolPayloadChars == 0 && activeToolResultChars == 0)
+                    (activeToolResultChars, activeToolPayloadChars) = MeasureActiveToolChars(context.Messages, context.ClearedToolResultIds);
+
+                if (candidateCleared.Count == 0)
+                {
+                    state.SoftClearingBackoffUntilToolResultChars = Math.Max(
+                        runtime.ContextPolicy.KeepRecentToolResultChars,
+                        activeToolResultChars + 1);
+                    state.SoftClearingBackoffUntilToolPayloadChars = 0;
+                }
+                else
+                {
+                    state.SoftClearingBackoffUntilToolResultChars = 0;
+                    state.SoftClearingBackoffUntilToolPayloadChars = activeToolPayloadChars + Math.Max(1L, minSavingsChars - reclaimableChars);
+                    Log.Debug(
+                        "Soft Layer-1 clearing skipped to preserve KV cache: ReclaimableChars={ReclaimableChars} < MinSavingsChars={MinSavings}; deferring until tool payload reaches {BackoffChars} chars",
+                        reclaimableChars, minSavingsChars, state.SoftClearingBackoffUntilToolPayloadChars);
+                }
             }
 
             var compactionNeeded = canCompact
+                                   && !proactiveCompactionSuppressedByUserSkip
                                    && (hardTrigger || longHorizonTrigger)
                                    && (forcedByOverflow || !clearedThisPass || context.CompactionDueAfterClearing);
             if (clearedThisPass && !compactionNeeded)
@@ -276,8 +326,12 @@ public sealed class ContextBudgetOrchestrator
                 else
                 {
                     CompressionGenerationResult generated;
+                    // 若是反应式 ContextOverflow 自救，不被之前主动压缩已取消的 SkipCompressionToken 立即掐断。
+                    var effectiveSkipToken = forcedByOverflow && state.CompressionSkippedByUserInTurn
+                        ? CancellationToken.None
+                        : request.SkipCompressionToken;
                     using (var compressionCts = CancellationTokenSource.CreateLinkedTokenSource(
-                               cancellationToken, request.SkipCompressionToken))
+                               cancellationToken, effectiveSkipToken))
                     {
                         try
                         {
@@ -287,13 +341,15 @@ public sealed class ContextBudgetOrchestrator
                         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                         {
                             compressionSkippedByUser = true;
+                            state.CompressionSkippedByUserInTurn = true;
+                            state.LastCompactionIteration = iteration;
                             generated = CompressionGenerationResult.NotCompressible("Compression was skipped by the user.");
                         }
                     }
 
                     if (compressionSkippedByUser)
                     {
-                        Log.Information("Tool-loop compression skipped by the user; the request keeps the original context");
+                        Log.Information("Tool-loop compression skipped by the user; suppressing further proactive auto-compaction for this turn");
                         compressionOutcomeReported = true;
                         observer.OnCompressionProgress(CompressionProgress.Skipped());
                     }
@@ -337,6 +393,8 @@ public sealed class ContextBudgetOrchestrator
                                 context.AutoCompactionFloorTokens = 0;
                                 state.LastCompactionIteration = iteration;
                                 state.NextClearingFloorTokens = 0;
+                                state.SoftClearingBackoffUntilToolResultChars = 0;
+                                state.SoftClearingBackoffUntilToolPayloadChars = 0;
                                 messages = request.RebuildMessages();
                                 messages.AddRange(rebuildTail);
                                 requestWasRebuilt = true;
@@ -511,6 +569,36 @@ public sealed class ContextBudgetOrchestrator
             runtime.ExecutionPolicyIdentity.ExternalModelId,
             string.Join('\u001e', plan.CompressMessageIds));
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(material))).ToLowerInvariant();
+    }
+
+    private static (long ActiveToolResultChars, long ActiveToolPayloadChars) MeasureActiveToolChars(
+        IReadOnlyList<ContextMessage> messages,
+        IReadOnlyCollection<string>? alreadyCleared)
+    {
+        HashSet<string>? cleared = alreadyCleared is { Count: > 0 }
+            ? new HashSet<string>(alreadyCleared, StringComparer.Ordinal)
+            : null;
+        long resultChars = 0;
+        long payloadChars = 0;
+        for (var i = 0; i < messages.Count; i++)
+        {
+            var m = messages[i];
+            if (string.Equals(m.Role, "tool", StringComparison.Ordinal))
+            {
+                if (cleared != null && !string.IsNullOrEmpty(m.Id) && cleared.Contains(m.Id))
+                    continue;
+                var len = m.Content?.Length ?? 0;
+                resultChars += len;
+                payloadChars += len;
+            }
+            else if (string.Equals(m.Role, "assistant", StringComparison.Ordinal)
+                     && !string.IsNullOrEmpty(m.ToolCallsJson)
+                     && m.ToolCallsJson.Length >= ToolResultClearing.LargeArgumentFoldMinChars)
+            {
+                payloadChars += m.ToolCallsJson.Length;
+            }
+        }
+        return (resultChars, payloadChars);
     }
 
     private static int ClampToInt32(long value)

@@ -724,17 +724,17 @@ public class FunctionRegistry : IFunctionRegistry
             });
 
         RegisterFunction("read_system_file", fileSystemFunctions.ReadSystemFileAsync,
-            "Reads a text file (including large files >10 MiB via bounded streaming) and prefixes returned lines as '12 | content'; prefixes are not file content. Files over 50 KiB default to chunk 0 and can be paged with chunkIndex or startLine/endLine. Use at most one selector: startLine/endLine, Markdown sectionTitle, or chunkIndex. Binary Office/PDF files require get_document_outline or parse_office_document.",
+            "Reads a text file or inspects a local image file. For text files (including >10 MiB via bounded streaming), lines are prefixed as '12 | content' (prefixes are not file content); files over 50 KiB default to chunk 0 and can be paged with chunkIndex, startLine/endLine, or Markdown sectionTitle (use at most one selector). For local images (.png, .jpg, .jpeg, .webp, .gif, .bmp, .ico, .heic, .heif, .avif), pass only 'path' to load the image directly for visual inspection (automatically routed to the Image Recognition model if the main model lacks vision). When inspecting multiple related images (such as crops, fragments, or page previews), prefer parallel read_system_file calls in the same round or stitch them into a labeled contact sheet rather than reading one image per round. Binary Office/PDF files require get_document_outline or parse_office_document.",
             new
             {
                 type = "object",
                 properties = new
                 {
-                    path = new { type = "string", minLength = 1, maxLength = 4096, description = "Text-file path." },
-                    startLine = new { type = "integer", minimum = 1, description = "First line, 1-based (defaults to 1 when only endLine is provided)." },
-                    endLine = new { type = "integer", minimum = 1, description = "Inclusive last line (must be >= startLine)." },
-                    sectionTitle = new { type = "string", minLength = 1, maxLength = 500, description = "Markdown ATX heading text to read through the next heading of the same or higher level." },
-                    chunkIndex = new { type = "integer", minimum = 0, description = "0-based 50 KiB chunk index." }
+                    path = new { type = "string", minLength = 1, maxLength = 4096, description = "Text-file or local image path." },
+                    startLine = new { type = "integer", minimum = 1, description = "Text files only: first line, 1-based (defaults to 1 when only endLine is provided)." },
+                    endLine = new { type = "integer", minimum = 1, description = "Text files only: inclusive last line (must be >= startLine)." },
+                    sectionTitle = new { type = "string", minLength = 1, maxLength = 500, description = "Text files only: Markdown ATX heading text to read through the next heading of the same or higher level." },
+                    chunkIndex = new { type = "integer", minimum = 0, description = "Text files only: 0-based 50 KiB chunk index." }
                 },
                 required = new[] { "path" }
             });

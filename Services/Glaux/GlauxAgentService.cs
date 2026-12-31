@@ -576,6 +576,47 @@ public sealed class GlauxAgentService : IGlauxAgentService
             config.Timeout,
             config.ContextPolicy);
 
+        // 为 Glaux 挂接已配置的 ImageRecognition 兜底模型与主模型元数据，确保工具读图支持视觉直传及非视觉降级。
+        EffectiveOpenAiModel? imageRecognitionModel = null;
+        try
+        {
+            var resolvedIr = OpenAiModelRuntimeFactory.Resolve(config, AiModelRole.ImageRecognition);
+            resolvedIr.ValidateChatRole(AiModelRole.ImageRecognition);
+            imageRecognitionModel = resolvedIr;
+        }
+        catch
+        {
+            imageRecognitionModel = null;
+        }
+
+        var resolvedMetadata = runtime.ModelMetadata;
+        var providerCfg = config.AiModels.Providers.FirstOrDefault(p =>
+            string.Equals(p.Id, providerId, StringComparison.Ordinal));
+        if (providerCfg != null)
+        {
+            var descriptor = providerCfg.Models.FirstOrDefault(m =>
+                string.Equals(m.Id, effective.Model, StringComparison.Ordinal))
+                ?? new ProviderModelDescriptor
+                {
+                    Id = effective.Model,
+                    DisplayName = effective.Model,
+                    Capability = ModelCapability.Unknown,
+                    IsManual = true
+                };
+            var profile = config.AiModels.ModelMetadataProfiles.FirstOrDefault(p =>
+                string.Equals(p.ProviderId, providerCfg.Id, StringComparison.Ordinal)
+                && string.Equals(p.ExternalModelId, effective.Model, StringComparison.Ordinal));
+            var resolver = new Athena.UI.Services.ModelMetadata.ModelMetadataResolver(
+                new Athena.UI.Services.ModelMetadata.ModelIdentityMatcher());
+            resolvedMetadata = resolver.Resolve(providerCfg, descriptor, profile, ModelCatalogSnapshot.Empty);
+        }
+
+        runtime = runtime with
+        {
+            ImageRecognitionModel = imageRecognitionModel,
+            ModelMetadata = resolvedMetadata
+        };
+
         OpenAiModelRuntimeFactory.ApplyChatReasoningEffort(runtime.ChatOptions, effective.Effort);
 
         var promptCacheKey = isSilentExploration
@@ -1053,12 +1094,29 @@ public sealed class GlauxAgentService : IGlauxAgentService
 
             try
             {
-                var bytes = File.ReadAllBytes(attachment.StoredPath);
-                var mime = string.IsNullOrWhiteSpace(attachment.MimeType) ? "image/png" : attachment.MimeType;
-                parts.Add(ChatMessageContentPart.CreateImagePart(
-                    BinaryData.FromBytes(bytes),
-                    mime,
-                    ChatImageDetailLevel.Auto));
+                if (Athena.UI.Services.Media.ImageMediaNormalizer.TryNormalizeFileForModel(
+                        attachment.StoredPath,
+                        out var normalized,
+                        out _,
+                        maxDimension: Athena.UI.Services.Media.ImageMediaNormalizer.DefaultAttachmentModelMaxDimension,
+                        label: attachment.FileName,
+                        allowWebpAndGifPassthrough: true)
+                    && normalized != null)
+                {
+                    parts.Add(ChatMessageContentPart.CreateImagePart(
+                        BinaryData.FromBytes(normalized.ImageBytes),
+                        normalized.MimeType,
+                        ChatImageDetailLevel.Auto));
+                }
+                else
+                {
+                    var bytes = File.ReadAllBytes(attachment.StoredPath);
+                    var mime = string.IsNullOrWhiteSpace(attachment.MimeType) ? "image/png" : attachment.MimeType;
+                    parts.Add(ChatMessageContentPart.CreateImagePart(
+                        BinaryData.FromBytes(bytes),
+                        mime,
+                        ChatImageDetailLevel.Auto));
+                }
             }
             catch
             {

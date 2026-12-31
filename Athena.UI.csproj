@@ -208,6 +208,9 @@
     <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="3.119.4" />
     <PackageReference Include="SkiaSharp.NativeAssets.macOS" Version="3.119.4" />
     <PackageReference Include="SkiaSharp.NativeAssets.Win32" Version="3.119.4" />
+    <!-- Cross-platform HEIC / HEIF / AVIF decoding (LibHeifSharp + self-contained libheif 1.23.5 for Linux/Windows x64) -->
+    <PackageReference Include="LibHeifSharp" Version="3.2.0" />
+    <PackageReference Include="DeLiSix.LibHeif" Version="1.23.5.2" />
 
     <!-- 依赖注入 -->
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.0.0-preview.6.26359.118" />

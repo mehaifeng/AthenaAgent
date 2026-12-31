@@ -300,6 +300,8 @@ var tests = new (string Name, Func<Task> Run)[]
     ("context-convergence: CompressionAppendix runtime_state round-trips and overwrites stale state on re-compaction", TestCompressionAppendixRuntimeStateRoundTripAsync),
     ("context-convergence: ToolOutputSpillStore writes lossless spill files, enforces read-only allowlist, and exposes fullOutputPath", TestToolOutputSpillStoreAndTruncationPointerAsync),
     ("context-convergence: unknown tool fuzzy suggestions respect active tools and prompt hygiene removes stale CLI contradiction", TestUnknownToolFuzzySuggestionAndPromptHygieneAsync),
+    ("context-convergence: skipping proactive compression suppresses repeated triggers for the turn while preserving reactive overflow recovery", TestSkipCompressionSuppressesRepeatedProactiveTriggersUntilOverflowAsync),
+    ("context-convergence: soft Layer-1 zero-reclaimable backoff avoids idle scanning and lifts once real tool payload grows", TestSoftClearingZeroReclaimableBackoffAvoidsIdleSpinAsync),
     ("sidebar-sessions: relative time bounds, yyyy-MM-dd HH:mm, bound directory/NULL, directory index mounts, and locale/icon parity", SidebarSessionEnhancementsTests.RunAsync),
     ("task-plan: normalizer validates bounds/statuses/details, collapses whitespace, and formats summary", TestTaskPlanNormalizationAndDisplayAsync),
     ("task-plan: TaskPlanService enforces per-conversation isolation, full replacement, pause/complete transitions, and auto-clear", TestTaskPlanServiceLifecycleAndIsolationAsync),
@@ -323,7 +325,13 @@ var tests = new (string Name, Func<Task> Run)[]
     ("glaux-orch: parallel cross-mode dispatch, archive Glaux badge index, and direct delete without touching source files", GlauxOrchestrationTests.TestParallelDispatchChainingAndDirectDeleteAsync),
     ("glaux-proactive: always-on proactive exploration with no hard daily budget, cooldown dedup, and due reminders", GlauxProactiveTests.TestAlwaysOnProactiveUnlimitedRunsAndCooldownAsync),
     ("glaux-proactive: foreground ribbon vs background OS notification and repeated pattern detection", GlauxProactiveTests.TestBackgroundNotificationsAndPatternDetectionAsync),
-    ("glaux-proactive: observer due reminders dedup and low disk space signal", GlauxProactiveTests.TestObserverRemindersAndDiskSpaceAsync)
+    ("glaux-proactive: observer due reminders dedup and low disk space signal", GlauxProactiveTests.TestObserverRemindersAndDiskSpaceAsync),
+    ("local-image: ImageMediaNormalizer decodes PNG/JPEG/BMP/HEIC/AVIF, sniffs magic bytes, and bounds oversized dimensions", TestImageMediaNormalizerFormatsAndResizingAsync),
+    ("local-image: read_system_file inspects local PNG/BMP/HEIC images and enforces selectors, degraded mode, and PTC suppression", TestReadSystemFileLocalImageInspectionAsync),
+    ("local-image: AgentLoop injects transient tool visual UserChatMessage after ToolChatMessage without polluting ApprovalUserRequests and clears past cap", TestAgentLoopToolVisualInjectionAndSlidingWindowAsync),
+    ("local-image: AgentLoop merges tool visual output with simultaneous boundary message without adjacent double UserChatMessage", TestAgentLoopToolVisualMergesWithBoundaryMessageAsync),
+    ("local-image: AgentLoop routes tool images to ImageRecognition proactively for text-only models and reactively on HTTP 400 rejection", TestAgentLoopToolVisualProactiveAndReactiveFallbackAsync),
+    ("local-image: AttachmentStoreService decodes HEIC and BMP imports to full-resolution AttachmentKind.Image with corrupt fallback", TestAttachmentStoreHeicAndBmpImportAsync)
 };
 
 var failures = new List<string>();

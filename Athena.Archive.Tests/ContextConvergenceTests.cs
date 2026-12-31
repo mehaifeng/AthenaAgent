@@ -411,7 +411,8 @@ partial class Program
         EffectiveRequestRuntimeSnapshot runtime,
         ConversationContext context,
         bool hasExternalCommitter = false,
-        Func<IReadOnlyList<string>>? runtimeState = null)
+        Func<IReadOnlyList<string>>? runtimeState = null,
+        CancellationToken skipCompressionToken = default)
     {
         var preparer = new ContextRequestPreparer(new TokenFingerprintService(pathService));
         return new AgentLoopRequest
@@ -431,10 +432,155 @@ partial class Program
             RebuildMessages = () => [new SystemChatMessage("sys"), new UserChatMessage("rebuilt")],
             EnterToolScope = static _ => new NoopDisposable(),
             PrepareRequest = (msgs, reqId) => preparer.Prepare(runtime, msgs, context, reqId, context.Revision),
+            SkipCompressionToken = skipCompressionToken,
             HasExternalCompressionCommitter = hasExternalCommitter,
             HasToolResultsClearedListener = true,
             GetRuntimeStateSnapshot = runtimeState
         };
+    }
+
+    static async Task TestSkipCompressionSuppressesRepeatedProactiveTriggersUntilOverflowAsync()
+    {
+        using var harness = new TestHarness();
+        using var skipCts = new CancellationTokenSource();
+        var planner = new CompressionPlanner();
+        var generatorCalls = 0;
+        var generator = new SkipAwareCompressionGenerator(
+            "1. Primary Request\nOverflow recovery summary.",
+            () =>
+            {
+                var count = Interlocked.Increment(ref generatorCalls);
+                if (count == 1) skipCts.Cancel(); // Simulate user clicking "Skip compression" mid-generation
+            });
+        var orchestrator = new ContextBudgetOrchestrator(planner, generator, new CompressionValidator());
+        var policy = CreateConvergenceTestPolicy(compressionThreshold: 160_000, clearingThreshold: 80_000, keepRecentChars: 40_000);
+        var runtime = CreateConvergenceTestRuntime(policy);
+        var context = new ConversationContext { ConversationId = "conv-skip" };
+        context.AddUserMessage("Long task", id: "u1");
+        for (var i = 1; i <= 10; i++)
+        {
+            context.AddAssistantMessage($"Step {i}",
+                toolCallsJson: JsonSerializer.Serialize(new[] { new ToolCallInfo($"c-{i}", "read_system_file", "{\"path\":\"a.png\"}") }),
+                reasoningContent: new string('r', 2_000),
+                id: $"a-{i}");
+            context.AddToolMessage("{\"kind\":\"image\"}", toolCallId: $"c-{i}", id: $"t-{i}");
+        }
+
+        var committed = 0;
+        var observer = new RecordingConvergenceObserver(() => committed++);
+        var req = CreateConvergenceLoopRequest(
+            harness.PathService, runtime, context, hasExternalCommitter: true, skipCompressionToken: skipCts.Token);
+        var state = new ContextBudgetOrchestrator.SessionState { MeasuredTokens = 125_000 };
+
+        // Round 52: user skips proactive long-horizon compression mid-flight.
+        var r1 = await orchestrator.PrepareRoundAsync(req, state, req.Messages, [], "req-skip-1", forcedByOverflow: false, observer, CancellationToken.None, iteration: 52);
+        AssertFalse(r1.RequestWasRebuilt, "skipped compression must keep original context");
+        AssertEqual(1, generatorCalls, "first attempt should invoke generator once before user cancels");
+        AssertEqual(1, observer.SkippedProgressCount, "Skipped progress should be reported exactly once");
+        AssertTrue(state.CompressionSkippedByUserInTurn, "state must record user skip for this turn");
+
+        // Rounds 53..55: even with new messages & usage above both long-horizon (120K) and hard threshold (160K),
+        // proactive compaction must stay suppressed (zero re-planning / zero repeated Skipped events).
+        for (var it = 53; it <= 55; it++)
+        {
+            context.AddAssistantMessage($"Step {it}",
+                toolCallsJson: JsonSerializer.Serialize(new[] { new ToolCallInfo($"c-{it}", "read_system_file", "{\"path\":\"b.png\"}") }),
+                reasoningContent: new string('r', 2_000),
+                id: $"a-{it}");
+            context.AddToolMessage("{\"kind\":\"image\"}", toolCallId: $"c-{it}", id: $"t-{it}");
+            state.MeasuredTokens = 175_000;
+            var rNext = await orchestrator.PrepareRoundAsync(req, state, req.Messages, [], $"req-skip-{it}", forcedByOverflow: false, observer, CancellationToken.None, iteration: it);
+            AssertFalse(rNext.RequestWasRebuilt, $"round {it} must not proactively re-trigger after user skip");
+        }
+        AssertEqual(1, generatorCalls, "subsequent proactive rounds after skip must NOT invoke compression generator again");
+        AssertEqual(1, observer.SkippedProgressCount, "Skipped progress must NOT spam UI on subsequent rounds");
+
+        // Round 56: real provider ContextOverflow (forcedByOverflow=true) must still be allowed to rescue the turn!
+        var rOverflow = await orchestrator.PrepareRoundAsync(req, state, req.Messages, [], "req-overflow", forcedByOverflow: true, observer, CancellationToken.None, iteration: 56);
+        AssertTrue(rOverflow.RequestWasRebuilt, "reactive ContextOverflow recovery must still succeed even if proactive compaction was skipped earlier");
+        AssertEqual(2, generatorCalls, "reactive overflow recovery should run generator once more");
+        AssertEqual(1, committed, "reactive overflow recovery must commit");
+    }
+
+    static async Task TestSoftClearingZeroReclaimableBackoffAvoidsIdleSpinAsync()
+    {
+        using var harness = new TestHarness();
+        var orchestrator = new ContextBudgetOrchestrator();
+        var policy = CreateConvergenceTestPolicy(compressionThreshold: 256_000, clearingThreshold: 96_000, keepRecentChars: 40_000);
+        var runtime = CreateConvergenceTestRuntime(policy);
+        var context = new ConversationContext { ConversationId = "conv-soft-backoff" };
+        context.AddUserMessage("Inspect images", id: "u1");
+        for (var i = 1; i <= 5; i++)
+        {
+            context.AddAssistantMessage("",
+                toolCallsJson: JsonSerializer.Serialize(new[] { new ToolCallInfo($"c-{i}", "read_system_file", "{\"path\":\"p.png\"}") }),
+                id: $"a-{i}");
+            context.AddToolMessage("{\"kind\":\"image\",\"width\":1536}", toolCallId: $"c-{i}", id: $"t-{i}");
+        }
+
+        var state = new ContextBudgetOrchestrator.SessionState { MeasuredTokens = 105_000 };
+        var req = CreateConvergenceLoopRequest(harness.PathService, runtime, context);
+
+        // 1) First soft trigger sees 0 clearable results (< 40K keepRecentChars) -> arms backoff watermark >= 40K.
+        var res1 = await orchestrator.PrepareRoundAsync(req, state, req.Messages, [], "req-sb-1", forcedByOverflow: false, NullAgentLoopObserver.Instance, CancellationToken.None, iteration: 10);
+        AssertFalse(res1.RequestWasRebuilt, "zero-reclaimable soft trigger must not rebuild");
+        AssertTrue(state.SoftClearingBackoffUntilToolResultChars >= 40_000,
+            $"zero-reclaimable soft trigger must arm backoff watermark >= 40K, got {state.SoftClearingBackoffUntilToolResultChars}");
+
+        // 2) Adding small outputs stays backed off without clearing.
+        context.AddAssistantMessage("",
+            toolCallsJson: JsonSerializer.Serialize(new[] { new ToolCallInfo("c-6", "read_system_file", "{\"path\":\"q.png\"}") }),
+            id: "a-6");
+        context.AddToolMessage("{\"kind\":\"image\"}", toolCallId: "c-6", id: "t-6");
+        state.MeasuredTokens = 108_000;
+        var res2 = await orchestrator.PrepareRoundAsync(req, state, req.Messages, [], "req-sb-2", forcedByOverflow: false, NullAgentLoopObserver.Instance, CancellationToken.None, iteration: 11);
+        AssertFalse(res2.RequestWasRebuilt, "small tool growth below backoff watermark must stay backed off");
+
+        // 3) Adding enough real tool output (45K + 45K = 90K) lifts backoff immediately and clears older results!
+        context.AddAssistantMessage("",
+            toolCallsJson: JsonSerializer.Serialize(new[] { new ToolCallInfo("c-7", "execute_terminal_command", "{\"command\":\"cat big1\"}") }),
+            id: "a-7");
+        context.AddToolMessage(new string('A', 45_000), toolCallId: "c-7", id: "t-7");
+        context.AddAssistantMessage("",
+            toolCallsJson: JsonSerializer.Serialize(new[] { new ToolCallInfo("c-8", "execute_terminal_command", "{\"command\":\"cat big2\"}") }),
+            id: "a-8");
+        context.AddToolMessage(new string('B', 45_000), toolCallId: "c-8", id: "t-8");
+        state.MeasuredTokens = 120_000;
+
+        var res3 = await orchestrator.PrepareRoundAsync(req, state, req.Messages, [], "req-sb-3", forcedByOverflow: false, NullAgentLoopObserver.Instance, CancellationToken.None, iteration: 12);
+        AssertTrue(res3.RequestWasRebuilt, "once real tool output exceeds backoff watermark and min savings, Layer-1 must fire");
+        AssertTrue(context.ClearedToolResultIds.Count >= 6, $"older tool results must be cleared, got {context.ClearedToolResultIds.Count}");
+        AssertEqual(0L, state.SoftClearingBackoffUntilToolResultChars, "backoff watermark resets after clearing");
+    }
+
+    private sealed class SkipAwareCompressionGenerator(string summaryBody, Action onEnter) : ICompressionCandidateGenerator
+    {
+        public Task<CompressionGenerationResult> GenerateAsync(
+            CompressionPlan plan,
+            CancellationToken cancellationToken = default,
+            Action<CompressionProgress>? onProgress = null)
+        {
+            onEnter();
+            cancellationToken.ThrowIfCancellationRequested();
+            var previous = CompressionAppendix.Parse(plan.ExistingSummary);
+            var full = CompressionAppendix.Build(
+                summaryBody,
+                previous.HardFacts,
+                CompressionAppendix.MergeRecentFiles(previous.RecentFiles, plan.Material),
+                CompressionAppendix.MergeUserRequests(previous.UserRequests, plan.Material),
+                plan.RuntimeState);
+            var candidate = new CompressionCandidate(
+                Guid.NewGuid().ToString("N"),
+                plan.PlanId,
+                plan.BaseRevision,
+                full,
+                "fake-model",
+                plan.PromptVersion,
+                DateTimeOffset.UtcNow,
+                UsedLocalFallback: false,
+                SummaryTokens: 120);
+            return Task.FromResult(CompressionGenerationResult.Generated(candidate));
+        }
     }
 
     private sealed class NoopDisposable : IDisposable
@@ -473,8 +619,14 @@ partial class Program
     private sealed class RecordingConvergenceObserver(Action onCommitted) : IAgentLoopObserver
     {
         public int ClearedEventCount { get; private set; }
+        public int SkippedProgressCount { get; private set; }
 
         public void OnToolResultsCleared(IReadOnlyList<string> clearedIds) => ClearedEventCount++;
+
+        public void OnCompressionProgress(CompressionProgress progress)
+        {
+            if (progress.Phase == CompressionProgressPhase.Skipped) SkippedProgressCount++;
+        }
 
         public Task<CompressionCommitResult>? OnCompressionTransitionAsync(CompressionTransition transition, CancellationToken cancellationToken)
         {

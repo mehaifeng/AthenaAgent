@@ -1,3 +1,4 @@
+using Athena.UI.Services.Media;
 using Athena.UI.Services.SubAgents;
 using OpenAI.Chat;
 using SkiaSharp;
@@ -29,13 +30,10 @@ internal static class ComputerUseMediaLoader
     internal const int MaxReferenceImages = 4;
     internal const long MaxSourceFileBytes = 20L * 1024 * 1024;
     internal const int MaxNormalizedDimension = 1440;
-    private const int MaxEncodedPngBytes = 1200 * 1024;
-    private const int MaxPassthroughJpegBytes = 2400 * 1024;
 
-    private static readonly HashSet<string> SupportedImageExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"
-    };
+    private static readonly HashSet<string> SupportedImageExtensions = new(
+        ImageMediaNormalizer.SupportedImageExtensions,
+        StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Resolves reference image paths requested by <c>run_computer_task</c> (or automatically
@@ -135,7 +133,7 @@ internal static class ComputerUseMediaLoader
         var ext = Path.GetExtension(fullPath);
         if (!SupportedImageExtensions.Contains(ext))
         {
-            error = $"Unsupported reference media format '{ext}' for '{Path.GetFileName(fullPath)}'. Supported image formats: PNG, JPG, JPEG, WEBP, GIF, BMP.";
+            error = $"Unsupported reference media format '{ext}' for '{Path.GetFileName(fullPath)}'. Supported image formats: PNG, JPG, JPEG, WEBP, GIF, BMP, ICO, HEIC, HEIF, AVIF.";
             return false;
         }
 
@@ -187,80 +185,31 @@ internal static class ComputerUseMediaLoader
         media = null;
         error = null;
 
-        using var decoded = SKBitmap.Decode(rawBytes);
-        if (decoded is null || decoded.Width <= 0 || decoded.Height <= 0)
+        if (!ImageMediaNormalizer.TryNormalizeBytesForModel(
+                rawBytes,
+                sourceExtension,
+                label,
+                sourcePath,
+                out var normalized,
+                out error,
+                maxDimension: MaxNormalizedDimension,
+                allowWebpAndGifPassthrough: false)
+            || normalized is null)
         {
-            error = $"Could not decode reference image '{label}'. Ensure the file is a valid image.";
+            error ??= $"Could not decode reference image '{label}'. Ensure the file is a valid image.";
             return false;
         }
 
-        var origW = decoded.Width;
-        var origH = decoded.Height;
-        var maxSide = Math.Max(origW, origH);
-        var needsResize = maxSide > MaxNormalizedDimension;
-
-        if (!needsResize)
-        {
-            if (sourceExtension.Equals(".png", StringComparison.OrdinalIgnoreCase) && rawBytes.Length <= MaxEncodedPngBytes)
-            {
-                media = new(label, rawBytes, "image/png", origW, origH, origW, origH, sourcePath);
-                return true;
-            }
-            if ((sourceExtension.Equals(".jpg", StringComparison.OrdinalIgnoreCase)
-                    || sourceExtension.Equals(".jpeg", StringComparison.OrdinalIgnoreCase))
-                && rawBytes.Length <= MaxPassthroughJpegBytes)
-            {
-                media = new(label, rawBytes, "image/jpeg", origW, origH, origW, origH, sourcePath);
-                return true;
-            }
-        }
-
-        var scale = needsResize ? MaxNormalizedDimension / (double)maxSide : 1.0;
-        var targetW = Math.Max(1, (int)Math.Round(origW * scale));
-        var targetH = Math.Max(1, (int)Math.Round(origH * scale));
-
-        SKBitmap? resized = null;
-        try
-        {
-            var source = decoded;
-            if (targetW != origW || targetH != origH)
-            {
-                resized = decoded.Resize(
-                    new SKImageInfo(targetW, targetH, decoded.ColorType, decoded.AlphaType),
-                    new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
-                if (resized is not null)
-                    source = resized;
-            }
-
-            using var skImage = SKImage.FromBitmap(source);
-            // Convert WebP/BMP/GIF or resized images to universally accepted PNG or high-quality JPEG.
-            using var pngData = skImage.Encode(SKEncodedImageFormat.Png, 100);
-            if (pngData is not null && pngData.Size > 0 && pngData.Size <= MaxEncodedPngBytes)
-            {
-                media = new(label, pngData.ToArray(), "image/png", source.Width, source.Height, origW, origH, sourcePath);
-                return true;
-            }
-
-            using var jpegData = skImage.Encode(SKEncodedImageFormat.Jpeg, 92);
-            if (jpegData is not null && jpegData.Size > 0)
-            {
-                media = new(label, jpegData.ToArray(), "image/jpeg", source.Width, source.Height, origW, origH, sourcePath);
-                return true;
-            }
-
-            if (pngData is not null && pngData.Size > 0)
-            {
-                media = new(label, pngData.ToArray(), "image/png", source.Width, source.Height, origW, origH, sourcePath);
-                return true;
-            }
-
-            error = $"Failed to encode reference image '{label}'.";
-            return false;
-        }
-        finally
-        {
-            resized?.Dispose();
-        }
+        media = new ComputerUseReferenceMedia(
+            Label: normalized.Label,
+            ImageBytes: normalized.ImageBytes,
+            MimeType: normalized.MimeType,
+            Width: normalized.Width,
+            Height: normalized.Height,
+            OriginalWidth: normalized.OriginalWidth,
+            OriginalHeight: normalized.OriginalHeight,
+            SourcePath: normalized.SourcePath);
+        return true;
     }
 
     internal static void AppendReferenceMediaParts(

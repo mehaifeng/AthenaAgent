@@ -64,6 +64,7 @@ public sealed class AthenaPtcToolHost : IPtcToolHost
         using var conversation = _sessions.Enter(_invocation.ConversationId ?? string.Empty);
         using var workspace = _sessions.EnterWorkspace(_invocation.WorkspaceId);
         using var tokenScope = ToolExecutionContext.Enter(cancellationToken);
+        using var suppressVisual = ToolExecutionContext.EnterVisualOutputsSuppressed();
         using var approval = ToolApprovalContext.EnterInteractive(_invocation.DelegatedTask, _invocation.WorkspaceDirectory, _invocation.IsReadOnlyTurn);
         using var childBarrier = ToolApprovalContext.EnterPromptBarrier(_invocation.CreateChildBarrier());
         using var child = AthenaPtcInvocationScope.EnterChild(_invocation);

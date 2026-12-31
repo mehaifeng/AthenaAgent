@@ -38,10 +38,21 @@ public sealed partial class ContextRequestPreparer(TokenFingerprintService finge
             exact.Append(role).Append('\u001e');
             foreach (var part in message.Content)
             {
-                if (part.Kind != ChatMessageContentPartKind.Text) continue;
-                var text = part.Text ?? string.Empty;
-                exact.Append(text).Append('\u001d');
-                if (role == "system") fixedOverhead.Append(NormalizeVolatile(text));
+                if (part.Kind == ChatMessageContentPartKind.Text)
+                {
+                    var text = part.Text ?? string.Empty;
+                    exact.Append(text).Append('\u001d');
+                    if (role == "system") fixedOverhead.Append(NormalizeVolatile(text));
+                }
+                else if (part.Kind == ChatMessageContentPartKind.Image)
+                {
+                    var byteLen = part.ImageBytes?.ToMemory().Length ?? 0;
+                    exact.Append("inline-image:")
+                        .Append(part.ImageBytesMediaType ?? part.ImageBytes?.MediaType ?? "image")
+                        .Append(':')
+                        .Append(byteLen)
+                        .Append('\u001d');
+                }
             }
             if (message is AssistantChatMessage assistantMessage)
             {

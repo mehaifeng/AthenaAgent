@@ -34,6 +34,13 @@ public class FunctionResult
     public object? Data { get; set; }
     public IReadOnlyList<ChatAttachment> GeneratedAttachments { get; set; } = [];
 
+    /// <summary>
+    /// 工具产出的纯内存视觉载荷（例如 <c>read_system_file</c> 读取本地图片）。
+    /// 绝不序列化进工具 JSON 或持久化存档，仅由 <c>AgentLoopEngine</c> 消费并注入下一轮视觉请求。
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<ToolVisualOutput> VisualOutputs { get; set; } = [];
+
     /// <summary>Stable host diagnostic for adapters; the existing model JSON envelope is unchanged.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public string? ErrorCode { get; set; }
@@ -48,13 +55,15 @@ public class FunctionResult
     public static FunctionResult SuccessResult(
         string message = "",
         object? data = null,
-        IReadOnlyList<ChatAttachment>? generatedAttachments = null) =>
+        IReadOnlyList<ChatAttachment>? generatedAttachments = null,
+        IReadOnlyList<ToolVisualOutput>? visualOutputs = null) =>
         new()
         {
             Success = true,
             Message = message,
             Data = data,
-            GeneratedAttachments = generatedAttachments ?? []
+            GeneratedAttachments = generatedAttachments ?? [],
+            VisualOutputs = visualOutputs ?? []
         };
 
     public static FunctionResult FailureResult(

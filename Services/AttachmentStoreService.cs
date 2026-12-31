@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Athena.UI.Models;
 using Athena.UI.Services.Interfaces;
+using Athena.UI.Services.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
 using Serilog;
@@ -33,8 +34,8 @@ public class AttachmentStoreService : IAttachmentStoreService
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var extension = Path.GetExtension(file.Name);
-                var isImage = TryGetImageMimeType(extension, out var mimeType);
-                var kind = isImage ? AttachmentKind.Image : AttachmentKind.Unknown;
+                var isDirectImage = TryGetImageMimeType(extension, out var mimeType);
+                var kind = isDirectImage ? AttachmentKind.Image : AttachmentKind.Unknown;
                 imported.Add(await ImportSingleAsync(file, extension, mimeType, kind, cancellationToken));
             }
 
@@ -79,21 +80,141 @@ public class AttachmentStoreService : IAttachmentStoreService
                 await input.CopyToAsync(output, cancellationToken);
             }
 
-            var info = new FileInfo(attachment.StoredPath);
-            attachment.SizeBytes = info.Length;
             attachment.FileCreatedAt = fileCreatedAt;
             attachment.FileModifiedAt = fileModifiedAt;
-            if (kind == AttachmentKind.Image)
-            {
-                await LoadPreviewAsync(attachment, cancellationToken);
-            }
-
+            await FinalizeImportedFileAsync(attachment, extension, loadPreview: true, cancellationToken);
             return attachment;
         }
         catch
         {
             DeleteStoredAttachment(attachment);
             throw;
+        }
+    }
+
+    /// <summary>
+    /// 从本地路径导入附件（支持将 HEIC / HEIF / AVIF / BMP / ICO 等非直传图片格式解码为全分辨率标准 PNG/JPEG，
+    /// 保留完整分辨率供本地脚本分析并确保主模型视觉直传与 UI 预览开箱即用）。
+    /// </summary>
+    internal async Task<ChatAttachment> ImportLocalFileAsync(
+        string sourcePath,
+        string? displayFileName = null,
+        bool loadPreview = false,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var fileName = string.IsNullOrWhiteSpace(displayFileName) ? Path.GetFileName(sourcePath) : displayFileName;
+        var extension = Path.GetExtension(fileName);
+        var isDirectImage = TryGetImageMimeType(extension, out var mimeType);
+        var kind = isDirectImage ? AttachmentKind.Image : AttachmentKind.Unknown;
+        var attachment = CreateAttachment(fileName, extension, mimeType, kind);
+
+        try
+        {
+            var srcInfo = new FileInfo(sourcePath);
+            attachment.FileCreatedAt = srcInfo.CreationTimeUtc;
+            attachment.FileModifiedAt = srcInfo.LastWriteTimeUtc;
+            await CopyFileAsync(sourcePath, attachment.StoredPath, cancellationToken);
+            await FinalizeImportedFileAsync(attachment, extension, loadPreview, cancellationToken);
+            return attachment;
+        }
+        catch
+        {
+            DeleteStoredAttachment(attachment);
+            throw;
+        }
+    }
+
+    private async Task FinalizeImportedFileAsync(
+        ChatAttachment attachment,
+        string originalExtension,
+        bool loadPreview,
+        CancellationToken cancellationToken)
+    {
+        var rawPath = attachment.StoredPath;
+        var info = new FileInfo(rawPath);
+        attachment.SizeBytes = info.Length;
+
+        var needsTranscode = false;
+        if (attachment.Kind != AttachmentKind.Image)
+        {
+            if (ImageMediaNormalizer.IsSupportedImageExtension(originalExtension))
+            {
+                needsTranscode = true;
+            }
+            else if (info.Length > 0 && ImageMediaNormalizer.IsImageFile(rawPath, out var detectedFormat))
+            {
+                // 扩展名缺失或非标准但文件头确实是图片：按检测到的真实格式处理。
+                if (detectedFormat is "png" or "jpeg" or "webp" or "gif")
+                {
+                    attachment.Kind = AttachmentKind.Image;
+                    attachment.MimeType = detectedFormat switch
+                    {
+                        "png" => "image/png",
+                        "jpeg" => "image/jpeg",
+                        "webp" => "image/webp",
+                        "gif" => "image/gif",
+                        _ => "application/octet-stream"
+                    };
+                }
+                else
+                {
+                    needsTranscode = true;
+                }
+            }
+        }
+
+        if (needsTranscode && info.Length > 0 && info.Length <= ImageMediaNormalizer.DefaultMaxSourceFileBytes)
+        {
+            var decoded = await Task.Run(() =>
+            {
+                var rawBytes = File.ReadAllBytes(rawPath);
+                var ok = ImageMediaNormalizer.TryDecodeToStandardArchivalImage(
+                    rawBytes,
+                    originalExtension,
+                    attachment.FileName,
+                    out var encodedBytes,
+                    out var stdExt,
+                    out var stdMime,
+                    out var w,
+                    out var h,
+                    out var decodeError);
+                return (ok, encodedBytes, stdExt, stdMime, w, h, decodeError);
+            }, cancellationToken);
+
+            if (decoded.ok && decoded.encodedBytes is { Length: > 0 } && !string.IsNullOrEmpty(decoded.stdExt) && !string.IsNullOrEmpty(decoded.stdMime))
+            {
+                var dayDirectory = Path.GetDirectoryName(rawPath) ?? _pathService.GetAttachmentDirectory();
+                var convertedPath = Path.Combine(dayDirectory, $"{attachment.Id}{decoded.stdExt}");
+                await File.WriteAllBytesAsync(convertedPath, decoded.encodedBytes, cancellationToken);
+                if (!string.Equals(convertedPath, rawPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    DeleteFileQuietly(rawPath);
+                }
+
+                attachment.StoredPath = convertedPath;
+                attachment.Kind = AttachmentKind.Image;
+                attachment.MimeType = decoded.stdMime;
+                attachment.Width = decoded.w;
+                attachment.Height = decoded.h;
+                attachment.SizeBytes = decoded.encodedBytes.Length;
+                _logger.Information(
+                    "Decoded convertible image attachment {FileName} ({SourceExt}) -> {TargetMime} ({Width}x{Height}, {SizeBytes} bytes)",
+                    attachment.FileName, originalExtension, decoded.stdMime, decoded.w, decoded.h, decoded.encodedBytes.Length);
+            }
+            else
+            {
+                _logger.Warning(
+                    "Could not decode convertible image attachment {FileName} ({SourceExt}); keeping as generic file attachment: {Error}",
+                    attachment.FileName, originalExtension, decoded.decodeError ?? "unknown error");
+            }
+        }
+
+        if (attachment.Kind == AttachmentKind.Image && loadPreview)
+        {
+            await LoadPreviewAsync(attachment, cancellationToken);
         }
     }
 

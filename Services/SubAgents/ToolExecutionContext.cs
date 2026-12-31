@@ -28,6 +28,7 @@ public static class ToolExecutionContext
     private static readonly AsyncLocal<string?> _shellScopeKey = new();
     private static readonly AsyncLocal<ToolConversationMediaContext?> _mediaContext = new();
     private static readonly AsyncLocal<string?> _toolCallId = new();
+    private static readonly AsyncLocal<bool> _visualToolOutputsSuppressed = new();
 
     /// <summary>当前工具执行可用的取消令牌；未设置时为 CancellationToken.None。</summary>
     public static CancellationToken CurrentCancellationToken => _token.Value;
@@ -40,6 +41,9 @@ public static class ToolExecutionContext
 
     /// <summary>当前正在执行的工具调用 ID（用于把实时终端任务流关联到对应 UI 工具行）。</summary>
     public static string? CurrentToolCallId => _toolCallId.Value;
+
+    /// <summary>是否抑制工具返回二进制视觉载荷（例如在 PTC <c>execute_program</c> 子调用或无视觉通道上下文中）。</summary>
+    public static bool AreVisualToolOutputsSuppressed => _visualToolOutputsSuppressed.Value;
 
     /// <summary>进入一个工具执行作用域，设置取消令牌；Dispose 时恢复先前值。</summary>
     public static IDisposable Enter(CancellationToken token)
@@ -73,6 +77,14 @@ public static class ToolExecutionContext
         return new ToolCallIdScope(previous);
     }
 
+    /// <summary>抑制当前调用链内工具返回二进制视觉载荷（PTC 子调用等仅需纯文本元数据的上下文使用）。</summary>
+    public static IDisposable EnterVisualOutputsSuppressed()
+    {
+        var previous = _visualToolOutputsSuppressed.Value;
+        _visualToolOutputsSuppressed.Value = true;
+        return new VisualSuppressionScope(previous);
+    }
+
     private sealed class ToolCallIdScope(string? previous) : IDisposable
     {
         private bool _disposed;
@@ -82,6 +94,18 @@ public static class ToolExecutionContext
             if (_disposed) return;
             _disposed = true;
             _toolCallId.Value = previous;
+        }
+    }
+
+    private sealed class VisualSuppressionScope(bool previous) : IDisposable
+    {
+        private bool _disposed;
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _visualToolOutputsSuppressed.Value = previous;
         }
     }
 
