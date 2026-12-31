@@ -16,6 +16,8 @@ namespace Athena.UI.Services.Context;
 /// </summary>
 public sealed class ChatCompletionsTransport : ICompletionTransport
 {
+    internal const string SkipThoughtSignatureValidator = "skip_thought_signature_validator";
+
     public static ChatCompletionsTransport Instance { get; } = new();
 
     public string TransportId => "chat";
@@ -26,11 +28,13 @@ public sealed class ChatCompletionsTransport : ICompletionTransport
         int maxOutputTokens,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        var preparedMessages = PrepareMessages(messages, runtime.MainModel, runtime.ModelMetadata);
         var stream = runtime.ChatClient.CompleteChatStreamingAsync(
-            messages,
+            preparedMessages,
             PrepareOptions(runtime.ChatOptions, maxOutputTokens, runtime.PromptCacheKey, runtime.EnableOpenRouterAnthropicCacheControl),
             cancellationToken);
         var sawAnyResponseData = false;
+        var toolCallIndexTracker = new ToolCallIndexTracker();
         await using var enumerator = stream.GetAsyncEnumerator(cancellationToken);
         while (true)
         {
@@ -87,6 +91,7 @@ public sealed class ChatCompletionsTransport : ICompletionTransport
             foreach (var toolCallUpdate in update.ToolCallUpdates)
             {
                 sawAnyResponseData = true;
+                var effectiveIndex = toolCallIndexTracker.Resolve(toolCallUpdate.Index, toolCallUpdate.ToolCallId);
                 string? argsText = null;
                 if (toolCallUpdate.FunctionArgumentsUpdate != null
                     && toolCallUpdate.FunctionArgumentsUpdate.ToMemory().Length > 0)
@@ -101,10 +106,11 @@ public sealed class ChatCompletionsTransport : ICompletionTransport
                 }
 
                 yield return new NormalizedUpdate(
-                    ToolCallIndex: toolCallUpdate.Index,
+                    ToolCallIndex: effectiveIndex,
                     ToolCallId: toolCallUpdate.ToolCallId,
                     ToolCallName: toolCallUpdate.FunctionName,
-                    ToolCallArgumentsDelta: string.IsNullOrEmpty(argsText) ? null : argsText);
+                    ToolCallArgumentsDelta: string.IsNullOrEmpty(argsText) ? null : argsText,
+                    ToolCallThoughtSignature: TryReadThoughtSignature(toolCallUpdate));
             }
 
             if (update.FinishReason != null)
@@ -145,10 +151,12 @@ public sealed class ChatCompletionsTransport : ICompletionTransport
         var message = new AssistantChatMessage(content ?? "");
         foreach (var toolCall in toolCalls)
         {
-            message.ToolCalls.Add(ChatToolCall.CreateFunctionToolCall(
+            var wireCall = ChatToolCall.CreateFunctionToolCall(
                 toolCall.Id,
                 toolCall.FunctionName,
-                BinaryData.FromString(toolCall.Arguments)));
+                BinaryData.FromString(toolCall.Arguments));
+            ApplyThoughtSignature(wireCall, toolCall.ThoughtSignature);
+            message.ToolCalls.Add(wireCall);
         }
 
         ApplyReasoningContent(message, reasoningContent);
@@ -259,6 +267,226 @@ public sealed class ChatCompletionsTransport : ICompletionTransport
     private static bool IsAnthropicModelId(string? modelId)
         => !string.IsNullOrWhiteSpace(modelId)
            && modelId.Trim().StartsWith("anthropic/", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 判断本次请求是否发往 Google Gemini 模型或 Google OpenAI 兼容端点（含 Vertex AI / OpenRouter / OrcaRouter 上的 Gemini）。
+    /// Gemini 3/4 思考模型在 OpenAI 兼容接口中通过 <c>tool_calls[].extra_content.google.thought_signature</c>
+    /// 校验多轮工具调用连续性，缺失会直接返回 HTTP 400。
+    /// </summary>
+    internal static bool ShouldUseGeminiThoughtSignatures(
+        EffectiveOpenAiModel model,
+        ResolvedModelMetadata? metadata)
+    {
+        var preset = model.ProviderPreset?.Trim();
+        if (string.Equals(preset, "Google", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(preset, "Gemini", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(model.BaseUrl)
+            && Uri.TryCreate(model.BaseUrl.Trim(), UriKind.Absolute, out var uri)
+            && uri.Host is { } host
+            && (host.Equals("generativelanguage.googleapis.com", StringComparison.OrdinalIgnoreCase)
+                || host.EndsWith(".googleapis.com", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        return IsGeminiModelId(model.Model)
+               || IsGeminiModelId(metadata?.Match.SelectedCatalogModelId);
+    }
+
+    private static bool IsGeminiModelId(string? modelId)
+    {
+        if (string.IsNullOrWhiteSpace(modelId))
+        {
+            return false;
+        }
+
+        var trimmed = modelId.Trim();
+        return trimmed.StartsWith("gemini", StringComparison.OrdinalIgnoreCase)
+               || trimmed.StartsWith("models/gemini", StringComparison.OrdinalIgnoreCase)
+               || trimmed.StartsWith("google/gemini", StringComparison.OrdinalIgnoreCase)
+               || trimmed.Contains("/gemini", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 向 Google/Gemini 目标发送前做最后一道兜底：若某条含工具调用的助手消息没有任何真实
+    /// <c>thought_signature</c>（例如跨模型切到 Google、读取旧存档或配对清理移除了首个并行调用），
+    /// 按 Google 官方文档规范在拷贝消息的第一个 tool_call 上附带 <see cref="SkipThoughtSignatureValidator"/>，
+    /// 不原地修改调用方消息列表。非 Gemini 目标直接原样返回，零拷贝。
+    /// </summary>
+    internal static IReadOnlyList<OpenAI.Chat.ChatMessage> PrepareMessages(
+        IReadOnlyList<OpenAI.Chat.ChatMessage> messages,
+        EffectiveOpenAiModel model,
+        ResolvedModelMetadata? metadata)
+    {
+        if (!ShouldUseGeminiThoughtSignatures(model, metadata))
+        {
+            return messages;
+        }
+
+        List<OpenAI.Chat.ChatMessage>? rewritten = null;
+        for (var i = 0; i < messages.Count; i++)
+        {
+            if (messages[i] is not AssistantChatMessage assistant || assistant.ToolCalls.Count == 0)
+            {
+                continue;
+            }
+
+            if (HasAnyThoughtSignature(assistant.ToolCalls))
+            {
+                continue;
+            }
+
+            var cloned = CloneAssistantWithFallbackThoughtSignature(assistant);
+            if (cloned == null)
+            {
+                continue;
+            }
+
+            rewritten ??= new List<OpenAI.Chat.ChatMessage>(messages);
+            rewritten[i] = cloned;
+        }
+
+        return rewritten ?? messages;
+    }
+
+    private static bool HasAnyThoughtSignature(IList<ChatToolCall> toolCalls)
+    {
+        for (var i = 0; i < toolCalls.Count; i++)
+        {
+            if (!string.IsNullOrWhiteSpace(TryReadThoughtSignature(toolCalls[i])))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static AssistantChatMessage? CloneAssistantWithFallbackThoughtSignature(AssistantChatMessage assistant)
+    {
+        try
+        {
+            var copy = ModelReaderWriter.Read<OpenAI.Chat.ChatMessage>(ModelReaderWriter.Write(assistant)) as AssistantChatMessage;
+            if (copy == null || copy.ToolCalls.Count == 0)
+            {
+                return null;
+            }
+
+            ApplyThoughtSignature(copy.ToolCalls[0], SkipThoughtSignatureValidator);
+            return copy;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or FormatException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>从流式工具调用增量读取 Google 扩展字段 <c>extra_content.google.thought_signature</c>。</summary>
+    internal static string? TryReadThoughtSignature(StreamingChatToolCallUpdate toolCallUpdate)
+    {
+#pragma warning disable SCME0001
+        try
+        {
+            return toolCallUpdate.Patch.TryGetValue("$.extra_content.google.thought_signature"u8, out string? value)
+                   && !string.IsNullOrWhiteSpace(value)
+                ? value
+                : null;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or FormatException or JsonException)
+        {
+            return null;
+        }
+#pragma warning restore SCME0001
+    }
+
+    /// <summary>从非流式或已构造的 <see cref="ChatToolCall"/> 读取 Google 扩展字段 <c>extra_content.google.thought_signature</c>。</summary>
+    internal static string? TryReadThoughtSignature(ChatToolCall toolCall)
+    {
+#pragma warning disable SCME0001
+        try
+        {
+            return toolCall.Patch.TryGetValue("$.extra_content.google.thought_signature"u8, out string? value)
+                   && !string.IsNullOrWhiteSpace(value)
+                ? value
+                : null;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or FormatException or JsonException)
+        {
+            return null;
+        }
+#pragma warning restore SCME0001
+    }
+
+    /// <summary>把 Google <c>thought_signature</c> 写回工具调用的 <c>extra_content.google.thought_signature</c> 扩展字段。</summary>
+    internal static void ApplyThoughtSignature(ChatToolCall toolCall, string? thoughtSignature)
+    {
+        if (string.IsNullOrWhiteSpace(thoughtSignature))
+        {
+            return;
+        }
+
+#pragma warning disable SCME0001
+        toolCall.Patch.Set("$.extra_content.google.thought_signature"u8, thoughtSignature);
+#pragma warning restore SCME0001
+    }
+
+    /// <summary>
+    /// 解析流式 <c>delta.tool_calls[]</c> 的有效槽位索引。
+    /// Google OpenAI 兼容端点省略 <c>index</c> 字段，导致同一轮并行工具调用在 SDK 中全部默认落到 <c>Index=0</c>
+    /// 且携带互不相同的 <c>id</c>；若直接按 <c>Index</c> 归并，后一个调用会覆盖前一个 <c>id</c> 并把两段 JSON 拼坏。
+    /// 当不同非空 <c>id</c> 撞在同一个上报 <c>index</c> 时，自动分配新的单调槽位，同时保持无 <c>id</c> 的续片归属不变。
+    /// </summary>
+    internal sealed class ToolCallIndexTracker
+    {
+        private readonly Dictionary<string, int> _effectiveIndexById = new(StringComparer.Ordinal);
+        private readonly Dictionary<int, string> _idByEffectiveIndex = new();
+        private readonly Dictionary<int, int> _lastEffectiveIndexByReportedIndex = new();
+        private int _nextSyntheticIndex;
+
+        public int Resolve(int reportedIndex, string? toolCallId)
+        {
+            if (!string.IsNullOrEmpty(toolCallId))
+            {
+                if (_effectiveIndexById.TryGetValue(toolCallId, out var existingIndex))
+                {
+                    _lastEffectiveIndexByReportedIndex[reportedIndex] = existingIndex;
+                    return existingIndex;
+                }
+
+                int effectiveIndex;
+                if (_idByEffectiveIndex.TryGetValue(reportedIndex, out var ownerId)
+                    && !string.Equals(ownerId, toolCallId, StringComparison.Ordinal))
+                {
+                    effectiveIndex = _nextSyntheticIndex;
+                    while (_idByEffectiveIndex.ContainsKey(effectiveIndex))
+                    {
+                        effectiveIndex++;
+                    }
+                }
+                else
+                {
+                    effectiveIndex = reportedIndex;
+                }
+
+                _effectiveIndexById[toolCallId] = effectiveIndex;
+                _idByEffectiveIndex[effectiveIndex] = toolCallId;
+                _lastEffectiveIndexByReportedIndex[reportedIndex] = effectiveIndex;
+                _nextSyntheticIndex = Math.Max(_nextSyntheticIndex, effectiveIndex + 1);
+                return effectiveIndex;
+            }
+
+            if (_lastEffectiveIndexByReportedIndex.TryGetValue(reportedIndex, out var mappedIndex))
+            {
+                return mappedIndex;
+            }
+
+            _nextSyntheticIndex = Math.Max(_nextSyntheticIndex, reportedIndex + 1);
+            return reportedIndex;
+        }
+    }
 
     /// <summary>把推理内容写回 chat 消息的 reasoning_content 扩展字段（DeepSeek 系校验要求回放）。</summary>
     internal static void ApplyReasoningContent(AssistantChatMessage message, string? reasoningContent)

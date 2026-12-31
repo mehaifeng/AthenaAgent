@@ -400,7 +400,15 @@ internal sealed class DesktopUsePlanner
                         rawReply = $"{call.FunctionName}({call.FunctionArguments})";
                         var decision = ParseToolDecision(call.FunctionName, call.FunctionArguments.ToString());
                         ValidateInspectAndAuditBudget(decision, attempt);
-                        CommitTurn(currentTurn, call.Id, call.FunctionName, call.FunctionArguments.ToString(), null, decision, frame);
+                        CommitTurn(
+                            currentTurn,
+                            call.Id,
+                            call.FunctionName,
+                            call.FunctionArguments.ToString(),
+                            null,
+                            decision,
+                            frame,
+                            ChatCompletionsTransport.TryReadThoughtSignature(call));
                         return decision;
                     }
 
@@ -731,11 +739,13 @@ internal sealed class DesktopUsePlanner
         string? argsJson,
         string? rawText,
         DesktopPlanDecision decision,
-        ComputerUseFrame frame)
+        ComputerUseFrame frame,
+        string? thoughtSignature = null)
     {
         turn.AssistantCallId = callId;
         turn.AssistantToolName = toolName;
         turn.AssistantArgsJson = argsJson;
+        turn.AssistantThoughtSignature = thoughtSignature;
         turn.AssistantRawText = rawText;
         _turns.Add(turn);
 
@@ -832,6 +842,14 @@ internal sealed class DesktopUsePlanner
                     past.AssistantCallId,
                     past.AssistantToolName,
                     BinaryData.FromString(compactedArgs ?? "{}"));
+                if (!string.IsNullOrWhiteSpace(past.AssistantThoughtSignature))
+                {
+                    ChatCompletionsTransport.ApplyThoughtSignature(call, past.AssistantThoughtSignature);
+                }
+                else if (ChatCompletionsTransport.ShouldUseGeminiThoughtSignatures(_model, metadata: null))
+                {
+                    ChatCompletionsTransport.ApplyThoughtSignature(call, ChatCompletionsTransport.SkipThoughtSignatureValidator);
+                }
                 list.Add(new AssistantChatMessage([call]));
                 list.Add(new ToolChatMessage(past.AssistantCallId, compactedOut ?? "Executed."));
             }
@@ -1401,6 +1419,7 @@ internal sealed class DesktopUsePlanner
         public string? AssistantCallId { get; set; }
         public string? AssistantToolName { get; set; }
         public string? AssistantArgsJson { get; set; }
+        public string? AssistantThoughtSignature { get; set; }
         public string? AssistantRawText { get; set; }
         public string? ToolOutputText { get; set; }
         public string? Intention { get; set; }

@@ -1,5 +1,6 @@
 using Athena.UI.Models;
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 using System.Threading;
 
 namespace Athena.UI.Services.Context;
@@ -56,7 +57,8 @@ public readonly record struct NormalizedUpdate(
     TransportFinishReason? FinishReason = null,
     TokenUsageSnapshot? Usage = null,
     int? ReasoningTokenCount = null,
-    ProviderInputModalityUsage? InputModalityUsage = null);
+    ProviderInputModalityUsage? InputModalityUsage = null,
+    string? ToolCallThoughtSignature = null);
 
 public enum TransportFinishReason
 {
@@ -68,4 +70,9 @@ public enum TransportFinishReason
 }
 
 /// <summary>工具调用信息（传输无关；主环与压缩物共用）。</summary>
-public sealed record ToolCallInfo(string Id, string FunctionName, string Arguments);
+public sealed record ToolCallInfo(
+    string Id,
+    string FunctionName,
+    string Arguments,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? ThoughtSignature = null);

@@ -331,7 +331,10 @@ var tests = new (string Name, Func<Task> Run)[]
     ("local-image: AgentLoop injects transient tool visual UserChatMessage after ToolChatMessage without polluting ApprovalUserRequests and clears past cap", TestAgentLoopToolVisualInjectionAndSlidingWindowAsync),
     ("local-image: AgentLoop merges tool visual output with simultaneous boundary message without adjacent double UserChatMessage", TestAgentLoopToolVisualMergesWithBoundaryMessageAsync),
     ("local-image: AgentLoop routes tool images to ImageRecognition proactively for text-only models and reactively on HTTP 400 rejection", TestAgentLoopToolVisualProactiveAndReactiveFallbackAsync),
-    ("local-image: AttachmentStoreService decodes HEIC and BMP imports to full-resolution AttachmentKind.Image with corrupt fallback", TestAttachmentStoreHeicAndBmpImportAsync)
+    ("local-image: AttachmentStoreService decodes HEIC and BMP imports to full-resolution AttachmentKind.Image with corrupt fallback", TestAttachmentStoreHeicAndBmpImportAsync),
+    ("gemini-compat: thought_signature round-trips through SSE, ToolCallsJson, folding, and parallel calls omitting index", TestGoogleGeminiThoughtSignatureRoundTripAndParallelIndexAsync),
+    ("gemini-compat: cross-model gating injects skip_thought_signature_validator only for Google/Gemini and strips for non-Gemini", TestGoogleGeminiCrossModelThoughtSignatureGatingAndFallbackAsync),
+    ("gemini-compat: ProviderErrorClassifier extracts Google JSON-array 400 response bodies without duplicating standard errors", TestProviderErrorClassifierGoogleArrayBodyExtractionAsync)
 };
 
 var failures = new List<string>();

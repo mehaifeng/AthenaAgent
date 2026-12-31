@@ -838,7 +838,7 @@ public sealed class AgentLoopEngine
                                 {
                                     var foldedArgs = ToolResultClearing.FoldToolCallArguments(call.Arguments);
                                     if (!ReferenceEquals(foldedArgs, call.Arguments))
-                                        calls[c] = new ToolCallInfo(call.Id, call.FunctionName, foldedArgs);
+                                        calls[c] = call with { Arguments = foldedArgs };
                                 }
                             }
                         }

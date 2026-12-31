@@ -227,8 +227,9 @@ public sealed class GlauxAgentService : IGlauxAgentService
                 return new GlauxAgentTurnResult(false, string.Empty, null, 0, 0, 0, false, initError ?? "Model is not configured.");
             }
 
+            var includeGeminiSignatures = ChatCompletionsTransport.ShouldUseGeminiThoughtSignatures(runtime.MainModel, runtime.ModelMetadata);
             var context = BuildConversationContextFromHotWindow(activeHistory);
-            var messages = BuildGlauxWireMessages(systemPrompt, context, runtime.Transport!, wireAppendices);
+            var messages = BuildGlauxWireMessages(systemPrompt, context, runtime.Transport!, wireAppendices, includeGeminiSignatures);
             if (preparationSpan != 0)
             {
                 executionTimeline?.End(preparationSpan, ExecutionTimelineState.Succeeded);
@@ -262,7 +263,7 @@ public sealed class GlauxAgentService : IGlauxAgentService
                 GetApprovalMode = () => _configService.Load().ToolApprovalMode,
                 GetSensitiveLocations = () => SensitiveLocations.From(_configService.Load().FileSystemPolicy, _configService.ConfigFilePath),
                 GetMaxParallelToolCalls = () => Math.Max(1, _configService.Load().MaxParallelToolCalls),
-                RebuildMessages = () => BuildGlauxWireMessages(systemPrompt, context, runtime.Transport!, wireAppendices),
+                RebuildMessages = () => BuildGlauxWireMessages(systemPrompt, context, runtime.Transport!, wireAppendices, includeGeminiSignatures),
                 EnterToolScope = scopeReq =>
                 {
                     var cancelScope = ToolExecutionContext.Enter(scopeReq.CancellationToken);
@@ -408,10 +409,11 @@ public sealed class GlauxAgentService : IGlauxAgentService
                 return new GlauxAgentTurnResult(false, string.Empty, null, 0, 0, 0, false, initError ?? "Model is not configured.");
             }
 
+            var includeGeminiSignatures = ChatCompletionsTransport.ShouldUseGeminiThoughtSignatures(runtime.MainModel, runtime.ModelMetadata);
             // 完全隔离的临时上下文：探测过程的工具输出绝不污染主永续热尾
             var isolatedContext = new ConversationContext();
             isolatedContext.AddUserMessage(triggerPrompt, timestamp: DateTime.Now, isUserAuthored: false);
-            var messages = BuildGlauxWireMessages(systemPrompt, isolatedContext, runtime.Transport!);
+            var messages = BuildGlauxWireMessages(systemPrompt, isolatedContext, runtime.Transport!, includeGeminiThoughtSignatures: includeGeminiSignatures);
 
             var observer = new GlauxLoopObserver(null, _logger);
             var loopRequest = new AgentLoopRequest
@@ -425,7 +427,7 @@ public sealed class GlauxAgentService : IGlauxAgentService
                 GetApprovalMode = () => _configService.Load().ToolApprovalMode,
                 GetSensitiveLocations = () => SensitiveLocations.From(_configService.Load().FileSystemPolicy, _configService.ConfigFilePath),
                 GetMaxParallelToolCalls = () => Math.Max(1, _configService.Load().MaxParallelToolCalls),
-                RebuildMessages = () => BuildGlauxWireMessages(systemPrompt, isolatedContext, runtime.Transport!),
+                RebuildMessages = () => BuildGlauxWireMessages(systemPrompt, isolatedContext, runtime.Transport!, includeGeminiThoughtSignatures: includeGeminiSignatures),
                 EnterToolScope = scopeReq =>
                 {
                     var cancelScope = ToolExecutionContext.Enter(scopeReq.CancellationToken);
@@ -985,7 +987,8 @@ public sealed class GlauxAgentService : IGlauxAgentService
         string systemPrompt,
         ConversationContext context,
         ICompletionTransport transport,
-        IReadOnlyDictionary<string, string>? userTurnWireAppendices = null)
+        IReadOnlyDictionary<string, string>? userTurnWireAppendices = null,
+        bool includeGeminiThoughtSignatures = true)
     {
         var list = new List<OpenAI.Chat.ChatMessage> { new SystemChatMessage(systemPrompt) };
         var cleared = context.ClearedToolResultIds.Count == 0
@@ -1015,18 +1018,15 @@ public sealed class GlauxAgentService : IGlauxAgentService
                     if (!string.IsNullOrEmpty(msg.ToolCallsJson))
                     {
                         var calls = JsonSerializer.Deserialize<List<ToolCallInfo>>(msg.ToolCallsJson) ?? [];
-                        if (clearedCallIds is { Count: > 0 })
+                        for (var c = 0; c < calls.Count; c++)
                         {
-                            for (var c = 0; c < calls.Count; c++)
-                            {
-                                var call = calls[c];
-                                if (clearedCallIds.Contains(call.Id))
-                                {
-                                    var foldedArgs = ToolResultClearing.FoldToolCallArguments(call.Arguments);
-                                    if (!ReferenceEquals(foldedArgs, call.Arguments))
-                                        calls[c] = new ToolCallInfo(call.Id, call.FunctionName, foldedArgs);
-                                }
-                            }
+                            var call = calls[c];
+                            var foldedArgs = clearedCallIds is { Count: > 0 } && clearedCallIds.Contains(call.Id)
+                                ? ToolResultClearing.FoldToolCallArguments(call.Arguments)
+                                : call.Arguments;
+                            var projectedSig = includeGeminiThoughtSignatures ? call.ThoughtSignature : null;
+                            if (!ReferenceEquals(foldedArgs, call.Arguments) || !ReferenceEquals(projectedSig, call.ThoughtSignature))
+                                calls[c] = call with { Arguments = foldedArgs, ThoughtSignature = projectedSig };
                         }
                         transport.AppendAssistantWithTools(list, msg.Content ?? string.Empty, calls, msg.ReasoningContent);
                     }

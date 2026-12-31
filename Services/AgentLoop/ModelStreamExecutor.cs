@@ -224,7 +224,8 @@ public sealed class ModelStreamExecutor
                             builder = new ToolCallBuilder
                             {
                                 Id = update.ToolCallId ?? string.Empty,
-                                FunctionName = update.ToolCallName ?? string.Empty
+                                FunctionName = update.ToolCallName ?? string.Empty,
+                                ThoughtSignature = update.ToolCallThoughtSignature
                             };
                             toolCallBuilders[index] = builder;
                         }
@@ -234,6 +235,8 @@ public sealed class ModelStreamExecutor
                                 builder.Id = update.ToolCallId;
                             if (!string.IsNullOrEmpty(update.ToolCallName))
                                 builder.FunctionName = update.ToolCallName;
+                            if (!string.IsNullOrEmpty(update.ToolCallThoughtSignature))
+                                builder.ThoughtSignature = update.ToolCallThoughtSignature;
                         }
 
                         if (!string.IsNullOrEmpty(update.ToolCallArgumentsDelta))
@@ -285,7 +288,7 @@ public sealed class ModelStreamExecutor
                     {
                         var b = pair.Value;
                         var id = string.IsNullOrEmpty(b.Id) ? $"call_{Guid.NewGuid():N}" : b.Id;
-                        return new ToolCallInfo(id, b.FunctionName, b.Arguments.ToString());
+                        return new ToolCallInfo(id, b.FunctionName, b.Arguments.ToString(), b.ThoughtSignature);
                     })
                     .ToList();
 
@@ -402,7 +405,7 @@ public sealed class ModelStreamExecutor
             return false;
 
         dispatched.Add(index);
-        streamingExecutor.OnToolCallReady(index, new ToolCallInfo(builder.Id, builder.FunctionName, args), modelSpan);
+        streamingExecutor.OnToolCallReady(index, new ToolCallInfo(builder.Id, builder.FunctionName, args, builder.ThoughtSignature), modelSpan);
         return true;
     }
 
@@ -424,6 +427,7 @@ public sealed class ModelStreamExecutor
     {
         public string Id { get; set; } = string.Empty;
         public string FunctionName { get; set; } = string.Empty;
+        public string? ThoughtSignature { get; set; }
         public StringBuilder Arguments { get; } = new();
     }
 }

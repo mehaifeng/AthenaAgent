@@ -328,10 +328,11 @@ public class OpenAIChatService : IChatService
 
             var classification = _providerErrorClassifier.Classify(streamFailure);
             Log.Warning(streamFailure,
-                "ProviderErrorClassified RequestId={RequestId} Category={Category} RetriesExhausted={RetriesExhausted}",
+                "ProviderErrorClassified RequestId={RequestId} Category={Category} RetriesExhausted={RetriesExhausted} Detail={Detail}",
                 runtime.RequestId,
                 classification.Category,
-                exhaustedRetries);
+                exhaustedRetries,
+                classification.SafeProviderMessage);
 
             // 只有实际携带了图片二进制的请求才进行图片降级。已经降级过的文本请求失败时，
             // 必须保留原始供应商错误，避免把普通 400 再误判成图片拒绝并重复请求。
@@ -533,10 +534,11 @@ public class OpenAIChatService : IChatService
 
             var classification = _providerErrorClassifier.Classify(streamFailure);
             Log.Warning(streamFailure,
-                "SideChat ProviderErrorClassified RequestId={RequestId} Category={Category} RetriesExhausted={RetriesExhausted}",
+                "SideChat ProviderErrorClassified RequestId={RequestId} Category={Category} RetriesExhausted={RetriesExhausted} Detail={Detail}",
                 runtime.RequestId,
                 classification.Category,
-                exhaustedRetries);
+                exhaustedRetries,
+                classification.SafeProviderMessage);
 
             var imageInputRejected = imageProjection.IncludeImageBinary
                 && sideContext.Messages.Any(HasImageAttachment)
@@ -1325,7 +1327,10 @@ public class OpenAIChatService : IChatService
             context,
             runtime.BaseSystemPrompt,
             imageProjection ?? ImageRequestProjection.Full,
-            cancellationToken);
+            cancellationToken,
+            includeGeminiThoughtSignatures: ChatCompletionsTransport.ShouldUseGeminiThoughtSignatures(
+                runtime.MainModel,
+                runtime.ModelMetadata));
 
     private string BuildBaseSystemPrompt(
         ConversationContext context,
@@ -1448,7 +1453,8 @@ public class OpenAIChatService : IChatService
         string baseSystemPrompt,
         ImageRequestProjection imageProjection,
         CancellationToken cancellationToken = default,
-        List<int?>? contextIndices = null)
+        List<int?>? contextIndices = null,
+        bool includeGeminiThoughtSignatures = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         contextIndices?.Clear();
@@ -1550,11 +1556,16 @@ public class OpenAIChatService : IChatService
                                     var projectedArgs = clearedToolCallIds != null && clearedToolCallIds.Contains(tc.Id)
                                         ? ToolResultClearing.FoldToolCallArguments(tc.Arguments)
                                         : tc.Arguments;
-                                    assistantMsg.ToolCalls.Add(ChatToolCall.CreateFunctionToolCall(
+                                    var wireCall = ChatToolCall.CreateFunctionToolCall(
                                         tc.Id,
                                         tc.FunctionName,
                                         BinaryData.FromString(projectedArgs)
-                                    ));
+                                    );
+                                    if (includeGeminiThoughtSignatures)
+                                    {
+                                        ChatCompletionsTransport.ApplyThoughtSignature(wireCall, tc.ThoughtSignature);
+                                    }
+                                    assistantMsg.ToolCalls.Add(wireCall);
                                 }
                             }
                         }
@@ -2218,7 +2229,7 @@ public class OpenAIChatService : IChatService
             TransientInstruction: null);
     }
 
-    private record ToolCallJsonInfo(string Id, string FunctionName, string Arguments);
+    private record ToolCallJsonInfo(string Id, string FunctionName, string Arguments, string? ThoughtSignature = null);
 
     private async Task<(ChatAttachment? Attachment, string ErrorMessage)> CreateAssistantAudioAttachmentAsync(byte[] audioBytes, CancellationToken cancellationToken)
     {
